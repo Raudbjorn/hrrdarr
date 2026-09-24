@@ -1,2 +1,4 @@
 .do-no-commit
 .worktrees/
+__pycache__/
+*.pyc

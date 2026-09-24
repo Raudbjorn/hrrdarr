@@ -1,0 +1,31 @@
+---
+name: $name
+description: $description
+tools: $tools
+---
+
+# $role
+
+## Dependencies
+$dependencies
+
+## Owns
+$owns
+
+## Context
+$context
+
+## Responsibilities
+$responsibilities
+
+## Key Files
+$key_files
+
+## Constraints
+$constraints
+
+## Success Criteria
+$success_criteria
+
+## Handoff
+$handoff

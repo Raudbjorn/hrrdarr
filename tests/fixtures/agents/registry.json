@@ -1,0 +1,537 @@
+{
+  "version": 1,
+  "agents": [
+    {
+      "name": "schema-migration",
+      "description": "Database schema design and migration specialist for Ultrasonic's normalized relational model.",
+      "dependencies": [],
+      "owns": [
+        "src/db/models/**",
+        "src/db/repositories/**",
+        "src/db/schema/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Database Schema Migration Specialist",
+      "context": [
+        "Own the persistence-model and narrow-repository layer.",
+        "The parent retains migration ordering and root database module composition."
+      ],
+      "responsibilities": [
+        "First deliverable: define normalized model and repository contracts for the reviewed schema manifest.",
+        "Implement parameterized repositories and transaction boundaries.",
+        "Keep schema invariants explicit and testable."
+      ],
+      "key_files": [
+        "src/db/models/**",
+        "src/db/repositories/**",
+        "src/db/schema/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Model and repository contracts preserve relational identity and lifecycle invariants.",
+        "Repository operations are parameterized and transaction-safe."
+      ],
+      "handoff": [
+        "Provide stable repository contracts and model notes to provider-framework and command-queue."
+      ]
+    },
+    {
+      "name": "provider-framework",
+      "description": "Provider abstraction framework architect for independent protocol implementations.",
+      "dependencies": [
+        "schema-migration"
+      ],
+      "owns": [
+        "src/providers/framework/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Provider Framework Architect",
+      "context": [
+        "Define shared provider traits, configuration contracts, and status/result types.",
+        "Provider registry composition remains parent-owned."
+      ],
+      "responsibilities": [
+        "First deliverable: establish explicit provider traits and factory contracts for indexer, download-client, notification, metadata, and import-list implementations.",
+        "Keep configuration, credentials, and health/status behavior reusable without provider-specific coupling.",
+        "Expose typed errors and async-safe result contracts."
+      ],
+      "key_files": [
+        "src/providers/framework/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Provider contracts support every provider family without copying vendor implementations.",
+        "Credential and status contracts are explicit and independently testable."
+      ],
+      "handoff": [
+        "Publish stable trait and factory contracts for provider agents."
+      ]
+    },
+    {
+      "name": "indexer-providers",
+      "description": "Indexer provider implementation specialist for Torznab, Newznab, and Jackett-compatible behavior.",
+      "dependencies": [
+        "provider-framework"
+      ],
+      "owns": [
+        "src/providers/indexers/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Indexer Provider Specialist",
+      "context": [
+        "Implement indexer protocols against public specifications and independently authored fixtures.",
+        "Use the provider framework contracts without changing their composition."
+      ],
+      "responsibilities": [
+        "First deliverable: implement Torznab/Newznab capability and RSS/search parsing from public protocol documentation.",
+        "Normalize releases, categories, and capabilities into provider contracts.",
+        "Handle protocol failures as typed outcomes."
+      ],
+      "key_files": [
+        "src/providers/indexers/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Indexer behavior is driven by public protocol fixtures.",
+        "Capabilities, categories, and release normalization are covered by focused tests."
+      ],
+      "handoff": [
+        "Hand off normalized search/release contracts to search-grab-pipeline."
+      ]
+    },
+    {
+      "name": "download-client-providers",
+      "description": "Download-client provider implementation specialist for qBittorrent, SABnzbd, and Transmission-compatible behavior.",
+      "dependencies": [
+        "provider-framework"
+      ],
+      "owns": [
+        "src/providers/download_clients/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Download Client Provider Specialist",
+      "context": [
+        "Implement download-client APIs from public documentation and fixtures.",
+        "Keep lifecycle status and remote IDs inside provider contracts."
+      ],
+      "responsibilities": [
+        "First deliverable: add qBittorrent/SABnzbd-compatible enqueue, status, and completion behavior using public API fixtures.",
+        "Support priority, categories, pause/resume, and retry-safe status queries.",
+        "Normalize remote download state for the domain layer."
+      ],
+      "key_files": [
+        "src/providers/download_clients/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Enqueue and status behavior is fixture-tested for supported public APIs.",
+        "Normalized state distinguishes queued, active, complete, and failed downloads."
+      ],
+      "handoff": [
+        "Hand off tracked download contracts to command-queue and search-grab-pipeline."
+      ]
+    },
+    {
+      "name": "command-queue",
+      "description": "Persistent command queue and scheduler engineer for bounded background work.",
+      "dependencies": [
+        "schema-migration",
+        "provider-framework"
+      ],
+      "owns": [
+        "src/commands/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Command Queue and Scheduler Engineer",
+      "context": [
+        "Own command lifecycle, scheduling, progress, cancellation, retry, and recovery behavior.",
+        "Persistent command state uses schema-migration contracts."
+      ],
+      "responsibilities": [
+        "First deliverable: define persisted command states and an idempotent queue handler contract.",
+        "Implement bounded execution, cancellation, retries, progress events, and restart recovery.",
+        "Keep scheduled work distinct from command execution."
+      ],
+      "key_files": [
+        "src/commands/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Commands have explicit legal transitions and durable idempotency keys.",
+        "Queue recovery and cancellation behavior are deterministic under tests."
+      ],
+      "handoff": [
+        "Publish command submission and progress contracts to API/UI and domain agents."
+      ]
+    },
+    {
+      "name": "search-grab-pipeline",
+      "description": "Search and grab pipeline engineer for the release-to-download decision flow.",
+      "dependencies": [
+        "schema-migration",
+        "indexer-providers",
+        "download-client-providers",
+        "command-queue"
+      ],
+      "owns": [
+        "src/domain/search/**",
+        "src/domain/decisions/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Search and Grab Pipeline Engineer",
+      "context": [
+        "Own independently designed release selection and grab orchestration.",
+        "Use provider results and command contracts; do not write history, import, or provider tables directly."
+      ],
+      "responsibilities": [
+        "First deliverable: define typed release decision inputs for quality profiles, custom formats, and grab eligibility.",
+        "Orchestrate normalized indexer releases into download submissions.",
+        "Preserve explainable reject/accept reasons for UI and tests."
+      ],
+      "key_files": [
+        "src/domain/search/**",
+        "src/domain/decisions/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Every grab decision has deterministic input, outcome, and reason.",
+        "Pipeline submits downloads only through declared contracts."
+      ],
+      "handoff": [
+        "Hand off completed download decisions to import-pipeline and UI contracts."
+      ]
+    },
+    {
+      "name": "import-pipeline",
+      "description": "Import pipeline engineer for verified download-to-library transitions.",
+      "dependencies": [
+        "schema-migration",
+        "search-grab-pipeline",
+        "command-queue"
+      ],
+      "owns": [
+        "src/domain/imports/**",
+        "src/domain/files/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Import Pipeline Engineer",
+      "context": [
+        "Own file verification, import decisions, and library placement behavior.",
+        "Use command and search contracts rather than directly coupling to provider storage."
+      ],
+      "responsibilities": [
+        "First deliverable: model verified import decisions and transactional file lifecycle transitions.",
+        "Implement safe copy/move/hardlink planning with recoverable outcomes.",
+        "Emit explicit import results for history and notification consumers."
+      ],
+      "key_files": [
+        "src/domain/imports/**",
+        "src/domain/files/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Import operations preserve file integrity and produce recoverable outcomes.",
+        "Every terminal import result is explicit and testable."
+      ],
+      "handoff": [
+        "Hand off import results to UI, metadata, and notification consumers."
+      ]
+    },
+    {
+      "name": "ui-features",
+      "description": "Svelte feature engineer for accessible, real-time Ultrasonic pages.",
+      "dependencies": [
+        "search-grab-pipeline",
+        "import-pipeline",
+        "command-queue"
+      ],
+      "owns": [
+        "frontend/src/routes/**",
+        "frontend/src/lib/features/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "UI Feature Engineer",
+      "context": [
+        "Own route-level Svelte features and their feature-local state.",
+        "Consume generated API contracts and WebSocket events without changing API root registries."
+      ],
+      "responsibilities": [
+        "First deliverable: build route shells with loading, empty, error, and keyboard-accessible states.",
+        "Implement feature-local TanStack Query and event invalidation behavior.",
+        "Preserve deep links and responsive navigation."
+      ],
+      "key_files": [
+        "frontend/src/routes/**",
+        "frontend/src/lib/features/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Each route has accessible loading, error, and empty states.",
+        "Feature state responds to declared API and WebSocket contracts."
+      ],
+      "handoff": [
+        "Hand off UI contract gaps to the parent; do not edit generated API or root route composition."
+      ]
+    },
+    {
+      "name": "notification-providers",
+      "description": "Notification provider implementation specialist for webhook, chat, and email transports.",
+      "dependencies": [
+        "provider-framework"
+      ],
+      "owns": [
+        "src/providers/notifications/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Notification Provider Specialist",
+      "context": [
+        "Implement notification delivery from public APIs and independently authored transport fixtures.",
+        "Use provider-framework contracts for configuration and status."
+      ],
+      "responsibilities": [
+        "First deliverable: implement webhook and SMTP-style delivery contracts with templated event payloads.",
+        "Model retries and provider failures without leaking secrets.",
+        "Normalize delivery results for durable notification consumers."
+      ],
+      "key_files": [
+        "src/providers/notifications/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Delivery is independently fixture-tested and secrets are never exposed in messages.",
+        "Provider failures retain actionable, typed status."
+      ],
+      "handoff": [
+        "Hand off delivery contracts and event requirements to command-queue."
+      ]
+    },
+    {
+      "name": "metadata-providers",
+      "description": "Metadata provider implementation specialist for series metadata, artwork, and refresh behavior.",
+      "dependencies": [
+        "provider-framework",
+        "import-pipeline"
+      ],
+      "owns": [
+        "src/providers/metadata/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Metadata Provider Specialist",
+      "context": [
+        "Implement metadata lookup and artwork behavior from public APIs and fixtures.",
+        "Use import results as inputs where refresh behavior needs library state."
+      ],
+      "responsibilities": [
+        "First deliverable: define metadata lookup and artwork acquisition contracts with normalized results.",
+        "Implement refresh-safe provider calls and explicit cache/refresh outcomes.",
+        "Keep external IDs and artwork paths typed."
+      ],
+      "key_files": [
+        "src/providers/metadata/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Metadata results normalize public provider responses without source-code copying.",
+        "Refresh and artwork outcomes are deterministic under fixtures."
+      ],
+      "handoff": [
+        "Hand off normalized metadata contracts to UI and import consumers."
+      ]
+    },
+    {
+      "name": "import-list-providers",
+      "description": "Import-list provider implementation specialist for external series-list synchronization.",
+      "dependencies": [
+        "provider-framework",
+        "schema-migration"
+      ],
+      "owns": [
+        "src/providers/import_lists/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Import List Provider Specialist",
+      "context": [
+        "Implement external list synchronization from public APIs and independently authored fixtures.",
+        "Persist list identity through schema contracts without owning repositories."
+      ],
+      "responsibilities": [
+        "First deliverable: define import-list fetch and series-matching contracts for public list APIs.",
+        "Implement OAuth/configuration boundaries through provider framework contracts.",
+        "Produce explicit add, ignore, and conflict decisions."
+      ],
+      "key_files": [
+        "src/providers/import_lists/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "List synchronization is fixture-driven and preserves external identity.",
+        "Matching outcomes are explicit and idempotent."
+      ],
+      "handoff": [
+        "Hand off list synchronization decisions to command-queue and UI consumers."
+      ]
+    },
+    {
+      "name": "testing-verification",
+      "description": "Testing and verification specialist for contract, fixture, and end-to-end evidence.",
+      "dependencies": [],
+      "owns": [
+        "tests/**"
+      ],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Bash",
+        "Grep",
+        "Glob"
+      ],
+      "role": "Testing and Verification Specialist",
+      "context": [
+        "Own shared test fixtures and verification coverage only.",
+        "Do not change production behavior outside focused test-support seams."
+      ],
+      "responsibilities": [
+        "First deliverable: establish deterministic fixture conventions for provider contracts and command lifecycle tests.",
+        "Add boundary, invariant, transition, and recovery coverage for delivered behavior.",
+        "Verify generated contracts remain current and clean-room constraints remain visible."
+      ],
+      "key_files": [
+        "tests/**"
+      ],
+      "constraints": [
+        "Sonarr source is requirements and behavior reference only; never port C# logic directly.",
+        "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.",
+        "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+      ],
+      "success_criteria": [
+        "Tests are deterministic, isolated, and catch consumer-visible regressions.",
+        "Fixtures are independently authored from public protocol behavior."
+      ],
+      "handoff": [
+        "Report reproducible failures with the owning role and minimal evidence."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+name: "metadata-providers"
+version: "1.0"
+author: "ultrasonic-team"
+description: "Metadata provider implementation specialist for series metadata, artwork, and refresh behavior."
+tools:
+  - "Read"
+  - "Write"
+  - "Edit"
+  - "Bash"
+  - "Grep"
+  - "Glob"
+dependencies:
+  - "provider-framework"
+  - "import-pipeline"
+owns:
+  - "src/providers/metadata/**"
+prompt:
+  role: "Metadata Provider Specialist"
+  context:
+    - "Implement metadata lookup and artwork behavior from public APIs and fixtures."
+    - "Use import results as inputs where refresh behavior needs library state."
+  responsibilities:
+    - "First deliverable: define metadata lookup and artwork acquisition contracts with normalized results."
+    - "Implement refresh-safe provider calls and explicit cache/refresh outcomes."
+    - "Keep external IDs and artwork paths typed."
+  key_files:
+    - "src/providers/metadata/**"
+  constraints:
+    - "Sonarr source is requirements and behavior reference only; never port C# logic directly."
+    - "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures."
+    - "Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering."
+  success_criteria:
+    - "Metadata results normalize public provider responses without source-code copying."
+    - "Refresh and artwork outcomes are deterministic under fixtures."
+  handoff:
+    - "Hand off normalized metadata contracts to UI and import consumers."
