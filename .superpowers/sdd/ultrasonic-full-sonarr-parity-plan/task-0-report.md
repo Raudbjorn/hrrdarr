@@ -47,3 +47,34 @@ COMPLETE
 ## Concerns
 
 None known. The frontend has no configured test script, and this registry-only task does not alter frontend production code.
+## Fix Round 1
+
+### Changes
+
+- Narrowed testing-verification ownership and key files to disjoint contract and provider/command/domain fixture directories; generated AGENTS, Claude, and OMP surfaces were regenerated from agents/registry.json.
+- Made tests/fixtures/agents/registry.json a deterministic expected_outputs entry. Both --write and --check now render and byte-compare it from the canonical registry.
+- Added explicit parent-owned path validation for generated manifests, registry/template inputs, the registry golden/test, shared test manifests, root API/app/provider registry files, and migration ordering. Equal file/glob prefixes now overlap.
+- Strengthened tests/test_sync_agents.py: it asserts fixture rendering, validates every structured prompt value within the matching per-role AGENTS/Claude/OMP-registry/OMP-definition block, and parameterizes parent-owned-path rejections.
+
+### TDD evidence
+
+- RED: python -m unittest tests/test_sync_agents.py exited 1 with three failures: fixture absent from expected_outputs, missing parent-owned-path rejection, and insufficient whole-surface value coverage.
+- Additional RED: the parameterized parent-path test exited 1 for tests/manifests/**, src/app.rs/**, src/api/mod.rs/**, src/providers/registry.rs/**, and migrations/**; each was accepted before the invariant was extended.
+- GREEN: python -m unittest tests/test_sync_agents.py output Ran 3 tests ... OK after the generator, registry, and tests were corrected.
+
+### Exact verification results
+
+| Command | Result |
+| --- | --- |
+| python -m py_compile tools/sync_agents.py tests/test_sync_agents.py | passed; no output |
+| python -m unittest tests/test_sync_agents.py | passed: 3 tests, OK |
+| python tools/sync_agents.py --check | passed: agent registry and generated outputs are current |
+| cargo test | passed: 1 test (tests::rejects_unknown_transfer_mode) |
+| git diff --check | passed: no whitespace errors |
+| Python LSP diagnostics for tools/sync_agents.py and tests/test_sync_agents.py | passed: 0 diagnostics |
+
+### Fix Round 1 self-review
+
+- Confirmed the fixture is generated rather than hand-maintained, parent-owned files and globs are rejected before ownership overlap checks, and every structured prompt value is checked in its own role block on every applicable surface.
+- No concerns known; this remains a standard-library-only registry-generator change.
+- Final RED: python -m unittest tests/test_sync_agents.py exited 1 because src/main.rs/**, src/lib.rs/**, and src/providers/mod.rs/** were accepted; after reserving them, the final GREEN run again reported Ran 3 tests ... OK.

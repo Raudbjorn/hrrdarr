@@ -13,6 +13,25 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "agents" / "registry.json"
 TEMPLATE_DIR = ROOT / "agents" / "templates"
+FIXTURE_PATH = ROOT / "tests" / "fixtures" / "agents" / "registry.json"
+PARENT_OWNED_PATHS = (
+    "AGENTS.md",
+    "agents/registry.json",
+    "agents/templates/**",
+    ".claude/AGENTS.md",
+    ".claude/agents/**",
+    ".omp/agents/**",
+    "tests/test_sync_agents.py",
+    "tests/fixtures/agents/**",
+    "tests/manifests/**",
+    "src/app.rs",
+    "src/api/mod.rs",
+    "src/providers/registry.rs",
+    "src/main.rs",
+    "src/lib.rs",
+    "src/providers/mod.rs",
+    "migrations/**",
+)
 CANONICAL_ROLES = (
     "schema-migration",
     "provider-framework",
@@ -79,6 +98,8 @@ def _globs_overlap(left: str, right: str) -> bool:
     if left == right:
         return True
     left_prefix, right_prefix = _glob_prefix(left), _glob_prefix(right)
+    if left_prefix == right_prefix:
+        return bool(left_prefix)
     return bool(left_prefix and right_prefix and (
         left_prefix.startswith(right_prefix + "/") or right_prefix.startswith(left_prefix + "/")
     ))
@@ -146,6 +167,11 @@ def validate_registry(data: dict[str, Any]) -> list[dict[str, Any]]:
         for pattern in by_name[role]["owns"]:
             if not pattern.endswith("/**"):
                 raise RegistryError(f"{role}: owns glob must end in /**: {pattern}")
+            for parent_path in PARENT_OWNED_PATHS:
+                if _globs_overlap(pattern, parent_path):
+                    raise RegistryError(
+                        f"parent-owned path claimed: {role}:{pattern} overlaps {parent_path}"
+                    )
             for other_role, other_pattern in claimed:
                 if _globs_overlap(pattern, other_pattern):
                     raise RegistryError(
@@ -236,12 +262,15 @@ def _render_omp_registry(agents: list[dict[str, Any]]) -> str:
         for field in ("context", "responsibilities", "key_files", "constraints", "success_criteria", "handoff"):
             lines.extend((f"      {field}:", _yaml_list(entry[field], 8)))
     return "\n".join(lines) + "\n"
+def _render_fixture(agents: list[dict[str, Any]]) -> str:
+    return json.dumps({"version": 1, "agents": agents}, indent=2, ensure_ascii=False) + "\n"
 
 
 def expected_outputs(agents: list[dict[str, Any]]) -> dict[Path, str]:
     agents_template = _template("agents-md.txt")
     summaries = "\n\n".join(_render_agent_summary(entry) for entry in agents)
     outputs = {
+        FIXTURE_PATH: _render_fixture(agents),
         ROOT / "AGENTS.md": agents_template.substitute(title="Ultrasonic Agents for Codex", agents=summaries),
         ROOT / ".claude" / "AGENTS.md": agents_template.substitute(title="Ultrasonic Agents for Claude Code", agents=summaries),
         ROOT / ".omp" / "agents" / "registry.yaml": _render_omp_registry(agents),

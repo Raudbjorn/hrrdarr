@@ -503,7 +503,10 @@ Import List Provider Specialist
 **Dependencies:** none
 
 ### Owns
-- tests/**
+- tests/contracts/**
+- tests/fixtures/providers/**
+- tests/fixtures/commands/**
+- tests/fixtures/domain/**
 
 ### Tools
 - Read
@@ -526,7 +529,10 @@ Testing and Verification Specialist
 - Verify generated contracts remain current and clean-room constraints remain visible.
 
 ### Key Files
-- tests/**
+- tests/contracts/**
+- tests/fixtures/providers/**
+- tests/fixtures/commands/**
+- tests/fixtures/domain/**
 
 ### Constraints
 - Sonarr source is requirements and behavior reference only; never port C# logic directly.

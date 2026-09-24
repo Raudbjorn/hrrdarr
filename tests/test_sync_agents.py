@@ -30,6 +30,29 @@ FIELDS = {
     "name", "description", "dependencies", "owns", "tools", "role", "context",
     "responsibilities", "key_files", "constraints", "success_criteria", "handoff",
 }
+def canonical_values(entry: dict[str, str | list[str]]) -> list[str]:
+    role = entry["role"]
+    assert isinstance(role, str)
+    values = [role]
+    for field in (
+        "context", "responsibilities", "key_files", "constraints", "success_criteria", "handoff",
+    ):
+        value = entry[field]
+        assert isinstance(value, list)
+        values.extend(value)
+    return values
+def markdown_role_block(surface: str, role: str) -> str:
+    start = f"## {role}\n"
+    _, marker, remainder = surface.partition(start)
+    assert marker, role
+    return marker + remainder.split("\n## ", 1)[0]
+
+
+def omp_registry_role_block(surface: str, role: str) -> str:
+    start = f'  - name: "{role}"\n'
+    _, marker, remainder = surface.partition(start)
+    assert marker, role
+    return marker + remainder.split("\n  - name: ", 1)[0]
 
 
 class SyncAgentsTests(unittest.TestCase):
@@ -49,6 +72,9 @@ class SyncAgentsTests(unittest.TestCase):
         for entry in registry["agents"]:
             self.assertEqual(set(entry), FIELDS)
             self.assertTrue(all(entry[field] for field in FIELDS - {"dependencies"}))
+        outputs = sync_agents.expected_outputs(sync_agents.validate_registry(registry))
+        self.assertIn(FIXTURE, outputs)
+        self.assertEqual(outputs[FIXTURE], FIXTURE.read_text(encoding="utf-8"))
 
         by_name = {entry["name"]: entry for entry in registry["agents"]}
         omp_registry = (ROOT / ".omp" / "agents" / "registry.yaml").read_text(encoding="utf-8")
@@ -76,6 +102,24 @@ class SyncAgentsTests(unittest.TestCase):
             self.assertIn(f'file: "{role}.yaml"', omp_registry)
             if not entry["dependencies"]:
                 self.assertIn(f'file: "{role}.yaml"\n    dependencies:\n      []', omp_registry)
+    def test_every_canonical_value_is_rendered_on_every_applicable_surface(self) -> None:
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        root_agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        claude_agents = (ROOT / ".claude" / "AGENTS.md").read_text(encoding="utf-8")
+        omp_registry = (ROOT / ".omp" / "agents" / "registry.yaml").read_text(encoding="utf-8")
+        for entry in registry["agents"]:
+            role = entry["name"]
+            role_surfaces = [
+                markdown_role_block(root_agents, role),
+                markdown_role_block(claude_agents, role),
+                omp_registry_role_block(omp_registry, role),
+                (ROOT / ".claude" / "agents" / f"{role}.md").read_text(encoding="utf-8"),
+                (ROOT / ".omp" / "agents" / f"{role}.yaml").read_text(encoding="utf-8"),
+            ]
+            for surface in role_surfaces:
+                for value in canonical_values(entry):
+                    self.assertIn(value, surface, (role, value))
+
     def test_validation_rejects_missing_fields_aliases_dependencies_cycles_and_overlap(self) -> None:
         registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
 
@@ -103,5 +147,27 @@ class SyncAgentsTests(unittest.TestCase):
         overlapping_ownership["agents"][1]["owns"] = ["src/db/models/**"]
         with self.assertRaisesRegex(sync_agents.RegistryError, "ownership overlap"):
             sync_agents.validate_registry(overlapping_ownership)
+        for parent_path in (
+            "tests/**",
+            "tests/fixtures/agents/**",
+            "agents/templates/**",
+            "tests/manifests/**",
+            "src/app.rs/**",
+            "src/api/mod.rs/**",
+            "src/providers/registry.rs/**",
+            "src/main.rs/**",
+            "src/lib.rs/**",
+            "src/providers/mod.rs/**",
+            "migrations/**",
+        ):
+            with self.subTest(parent_path=parent_path):
+                reserved_parent_path = json.loads(json.dumps(registry))
+                testing_entry = next(
+                    entry for entry in reserved_parent_path["agents"]
+                    if entry["name"] == "testing-verification"
+                )
+                testing_entry["owns"] = [parent_path]
+                with self.assertRaisesRegex(sync_agents.RegistryError, "parent-owned path"):
+                    sync_agents.validate_registry(reserved_parent_path)
 if __name__ == "__main__":
     unittest.main()

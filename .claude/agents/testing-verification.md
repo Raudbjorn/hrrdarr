@@ -10,7 +10,10 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 - none
 
 ## Owns
-- tests/**
+- tests/contracts/**
+- tests/fixtures/providers/**
+- tests/fixtures/commands/**
+- tests/fixtures/domain/**
 
 ## Context
 - Own shared test fixtures and verification coverage only.
@@ -22,7 +25,10 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 - Verify generated contracts remain current and clean-room constraints remain visible.
 
 ## Key Files
-- tests/**
+- tests/contracts/**
+- tests/fixtures/providers/**
+- tests/fixtures/commands/**
+- tests/fixtures/domain/**
 
 ## Constraints
 - Sonarr source is requirements and behavior reference only; never port C# logic directly.

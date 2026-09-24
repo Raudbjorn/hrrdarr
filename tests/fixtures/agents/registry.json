@@ -497,7 +497,10 @@
       "description": "Testing and verification specialist for contract, fixture, and end-to-end evidence.",
       "dependencies": [],
       "owns": [
-        "tests/**"
+        "tests/contracts/**",
+        "tests/fixtures/providers/**",
+        "tests/fixtures/commands/**",
+        "tests/fixtures/domain/**"
       ],
       "tools": [
         "Read",
@@ -518,7 +521,10 @@
         "Verify generated contracts remain current and clean-room constraints remain visible."
       ],
       "key_files": [
-        "tests/**"
+        "tests/contracts/**",
+        "tests/fixtures/providers/**",
+        "tests/fixtures/commands/**",
+        "tests/fixtures/domain/**"
       ],
       "constraints": [
         "Sonarr source is requirements and behavior reference only; never port C# logic directly.",

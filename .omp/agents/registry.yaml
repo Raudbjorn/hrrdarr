@@ -312,7 +312,10 @@ agents:
     dependencies:
       []
     owns:
-      - "tests/**"
+      - "tests/contracts/**"
+      - "tests/fixtures/providers/**"
+      - "tests/fixtures/commands/**"
+      - "tests/fixtures/domain/**"
     prompt:
       role: "Testing and Verification Specialist"
       context:
@@ -323,7 +326,10 @@ agents:
         - "Add boundary, invariant, transition, and recovery coverage for delivered behavior."
         - "Verify generated contracts remain current and clean-room constraints remain visible."
       key_files:
-        - "tests/**"
+        - "tests/contracts/**"
+        - "tests/fixtures/providers/**"
+        - "tests/fixtures/commands/**"
+        - "tests/fixtures/domain/**"
       constraints:
         - "Sonarr source is requirements and behavior reference only; never port C# logic directly."
         - "Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures."
