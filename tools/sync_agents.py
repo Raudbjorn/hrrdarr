@@ -92,6 +92,8 @@ def _require_strings(value: Any, field: str, role: str, *, nonempty: bool = True
         _require_string(item, field, role)
 
 def _supported_ownership_pattern(pattern: str) -> bool:
+    if any(character in pattern for character in "?[]"):
+        return False
     return "*" not in pattern or pattern == "tests/*.rs" or (
         pattern.endswith("/**") and pattern.count("*") == 2
     )

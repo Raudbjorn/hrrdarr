@@ -237,11 +237,12 @@ class SyncAgentsTests(unittest.TestCase):
         overlapping_ownership["agents"][1]["owns"] = ["src/db/models/**"]
         with self.assertRaisesRegex(sync_agents.RegistryError, "ownership overlap"):
             sync_agents.validate_registry(overlapping_ownership)
-        wildcard_overlap = json.loads(json.dumps(registry))
-        wildcard_overlap["agents"][0]["owns"] = ["scratch/bar*"]
-        wildcard_overlap["agents"][1]["owns"] = ["scratch/*baz"]
-        with self.assertRaisesRegex(sync_agents.RegistryError, "unsupported owns glob"):
-            sync_agents.validate_registry(wildcard_overlap)
+        for pattern in ("scratch/bar*", "scratch/*baz", "scratch/file?", "scratch/file[ab]"):
+            with self.subTest(pattern=pattern):
+                unsupported_glob = json.loads(json.dumps(registry))
+                unsupported_glob["agents"][0]["owns"] = [pattern]
+                with self.assertRaisesRegex(sync_agents.RegistryError, "unsupported owns glob"):
+                    sync_agents.validate_registry(unsupported_glob)
 
         for parent_path in (
             "AGENTS.md",

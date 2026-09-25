@@ -90,8 +90,9 @@ None known. The frontend has no configured test script, and this registry-only t
 
 ### TDD evidence
 
-- RED: python -m unittest tests/test_sync_agents.py exited 1 after adding the section-aware and ownership expectations; existing ownership omitted tests/*.rs and tests/e2e/**, and the old validator rejected concrete parent-owned paths before testing parent ownership.
-- GREEN: python -m unittest tests/test_sync_agents.py passed all 4 tests after the registry, matcher, reservations, and generated outputs were corrected.
+- Focused RED: python -m unittest tests/test_sync_agents.py ran 4 tests and exited 1 with StopIteration for the missing OMP-registry description assertion.
+- Focused RED: python -m unittest tests/test_sync_agents.py ran 4 tests and exited 1 with AssertionError: RegistryError not raised for scratch/bar* and scratch/*baz.
+- GREEN: python -m unittest tests/test_sync_agents.py passed all 4 tests after the registry renderer, matcher, reservations, and generated outputs were corrected.
 
 ### Exact verification results
 
@@ -132,3 +133,12 @@ None known. The frontend has no configured test script, and this registry-only t
 - Verification: python -m py_compile tools/sync_agents.py tests/test_sync_agents.py && cargo test passed; cargo output reported 1 passed, 0 failed.
 - Files: tools/sync_agents.py, tests/test_sync_agents.py, and this report.
 - Self-review: supported ownership forms make the overlap validator complete for all accepted patterns and reject the previously accepted ambiguous overlap; no concerns known.
+
+### Fix Round 2 final ownership-metacharacter follow-up
+
+- RED: python -m unittest tests/test_sync_agents.py ran 4 tests and exited 1 with two failures: scratch/file? and scratch/file[ab] were accepted.
+- Added regressions for partial-star, question-mark, and character-class forms; all unsupported ownership metacharacters now fail closed.
+- GREEN: python -m unittest tests/test_sync_agents.py && python tools/sync_agents.py --check passed: Ran 4 tests ... OK; agent registry and generated outputs are current.
+- Final gates: python -m py_compile tools/sync_agents.py tests/test_sync_agents.py && cargo test passed; cargo output reported 1 passed, 0 failed. git diff --check passed with no output.
+- Files: tools/sync_agents.py, tests/test_sync_agents.py, and this report.
+- Self-review: accepted ownership syntax is now exactly paths, trailing /** recursive globs, and tests/*.rs; the validator has no synthesized-sample gap for accepted forms. No concerns known.
