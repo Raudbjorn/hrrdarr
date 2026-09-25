@@ -30,3 +30,152 @@ GREEN: Python inventory generation check passed. Python manifest suite: Ran 5 te
 Generated counts: 1395 inventory items, 1395 mappings, 72 provider contracts, 69 compatible batches. Source evidence covers OpenAPI, routes, tables, tasks, concrete providers, settings, proxies, and request generators.
 
 Self-review: exact source-evidenced provider contracts include audited HTTP, JSON-RPC, RSS, process, optional/auth-alternative flows; Python/Rust/E2E rejection validators cover missing, duplicate, stale, alias, fixture, batch, pin, healthcheck, port, volume, and service cases. File-backed libSQL concurrent worker plus VACUUM INTO backup/export/restore tests pass. Changes remain within the owned verification scope; no concerns remain.
+
+### Superseding exact gate transcript
+
+The prior Compose-unavailable concern is resolved and superseded by the Docker Compose v5.5.1 result below.
+
+RED command/output:
+python tests/parity/generate_inventory.py --check
+stale generated parity artifacts:
+tests/parity/sonarr-inventory.json
+tests/parity/ultrasonic-mapping.json
+
+GREEN commands/output:
+python tests/parity/generate_inventory.py --write && python tests/parity/generate_inventory.py --check
+exit 0
+python -m unittest tests/test_parity_manifests.py
+Ran 5 tests in 5.149s
+OK
+cargo test --test parity_surface --test libsql_capabilities --test libsql_remote
+6 passed (3 suites)
+docker compose -f tests/e2e/docker-compose.yml config
+Docker Compose version v5.5.1; exit 0
+git diff --check
+exit 0
+
+Changed files: tests/parity/generate_inventory.py; tests/parity/provider-semantic-contracts.json; generated provider-contracts.json, sonarr-inventory.json, ultrasonic-mapping.json; tests/parity_surface.rs; tests/test_parity_manifests.py; tests/libsql_capabilities.rs; tests/e2e/validate_compose.py; task-1b-report.md.
+
+Inspected source paths: src/Sonarr.Api.V3/openapi.json; src/Sonarr.Api.V5/openapi.json; src/Sonarr.Http; src/NzbDrone.Core/Datastore/TableMapping.cs; src/NzbDrone.Core/Jobs/TaskManager.cs; and concrete provider/settings/proxy/request-generator paths under Indexers, Download/Clients, Notifications, ImportLists, MetadataSource, and Extras.
+
+### Verbatim final command output
+
+$ docker compose version
+Docker Compose version v5.5.1
+
+$ docker compose -f tests/e2e/docker-compose.yml config
+name: e2e
+services:
+  mock-services:
+    build:
+      context: /mnt/mrgr/ultrasonic/ultrasonic/.worktrees/step1-verification-infra/tests/e2e/mock-services
+      dockerfile: Dockerfile
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:19003/health')
+      timeout: 2s
+      interval: 5s
+      retries: 3
+    networks:
+      default: null
+    ports:
+      - mode: ingress
+        target: 19003
+        published: "19003"
+        protocol: tcp
+      - mode: ingress
+        target: 19004
+        published: "19004"
+        protocol: tcp
+  qbittorrent:
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://localhost:8080/ >/dev/null
+      timeout: 2s
+      interval: 5s
+      retries: 3
+    image: linuxserver/qbittorrent@sha256:457e4eec2ee3f5e4ef59f237ad51f6143deba9f7445ab48bb5204a98888ef9aa
+    networks:
+      default: null
+    ports:
+      - mode: ingress
+        target: 8080
+        published: "19001"
+        protocol: tcp
+    volumes:
+      - type: volume
+        source: qbittorrent-data
+        target: /config
+        volume: {}
+  sabnzbd:
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://localhost:8080/ >/dev/null
+      timeout: 2s
+      interval: 5s
+      retries: 3
+    image: linuxserver/sabnzbd@sha256:4f7ee6c53834bc336365bd0a7c35f4fc870156a72d33a334753010258aa077a4
+    networks:
+      default: null
+    ports:
+      - mode: ingress
+        target: 8080
+        published: "19002"
+        protocol: tcp
+    volumes:
+      - type: volume
+        source: sabnzbd-data
+        target: /config
+        volume: {}
+networks:
+  default:
+    name: e2e_default
+volumes:
+  qbittorrent-data:
+    name: e2e_qbittorrent-data
+  sabnzbd-data:
+    name: e2e_sabnzbd-data
+
+$ cargo test --test parity_surface --test libsql_capabilities --test libsql_remote
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests/libsql_capabilities.rs (/mnt/mrgr/cargo-target/debug/deps/libsql_capabilities-6d284738e5ef8db3)
+
+running 3 tests
+test file_backed_libsql_backup_export_and_restore_round_trip ... ok
+test file_backed_libsql_accepts_concurrent_task_connections ... ok
+test local_sqlite_capabilities_cover_migration_primitives ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/libsql_remote.rs (/mnt/mrgr/cargo-target/debug/deps/libsql_remote-a0e762ff9178411b)
+
+running 1 test
+test remote_libsql_is_explicitly_skipped_without_turso_credentials ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/parity_surface.rs (/mnt/mrgr/cargo-target/debug/deps/parity_surface-000506bdf3889a88)
+
+running 2 tests
+test manifest_validator_rejects_mapping_alias_fixture_and_batch_corruption ... ok
+test inventory_mappings_are_sound ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.79s
+
+
+$ python -m unittest tests/test_parity_manifests.py
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 5.355s
+
+OK
+
+$ python tests/parity/generate_inventory.py --check
+(no output; exit 0)
+$ git diff --check
+(no output; exit 0)
