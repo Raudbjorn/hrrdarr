@@ -1,5 +1,85 @@
 {
+  "expected": {
+    "auth": "api-key",
+    "capabilities": [
+      "newznab-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-newznab/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "q": "fixture-series",
+          "t": "search"
+        },
+        "transport": "newznab-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-newznab/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "q": "fixture-series",
+          "t": "search"
+        },
+        "transport": "newznab-http-api"
+      }
+    }
+  ],
+  "protocol": "newznab-http-api",
   "provider": "provider:indexer:newznab",
-  "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-indexer-newznab/api",
+    "query": {
+      "apikey": "fixture-api-key",
+      "q": "fixture-series",
+      "t": "search"
+    },
+    "transport": "newznab-http-api"
+  },
+  "response": {
+    "body": "<?xml version=\"1.0\"?><rss/>",
+    "normalization": {
+      "content_type": "application/xml",
+      "provider_id": "provider:indexer:newznab"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AdditionalParameters": "fixture-secret",
+    "AnimeCategories": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "AnimeStandardFormatSearch": true,
+    "ApiKey": "fixture-secret",
+    "ApiPath": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Categories": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs"
 }

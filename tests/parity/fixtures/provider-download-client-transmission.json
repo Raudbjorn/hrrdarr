@@ -1,5 +1,73 @@
 {
+  "expected": {
+    "auth": "basic:Username+Password",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-transmission/enqueue",
+        "query": {},
+        "transport": "http-api:Transmission"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-transmission/enqueue",
+        "query": {},
+        "transport": "http-api:Transmission"
+      }
+    }
+  ],
+  "protocol": "http-api:Transmission",
   "provider": "provider:download-client:transmission",
-  "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-transmission/enqueue",
+    "query": {},
+    "transport": "http-api:Transmission"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:transmission",
+      "transport": "http-api:Transmission"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:transmission"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AddPaused": true,
+    "Host": "fixture-secret",
+    "OlderTvPriority": 8080,
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "RecentTvPriority": 8080,
+    "TvCategory": "fixture-secret",
+    "TvDirectory": "fixture-secret",
+    "TvImportedCategory": "fixture-secret",
+    "UrlBase": "fixture-secret",
+    "UseSsl": true,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs"
 }

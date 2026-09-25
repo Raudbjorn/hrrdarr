@@ -1,5 +1,63 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "metadata-consumer-plex-metadata-artwork"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-consumer-plex.fixture",
+        "query": {},
+        "transport": "filesystem:PlexMetadata"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-consumer-plex.fixture",
+        "query": {},
+        "transport": "filesystem:PlexMetadata"
+      }
+    }
+  ],
+  "protocol": "filesystem:PlexMetadata",
   "provider": "provider:metadata:metadata-consumer-plex",
-  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-metadata-metadata-consumer-plex.fixture",
+    "query": {},
+    "transport": "filesystem:PlexMetadata"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:metadata:metadata-consumer-plex",
+      "transport": "filesystem:PlexMetadata"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:metadata:metadata-consumer-plex"
+    },
+    "status": 200
+  },
+  "settings": {
+    "EpisodeMappings": true,
+    "SeriesPlexMatchFile": true
+  },
+  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs"
 }

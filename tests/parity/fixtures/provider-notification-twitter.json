@@ -1,5 +1,68 @@
 {
+  "expected": {
+    "auth": "token:AccessToken+AccessTokenSecret+ConsumerKey",
+    "capabilities": [
+      "twitter-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-twitter/deliver",
+        "query": {},
+        "transport": "twitter-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-twitter/deliver",
+        "query": {},
+        "transport": "twitter-http-api"
+      }
+    }
+  ],
+  "protocol": "twitter-http-api",
   "provider": "provider:notification:twitter",
-  "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-twitter/deliver",
+    "query": {},
+    "transport": "twitter-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:twitter",
+      "transport": "twitter-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:twitter"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "AccessTokenSecret": "fixture-secret",
+    "AuthorizeNotification": "fixture-secret",
+    "ConsumerKey": "fixture-secret",
+    "ConsumerSecret": "fixture-secret",
+    "DirectMessage": true,
+    "Mention": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs"
 }

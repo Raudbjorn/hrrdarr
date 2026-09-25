@@ -1,5 +1,79 @@
 {
+  "expected": {
+    "auth": "token:AccessToken+RefreshToken",
+    "capabilities": [
+      "traktuserimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-traktuserimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:TraktUserImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-traktuserimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:TraktUserImport"
+      }
+    }
+  ],
+  "protocol": "http-api:TraktUserImport",
   "provider": "provider:import-list:traktuserimport",
-  "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-traktuserimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-api:TraktUserImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:traktuserimport",
+      "transport": "http-api:TraktUserImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:traktuserimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "AuthUser": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Expires": {
+      "kind": "DateTime",
+      "value": "fixture"
+    },
+    "Genres": "fixture-secret",
+    "Limit": 8080,
+    "Rating": "fixture-secret",
+    "RefreshToken": "fixture-secret",
+    "SignIn": "fixture-secret",
+    "TraktAdditionalParameters": "fixture-secret",
+    "TraktListType": 8080,
+    "TraktWatchSorting": 8080,
+    "TraktWatchedListType": 8080,
+    "Username": "fixture-secret",
+    "Years": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs"
 }

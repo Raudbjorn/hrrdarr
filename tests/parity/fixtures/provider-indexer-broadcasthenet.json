@@ -1,5 +1,84 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "broadcasthenet-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "fixture.operation"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-broadcasthenet/jsonrpc",
+        "query": {},
+        "transport": "json-rpc-http"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "fixture.operation"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-broadcasthenet/jsonrpc",
+        "query": {},
+        "transport": "json-rpc-http"
+      }
+    }
+  ],
+  "protocol": "json-rpc-http",
   "provider": "provider:indexer:broadcasthenet",
-  "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "fixture.operation"
+    },
+    "method": "POST",
+    "path": "/provider-indexer-broadcasthenet/jsonrpc",
+    "query": {},
+    "transport": "json-rpc-http"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:indexer:broadcasthenet",
+      "transport": "json-rpc-http"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:indexer:broadcasthenet"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs"
 }

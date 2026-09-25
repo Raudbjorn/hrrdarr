@@ -1,5 +1,69 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "pushcut-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-pushcut/deliver",
+        "query": {},
+        "transport": "pushcut-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-pushcut/deliver",
+        "query": {},
+        "transport": "pushcut-http-api"
+      }
+    }
+  ],
+  "protocol": "pushcut-http-api",
   "provider": "provider:notification:pushcut",
-  "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-pushcut/deliver",
+    "query": {},
+    "transport": "pushcut-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:pushcut",
+      "transport": "pushcut-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:pushcut"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "IncludePoster": true,
+    "MetadataLinks": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "NotificationName": "fixture-secret",
+    "TimeSensitive": true
+  },
+  "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs"
 }

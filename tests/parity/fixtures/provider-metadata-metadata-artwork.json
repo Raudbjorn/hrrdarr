@@ -1,5 +1,60 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "metadata-artwork-management"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-artwork.fixture",
+        "query": {},
+        "transport": "filesystem:MetadataFileService"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-artwork.fixture",
+        "query": {},
+        "transport": "filesystem:MetadataFileService"
+      }
+    }
+  ],
+  "protocol": "filesystem:MetadataFileService",
   "provider": "provider:metadata:metadata-artwork",
-  "source": "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-metadata-metadata-artwork.fixture",
+    "query": {},
+    "transport": "filesystem:MetadataFileService"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:metadata:metadata-artwork",
+      "transport": "filesystem:MetadataFileService"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:metadata:metadata-artwork"
+    },
+    "status": 200
+  },
+  "settings": {},
+  "source": "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs"
 }

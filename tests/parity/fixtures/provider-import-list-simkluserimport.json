@@ -1,5 +1,72 @@
 {
+  "expected": {
+    "auth": "token:AccessToken+RefreshToken",
+    "capabilities": [
+      "simkluserimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-simkluserimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:SimklUserImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-simkluserimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:SimklUserImport"
+      }
+    }
+  ],
+  "protocol": "http-api:SimklUserImport",
   "provider": "provider:import-list:simkluserimport",
-  "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-simkluserimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-api:SimklUserImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:simkluserimport",
+      "transport": "http-api:SimklUserImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:simkluserimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "AuthUser": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Expires": {
+      "kind": "DateTime",
+      "value": "fixture"
+    },
+    "ListType": 8080,
+    "RefreshToken": "fixture-secret",
+    "ShowType": 8080,
+    "SignIn": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs"
 }

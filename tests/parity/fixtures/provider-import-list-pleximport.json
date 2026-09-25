@@ -1,5 +1,64 @@
 {
+  "expected": {
+    "auth": "token:AccessToken",
+    "capabilities": [
+      "pleximport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-pleximport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:PlexImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-pleximport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:PlexImport"
+      }
+    }
+  ],
+  "protocol": "http-api:PlexImport",
   "provider": "provider:import-list:pleximport",
-  "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-pleximport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-api:PlexImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:pleximport",
+      "transport": "http-api:PlexImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:pleximport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "SignIn": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs"
 }

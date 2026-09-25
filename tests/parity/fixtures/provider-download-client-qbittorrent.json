@@ -1,5 +1,77 @@
 {
+  "expected": {
+    "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-qbittorrent/enqueue",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-qbittorrent/enqueue",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      }
+    }
+  ],
+  "protocol": "qbittorrent-web-api:v1-v2",
   "provider": "provider:download-client:qbittorrent",
-  "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-qbittorrent/enqueue",
+    "query": {},
+    "transport": "qbittorrent-web-api:v1-v2"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:qbittorrent",
+      "transport": "qbittorrent-web-api:v1-v2"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:qbittorrent"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AddSeriesTags": true,
+    "ApiKey": "fixture-secret",
+    "ContentLayout": 8080,
+    "FirstAndLast": true,
+    "Host": "fixture-secret",
+    "InitialState": 8080,
+    "OlderTvPriority": 8080,
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "RecentTvPriority": 8080,
+    "SequentialOrder": true,
+    "TvCategory": "fixture-secret",
+    "TvImportedCategory": "fixture-secret",
+    "UrlBase": "fixture-secret",
+    "UseSsl": true,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs"
 }

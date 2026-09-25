@@ -1,5 +1,77 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "discord-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-discord/deliver",
+        "query": {},
+        "transport": "http-webhook:Discord"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-discord/deliver",
+        "query": {},
+        "transport": "http-webhook:Discord"
+      }
+    }
+  ],
+  "protocol": "http-webhook:Discord",
   "provider": "provider:notification:discord",
-  "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-discord/deliver",
+    "query": {},
+    "transport": "http-webhook:Discord"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:discord",
+      "transport": "http-webhook:Discord"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:discord"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Author": "fixture-secret",
+    "Avatar": "fixture-secret",
+    "GrabFields": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "ImportFields": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "ManualInteractionFields": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "Username": "fixture-secret",
+    "WebHookUrl": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs"
 }

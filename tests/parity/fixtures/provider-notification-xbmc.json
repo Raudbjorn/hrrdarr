@@ -1,5 +1,78 @@
 {
+  "expected": {
+    "auth": "optional-basic-username-password",
+    "capabilities": [
+      "xbmc-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "fixture.operation"
+        },
+        "method": "POST",
+        "path": "/provider-notification-xbmc/jsonrpc",
+        "query": {},
+        "transport": "json-rpc-http"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "fixture.operation"
+        },
+        "method": "POST",
+        "path": "/provider-notification-xbmc/jsonrpc",
+        "query": {},
+        "transport": "json-rpc-http"
+      }
+    }
+  ],
+  "protocol": "json-rpc-http",
   "provider": "provider:notification:xbmc",
-  "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "fixture.operation"
+    },
+    "method": "POST",
+    "path": "/provider-notification-xbmc/jsonrpc",
+    "query": {},
+    "transport": "json-rpc-http"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:xbmc",
+      "transport": "json-rpc-http"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:xbmc"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AlwaysUpdate": true,
+    "CleanLibrary": true,
+    "DisplayTime": 8080,
+    "Host": "fixture-secret",
+    "Notify": true,
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "UpdateLibrary": true,
+    "UrlBase": "fixture-secret",
+    "UseSsl": true,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs"
 }

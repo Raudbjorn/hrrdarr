@@ -1,5 +1,76 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "nyaa-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-nyaa/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "nyaa-rss-feed"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-nyaa/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "nyaa-rss-feed"
+      }
+    }
+  ],
+  "protocol": "nyaa-rss-feed",
   "provider": "provider:indexer:nyaa",
-  "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-indexer-nyaa/rss",
+    "query": {
+      "q": "fixture-series"
+    },
+    "transport": "nyaa-rss-feed"
+  },
+  "response": {
+    "body": "<?xml version=\"1.0\"?><rss/>",
+    "normalization": {
+      "content_type": "application/xml",
+      "provider_id": "provider:indexer:nyaa"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AdditionalParameters": "fixture-secret",
+    "AnimeStandardFormatSearch": true,
+    "BaseUrl": "fixture-secret",
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs"
 }

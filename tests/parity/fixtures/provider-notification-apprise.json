@@ -1,5 +1,72 @@
 {
+  "expected": {
+    "auth": "optional-basic-auth-username-password",
+    "capabilities": [
+      "apprise-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-apprise/deliver",
+        "query": {},
+        "transport": "http-webhook:Apprise"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-apprise/deliver",
+        "query": {},
+        "transport": "http-webhook:Apprise"
+      }
+    }
+  ],
+  "protocol": "http-webhook:Apprise",
   "provider": "provider:notification:apprise",
-  "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-apprise/deliver",
+    "query": {},
+    "transport": "http-webhook:Apprise"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:apprise",
+      "transport": "http-webhook:Apprise"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:apprise"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AuthPassword": "fixture-secret",
+    "AuthUsername": "fixture-secret",
+    "ConfigurationKey": "fixture-secret",
+    "IncludePoster": true,
+    "NotificationType": 8080,
+    "ServerUrl": "fixture-secret",
+    "StatelessUrls": "fixture-secret",
+    "Tags": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs"
 }

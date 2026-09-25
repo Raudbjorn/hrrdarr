@@ -1,5 +1,60 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "extra-file-tracking"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-extra-tracking.fixture",
+        "query": {},
+        "transport": "filesystem:ExistingExtraFileService"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-extra-tracking.fixture",
+        "query": {},
+        "transport": "filesystem:ExistingExtraFileService"
+      }
+    }
+  ],
+  "protocol": "filesystem:ExistingExtraFileService",
   "provider": "provider:metadata:extra-tracking",
-  "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-metadata-extra-tracking.fixture",
+    "query": {},
+    "transport": "filesystem:ExistingExtraFileService"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:metadata:extra-tracking",
+      "transport": "filesystem:ExistingExtraFileService"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:metadata:extra-tracking"
+    },
+    "status": 200
+  },
+  "settings": {},
+  "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs"
 }

@@ -1,5 +1,73 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "pushover-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-pushover/deliver",
+        "query": {},
+        "transport": "pushover-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-pushover/deliver",
+        "query": {},
+        "transport": "pushover-http-api"
+      }
+    }
+  ],
+  "protocol": "pushover-http-api",
   "provider": "provider:notification:pushover",
-  "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-pushover/deliver",
+    "query": {},
+    "transport": "pushover-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:pushover",
+      "transport": "pushover-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:pushover"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "Devices": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "EncryptionKey": "fixture-secret",
+    "Expire": 8080,
+    "Priority": 8080,
+    "Retry": 8080,
+    "Sound": "fixture-secret",
+    "Ttl": 8080,
+    "UserKey": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs"
 }

@@ -1,5 +1,91 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "hdbits-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-hdbits/deliver",
+        "query": {},
+        "transport": "hdbits-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-hdbits/deliver",
+        "query": {},
+        "transport": "hdbits-http-api"
+      }
+    }
+  ],
+  "protocol": "hdbits-http-api",
   "provider": "provider:indexer:hdbits",
-  "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-indexer-hdbits/deliver",
+    "query": {},
+    "transport": "hdbits-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:indexer:hdbits",
+      "transport": "hdbits-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:indexer:hdbits"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Categories": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "Codecs": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "Mediums": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    },
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs"
 }

@@ -1,5 +1,80 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "sonarrimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-sonarrimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "sonarr-v3-http-api:SonarrImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-sonarrimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "sonarr-v3-http-api:SonarrImport"
+      }
+    }
+  ],
+  "protocol": "sonarr-v3-http-api:SonarrImport",
   "provider": "provider:import-list:sonarrimport",
-  "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-sonarrimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "sonarr-v3-http-api:SonarrImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:sonarrimport",
+      "transport": "sonarr-v3-http-api:SonarrImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:sonarrimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "LanguageProfileIds": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "ProfileIds": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RootFolderPaths": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "SyncSeasonMonitoring": true,
+    "TagIds": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs"
 }

@@ -1,5 +1,62 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "customimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-customimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-json-get"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-customimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-json-get"
+      }
+    }
+  ],
+  "protocol": "http-json-get",
   "provider": "provider:import-list:customimport",
-  "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-customimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-json-get"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:customimport",
+      "transport": "http-json-get"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:customimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "BaseUrl": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs"
 }

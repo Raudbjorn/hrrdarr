@@ -1,5 +1,69 @@
 {
+  "expected": {
+    "auth": "token:AccessToken+RefreshToken",
+    "capabilities": [
+      "trakt-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-trakt/deliver",
+        "query": {},
+        "transport": "trakt-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-trakt/deliver",
+        "query": {},
+        "transport": "trakt-http-api"
+      }
+    }
+  ],
+  "protocol": "trakt-http-api",
   "provider": "provider:notification:trakt",
-  "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-trakt/deliver",
+    "query": {},
+    "transport": "trakt-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:trakt",
+      "transport": "trakt-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:trakt"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "AuthUser": "fixture-secret",
+    "Expires": {
+      "kind": "DateTime",
+      "value": "fixture"
+    },
+    "RefreshToken": "fixture-secret",
+    "SignIn": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs"
 }

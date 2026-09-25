@@ -1,5 +1,71 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "nzb-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-sabnzbd/enqueue",
+        "query": {},
+        "transport": "http-api:Sabnzbd"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-sabnzbd/enqueue",
+        "query": {},
+        "transport": "http-api:Sabnzbd"
+      }
+    }
+  ],
+  "protocol": "http-api:Sabnzbd",
   "provider": "provider:download-client:sabnzbd",
-  "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-sabnzbd/enqueue",
+    "query": {},
+    "transport": "http-api:Sabnzbd"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:sabnzbd",
+      "transport": "http-api:Sabnzbd"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:sabnzbd"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "Host": "fixture-secret",
+    "OlderTvPriority": 8080,
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "RecentTvPriority": 8080,
+    "TvCategory": "fixture-secret",
+    "UrlBase": "fixture-secret",
+    "UseSsl": true,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs"
 }

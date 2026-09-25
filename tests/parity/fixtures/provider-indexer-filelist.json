@@ -1,5 +1,87 @@
 {
+  "expected": {
+    "auth": "http-basic-username-passkey",
+    "capabilities": [
+      "filelist-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-filelist/deliver",
+        "query": {},
+        "transport": "filelist-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-filelist/deliver",
+        "query": {},
+        "transport": "filelist-http-api"
+      }
+    }
+  ],
+  "protocol": "filelist-http-api",
   "provider": "provider:indexer:filelist",
-  "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-indexer-filelist/deliver",
+    "query": {},
+    "transport": "filelist-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:indexer:filelist",
+      "transport": "filelist-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:indexer:filelist"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AnimeCategories": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "BaseUrl": "fixture-secret",
+    "Categories": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "Passkey": "fixture-secret",
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    },
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs"
 }

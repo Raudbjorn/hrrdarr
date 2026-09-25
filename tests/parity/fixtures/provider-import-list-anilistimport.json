@@ -1,5 +1,81 @@
 {
+  "expected": {
+    "auth": "token:AccessToken+RefreshToken",
+    "capabilities": [
+      "anilistimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-anilistimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:AniListImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-anilistimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:AniListImport"
+      }
+    }
+  ],
+  "protocol": "http-api:AniListImport",
   "provider": "provider:import-list:anilistimport",
-  "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-anilistimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-api:AniListImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:anilistimport",
+      "transport": "http-api:AniListImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:anilistimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Expires": {
+      "kind": "DateTime",
+      "value": "fixture"
+    },
+    "ImportCancelled": true,
+    "ImportCompleted": true,
+    "ImportCurrent": true,
+    "ImportDropped": true,
+    "ImportFinished": true,
+    "ImportHiatus": true,
+    "ImportPaused": true,
+    "ImportPlanning": true,
+    "ImportReleasing": true,
+    "ImportRepeating": true,
+    "ImportUnreleased": true,
+    "RefreshToken": "fixture-secret",
+    "SignIn": "fixture-secret",
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs"
 }

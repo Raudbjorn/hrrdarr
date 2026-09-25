@@ -1,5 +1,68 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "fanzub-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-fanzub/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "fanzub-rss-feed"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-fanzub/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "fanzub-rss-feed"
+      }
+    }
+  ],
+  "protocol": "fanzub-rss-feed",
   "provider": "provider:indexer:fanzub",
-  "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-indexer-fanzub/rss",
+    "query": {
+      "q": "fixture-series"
+    },
+    "transport": "fanzub-rss-feed"
+  },
+  "response": {
+    "body": "<?xml version=\"1.0\"?><rss/>",
+    "normalization": {
+      "content_type": "application/xml",
+      "provider_id": "provider:indexer:fanzub"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AnimeStandardFormatSearch": true,
+    "BaseUrl": "fixture-secret",
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs"
 }

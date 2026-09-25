@@ -1,5 +1,62 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "notifiarr-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-notifiarr/deliver",
+        "query": {},
+        "transport": "notifiarr-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-notifiarr/deliver",
+        "query": {},
+        "transport": "notifiarr-http-api"
+      }
+    }
+  ],
+  "protocol": "notifiarr-http-api",
   "provider": "provider:notification:notifiarr",
-  "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-notifiarr/deliver",
+    "query": {},
+    "transport": "notifiarr-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:notifiarr",
+      "transport": "notifiarr-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:notifiarr"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs"
 }

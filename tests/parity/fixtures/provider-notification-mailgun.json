@@ -1,5 +1,69 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "mailgun-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-mailgun/deliver",
+        "query": {},
+        "transport": "mailgun-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-mailgun/deliver",
+        "query": {},
+        "transport": "mailgun-http-api"
+      }
+    }
+  ],
+  "protocol": "mailgun-http-api",
   "provider": "provider:notification:mailgun",
-  "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-mailgun/deliver",
+    "query": {},
+    "transport": "mailgun-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:mailgun",
+      "transport": "mailgun-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:mailgun"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "From": "fixture-secret",
+    "Recipients": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "SenderDomain": "fixture-secret",
+    "UseEuEndpoint": true
+  },
+  "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs"
 }

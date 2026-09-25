@@ -1,5 +1,65 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "metadata-consumer-roksbox-metadata-artwork"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-consumer-roksbox.fixture",
+        "query": {},
+        "transport": "filesystem:RoksboxMetadata"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-consumer-roksbox.fixture",
+        "query": {},
+        "transport": "filesystem:RoksboxMetadata"
+      }
+    }
+  ],
+  "protocol": "filesystem:RoksboxMetadata",
   "provider": "provider:metadata:metadata-consumer-roksbox",
-  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-metadata-metadata-consumer-roksbox.fixture",
+    "query": {},
+    "transport": "filesystem:RoksboxMetadata"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:metadata:metadata-consumer-roksbox",
+      "transport": "filesystem:RoksboxMetadata"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:metadata:metadata-consumer-roksbox"
+    },
+    "status": 200
+  },
+  "settings": {
+    "EpisodeImages": true,
+    "EpisodeMetadata": true,
+    "SeasonImages": true,
+    "SeriesImages": true
+  },
+  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs"
 }

@@ -1,5 +1,79 @@
 {
+  "expected": {
+    "auth": "password-session-cookie",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "fixture.operation"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-deluge/jsonrpc",
+        "query": {},
+        "transport": "deluge-json-rpc"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "fixture.operation"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-deluge/jsonrpc",
+        "query": {},
+        "transport": "deluge-json-rpc"
+      }
+    }
+  ],
+  "protocol": "deluge-json-rpc",
   "provider": "provider:download-client:deluge",
-  "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "fixture.operation"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-deluge/jsonrpc",
+    "query": {},
+    "transport": "deluge-json-rpc"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:deluge",
+      "transport": "deluge-json-rpc"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:deluge"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AddPaused": true,
+    "CompletedDirectory": "fixture-secret",
+    "DownloadDirectory": "fixture-secret",
+    "Host": "fixture-secret",
+    "OlderTvPriority": 8080,
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "RecentTvPriority": 8080,
+    "TvCategory": "fixture-secret",
+    "TvImportedCategory": "fixture-secret",
+    "UrlBase": "fixture-secret",
+    "UseSsl": true
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs"
 }

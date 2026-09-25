@@ -2139,6 +2139,18 @@
     {
       "evidence": {
         "source": "src/Sonarr.Api.V3/openapi.json",
+        "symbol": "/ping"
+      },
+      "fixture": "tests/parity/fixtures/surface.json",
+      "inventory_id": "api:head:/ping",
+      "owner": "ui-features",
+      "status": "planned",
+      "test": "parity_surface::inventory_mappings_are_sound",
+      "ultrasonic_symbol": "Ultrasonic::ui_features::api_head_ping"
+    },
+    {
+      "evidence": {
+        "source": "src/Sonarr.Api.V3/openapi.json",
         "symbol": "/api/v3/autotagging"
       },
       "fixture": "tests/parity/fixtures/surface.json",
@@ -13335,7 +13347,7 @@
     {
       "evidence": {
         "source": "src/Sonarr.Api.V3/openapi.json",
-        "symbol": "get"
+        "symbol": "get,head"
       },
       "fixture": "tests/parity/fixtures/surface.json",
       "inventory_id": "route:api:/ping",
@@ -13487,6 +13499,18 @@
       "status": "planned",
       "test": "parity_surface::inventory_mappings_are_sound",
       "ultrasonic_symbol": "Ultrasonic::ui_features::route_http_get_logout"
+    },
+    {
+      "evidence": {
+        "source": "src/Sonarr.Http/Ping/PingController.cs",
+        "symbol": "[HttpHead(\"/ping\")]"
+      },
+      "fixture": "tests/parity/fixtures/surface.json",
+      "inventory_id": "route:http:head:/ping",
+      "owner": "ui-features",
+      "status": "planned",
+      "test": "parity_surface::inventory_mappings_are_sound",
+      "ultrasonic_symbol": "Ultrasonic::ui_features::route_http_head_ping"
     },
     {
       "evidence": {
@@ -15671,6 +15695,18 @@
       "status": "planned",
       "test": "parity_surface::inventory_mappings_are_sound",
       "ultrasonic_symbol": "Ultrasonic::schema_migration::schema_validationfailure"
+    },
+    {
+      "evidence": {
+        "source": "src/NzbDrone.Core/Datastore/TableMapping.cs",
+        "symbol": "AutoTagging.AutoTag"
+      },
+      "fixture": "tests/parity/fixtures/surface.json",
+      "inventory_id": "table:autotagging",
+      "owner": "schema-migration",
+      "status": "planned",
+      "test": "parity_surface::inventory_mappings_are_sound",
+      "ultrasonic_symbol": "Ultrasonic::schema_migration::table_autotagging"
     },
     {
       "evidence": {

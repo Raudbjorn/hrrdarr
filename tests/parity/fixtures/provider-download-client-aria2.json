@@ -1,5 +1,67 @@
 {
+  "expected": {
+    "auth": "token:SecretToken",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-aria2/enqueue",
+        "query": {},
+        "transport": "http-api:Aria2"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-aria2/enqueue",
+        "query": {},
+        "transport": "http-api:Aria2"
+      }
+    }
+  ],
+  "protocol": "http-api:Aria2",
   "provider": "provider:download-client:aria2",
-  "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-aria2/enqueue",
+    "query": {},
+    "transport": "http-api:Aria2"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:aria2",
+      "transport": "http-api:Aria2"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:aria2"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Directory": "fixture-secret",
+    "Host": "fixture-secret",
+    "Port": 8080,
+    "RpcPath": "fixture-secret",
+    "SecretToken": "fixture-secret",
+    "UseSsl": true
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs"
 }

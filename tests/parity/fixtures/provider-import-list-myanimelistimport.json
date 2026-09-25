@@ -1,5 +1,71 @@
 {
+  "expected": {
+    "auth": "token:AccessToken+RefreshToken",
+    "capabilities": [
+      "myanimelistimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-myanimelistimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:MyAnimeListImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-myanimelistimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:MyAnimeListImport"
+      }
+    }
+  ],
+  "protocol": "http-api:MyAnimeListImport",
   "provider": "provider:import-list:myanimelistimport",
-  "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-myanimelistimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-api:MyAnimeListImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:myanimelistimport",
+      "transport": "http-api:MyAnimeListImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:myanimelistimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Expires": {
+      "kind": "DateTime",
+      "value": "fixture"
+    },
+    "ListStatus": 8080,
+    "MinimumScore": 8080,
+    "RefreshToken": "fixture-secret",
+    "SignIn": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs"
 }

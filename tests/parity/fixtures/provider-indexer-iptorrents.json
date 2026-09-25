@@ -1,5 +1,74 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "iptorrents-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-iptorrents/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "iptorrents-rss-feed"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-iptorrents/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "iptorrents-rss-feed"
+      }
+    }
+  ],
+  "protocol": "iptorrents-rss-feed",
   "provider": "provider:indexer:iptorrents",
-  "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-indexer-iptorrents/rss",
+    "query": {
+      "q": "fixture-series"
+    },
+    "transport": "iptorrents-rss-feed"
+  },
+  "response": {
+    "body": "<?xml version=\"1.0\"?><rss/>",
+    "normalization": {
+      "content_type": "application/xml",
+      "provider_id": "provider:indexer:iptorrents"
+    },
+    "status": 200
+  },
+  "settings": {
+    "BaseUrl": "fixture-secret",
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs"
 }

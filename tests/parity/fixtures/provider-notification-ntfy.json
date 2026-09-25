@@ -1,5 +1,75 @@
 {
+  "expected": {
+    "auth": "alternatives:bearer-access-token|basic-username-password|none",
+    "capabilities": [
+      "ntfy-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-ntfy/deliver",
+        "query": {},
+        "transport": "http-webhook:Ntfy"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-ntfy/deliver",
+        "query": {},
+        "transport": "http-webhook:Ntfy"
+      }
+    }
+  ],
+  "protocol": "http-webhook:Ntfy",
   "provider": "provider:notification:ntfy",
-  "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-ntfy/deliver",
+    "query": {},
+    "transport": "http-webhook:Ntfy"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:ntfy",
+      "transport": "http-webhook:Ntfy"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:ntfy"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "ClickUrl": "fixture-secret",
+    "Password": "fixture-secret",
+    "Priority": 8080,
+    "ServerUrl": "fixture-secret",
+    "Tags": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "Topics": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "UserName": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs"
 }

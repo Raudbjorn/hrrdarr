@@ -1,5 +1,73 @@
 {
+  "expected": {
+    "auth": "basic:Username+Password",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-rtorrent/enqueue",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-rtorrent/enqueue",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      }
+    }
+  ],
+  "protocol": "http-api:RTorrent",
   "provider": "provider:download-client:rtorrent",
-  "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-rtorrent/enqueue",
+    "query": {},
+    "transport": "http-api:RTorrent"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:rtorrent",
+      "transport": "http-api:RTorrent"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:rtorrent"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AddStopped": true,
+    "Host": "fixture-secret",
+    "OlderTvPriority": 8080,
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "RecentTvPriority": 8080,
+    "TvCategory": "fixture-secret",
+    "TvDirectory": "fixture-secret",
+    "TvImportedCategory": "fixture-secret",
+    "UrlBase": "fixture-secret",
+    "UseSsl": true,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs"
 }

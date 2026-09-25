@@ -1,5 +1,72 @@
 {
+  "expected": {
+    "auth": "token:AppToken",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-torrentfreeboxdownload/enqueue",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-torrentfreeboxdownload/enqueue",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      }
+    }
+  ],
+  "protocol": "http-api:TorrentFreeboxDownload",
   "provider": "provider:download-client:torrentfreeboxdownload",
-  "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-torrentfreeboxdownload/enqueue",
+    "query": {},
+    "transport": "http-api:TorrentFreeboxDownload"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:torrentfreeboxdownload",
+      "transport": "http-api:TorrentFreeboxDownload"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:torrentfreeboxdownload"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AddPaused": true,
+    "ApiUrl": "fixture-secret",
+    "AppId": "fixture-secret",
+    "AppToken": "fixture-secret",
+    "Category": "fixture-secret",
+    "DestinationDirectory": "fixture-secret",
+    "Host": "fixture-secret",
+    "OlderPriority": 8080,
+    "Port": 8080,
+    "RecentPriority": 8080,
+    "UseSsl": true
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs"
 }

@@ -1,5 +1,92 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "torznab-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-torznab/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "q": "fixture-series",
+          "t": "search"
+        },
+        "transport": "torznab-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-torznab/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "q": "fixture-series",
+          "t": "search"
+        },
+        "transport": "torznab-api"
+      }
+    }
+  ],
+  "protocol": "torznab-api",
   "provider": "provider:indexer:torznab",
-  "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-indexer-torznab/api",
+    "query": {
+      "apikey": "fixture-api-key",
+      "q": "fixture-series",
+      "t": "search"
+    },
+    "transport": "torznab-api"
+  },
+  "response": {
+    "body": "<?xml version=\"1.0\"?><rss/>",
+    "normalization": {
+      "content_type": "application/xml",
+      "provider_id": "provider:indexer:torznab"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AdditionalParameters": "fixture-secret",
+    "AnimeCategories": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "AnimeStandardFormatSearch": true,
+    "ApiKey": "fixture-secret",
+    "ApiPath": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Categories": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs"
 }

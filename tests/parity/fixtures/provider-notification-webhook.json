@@ -1,5 +1,65 @@
 {
+  "expected": {
+    "auth": "optional-basic-username-password",
+    "capabilities": [
+      "webhook-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-webhook/deliver",
+        "query": {},
+        "transport": "http-json-webhook"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-webhook/deliver",
+        "query": {},
+        "transport": "http-json-webhook"
+      }
+    }
+  ],
+  "protocol": "http-json-webhook",
   "provider": "provider:notification:webhook",
-  "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-webhook/deliver",
+    "query": {},
+    "transport": "http-json-webhook"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:webhook",
+      "transport": "http-json-webhook"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:webhook"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Method": 8080,
+    "Password": "fixture-secret",
+    "Url": "fixture-secret",
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs"
 }

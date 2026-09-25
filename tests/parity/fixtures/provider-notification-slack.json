@@ -1,5 +1,65 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "slack-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-slack/deliver",
+        "query": {},
+        "transport": "http-webhook:Slack"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-slack/deliver",
+        "query": {},
+        "transport": "http-webhook:Slack"
+      }
+    }
+  ],
+  "protocol": "http-webhook:Slack",
   "provider": "provider:notification:slack",
-  "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-slack/deliver",
+    "query": {},
+    "transport": "http-webhook:Slack"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:slack",
+      "transport": "http-webhook:Slack"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:slack"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Channel": "fixture-secret",
+    "Icon": "fixture-secret",
+    "Username": "fixture-secret",
+    "WebHookUrl": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs"
 }

@@ -1,5 +1,70 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "mediabrowser-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-mediabrowser/deliver",
+        "query": {},
+        "transport": "mediabrowser-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-mediabrowser/deliver",
+        "query": {},
+        "transport": "mediabrowser-http-api"
+      }
+    }
+  ],
+  "protocol": "mediabrowser-http-api",
   "provider": "provider:notification:mediabrowser",
-  "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-mediabrowser/deliver",
+    "query": {},
+    "transport": "mediabrowser-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:mediabrowser",
+      "transport": "mediabrowser-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:mediabrowser"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "Host": "fixture-secret",
+    "MapFrom": "fixture-secret",
+    "MapTo": "fixture-secret",
+    "Notify": true,
+    "Port": 8080,
+    "UpdateLibrary": true,
+    "UrlBase": "fixture-secret",
+    "UseSsl": true
+  },
+  "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs"
 }

@@ -1,5 +1,63 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-download-client-pneumatic.fixture",
+        "query": {},
+        "transport": "watch-folder:Pneumatic"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-download-client-pneumatic.fixture",
+        "query": {},
+        "transport": "watch-folder:Pneumatic"
+      }
+    }
+  ],
+  "protocol": "watch-folder:Pneumatic",
   "provider": "provider:download-client:pneumatic",
-  "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-download-client-pneumatic.fixture",
+    "query": {},
+    "transport": "watch-folder:Pneumatic"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:pneumatic",
+      "transport": "watch-folder:Pneumatic"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:download-client:pneumatic"
+    },
+    "status": 200
+  },
+  "settings": {
+    "NzbFolder": "fixture-secret",
+    "StrmFolder": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs"
 }

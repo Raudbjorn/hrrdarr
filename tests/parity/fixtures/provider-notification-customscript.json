@@ -1,5 +1,72 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "customscript-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "argv": [
+            "--event",
+            "grab"
+          ]
+        },
+        "method": "EXEC",
+        "path": "/fixtures/provider-notification-customscript.sh",
+        "query": {},
+        "transport": "process-script"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "argv": [
+            "--event",
+            "grab"
+          ]
+        },
+        "method": "EXEC",
+        "path": "/fixtures/provider-notification-customscript.sh",
+        "query": {},
+        "transport": "process-script"
+      }
+    }
+  ],
+  "protocol": "process-script",
   "provider": "provider:notification:customscript",
-  "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "argv": [
+        "--event",
+        "grab"
+      ]
+    },
+    "method": "EXEC",
+    "path": "/fixtures/provider-notification-customscript.sh",
+    "query": {},
+    "transport": "process-script"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:customscript",
+      "transport": "process-script"
+    },
+    "normalization": {
+      "content_type": "text/plain",
+      "provider_id": "provider:notification:customscript"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Arguments": "fixture-secret",
+    "Path": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs"
 }

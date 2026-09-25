@@ -1,5 +1,63 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "plexrssimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-plexrssimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:PlexRssImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-plexrssimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:PlexRssImport"
+      }
+    }
+  ],
+  "protocol": "http-api:PlexRssImport",
   "provider": "provider:import-list:plexrssimport",
-  "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-plexrssimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-api:PlexRssImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:plexrssimport",
+      "transport": "http-api:PlexRssImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:plexrssimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "BaseUrl": "fixture-secret",
+    "Url": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs"
 }

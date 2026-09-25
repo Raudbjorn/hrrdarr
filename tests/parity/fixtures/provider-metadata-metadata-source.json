@@ -1,5 +1,62 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "series-lookup",
+      "series-search",
+      "artwork-mapping"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-metadata-metadata-source/lookup",
+        "query": {
+          "series_id": "1"
+        },
+        "transport": "http-api:SkyHookProxy"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-metadata-metadata-source/lookup",
+        "query": {
+          "series_id": "1"
+        },
+        "transport": "http-api:SkyHookProxy"
+      }
+    }
+  ],
+  "protocol": "http-api:SkyHookProxy",
   "provider": "provider:metadata:metadata-source",
-  "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-metadata-metadata-source/lookup",
+    "query": {
+      "series_id": "1"
+    },
+    "transport": "http-api:SkyHookProxy"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:metadata:metadata-source",
+      "transport": "http-api:SkyHookProxy"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:metadata:metadata-source"
+    },
+    "status": 200
+  },
+  "settings": {},
+  "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs"
 }

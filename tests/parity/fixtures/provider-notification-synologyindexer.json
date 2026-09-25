@@ -1,5 +1,62 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "synologyindexer-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-synologyindexer/deliver",
+        "query": {},
+        "transport": "synologyindexer-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-synologyindexer/deliver",
+        "query": {},
+        "transport": "synologyindexer-http-api"
+      }
+    }
+  ],
+  "protocol": "synologyindexer-http-api",
   "provider": "provider:notification:synologyindexer",
-  "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-synologyindexer/deliver",
+    "query": {},
+    "transport": "synologyindexer-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:synologyindexer",
+      "transport": "synologyindexer-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:synologyindexer"
+    },
+    "status": 200
+  },
+  "settings": {
+    "UpdateLibrary": true
+  },
+  "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs"
 }

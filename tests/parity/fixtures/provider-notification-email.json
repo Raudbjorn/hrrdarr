@@ -1,5 +1,97 @@
 {
+  "expected": {
+    "auth": "optional-smtp-username-password",
+    "capabilities": [
+      "email-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "dialogue": [
+            "EHLO fixture",
+            "MAIL FROM:<fixture@example.test>",
+            "RCPT TO:<user@example.test>",
+            "DATA",
+            "."
+          ]
+        },
+        "method": "SMTP",
+        "path": "DATA",
+        "query": {},
+        "transport": "smtp:Email"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "dialogue": [
+            "EHLO fixture",
+            "MAIL FROM:<fixture@example.test>",
+            "RCPT TO:<user@example.test>",
+            "DATA",
+            "."
+          ]
+        },
+        "method": "SMTP",
+        "path": "DATA",
+        "query": {},
+        "transport": "smtp:Email"
+      }
+    }
+  ],
+  "protocol": "smtp:Email",
   "provider": "provider:notification:email",
-  "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "dialogue": [
+        "EHLO fixture",
+        "MAIL FROM:<fixture@example.test>",
+        "RCPT TO:<user@example.test>",
+        "DATA",
+        "."
+      ]
+    },
+    "method": "SMTP",
+    "path": "DATA",
+    "query": {},
+    "transport": "smtp:Email"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:email",
+      "transport": "smtp:Email"
+    },
+    "normalization": {
+      "content_type": "text/plain",
+      "provider_id": "provider:notification:email"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Bcc": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "Cc": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "From": "fixture-secret",
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "Server": "fixture-secret",
+    "To": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "UseEncryption": 8080,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Email/Email.cs"
 }

@@ -1,5 +1,68 @@
 {
+  "expected": {
+    "auth": "basic:Username+Password",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-hadouken/enqueue",
+        "query": {},
+        "transport": "http-api:Hadouken"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-hadouken/enqueue",
+        "query": {},
+        "transport": "http-api:Hadouken"
+      }
+    }
+  ],
+  "protocol": "http-api:Hadouken",
   "provider": "provider:download-client:hadouken",
-  "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-hadouken/enqueue",
+    "query": {},
+    "transport": "http-api:Hadouken"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:hadouken",
+      "transport": "http-api:Hadouken"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:hadouken"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Category": "fixture-secret",
+    "Host": "fixture-secret",
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "UrlBase": "fixture-secret",
+    "UseSsl": true,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs"
 }

@@ -1,5 +1,65 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "metadata-consumer-wdtv-metadata-artwork"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-consumer-wdtv.fixture",
+        "query": {},
+        "transport": "filesystem:WdtvMetadata"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-consumer-wdtv.fixture",
+        "query": {},
+        "transport": "filesystem:WdtvMetadata"
+      }
+    }
+  ],
+  "protocol": "filesystem:WdtvMetadata",
   "provider": "provider:metadata:metadata-consumer-wdtv",
-  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-metadata-metadata-consumer-wdtv.fixture",
+    "query": {},
+    "transport": "filesystem:WdtvMetadata"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:metadata:metadata-consumer-wdtv",
+      "transport": "filesystem:WdtvMetadata"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:metadata:metadata-consumer-wdtv"
+    },
+    "status": 200
+  },
+  "settings": {
+    "EpisodeImages": true,
+    "EpisodeMetadata": true,
+    "SeasonImages": true,
+    "SeriesImages": true
+  },
+  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs"
 }

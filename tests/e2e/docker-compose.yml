@@ -2,17 +2,24 @@ services:
   qbittorrent:
     image: linuxserver/qbittorrent@sha256:457e4eec2ee3f5e4ef59f237ad51f6143deba9f7445ab48bb5204a98888ef9aa
     ports: ["19001:8080"]
-    volumes: [qbittorrent-data:/config]
-    healthcheck: {test: ["CMD-SHELL", "curl -fsS http://localhost:8080/ >/dev/null"], interval: 5s, timeout: 2s, retries: 3}
+    environment: [PUID=1000, PGID=1000, WEBUI_PORT=8080]
+    volumes: [qbittorrent-data:/config, qbittorrent-downloads:/downloads, ./fixtures/qbittorrent:/seed:ro]
+    entrypoint: ["/bin/sh", "-ec", "if [ ! -f /config/qBittorrent/qBittorrent.conf ]; then mkdir -p /config/qBittorrent /downloads/incomplete/tv /downloads/tv && cp /seed/qBittorrent.conf /config/qBittorrent/qBittorrent.conf; fi; exec /init"]
+    healthcheck: {test: ["CMD-SHELL", "/seed/seed-category.sh"], interval: 5s, timeout: 3s, retries: 6}
   sabnzbd:
     image: linuxserver/sabnzbd@sha256:4f7ee6c53834bc336365bd0a7c35f4fc870156a72d33a334753010258aa077a4
     ports: ["19002:8080"]
-    volumes: [sabnzbd-data:/config]
-    healthcheck: {test: ["CMD-SHELL", "curl -fsS http://localhost:8080/ >/dev/null"], interval: 5s, timeout: 2s, retries: 3}
+    environment: [PUID=1000, PGID=1000]
+    volumes: [sabnzbd-data:/config, sabnzbd-downloads:/downloads, ./fixtures/sabnzbd:/seed:ro]
+    entrypoint: ["/bin/sh", "-ec", "if [ ! -f /config/sabnzbd.ini ]; then mkdir -p /downloads/incomplete /downloads/complete/tv && cp /seed/sabnzbd.ini /config/sabnzbd.ini; fi; exec /init"]
+    healthcheck: {test: ["CMD-SHELL", "curl -fsS 'http://localhost:8080/api?mode=version&apikey=ultrasonic-sab-api-key&output=json' | grep -q version"], interval: 5s, timeout: 3s, retries: 6}
   mock-services:
     build: ./mock-services
-    ports: ["19003:19003", "19004:19004"]
-    healthcheck: {test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:19003/health')"], interval: 5s, timeout: 2s, retries: 3}
+    ports: ["19003:9003", "19004:9004"]
+    environment: [MOCK_PUBLIC_ISSUER=http://localhost:19003, MOCK_API_KEY=fixture-api-key, MOCK_OIDC_CLIENT_ID=fixture-client]
+    healthcheck: {test: ["CMD-SHELL", "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:9003/health\")'"], interval: 5s, timeout: 2s, retries: 3}
 volumes:
   qbittorrent-data: {}
+  qbittorrent-downloads: {}
   sabnzbd-data: {}
+  sabnzbd-downloads: {}

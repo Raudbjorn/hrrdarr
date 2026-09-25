@@ -1,5 +1,66 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-download-client-torrentblackhole.fixture",
+        "query": {},
+        "transport": "watch-folder:TorrentBlackhole"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-download-client-torrentblackhole.fixture",
+        "query": {},
+        "transport": "watch-folder:TorrentBlackhole"
+      }
+    }
+  ],
+  "protocol": "watch-folder:TorrentBlackhole",
   "provider": "provider:download-client:torrentblackhole",
-  "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-download-client-torrentblackhole.fixture",
+    "query": {},
+    "transport": "watch-folder:TorrentBlackhole"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:torrentblackhole",
+      "transport": "watch-folder:TorrentBlackhole"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:download-client:torrentblackhole"
+    },
+    "status": 200
+  },
+  "settings": {
+    "MagnetFileExtension": "fixture-secret",
+    "ReadOnly": true,
+    "SaveMagnetFiles": true,
+    "TorrentFolder": "fixture-secret",
+    "WatchFolder": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs"
 }

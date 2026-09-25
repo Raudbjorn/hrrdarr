@@ -1,5 +1,68 @@
 {
+  "expected": {
+    "auth": "optional-basic-auth-username-password",
+    "capabilities": [
+      "signal-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-signal/deliver",
+        "query": {},
+        "transport": "signal-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-signal/deliver",
+        "query": {},
+        "transport": "signal-http-api"
+      }
+    }
+  ],
+  "protocol": "signal-http-api",
   "provider": "provider:notification:signal",
-  "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-signal/deliver",
+    "query": {},
+    "transport": "signal-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:signal",
+      "transport": "signal-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:signal"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AuthPassword": "fixture-secret",
+    "AuthUsername": "fixture-secret",
+    "Host": "fixture-secret",
+    "Port": 8080,
+    "ReceiverId": "fixture-secret",
+    "SenderNumber": "fixture-secret",
+    "UseSsl": true
+  },
+  "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs"
 }

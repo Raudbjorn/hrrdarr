@@ -1,5 +1,76 @@
 {
+  "expected": {
+    "auth": "token:AccessToken+RefreshToken",
+    "capabilities": [
+      "traktpopularimport-catalog-fetch"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-traktpopularimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:TraktPopularImport"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-import-list-traktpopularimport/list",
+        "query": {
+          "page": "1"
+        },
+        "transport": "http-api:TraktPopularImport"
+      }
+    }
+  ],
+  "protocol": "http-api:TraktPopularImport",
   "provider": "provider:import-list:traktpopularimport",
-  "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-import-list-traktpopularimport/list",
+    "query": {
+      "page": "1"
+    },
+    "transport": "http-api:TraktPopularImport"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:import-list:traktpopularimport",
+      "transport": "http-api:TraktPopularImport"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:import-list:traktpopularimport"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AccessToken": "fixture-secret",
+    "AuthUser": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "Expires": {
+      "kind": "DateTime",
+      "value": "fixture"
+    },
+    "Genres": "fixture-secret",
+    "Limit": 8080,
+    "Rating": "fixture-secret",
+    "RefreshToken": "fixture-secret",
+    "SignIn": "fixture-secret",
+    "TraktAdditionalParameters": "fixture-secret",
+    "TraktListType": 8080,
+    "Years": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs"
 }

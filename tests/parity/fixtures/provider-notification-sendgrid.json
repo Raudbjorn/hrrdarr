@@ -1,5 +1,68 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "sendgrid-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-sendgrid/deliver",
+        "query": {},
+        "transport": "http-webhook:SendGrid"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-sendgrid/deliver",
+        "query": {},
+        "transport": "http-webhook:SendGrid"
+      }
+    }
+  ],
+  "protocol": "http-webhook:SendGrid",
   "provider": "provider:notification:sendgrid",
-  "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-sendgrid/deliver",
+    "query": {},
+    "transport": "http-webhook:SendGrid"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:sendgrid",
+      "transport": "http-webhook:SendGrid"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:sendgrid"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "From": "fixture-secret",
+    "Recipients": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs"
 }

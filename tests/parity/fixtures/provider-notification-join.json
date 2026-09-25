@@ -1,5 +1,65 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "join-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-join/deliver",
+        "query": {},
+        "transport": "join-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-join/deliver",
+        "query": {},
+        "transport": "join-http-api"
+      }
+    }
+  ],
+  "protocol": "join-http-api",
   "provider": "provider:notification:join",
-  "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-join/deliver",
+    "query": {},
+    "transport": "join-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:join",
+      "transport": "join-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:join"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "DeviceIds": "fixture-secret",
+    "DeviceNames": "fixture-secret",
+    "Priority": 8080
+  },
+  "source": "src/NzbDrone.Core/Notifications/Join/Join.cs"
 }

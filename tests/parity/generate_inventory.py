@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -17,7 +18,29 @@ from typing import Iterable
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "tests/parity"
-SNAPSHOT = Path(os.environ.get("SONARR_SNAPSHOT", ROOT.parent.parent / ".do-no-commit/Sonarr"))
+
+
+def resolve_snapshot() -> Path:
+    explicit = os.environ.get("SONARR_SNAPSHOT")
+    if explicit:
+        return Path(explicit)
+    candidates = [ROOT / ".do-no-commit/Sonarr"]
+    try:
+        common = Path(subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout.strip())
+        top = Path(subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout.strip())
+        candidates.extend((common.parent / ".do-no-commit/Sonarr", top / ".do-no-commit/Sonarr"))
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return next((candidate for candidate in candidates if candidate.is_dir()), candidates[0])
+
+
+SNAPSHOT = resolve_snapshot()
 
 CLASS = re.compile(
     r"\b(?:(public|internal|private|protected)\s+)?(?:(abstract|sealed|static)\s+)?class\s+"
@@ -28,7 +51,7 @@ PROPERTY = re.compile(
 )
 SCHEDULED = re.compile(r"new\s+ScheduledTask\s*\{(?P<body>.*?)\}", re.DOTALL)
 TYPE_NAME = re.compile(r"TypeName\s*=\s*typeof\((?P<name>\w+)\)")
-TABLE = re.compile(r"Mapper\.Entity<(?P<model>\w+)>\(\"(?P<table>[^\"]+)\"\)")
+TABLE = re.compile(r'\bMapper\.Entity<(?P<model>[\w.]+(?:<[^>]+>)?)>\(\s*\"(?P<table>[^\"]+)\"\s*\)')
 
 
 def stable(value: str) -> str:
@@ -176,26 +199,8 @@ def validate_evidence(row: dict[str, object], label: str) -> str | None:
     return None
 
 
-def capabilities(implementation: str, paths: list[Path]) -> tuple[list[str], list[dict[str, str]]]:
-    """Capture each source-declared override signature, without capability-name inference."""
-    pattern = re.compile(r"\b(?:public|protected)\s+override\s+(?P<return>[^\s(]+(?:<[^>]+>)?)\s+(?P<name>[A-Z]\w*)\s*(?:\(|=>)")
-    values: dict[str, Path] = {}
-    provider_paths = [path for path in paths if not path.name.endswith("Settings.cs") and "Configuration" not in relative(path)]
-    for path in provider_paths:
-        for match in pattern.finditer(text(path)):
-            name = match.group("name")
-            if name in {"Equals", "GetHashCode", "ToString", "Validate"}:
-                continue
-            values.setdefault(f"{name}:{match.group('return')}", path)
-    if not values:
-        return [f"declaration:{implementation}"], [evidence(paths[0], implementation)]
-    names = sorted(values)
-    return [f"override:{signature}" for signature in names], [evidence(values[signature], signature.split(":", 1)[0]) for signature in names]
-
-
 def provider_row(family: str, implementation: str, path: Path, inheritance: str, root: Path, semantic_id: str | None = None) -> dict[str, object]:
     fields = setting_fields(root, implementation, inheritance)
-    context = provider_context(root, implementation, path, inheritance, fields)
     identifier = semantic_id or f"provider:{family.replace('_', '-')}:{stable(implementation)}"
     contract = semantic_contracts().get(identifier)
     if not isinstance(contract, dict):
@@ -204,7 +209,13 @@ def provider_row(family: str, implementation: str, path: Path, inheritance: str,
     protocol_evidence = list(contract["protocol_evidence"])
     auth = str(contract["auth"])
     auth_evidence = list(contract["auth_evidence"])
-    caps, capability_evidence = capabilities(implementation, context)
+    functional = contract.get("functional_capabilities")
+    if not isinstance(functional, list) or not functional:
+        raise SystemExit(f"missing functional capabilities for {identifier}")
+    caps = [str(entry.get("name", "")) for entry in functional if isinstance(entry, dict)]
+    capability_evidence = [evidence for entry in functional if isinstance(entry, dict) for evidence in entry.get("evidence", [])]
+    if not all(caps) or not capability_evidence:
+        raise SystemExit(f"invalid functional capability contract for {identifier}")
     return {
         "id": identifier,
         "family": family,
@@ -219,7 +230,7 @@ def provider_row(family: str, implementation: str, path: Path, inheritance: str,
         "capabilities": caps,
         "capability_evidence": capability_evidence,
         "fixture": f"tests/parity/fixtures/{stable(identifier)}.json",
-        "test": "parity_surface::provider_contracts_are_sound",
+        "test": "provider_contracts::provider_contracts_are_sound",
         "owner": provider_owner(family),
     }
 
@@ -283,7 +294,7 @@ def api_items() -> list[dict[str, object]]:
             raise SystemExit(f"unusable OpenAPI authority: {authority}")
         for path, methods in document["paths"].items():
             for method, operation in methods.items():
-                if method.lower() not in {"get", "put", "post", "delete", "patch"}:
+                if method.lower() not in {"get", "head", "put", "post", "delete", "patch"}:
                     continue
                 key = (method.lower(), canonical_api_path(path))
                 item = merged_operations.setdefault(key, {"id": f"api:{method.lower()}:{key[1]}", "kind": "api_operation", "source": relative(authority), "symbol": operation.get("operationId", path), "authority_sources": []})
@@ -300,14 +311,15 @@ def route_items() -> list[dict[str, object]]:
     for authority in authorities:
         for route, methods in json.loads(authority.read_text())["paths"].items():
             canonical = canonical_api_path(route)
-            verbs = sorted(method.lower() for method in methods if method.lower() in {"get", "put", "post", "delete", "patch"})
+            verbs = sorted(method.lower() for method in methods if method.lower() in {"get", "head", "put", "post", "delete", "patch"})
             if verbs:
-                item = routes.setdefault(canonical, {"id": f"route:api:{canonical}", "kind": "api_route", "source": relative(authority), "symbol": "", "authority_sources": []})
-                item["symbol"] = ",".join(sorted(set(filter(None, item["symbol"].split(","))) | set(verbs)))
+                item = routes.setdefault(canonical, {"id": f"route:api:{canonical}", "kind": "api_route", "source": relative(authority), "symbol": "", "methods": [], "authority_sources": []})
+                item["methods"] = sorted(set(item["methods"]) | set(verbs))
+                item["symbol"] = ",".join(item["methods"])
                 item["authority_sources"].append(relative(authority))
     items = list(routes.values())
     # HTTP attributes cover login, logout, static content, and SPA fallback routes absent from OpenAPI.
-    attributes = re.compile(r"\[Http(Get|Post|Put|Delete|Patch)\(\"([^\"]*)\"\)\]")
+    attributes = re.compile(r"\[Http(Get|Head|Post|Put|Delete|Patch)\(\"([^\"]*)\"\)\]")
     for path in sorted((SNAPSHOT / "src/Sonarr.Http").rglob("*.cs")):
         for match in attributes.finditer(text(path)):
             verb, route = match.groups()
@@ -414,9 +426,46 @@ def batches(providers: list[dict[str, object]]) -> list[dict[str, object]]:
     return result
 
 
+ALLOWED_MAPPING_STATUSES = {"planned", "partial", "implemented"}
+
+
+def named_test_exists(name: str) -> bool:
+    try:
+        module, symbol = name.split("::", 1)
+    except ValueError:
+        return False
+    if not module or not symbol:
+        return False
+    rust = ROOT / "tests" / f"{module}.rs"
+    python = ROOT / "tests" / f"{module}.py"
+    return (rust.is_file() and bool(re.search(rf"#\[test\]\s*fn\s+{re.escape(symbol)}\b", text(rust)))) or (python.is_file() and bool(re.search(rf"\bdef\s+test_{re.escape(symbol)}\b", text(python))))
+
+
+def validate_mappings(items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
+    errors: list[str] = []
+    by_id = {str(item["id"]): item for item in items}
+    symbols: list[str] = []
+    for row in mappings_:
+        item = by_id.get(str(row.get("inventory_id", "")))
+        if item is not None and row.get("owner") != mapping_owner(item):
+            errors.append("invalid mapping owner")
+        if row.get("status") not in ALLOWED_MAPPING_STATUSES:
+            errors.append("invalid mapping status")
+        symbol = str(row.get("ultrasonic_symbol", "")).strip()
+        if not symbol:
+            errors.append("empty ultrasonic symbol")
+        else:
+            symbols.append(symbol)
+        if not named_test_exists(str(row.get("test", ""))):
+            errors.append("unresolved mapping test")
+    if len(symbols) != len(set(symbols)):
+        errors.append("duplicate ultrasonic symbol")
+    return errors
+
 def validate_generated(providers: list[dict[str, object]], batches_: list[dict[str, object]], items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
     """Reject missing, duplicate, stale, alias, fixture, and batch contract records."""
     errors: list[str] = []
+    errors.extend(validate_mappings(items, mappings_))
     inventory_ids = [str(item["id"]) for item in items]
     mapping_ids = [str(row.get("inventory_id", "")) for row in mappings_]
     if len(inventory_ids) != len(set(inventory_ids)): errors.append("duplicate inventory id")
@@ -434,6 +483,7 @@ def validate_generated(providers: list[dict[str, object]], batches_: list[dict[s
     by_id = {str(row["id"]): row for row in providers}
     for provider in providers:
         identifier, contract = str(provider["id"]), contracts.get(str(provider["id"]), {})
+        if not named_test_exists(str(provider.get("test", ""))): errors.append("unresolved provider test")
         for key in ("public_protocol", "protocol_evidence", "auth", "auth_evidence"):
             if provider.get(key) != contract.get(key): errors.append(f"unproven {key}")
         source = SNAPSHOT / str(provider.get("source", ""))
@@ -465,6 +515,49 @@ def validate_generated(providers: list[dict[str, object]], batches_: list[dict[s
     return errors
 
 
+def fixture_value(field_type: str) -> object:
+    if field_type == "bool":
+        return True
+    if field_type in {"int", "long"}:
+        return 8080
+    if field_type == "string":
+        return "fixture-secret"
+    return {"kind": field_type, "value": "fixture"}
+
+
+def provider_fixture(row: dict[str, object]) -> dict[str, object]:
+    family, identifier, protocol = str(row["family"]), str(row["id"]), str(row["public_protocol"])
+    slug = stable(identifier)
+    method, path, query, body, content_type = "POST", f"/{slug}/deliver", {}, {"event": "grab"}, "application/json"
+    if "torznab" in protocol or "newznab" in protocol:
+        method, path, query, body, content_type = "GET", f"/{slug}/api", {"t": "search", "q": "fixture-series", "apikey": "fixture-api-key"}, {}, "application/xml"
+    elif "rss" in protocol:
+        method, path, query, body, content_type = "GET", f"/{slug}/rss", {"q": "fixture-series"}, {}, "application/xml"
+    elif protocol.startswith("smtp:"):
+        method, path, body, content_type = "SMTP", "DATA", {"dialogue": ["EHLO fixture", "MAIL FROM:<fixture@example.test>", "RCPT TO:<user@example.test>", "DATA", "."]}, "text/plain"
+    elif protocol == "process-script":
+        method, path, body, content_type = "EXEC", f"/fixtures/{slug}.sh", {"argv": ["--event", "grab"]}, "text/plain"
+    elif protocol.startswith(("watch-folder:", "filesystem:")):
+        method, path, body, content_type = "WRITE", f"/downloads/{slug}.fixture", {"bytes": "fixture-payload"}, "application/octet-stream"
+    elif "json-rpc" in protocol:
+        method, path, body = "POST", f"/{slug}/jsonrpc", {"jsonrpc": "2.0", "method": "fixture.operation", "id": 1}
+    elif family == "download_client":
+        method, path, body = "POST", f"/{slug}/enqueue", {"url": "https://fixture.invalid/release"}
+    elif family == "import_list":
+        method, path, query, body = "GET", f"/{slug}/list", {"page": "1"}, {}
+    elif family == "metadata":
+        method, path, query, body = "GET", f"/{slug}/lookup", {"series_id": "1"}, {}
+    request = {"transport": protocol, "method": method, "path": path, "query": query, "body": body}
+    settings = {str(field["name"]): fixture_value(str(field["type"])) for field in row.get("config_fields", [])}
+    status = 401 if row["auth"] != "none" else 400
+    response_body = "<?xml version=\"1.0\"?><rss/>" if content_type == "application/xml" else {"provider": identifier, "transport": protocol}
+    return {
+        "provider": identifier, "source": row["source"], "protocol": protocol, "settings": settings, "request": request,
+        "response": {"status": 200, "body": response_body, "normalization": {"content_type": content_type, "provider_id": identifier}},
+        "expected": {"capabilities": row["capabilities"], "auth": row["auth"]},
+        "faults": [{"name": "authentication-rejected", "request": request, "expected_status": status}, {"name": "malformed-response", "request": request, "expected_status": 502}],
+    }
+
 def build() -> dict[Path, bytes]:
     if not SNAPSHOT.is_dir():
         raise SystemExit(f"vendored Sonarr snapshot not found: {SNAPSHOT}")
@@ -474,6 +567,9 @@ def build() -> dict[Path, bytes]:
     if actual != required:
         raise SystemExit(f"provider discovery mismatch: expected {required}, got {actual}")
     items = api_items() + route_items() + table_items() + task_items() + behavior_items()
+    tables = [item for item in items if item["kind"] == "table"]
+    if len(tables) != 40 or not any(item["id"] == "table:autotagging" and "AutoTagging" in item["symbol"] for item in tables):
+        raise SystemExit("table inventory must contain 40 rows including AutoTagging")
     items.extend({"id": row["id"], "kind": "provider", "source": row["source"], "symbol": row["implementation"]} for row in providers)
     indexed = {str(item["id"]): item for item in items}
     if len(indexed) != len(items):
@@ -490,10 +586,43 @@ def build() -> dict[Path, bytes]:
         OUT / "provider-contracts.json": dump({"providers": providers, "batches": provider_batches}),
     }
     for row in providers:
-        result[ROOT / str(row["fixture"])] = dump({"provider": row["id"], "source": row["source"], "synthetic": True})
+        result[ROOT / str(row["fixture"])] = dump(provider_fixture(row))
     result[ROOT / "tests/parity/fixtures/surface.json"] = dump({"surface": "offline"})
     return result
 
+
+def validate_committed_artifacts() -> list[str]:
+    required = [OUT / name for name in ("sonarr-inventory.json", "ultrasonic-mapping.json", "provider-contracts.json")]
+    fixtures = sorted((OUT / "fixtures").glob("*.json")) if (OUT / "fixtures").is_dir() else []
+    if not fixtures:
+        return ["committed provider fixtures are missing"]
+    try:
+        inventory, mapping, contracts = (json.loads(path.read_text()) for path in required)
+    except (OSError, json.JSONDecodeError) as error:
+        return [f"invalid committed artifact: {error}"]
+    items, mappings_, providers, batches_ = inventory.get("items", []), mapping.get("mappings", []), contracts.get("providers", []), contracts.get("batches", [])
+    if not all(isinstance(value, list) for value in (items, mappings_, providers, batches_)):
+        return ["invalid committed artifact structure"]
+    errors = validate_mappings(items, mappings_)
+    item_ids = [str(item.get("id", "")) for item in items]
+    mapping_ids = [str(row.get("inventory_id", "")) for row in mappings_]
+    if len(item_ids) != len(set(item_ids)) or len(mapping_ids) != len(set(mapping_ids)) or set(item_ids) != set(mapping_ids):
+        errors.append("stale inventory mapping relation")
+    provider_ids = [str(row.get("id", "")) for row in providers]
+    if not provider_ids or len(provider_ids) != len(set(provider_ids)):
+        errors.append("invalid provider identifiers")
+    for provider in providers:
+        try:
+            fixture = json.loads((ROOT / str(provider.get("fixture", ""))).read_text())
+        except (OSError, json.JSONDecodeError):
+            errors.append("missing provider fixture")
+            continue
+        if fixture.get("provider") != provider.get("id") or fixture.get("protocol") != provider.get("public_protocol") or not named_test_exists(str(provider.get("test", ""))):
+            errors.append("stale provider contract relation")
+    members = [member for batch in batches_ for member in batch.get("members", [])]
+    if len(members) != len(set(members)) or set(members) != set(provider_ids):
+        errors.append("stale provider batch relation")
+    return errors
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -501,6 +630,12 @@ def main() -> int:
     group.add_argument("--write", action="store_true")
     group.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.check and not SNAPSHOT.is_dir():
+        errors = validate_committed_artifacts()
+        if errors:
+            print("invalid committed parity artifacts:\n" + "\n".join(errors), file=sys.stderr)
+            return 1
+        return 0
     generated = build()
     stale = [str(path.relative_to(ROOT)) for path, content in generated.items() if not path.is_file() or path.read_bytes() != content]
     if args.check:

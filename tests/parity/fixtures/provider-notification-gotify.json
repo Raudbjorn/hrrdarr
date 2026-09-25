@@ -1,5 +1,70 @@
 {
+  "expected": {
+    "auth": "query-token-app-token",
+    "capabilities": [
+      "gotify-notification-delivery"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-gotify/deliver",
+        "query": {},
+        "transport": "http-json-post"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-notification-gotify/deliver",
+        "query": {},
+        "transport": "http-json-post"
+      }
+    }
+  ],
+  "protocol": "http-json-post",
   "provider": "provider:notification:gotify",
-  "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-notification-gotify/deliver",
+    "query": {},
+    "transport": "http-json-post"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:notification:gotify",
+      "transport": "http-json-post"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:notification:gotify"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AppToken": "fixture-secret",
+    "IncludeSeriesPoster": true,
+    "MetadataLinks": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "PreferredMetadataLink": 8080,
+    "Priority": 8080,
+    "Server": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs"
 }

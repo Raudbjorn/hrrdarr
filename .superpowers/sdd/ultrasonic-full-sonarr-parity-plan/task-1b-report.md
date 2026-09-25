@@ -179,3 +179,27 @@ $ python tests/parity/generate_inventory.py --check
 (no output; exit 0)
 $ git diff --check
 (no output; exit 0)
+
+### Round 1 finding closure evidence
+
+- RED: `python3 -m unittest tests/e2e/test_mock_services.py tests/test_inventory_regressions.py tests/test_provider_fixtures.py` failed before implementation for absent OIDC discovery/JWKS, undifferentiated Torznab/Newznab XML, qualified generic TableMapping parsing, HEAD route extraction, no-source checks, and placeholder fixtures.
+- GREEN: protocol tests now cover Torznab/Newznab caps/search/auth/invalid requests, OIDC discovery/authorize/token/JWKS RSA signature verification, SMTP DATA dot termination, retained fault/import/metadata/webhook routes, and deterministic qBittorrent/SABnzbd seed/reset configuration.
+- Generated inventory now has 40 tables (including AutoTagging), preserves `route:api:/ping` methods `["get", "head"]`, contains 72 provider contracts with non-signature functional capability labels, and all provider rows resolve to `provider_contracts::provider_contracts_are_sound`.
+
+Exact final commands/output:
+
+`docker compose -f tests/e2e/docker-compose.yml config` -> exit 0
+
+`python3 tests/parity/generate_inventory.py --check` -> exit 0
+
+`SONARR_SNAPSHOT="$PWD/missing" python3 tests/parity/generate_inventory.py --check` -> exit 0 (committed-artifact structural mode)
+
+`python3 tools/sync_agents.py --check && python3 tests/e2e/validate_compose.py && python3 -m unittest tests/test_parity_manifests.py tests/test_inventory_regressions.py tests/test_provider_fixtures.py tests/e2e/test_mock_services.py tests/e2e/test_mock_service_legacy_routes.py tests/e2e/test_download_client_fixtures.py tests/e2e/test_reset.py` -> Ran 20 tests, OK
+
+`cargo test --all-targets` -> 8 passed across 5 suites
+
+
+### Corrections to superseded counts
+
+The historical `69 compatible batches` statement above is superseded: the committed generated `provider-contracts.json` has **72 provider contracts and 72 generated batches**. The final `cargo test --all-targets` output is **8 passed across 5 suites**; the earlier focused three-target transcript is not a total-target count.
+`git diff --check` -> exit 0

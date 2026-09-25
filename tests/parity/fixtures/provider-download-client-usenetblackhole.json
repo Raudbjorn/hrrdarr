@@ -1,5 +1,63 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "nzb-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-download-client-usenetblackhole.fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-download-client-usenetblackhole.fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      }
+    }
+  ],
+  "protocol": "watch-folder:UsenetBlackhole",
   "provider": "provider:download-client:usenetblackhole",
-  "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-download-client-usenetblackhole.fixture",
+    "query": {},
+    "transport": "watch-folder:UsenetBlackhole"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:usenetblackhole",
+      "transport": "watch-folder:UsenetBlackhole"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:download-client:usenetblackhole"
+    },
+    "status": 200
+  },
+  "settings": {
+    "NzbFolder": "fixture-secret",
+    "WatchFolder": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs"
 }

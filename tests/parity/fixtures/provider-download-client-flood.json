@@ -1,5 +1,81 @@
 {
+  "expected": {
+    "auth": "basic:Username+Password",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-flood/enqueue",
+        "query": {},
+        "transport": "http-api:Flood"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-flood/enqueue",
+        "query": {},
+        "transport": "http-api:Flood"
+      }
+    }
+  ],
+  "protocol": "http-api:Flood",
   "provider": "provider:download-client:flood",
-  "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-flood/enqueue",
+    "query": {},
+    "transport": "http-api:Flood"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:flood",
+      "transport": "http-api:Flood"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:flood"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AdditionalTags": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "Destination": "fixture-secret",
+    "Host": "fixture-secret",
+    "Password": "fixture-secret",
+    "Port": 8080,
+    "PostImportTags": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "StartOnAdd": true,
+    "Tags": {
+      "kind": "IEnumerable<string>",
+      "value": "fixture"
+    },
+    "UrlBase": "fixture-secret",
+    "UseSsl": true,
+    "Username": "fixture-secret"
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs"
 }

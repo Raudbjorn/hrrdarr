@@ -1091,42 +1091,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -1175,7 +1145,7 @@
       ],
       "public_protocol": "http-api:Aria2",
       "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "password-session-cookie",
@@ -1190,47 +1160,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:MarkItemAsImported:void",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "MarkItemAsImported"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -1309,7 +1244,7 @@
       ],
       "public_protocol": "deluge-json-rpc",
       "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -1324,57 +1259,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetImportItem:DownloadClientItem",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:MarkItemAsImported:void",
-        "override:Message:ProviderMessage",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "GetImportItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "MarkItemAsImported"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "Message"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -1448,7 +1338,7 @@
       ],
       "public_protocol": "http-api:Flood",
       "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -1463,42 +1353,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -1552,7 +1412,7 @@
       ],
       "public_protocol": "http-api:Hadouken",
       "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -1567,37 +1427,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromNzbFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "nzb-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
           "symbol": "AddFromNzbFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -1666,7 +1501,7 @@
       ],
       "public_protocol": "http-api:Nzbget",
       "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -1677,37 +1512,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromNzbFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "nzb-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
           "symbol": "AddFromNzbFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -1761,7 +1571,7 @@
       ],
       "public_protocol": "http-api:NzbVortex",
       "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -1772,37 +1582,12 @@
         }
       ],
       "capabilities": [
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:Protocol:DownloadProtocol",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
           "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -1831,7 +1616,7 @@
       ],
       "public_protocol": "watch-folder:Pneumatic",
       "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "alternatives:bearer-api-key|username-password-session-cookie",
@@ -1854,52 +1639,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetImportItem:DownloadClientItem",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:MarkItemAsImported:void",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "GetImportItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "MarkItemAsImported"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2002,7 +1747,7 @@
       ],
       "public_protocol": "qbittorrent-web-api:v1-v2",
       "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -2013,42 +1758,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2087,7 +1802,7 @@
       ],
       "public_protocol": "http-api:RQBit",
       "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -2102,52 +1817,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:MarkItemAsImported:void",
-        "override:Message:ProviderMessage",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "MarkItemAsImported"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "Message"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2226,7 +1901,7 @@
       ],
       "public_protocol": "http-api:RTorrent",
       "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -2237,37 +1912,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromNzbFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "nzb-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
           "symbol": "AddFromNzbFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2336,7 +1986,7 @@
       ],
       "public_protocol": "http-api:Sabnzbd",
       "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -2347,47 +1997,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:PreferTorrentFile:bool",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "PreferTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2431,7 +2046,7 @@
       ],
       "public_protocol": "watch-folder:TorrentBlackhole",
       "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -2446,47 +2061,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Message:ProviderMessage",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "Message"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2540,7 +2120,7 @@
       ],
       "public_protocol": "http-api:TorrentDownloadStation",
       "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AppToken",
@@ -2551,42 +2131,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2660,7 +2210,7 @@
       ],
       "public_protocol": "http-api:TorrentFreeboxDownload",
       "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -2675,57 +2225,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:MarkItemAsImported:void",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:SupportsLabels:bool",
-        "override:Test:void",
-        "override:ValidateVersion:ValidationFailure"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
-          "symbol": "MarkItemAsImported"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
-          "symbol": "SupportsLabels"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "Test"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
-          "symbol": "ValidateVersion"
         }
       ],
       "config_fields": [
@@ -2804,7 +2309,7 @@
       ],
       "public_protocol": "http-api:Transmission",
       "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -2815,52 +2320,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Message:ProviderMessage",
-        "override:Name:string",
-        "override:PreferTorrentFile:bool",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "Message"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "PreferTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2924,7 +2389,7 @@
       ],
       "public_protocol": "http-api:TriblerDownloadClient",
       "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -2935,37 +2400,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromNzbFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "nzb-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
           "symbol": "AddFromNzbFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -2994,7 +2434,7 @@
       ],
       "public_protocol": "watch-folder:UsenetBlackhole",
       "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -3009,42 +2449,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromNzbFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Message:ProviderMessage",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "nzb-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
           "symbol": "AddFromNzbFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-          "symbol": "Message"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -3098,7 +2508,7 @@
       ],
       "public_protocol": "http-api:UsenetDownloadStation",
       "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -3113,52 +2523,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetStatus:DownloadClientInfo",
-        "override:MarkItemAsImported:void",
-        "override:Message:ProviderMessage",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:Test:void"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "MarkItemAsImported"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "Message"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -3232,7 +2602,7 @@
       ],
       "public_protocol": "http-api:UTorrent",
       "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "basic:Username+Password",
@@ -3247,57 +2617,12 @@
         }
       ],
       "capabilities": [
-        "override:AddFromMagnetLink:string",
-        "override:AddFromTorrentFile:string",
-        "override:GetItems:IEnumerable<DownloadClientItem>",
-        "override:GetOutputPath:OsPath",
-        "override:GetStatus:DownloadClientInfo",
-        "override:Name:string",
-        "override:RemoveItem:void",
-        "override:SupportsLabels:bool",
-        "override:Test:void",
-        "override:ValidateVersion:ValidationFailure"
+        "torrent-submission"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
           "symbol": "AddFromMagnetLink"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "AddFromTorrentFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "GetItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-          "symbol": "GetOutputPath"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "GetStatus"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-          "symbol": "RemoveItem"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-          "symbol": "SupportsLabels"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "Test"
-        },
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-          "symbol": "ValidateVersion"
         }
       ],
       "config_fields": [
@@ -3376,7 +2701,7 @@
       ],
       "public_protocol": "http-api:Vuze",
       "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -3391,57 +2716,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:ImportListFetchResult",
-        "override:FetchItems:ImportListFetchResult",
-        "override:GetParser:AniListParser",
-        "override:GetRequestGenerator:AniListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:RequestAction:object",
-        "override:Test:void",
-        "override:TestConnection:ValidationFailure"
+        "anilistimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/AniList/AniListImportBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
-          "symbol": "FetchItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/AniListImportBase.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/AniListImportBase.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/AniListImportBase.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
-          "symbol": "TestConnection"
         }
       ],
       "config_fields": [
@@ -3545,7 +2825,7 @@
       ],
       "public_protocol": "http-api:AniListImport",
       "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -3556,37 +2836,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:ImportListFetchResult",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "customimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -3614,7 +2869,7 @@
       ],
       "public_protocol": "http-json-get",
       "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -3629,47 +2884,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:ImportListFetchResult",
-        "override:GetParser:IParseImportListResponse",
-        "override:GetRequestGenerator:IImportListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "myanimelistimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -3723,7 +2943,7 @@
       ],
       "public_protocol": "http-api:MyAnimeListImport",
       "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken",
@@ -3734,57 +2954,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:ImportListFetchResult",
-        "override:GetParser:IParseImportListResponse",
-        "override:GetRequestGenerator:IImportListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:RateLimit:TimeSpan",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "pleximport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "RateLimit"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -3818,7 +2993,7 @@
       ],
       "public_protocol": "http-api:PlexImport",
       "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -3829,42 +3004,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:ImportListFetchResult",
-        "override:GetParser:IParseImportListResponse",
-        "override:GetRequestGenerator:IImportListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:Test:void"
+        "plexrssimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Rss/RssImportBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Rss/RssImportBase.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -3893,7 +3038,7 @@
       ],
       "public_protocol": "http-api:PlexRssImport",
       "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -3908,47 +3053,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:ImportListFetchResult",
-        "override:GetParser:IParseImportListResponse",
-        "override:GetRequestGenerator:IImportListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "simkluserimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -4007,7 +3117,7 @@
       ],
       "public_protocol": "http-api:SimklUserImport",
       "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -4018,37 +3128,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:ImportListFetchResult",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "sonarrimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -4102,7 +3187,7 @@
       ],
       "public_protocol": "sonarr-v3-http-api:SonarrImport",
       "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -4117,62 +3202,12 @@
         }
       ],
       "capabilities": [
-        "override:CleanupListItems:IList<ImportListItemInfo>",
-        "override:Fetch:ImportListFetchResult",
-        "override:GetParser:IParseImportListResponse",
-        "override:GetRequestGenerator:IImportListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:RateLimit:TimeSpan",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "traktlistimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
           "symbol": "CleanupListItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/List/TraktListImport.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/List/TraktListImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "RateLimit"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -4256,7 +3291,7 @@
       ],
       "public_protocol": "http-api:TraktListImport",
       "source": "src/NzbDrone.Core/ImportLists/Trakt/List/TraktListImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -4271,62 +3306,12 @@
         }
       ],
       "capabilities": [
-        "override:CleanupListItems:IList<ImportListItemInfo>",
-        "override:Fetch:ImportListFetchResult",
-        "override:GetParser:IParseImportListResponse",
-        "override:GetRequestGenerator:IImportListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:RateLimit:TimeSpan",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "traktpopularimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
           "symbol": "CleanupListItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "RateLimit"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -4405,7 +3390,7 @@
       ],
       "public_protocol": "http-api:TraktPopularImport",
       "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -4420,62 +3405,12 @@
         }
       ],
       "capabilities": [
-        "override:CleanupListItems:IList<ImportListItemInfo>",
-        "override:Fetch:ImportListFetchResult",
-        "override:GetParser:IParseImportListResponse",
-        "override:GetRequestGenerator:IImportListRequestGenerator",
-        "override:ListType:ImportListType",
-        "override:MinRefreshInterval:TimeSpan",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:RateLimit:TimeSpan",
-        "override:RequestAction:object",
-        "override:Test:void"
+        "traktuserimport-catalog-fetch"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
           "symbol": "CleanupListItems"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "ListType"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "MinRefreshInterval"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "RateLimit"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/ImportLists/HttpImportListBase.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -4569,7 +3504,7 @@
       ],
       "public_protocol": "http-api:TraktUserImport",
       "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -4580,62 +3515,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:Protocol:DownloadProtocol",
-        "override:RateLimit:TimeSpan",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "broadcasthenet-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "RateLimit"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -4694,7 +3579,7 @@
       ],
       "public_protocol": "json-rpc-http",
       "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -4705,52 +3590,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:Protocol:DownloadProtocol",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "fanzub-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -4789,7 +3634,7 @@
       ],
       "public_protocol": "fanzub-rss-feed",
       "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "http-basic-username-passkey",
@@ -4808,52 +3653,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:Protocol:DownloadProtocol",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "filelist-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -4927,7 +3732,7 @@
       ],
       "public_protocol": "filelist-http-api",
       "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -4938,57 +3743,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:Protocol:DownloadProtocol",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "hdbits-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -5067,7 +3827,7 @@
       ],
       "public_protocol": "hdbits-http-api",
       "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -5078,57 +3838,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:Protocol:DownloadProtocol",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "iptorrents-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -5182,7 +3897,7 @@
       ],
       "public_protocol": "iptorrents-rss-feed",
       "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key",
@@ -5193,62 +3908,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:Protocol:DownloadProtocol",
-        "override:RequestAction:object",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "newznab-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -5312,7 +3977,7 @@
       ],
       "public_protocol": "newznab-http-api",
       "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -5323,52 +3988,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:Protocol:DownloadProtocol",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "nyaa-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -5432,7 +4057,7 @@
       ],
       "public_protocol": "nyaa-rss-feed",
       "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -5443,57 +4068,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:Protocol:DownloadProtocol",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "torrentleech-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -5552,7 +4132,7 @@
       ],
       "public_protocol": "torrentleech-http-api",
       "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -5563,57 +4143,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:Protocol:DownloadProtocol",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "torrentrssindexer-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -5677,7 +4212,7 @@
       ],
       "public_protocol": "rss-feed",
       "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -5688,62 +4223,12 @@
         }
       ],
       "capabilities": [
-        "override:Fetch:Task<IList<ReleaseInfo>>",
-        "override:FetchRecent:Task<IList<ReleaseInfo>>",
-        "override:GetDownloadRequest:HttpRequest",
-        "override:GetParser:IParseIndexerResponse",
-        "override:GetRequestGenerator:IIndexerRequestGenerator",
-        "override:Name:string",
-        "override:PageSize:int",
-        "override:Protocol:DownloadProtocol",
-        "override:RequestAction:object",
-        "override:SupportsRss:bool",
-        "override:SupportsSearch:bool"
+        "torznab-release-search"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
           "symbol": "Fetch"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "FetchRecent"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "GetDownloadRequest"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-          "symbol": "GetParser"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-          "symbol": "GetRequestGenerator"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-          "symbol": "PageSize"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-          "symbol": "Protocol"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsRss"
-        },
-        {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "SupportsSearch"
         }
       ],
       "config_fields": [
@@ -5827,7 +4312,7 @@
       ],
       "public_protocol": "torznab-api",
       "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -5838,7 +4323,7 @@
         }
       ],
       "capabilities": [
-        "declaration:ExistingExtraFileService"
+        "extra-file-tracking"
       ],
       "capability_evidence": [
         {
@@ -5861,7 +4346,7 @@
       ],
       "public_protocol": "filesystem:ExistingExtraFileService",
       "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -5872,7 +4357,7 @@
         }
       ],
       "capabilities": [
-        "declaration:MetadataFileService"
+        "metadata-artwork-management"
       ],
       "capability_evidence": [
         {
@@ -5895,7 +4380,7 @@
       ],
       "public_protocol": "filesystem:MetadataFileService",
       "source": "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -5906,42 +4391,12 @@
         }
       ],
       "capabilities": [
-        "override:EpisodeImages:List<ImageFileResult>",
-        "override:EpisodeMetadata:MetadataFileResult",
-        "override:FindMetadataFile:MetadataFile",
-        "override:Name:string",
-        "override:SeasonImages:List<ImageFileResult>",
-        "override:SeriesImages:List<ImageFileResult>",
-        "override:SeriesMetadata:MetadataFileResult"
+        "metadata-consumer-plex-metadata-artwork"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
           "symbol": "EpisodeImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-          "symbol": "EpisodeMetadata"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-          "symbol": "FindMetadataFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-          "symbol": "SeasonImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-          "symbol": "SeriesImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-          "symbol": "SeriesMetadata"
         }
       ],
       "config_fields": [
@@ -5970,7 +4425,7 @@
       ],
       "public_protocol": "filesystem:PlexMetadata",
       "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -5981,47 +4436,12 @@
         }
       ],
       "capabilities": [
-        "override:EpisodeImages:List<ImageFileResult>",
-        "override:EpisodeMetadata:MetadataFileResult",
-        "override:FindMetadataFile:MetadataFile",
-        "override:GetFilenameAfterMove:string",
-        "override:Name:string",
-        "override:SeasonImages:List<ImageFileResult>",
-        "override:SeriesImages:List<ImageFileResult>",
-        "override:SeriesMetadata:MetadataFileResult"
+        "metadata-consumer-roksbox-metadata-artwork"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
           "symbol": "EpisodeImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "EpisodeMetadata"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "FindMetadataFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "GetFilenameAfterMove"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "SeasonImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "SeriesImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "SeriesMetadata"
         }
       ],
       "config_fields": [
@@ -6060,7 +4480,7 @@
       ],
       "public_protocol": "filesystem:RoksboxMetadata",
       "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -6071,47 +4491,12 @@
         }
       ],
       "capabilities": [
-        "override:EpisodeImages:List<ImageFileResult>",
-        "override:EpisodeMetadata:MetadataFileResult",
-        "override:FindMetadataFile:MetadataFile",
-        "override:GetFilenameAfterMove:string",
-        "override:Name:string",
-        "override:SeasonImages:List<ImageFileResult>",
-        "override:SeriesImages:List<ImageFileResult>",
-        "override:SeriesMetadata:MetadataFileResult"
+        "metadata-consumer-wdtv-metadata-artwork"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
           "symbol": "EpisodeImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "EpisodeMetadata"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "FindMetadataFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "GetFilenameAfterMove"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "SeasonImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "SeriesImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "SeriesMetadata"
         }
       ],
       "config_fields": [
@@ -6150,7 +4535,7 @@
       ],
       "public_protocol": "filesystem:WdtvMetadata",
       "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -6161,47 +4546,12 @@
         }
       ],
       "capabilities": [
-        "override:EpisodeImages:List<ImageFileResult>",
-        "override:EpisodeMetadata:MetadataFileResult",
-        "override:FindMetadataFile:MetadataFile",
-        "override:GetFilenameAfterMove:string",
-        "override:Name:string",
-        "override:SeasonImages:List<ImageFileResult>",
-        "override:SeriesImages:List<ImageFileResult>",
-        "override:SeriesMetadata:MetadataFileResult"
+        "metadata-nfo-export"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
           "symbol": "EpisodeImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "EpisodeMetadata"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "FindMetadataFile"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "GetFilenameAfterMove"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "SeasonImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "SeriesImages"
-        },
-        {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "SeriesMetadata"
         }
       ],
       "config_fields": [
@@ -6260,7 +4610,7 @@
       ],
       "public_protocol": "filesystem:XbmcMetadata",
       "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -6271,12 +4621,22 @@
         }
       ],
       "capabilities": [
-        "declaration:SkyHookProxy"
+        "series-lookup",
+        "series-search",
+        "artwork-mapping"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
-          "symbol": "SkyHookProxy"
+          "symbol": "GetSeriesInfo"
+        },
+        {
+          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+          "symbol": "SearchForNewSeries"
+        },
+        {
+          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+          "symbol": "MapImage"
         }
       ],
       "config_fields": [],
@@ -6294,7 +4654,7 @@
       ],
       "public_protocol": "http-api:SkyHookProxy",
       "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "optional-basic-auth-username-password",
@@ -6309,72 +4669,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "apprise-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -6433,7 +4733,7 @@
       ],
       "public_protocol": "http-webhook:Apprise",
       "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -6444,82 +4744,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Message:ProviderMessage",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "customscript-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "Message"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -6548,7 +4778,7 @@
       ],
       "public_protocol": "process-script",
       "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -6559,77 +4789,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "discord-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -6683,7 +4848,7 @@
       ],
       "public_protocol": "http-webhook:Discord",
       "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "optional-smtp-username-password",
@@ -6698,72 +4863,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "email-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -6827,7 +4932,7 @@
       ],
       "public_protocol": "smtp:Email",
       "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "query-token-app-token",
@@ -6842,72 +4947,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "gotify-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -6960,7 +5005,7 @@
       ],
       "public_protocol": "http-json-post",
       "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -6971,72 +5016,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "join-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -7075,7 +5060,7 @@
       ],
       "public_protocol": "join-http-api",
       "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -7086,72 +5071,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "mailgun-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -7195,7 +5120,7 @@
       ],
       "public_protocol": "mailgun-http-api",
       "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -7206,77 +5131,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:ProcessQueue:void",
-        "override:Test:ValidationResult"
+        "mediabrowser-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "ProcessQueue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -7340,7 +5200,7 @@
       ],
       "public_protocol": "mediabrowser-http-api",
       "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -7351,77 +5211,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "notifiarr-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -7445,7 +5240,7 @@
       ],
       "public_protocol": "notifiarr-http-api",
       "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "alternatives:bearer-access-token|basic-username-password|none",
@@ -7468,72 +5263,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "ntfy-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -7592,7 +5327,7 @@
       ],
       "public_protocol": "http-webhook:Ntfy",
       "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AuthToken",
@@ -7603,59 +5338,9 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnImportComplete:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:ProcessQueue:void",
-        "override:RequestAction:object",
-        "override:Test:ValidationResult"
+        "plexserver-notification-delivery"
       ],
       "capability_evidence": [
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "ProcessQueue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "RequestAction"
-        },
         {
           "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
           "symbol": "Test"
@@ -7727,7 +5412,7 @@
       ],
       "public_protocol": "plexserver-http-api",
       "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -7738,72 +5423,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "prowl-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -7832,7 +5457,7 @@
       ],
       "public_protocol": "prowl-http-api",
       "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -7843,77 +5468,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:RequestAction:object",
-        "override:Test:ValidationResult"
+        "pushbullet-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -7952,7 +5512,7 @@
       ],
       "public_protocol": "pushbullet-http-api",
       "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -7963,72 +5523,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "pushcut-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -8072,7 +5572,7 @@
       ],
       "public_protocol": "pushcut-http-api",
       "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -8083,72 +5583,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "pushover-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -8212,7 +5652,7 @@
       ],
       "public_protocol": "pushover-http-api",
       "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "api-key:ApiKey",
@@ -8223,72 +5663,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "sendgrid-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -8327,7 +5707,7 @@
       ],
       "public_protocol": "http-webhook:SendGrid",
       "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "optional-basic-auth-username-password",
@@ -8346,72 +5726,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "signal-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -8465,7 +5785,7 @@
       ],
       "public_protocol": "signal-http-api",
       "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:Key",
@@ -8476,72 +5796,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "simplepush-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -8570,7 +5830,7 @@
       ],
       "public_protocol": "simplepush-http-api",
       "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -8581,77 +5841,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "slack-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -8690,7 +5885,7 @@
       ],
       "public_protocol": "http-webhook:Slack",
       "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "none",
@@ -8701,49 +5896,9 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnImportComplete:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "synologyindexer-notification-delivery"
       ],
       "capability_evidence": [
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "OnSeriesDelete"
-        },
         {
           "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
           "symbol": "Test"
@@ -8770,7 +5925,7 @@
       ],
       "public_protocol": "synologyindexer-http-api",
       "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:BotToken",
@@ -8781,72 +5936,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "telegram-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -8905,7 +6000,7 @@
       ],
       "public_protocol": "telegram-http-api",
       "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -8920,49 +6015,9 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnImportComplete:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:RequestAction:object",
-        "override:Test:ValidationResult"
+        "trakt-notification-delivery"
       ],
       "capability_evidence": [
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "RequestAction"
-        },
         {
           "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
           "symbol": "Test"
@@ -9009,7 +6064,7 @@
       ],
       "public_protocol": "trakt-http-api",
       "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "token:AccessToken+AccessTokenSecret+ConsumerKey",
@@ -9028,77 +6083,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:RequestAction:object",
-        "override:Test:ValidationResult"
+        "twitter-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "RequestAction"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -9152,7 +6142,7 @@
       ],
       "public_protocol": "twitter-http-api",
       "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "optional-basic-username-password",
@@ -9171,77 +6161,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:Test:ValidationResult"
+        "webhook-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -9284,7 +6209,7 @@
       ],
       "public_protocol": "http-json-webhook",
       "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     },
     {
       "auth": "optional-basic-username-password",
@@ -9303,82 +6228,12 @@
         }
       ],
       "capabilities": [
-        "override:Link:string",
-        "override:Name:string",
-        "override:OnApplicationUpdate:void",
-        "override:OnDownload:void",
-        "override:OnEpisodeFileDelete:void",
-        "override:OnGrab:void",
-        "override:OnHealthIssue:void",
-        "override:OnHealthRestored:void",
-        "override:OnImportComplete:void",
-        "override:OnManualInteractionRequired:void",
-        "override:OnRename:void",
-        "override:OnSeriesAdd:void",
-        "override:OnSeriesDelete:void",
-        "override:ProcessQueue:void",
-        "override:Test:ValidationResult"
+        "xbmc-notification-delivery"
       ],
       "capability_evidence": [
         {
           "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "Link"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "Name"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnApplicationUpdate"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnDownload"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnEpisodeFileDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
           "symbol": "OnGrab"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnHealthIssue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnHealthRestored"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnImportComplete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnManualInteractionRequired"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnRename"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnSeriesAdd"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnSeriesDelete"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "ProcessQueue"
-        },
-        {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "Test"
         }
       ],
       "config_fields": [
@@ -9452,7 +6307,7 @@
       ],
       "public_protocol": "json-rpc-http",
       "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-      "test": "parity_surface::provider_contracts_are_sound"
+      "test": "provider_contracts::provider_contracts_are_sound"
     }
   ]
 }

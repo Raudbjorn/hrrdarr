@@ -1,5 +1,70 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-triblerdownloadclient/enqueue",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-triblerdownloadclient/enqueue",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      }
+    }
+  ],
+  "protocol": "http-api:TriblerDownloadClient",
   "provider": "provider:download-client:triblerdownloadclient",
-  "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-triblerdownloadclient/enqueue",
+    "query": {},
+    "transport": "http-api:TriblerDownloadClient"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:triblerdownloadclient",
+      "transport": "http-api:TriblerDownloadClient"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:triblerdownloadclient"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AnonymityLevel": 8080,
+    "ApiKey": "fixture-secret",
+    "Host": "fixture-secret",
+    "Port": 8080,
+    "SafeSeeding": true,
+    "TvCategory": "fixture-secret",
+    "TvDirectory": "fixture-secret",
+    "UrlBase": "fixture-secret",
+    "UseSsl": true
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs"
 }

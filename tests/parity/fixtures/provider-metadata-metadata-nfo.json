@@ -1,5 +1,69 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "metadata-nfo-export"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-nfo.fixture",
+        "query": {},
+        "transport": "filesystem:XbmcMetadata"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "method": "WRITE",
+        "path": "/downloads/provider-metadata-metadata-nfo.fixture",
+        "query": {},
+        "transport": "filesystem:XbmcMetadata"
+      }
+    }
+  ],
+  "protocol": "filesystem:XbmcMetadata",
   "provider": "provider:metadata:metadata-nfo",
-  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "bytes": "fixture-payload"
+    },
+    "method": "WRITE",
+    "path": "/downloads/provider-metadata-metadata-nfo.fixture",
+    "query": {},
+    "transport": "filesystem:XbmcMetadata"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:metadata:metadata-nfo",
+      "transport": "filesystem:XbmcMetadata"
+    },
+    "normalization": {
+      "content_type": "application/octet-stream",
+      "provider_id": "provider:metadata:metadata-nfo"
+    },
+    "status": 200
+  },
+  "settings": {
+    "EpisodeImageThumb": true,
+    "EpisodeImages": true,
+    "EpisodeMetadata": true,
+    "SeasonImages": true,
+    "SeriesImages": true,
+    "SeriesMetadata": true,
+    "SeriesMetadataEpisodeGuide": true,
+    "SeriesMetadataUrl": true
+  },
+  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs"
 }

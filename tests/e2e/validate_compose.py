@@ -9,7 +9,7 @@ from pathlib import Path
 EXPECTED = {
     "qbittorrent": {"port": "19001:8080", "volume": "qbittorrent-data:/config"},
     "sabnzbd": {"port": "19002:8080", "volume": "sabnzbd-data:/config"},
-    "mock-services": {"ports": ("19003:19003", "19004:19004")},
+    "mock-services": {"ports": ("19003:9003", "19004:9004")},
 }
 
 
@@ -37,7 +37,7 @@ def validate_compose(compose: str, locked_images: str) -> list[str]:
             if expected["volume"] not in body: errors.append(f"missing named volume: {name}")
     volumes = re.search(r"(?ms)^volumes:\n(?P<values>.*)\Z", compose)
     names = set(re.findall(r"(?m)^  ([a-z0-9-]+):\s*(?:\{\})?$", volumes.group("values") if volumes else ""))
-    if names != {"qbittorrent-data", "sabnzbd-data"}: errors.append("missing, stale, or anonymous volume")
+    if names != {"qbittorrent-data", "qbittorrent-downloads", "sabnzbd-data", "sabnzbd-downloads"}: errors.append("missing, stale, or anonymous volume")
     return errors
 
 

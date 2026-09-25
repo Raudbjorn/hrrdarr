@@ -1733,6 +1733,16 @@
         "src/Sonarr.Api.V3/openapi.json",
         "src/Sonarr.Api.V5/openapi.json"
       ],
+      "id": "api:head:/ping",
+      "kind": "api_operation",
+      "source": "src/Sonarr.Api.V3/openapi.json",
+      "symbol": "/ping"
+    },
+    {
+      "authority_sources": [
+        "src/Sonarr.Api.V3/openapi.json",
+        "src/Sonarr.Api.V5/openapi.json"
+      ],
       "id": "api:post:/api/v/autotagging",
       "kind": "api_operation",
       "source": "src/Sonarr.Api.V3/openapi.json",
@@ -6556,6 +6566,9 @@
       ],
       "id": "route:api:/",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6566,6 +6579,9 @@
       ],
       "id": "route:api:/api",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6576,6 +6592,10 @@
       ],
       "id": "route:api:/api/v/autotagging",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -6586,6 +6606,9 @@
       ],
       "id": "route:api:/api/v/autotagging/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6596,6 +6619,11 @@
       ],
       "id": "route:api:/api/v/autotagging/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -6606,6 +6634,9 @@
       ],
       "id": "route:api:/api/v/blocklist",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6616,6 +6647,9 @@
       ],
       "id": "route:api:/api/v/blocklist/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete"
     },
@@ -6626,6 +6660,9 @@
       ],
       "id": "route:api:/api/v/blocklist/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete"
     },
@@ -6636,6 +6673,9 @@
       ],
       "id": "route:api:/api/v/calendar",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6646,6 +6686,9 @@
       ],
       "id": "route:api:/api/v/calendar/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6656,6 +6699,10 @@
       ],
       "id": "route:api:/api/v/command",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -6666,6 +6713,10 @@
       ],
       "id": "route:api:/api/v/command/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get"
     },
@@ -6675,6 +6726,9 @@
       ],
       "id": "route:api:/api/v/config/downloadclient",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6684,6 +6738,10 @@
       ],
       "id": "route:api:/api/v/config/downloadclient/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -6693,6 +6751,9 @@
       ],
       "id": "route:api:/api/v/config/host",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6702,6 +6763,10 @@
       ],
       "id": "route:api:/api/v/config/host/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -6711,6 +6776,9 @@
       ],
       "id": "route:api:/api/v/config/importlist",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6720,6 +6788,10 @@
       ],
       "id": "route:api:/api/v/config/importlist/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -6729,6 +6801,9 @@
       ],
       "id": "route:api:/api/v/config/indexer",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6738,6 +6813,10 @@
       ],
       "id": "route:api:/api/v/config/indexer/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -6747,6 +6826,9 @@
       ],
       "id": "route:api:/api/v/config/mediamanagement",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6756,6 +6838,10 @@
       ],
       "id": "route:api:/api/v/config/mediamanagement/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -6765,6 +6851,9 @@
       ],
       "id": "route:api:/api/v/config/naming",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6774,6 +6863,9 @@
       ],
       "id": "route:api:/api/v/config/naming/examples",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6783,6 +6875,10 @@
       ],
       "id": "route:api:/api/v/config/naming/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -6792,6 +6888,9 @@
       ],
       "id": "route:api:/api/v/config/ui",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6801,6 +6900,10 @@
       ],
       "id": "route:api:/api/v/config/ui/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -6810,6 +6913,10 @@
       ],
       "id": "route:api:/api/v/connection",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,post"
     },
@@ -6819,6 +6926,9 @@
       ],
       "id": "route:api:/api/v/connection/action/{name}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "post"
     },
@@ -6828,6 +6938,9 @@
       ],
       "id": "route:api:/api/v/connection/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -6837,6 +6950,9 @@
       ],
       "id": "route:api:/api/v/connection/test",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "post"
     },
@@ -6846,6 +6962,9 @@
       ],
       "id": "route:api:/api/v/connection/testall",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "post"
     },
@@ -6855,6 +6974,11 @@
       ],
       "id": "route:api:/api/v/connection/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -6865,6 +6989,10 @@
       ],
       "id": "route:api:/api/v/customfilter",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -6875,6 +7003,11 @@
       ],
       "id": "route:api:/api/v/customfilter/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -6885,6 +7018,10 @@
       ],
       "id": "route:api:/api/v/customformat",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -6895,6 +7032,10 @@
       ],
       "id": "route:api:/api/v/customformat/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,put"
     },
@@ -6905,6 +7046,9 @@
       ],
       "id": "route:api:/api/v/customformat/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6915,6 +7059,11 @@
       ],
       "id": "route:api:/api/v/customformat/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -6925,6 +7074,10 @@
       ],
       "id": "route:api:/api/v/delayprofile",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -6935,6 +7088,9 @@
       ],
       "id": "route:api:/api/v/delayprofile/reorder/{id}",
       "kind": "api_route",
+      "methods": [
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "put"
     },
@@ -6945,6 +7101,11 @@
       ],
       "id": "route:api:/api/v/delayprofile/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -6955,6 +7116,9 @@
       ],
       "id": "route:api:/api/v/diskspace",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -6965,6 +7129,10 @@
       ],
       "id": "route:api:/api/v/downloadclient",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -6975,6 +7143,9 @@
       ],
       "id": "route:api:/api/v/downloadclient/action/{name}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -6985,6 +7156,10 @@
       ],
       "id": "route:api:/api/v/downloadclient/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,put"
     },
@@ -6995,6 +7170,9 @@
       ],
       "id": "route:api:/api/v/downloadclient/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7005,6 +7183,9 @@
       ],
       "id": "route:api:/api/v/downloadclient/test",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7015,6 +7196,9 @@
       ],
       "id": "route:api:/api/v/downloadclient/testall",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7025,6 +7209,11 @@
       ],
       "id": "route:api:/api/v/downloadclient/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7035,6 +7224,9 @@
       ],
       "id": "route:api:/api/v/episode",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7045,6 +7237,9 @@
       ],
       "id": "route:api:/api/v/episode/monitor",
       "kind": "api_route",
+      "methods": [
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "put"
     },
@@ -7055,6 +7250,10 @@
       ],
       "id": "route:api:/api/v/episode/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -7065,6 +7264,9 @@
       ],
       "id": "route:api:/api/v/episodefile",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7075,6 +7277,10 @@
       ],
       "id": "route:api:/api/v/episodefile/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,put"
     },
@@ -7084,6 +7290,9 @@
       ],
       "id": "route:api:/api/v/episodefile/editor",
       "kind": "api_route",
+      "methods": [
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "put"
     },
@@ -7094,6 +7303,11 @@
       ],
       "id": "route:api:/api/v/episodefile/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7104,6 +7318,9 @@
       ],
       "id": "route:api:/api/v/filesystem",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7114,6 +7331,9 @@
       ],
       "id": "route:api:/api/v/filesystem/mediafiles",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7124,6 +7344,9 @@
       ],
       "id": "route:api:/api/v/filesystem/type",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7134,6 +7357,9 @@
       ],
       "id": "route:api:/api/v/health",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7144,6 +7370,9 @@
       ],
       "id": "route:api:/api/v/history",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7153,6 +7382,9 @@
       ],
       "id": "route:api:/api/v/history/episode",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -7163,6 +7395,9 @@
       ],
       "id": "route:api:/api/v/history/failed/{id}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7172,6 +7407,9 @@
       ],
       "id": "route:api:/api/v/history/season",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -7182,6 +7420,9 @@
       ],
       "id": "route:api:/api/v/history/series",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7192,6 +7433,9 @@
       ],
       "id": "route:api:/api/v/history/since",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7202,6 +7446,10 @@
       ],
       "id": "route:api:/api/v/importlist",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7212,6 +7460,9 @@
       ],
       "id": "route:api:/api/v/importlist/action/{name}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7222,6 +7473,10 @@
       ],
       "id": "route:api:/api/v/importlist/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,put"
     },
@@ -7232,6 +7487,9 @@
       ],
       "id": "route:api:/api/v/importlist/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7242,6 +7500,9 @@
       ],
       "id": "route:api:/api/v/importlist/test",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7252,6 +7513,9 @@
       ],
       "id": "route:api:/api/v/importlist/testall",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7262,6 +7526,11 @@
       ],
       "id": "route:api:/api/v/importlist/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7272,6 +7541,10 @@
       ],
       "id": "route:api:/api/v/importlistexclusion",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7282,6 +7555,9 @@
       ],
       "id": "route:api:/api/v/importlistexclusion/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete"
     },
@@ -7291,6 +7567,9 @@
       ],
       "id": "route:api:/api/v/importlistexclusion/paged",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7301,6 +7580,11 @@
       ],
       "id": "route:api:/api/v/importlistexclusion/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7311,6 +7595,10 @@
       ],
       "id": "route:api:/api/v/indexer",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7321,6 +7609,9 @@
       ],
       "id": "route:api:/api/v/indexer/action/{name}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7331,6 +7622,10 @@
       ],
       "id": "route:api:/api/v/indexer/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,put"
     },
@@ -7341,6 +7636,9 @@
       ],
       "id": "route:api:/api/v/indexer/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7351,6 +7649,9 @@
       ],
       "id": "route:api:/api/v/indexer/test",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7361,6 +7662,9 @@
       ],
       "id": "route:api:/api/v/indexer/testall",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7371,6 +7675,11 @@
       ],
       "id": "route:api:/api/v/indexer/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7381,6 +7690,9 @@
       ],
       "id": "route:api:/api/v/indexerflag",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7391,6 +7703,9 @@
       ],
       "id": "route:api:/api/v/language",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7401,6 +7716,9 @@
       ],
       "id": "route:api:/api/v/language/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7410,6 +7728,10 @@
       ],
       "id": "route:api:/api/v/languageprofile",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7419,6 +7741,9 @@
       ],
       "id": "route:api:/api/v/languageprofile/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7428,6 +7753,11 @@
       ],
       "id": "route:api:/api/v/languageprofile/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7438,6 +7768,9 @@
       ],
       "id": "route:api:/api/v/localization",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7448,6 +7781,9 @@
       ],
       "id": "route:api:/api/v/localization/language",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7458,6 +7794,9 @@
       ],
       "id": "route:api:/api/v/localization/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7468,6 +7807,9 @@
       ],
       "id": "route:api:/api/v/log",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7478,6 +7820,9 @@
       ],
       "id": "route:api:/api/v/log/file",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7488,6 +7833,9 @@
       ],
       "id": "route:api:/api/v/log/file/update",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7498,6 +7846,9 @@
       ],
       "id": "route:api:/api/v/log/file/update/{filename}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7508,6 +7859,9 @@
       ],
       "id": "route:api:/api/v/log/file/{filename}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7518,6 +7872,10 @@
       ],
       "id": "route:api:/api/v/manualimport",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7527,6 +7885,9 @@
       ],
       "id": "route:api:/api/v/mediacover/{seriesId}/{filename}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7537,6 +7898,10 @@
       ],
       "id": "route:api:/api/v/metadata",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7547,6 +7912,9 @@
       ],
       "id": "route:api:/api/v/metadata/action/{name}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7557,6 +7925,9 @@
       ],
       "id": "route:api:/api/v/metadata/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7567,6 +7938,9 @@
       ],
       "id": "route:api:/api/v/metadata/test",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7577,6 +7951,9 @@
       ],
       "id": "route:api:/api/v/metadata/testall",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7587,6 +7964,11 @@
       ],
       "id": "route:api:/api/v/metadata/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7596,6 +7978,10 @@
       ],
       "id": "route:api:/api/v/notification",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7605,6 +7991,9 @@
       ],
       "id": "route:api:/api/v/notification/action/{name}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7614,6 +8003,9 @@
       ],
       "id": "route:api:/api/v/notification/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7623,6 +8015,9 @@
       ],
       "id": "route:api:/api/v/notification/test",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7632,6 +8027,9 @@
       ],
       "id": "route:api:/api/v/notification/testall",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7641,6 +8039,11 @@
       ],
       "id": "route:api:/api/v/notification/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7651,6 +8054,9 @@
       ],
       "id": "route:api:/api/v/parse",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7661,6 +8067,10 @@
       ],
       "id": "route:api:/api/v/qualitydefinition",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -7670,6 +8080,9 @@
       ],
       "id": "route:api:/api/v/qualitydefinition/limits",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7679,6 +8092,9 @@
       ],
       "id": "route:api:/api/v/qualitydefinition/update",
       "kind": "api_route",
+      "methods": [
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "put"
     },
@@ -7689,6 +8105,10 @@
       ],
       "id": "route:api:/api/v/qualitydefinition/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,put"
     },
@@ -7699,6 +8119,10 @@
       ],
       "id": "route:api:/api/v/qualityprofile",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7709,6 +8133,9 @@
       ],
       "id": "route:api:/api/v/qualityprofile/schema",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7719,6 +8146,11 @@
       ],
       "id": "route:api:/api/v/qualityprofile/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7729,6 +8161,9 @@
       ],
       "id": "route:api:/api/v/queue",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7739,6 +8174,9 @@
       ],
       "id": "route:api:/api/v/queue/bulk",
       "kind": "api_route",
+      "methods": [
+        "delete"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete"
     },
@@ -7749,6 +8187,9 @@
       ],
       "id": "route:api:/api/v/queue/details",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7759,6 +8200,9 @@
       ],
       "id": "route:api:/api/v/queue/grab/bulk",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7769,6 +8213,9 @@
       ],
       "id": "route:api:/api/v/queue/grab/{id}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7779,6 +8226,9 @@
       ],
       "id": "route:api:/api/v/queue/status",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7789,6 +8239,9 @@
       ],
       "id": "route:api:/api/v/queue/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete"
     },
@@ -7799,6 +8252,10 @@
       ],
       "id": "route:api:/api/v/release",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7809,6 +8266,9 @@
       ],
       "id": "route:api:/api/v/release/push",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7818,6 +8278,9 @@
       ],
       "id": "route:api:/api/v/release/push/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -7828,6 +8291,10 @@
       ],
       "id": "route:api:/api/v/releaseprofile",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7838,6 +8305,11 @@
       ],
       "id": "route:api:/api/v/releaseprofile/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7848,6 +8320,10 @@
       ],
       "id": "route:api:/api/v/remotepathmapping",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7858,6 +8334,11 @@
       ],
       "id": "route:api:/api/v/remotepathmapping/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7868,6 +8349,9 @@
       ],
       "id": "route:api:/api/v/rename",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7877,6 +8361,9 @@
       ],
       "id": "route:api:/api/v/rename/bulk",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -7887,6 +8374,10 @@
       ],
       "id": "route:api:/api/v/rootfolder",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7897,6 +8388,10 @@
       ],
       "id": "route:api:/api/v/rootfolder/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get"
     },
@@ -7907,6 +8402,9 @@
       ],
       "id": "route:api:/api/v/seasonpass",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7917,6 +8415,10 @@
       ],
       "id": "route:api:/api/v/series",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -7927,6 +8429,10 @@
       ],
       "id": "route:api:/api/v/series/editor",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,put"
     },
@@ -7937,6 +8443,9 @@
       ],
       "id": "route:api:/api/v/series/import",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -7947,6 +8456,9 @@
       ],
       "id": "route:api:/api/v/series/lookup",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7957,6 +8469,11 @@
       ],
       "id": "route:api:/api/v/series/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -7967,6 +8484,9 @@
       ],
       "id": "route:api:/api/v/series/{id}/folder",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -7976,6 +8496,9 @@
       ],
       "id": "route:api:/api/v/series/{id}/season",
       "kind": "api_route",
+      "methods": [
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "put"
     },
@@ -7985,6 +8508,9 @@
       ],
       "id": "route:api:/api/v/settings/downloadclient",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -7994,6 +8520,10 @@
       ],
       "id": "route:api:/api/v/settings/downloadclient/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8003,6 +8533,9 @@
       ],
       "id": "route:api:/api/v/settings/general",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8012,6 +8545,10 @@
       ],
       "id": "route:api:/api/v/settings/general/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8021,6 +8558,9 @@
       ],
       "id": "route:api:/api/v/settings/importlist",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8030,6 +8570,10 @@
       ],
       "id": "route:api:/api/v/settings/importlist/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8039,6 +8583,9 @@
       ],
       "id": "route:api:/api/v/settings/indexer",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8048,6 +8595,10 @@
       ],
       "id": "route:api:/api/v/settings/indexer/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8057,6 +8608,9 @@
       ],
       "id": "route:api:/api/v/settings/mediamanagement",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8066,6 +8620,10 @@
       ],
       "id": "route:api:/api/v/settings/mediamanagement/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8075,6 +8633,9 @@
       ],
       "id": "route:api:/api/v/settings/naming",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8084,6 +8645,9 @@
       ],
       "id": "route:api:/api/v/settings/naming/examples",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8093,6 +8657,10 @@
       ],
       "id": "route:api:/api/v/settings/naming/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8102,6 +8670,9 @@
       ],
       "id": "route:api:/api/v/settings/ui",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8111,6 +8682,10 @@
       ],
       "id": "route:api:/api/v/settings/ui/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8120,6 +8695,9 @@
       ],
       "id": "route:api:/api/v/settings/update",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8129,6 +8707,10 @@
       ],
       "id": "route:api:/api/v/settings/update/{id}",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get,put"
     },
@@ -8138,6 +8720,9 @@
       ],
       "id": "route:api:/api/v/statistics",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "get"
     },
@@ -8148,6 +8733,9 @@
       ],
       "id": "route:api:/api/v/system/backup",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8158,6 +8746,9 @@
       ],
       "id": "route:api:/api/v/system/backup/restore/upload",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -8168,6 +8759,9 @@
       ],
       "id": "route:api:/api/v/system/backup/restore/{id}",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -8178,6 +8772,9 @@
       ],
       "id": "route:api:/api/v/system/backup/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete"
     },
@@ -8188,6 +8785,9 @@
       ],
       "id": "route:api:/api/v/system/restart",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -8198,6 +8798,9 @@
       ],
       "id": "route:api:/api/v/system/routes",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8208,6 +8811,9 @@
       ],
       "id": "route:api:/api/v/system/routes/duplicate",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8218,6 +8824,9 @@
       ],
       "id": "route:api:/api/v/system/shutdown",
       "kind": "api_route",
+      "methods": [
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "post"
     },
@@ -8228,6 +8837,9 @@
       ],
       "id": "route:api:/api/v/system/status",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8238,6 +8850,9 @@
       ],
       "id": "route:api:/api/v/system/task",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8248,6 +8863,9 @@
       ],
       "id": "route:api:/api/v/system/task/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8258,6 +8876,10 @@
       ],
       "id": "route:api:/api/v/tag",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -8268,6 +8890,9 @@
       ],
       "id": "route:api:/api/v/tag/detail",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8278,6 +8903,9 @@
       ],
       "id": "route:api:/api/v/tag/detail/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8288,6 +8916,11 @@
       ],
       "id": "route:api:/api/v/tag/{id}",
       "kind": "api_route",
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "delete,get,put"
     },
@@ -8298,6 +8931,9 @@
       ],
       "id": "route:api:/api/v/update",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8308,6 +8944,9 @@
       ],
       "id": "route:api:/api/v/wanted/cutoff",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8318,6 +8957,9 @@
       ],
       "id": "route:api:/api/v/wanted/cutoff/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8328,6 +8970,9 @@
       ],
       "id": "route:api:/api/v/wanted/missing",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8338,6 +8983,9 @@
       ],
       "id": "route:api:/api/v/wanted/missing/{id}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8348,6 +8996,9 @@
       ],
       "id": "route:api:/content/{path}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8358,6 +9009,9 @@
       ],
       "id": "route:api:/feed/v/calendar/sonarr.ics",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8368,6 +9022,10 @@
       ],
       "id": "route:api:/login",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "post"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get,post"
     },
@@ -8378,6 +9036,9 @@
       ],
       "id": "route:api:/logout",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8388,8 +9049,12 @@
       ],
       "id": "route:api:/ping",
       "kind": "api_route",
+      "methods": [
+        "get",
+        "head"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
-      "symbol": "get"
+      "symbol": "get,head"
     },
     {
       "authority_sources": [
@@ -8398,6 +9063,9 @@
       ],
       "id": "route:api:/{path}",
       "kind": "api_route",
+      "methods": [
+        "get"
+      ],
       "source": "src/Sonarr.Api.V3/openapi.json",
       "symbol": "get"
     },
@@ -8466,6 +9134,12 @@
       "kind": "http_route",
       "source": "src/Sonarr.Http/Authentication/AuthenticationController.cs",
       "symbol": "[HttpGet(\"logout\")]"
+    },
+    {
+      "id": "route:http:head:/ping",
+      "kind": "http_route",
+      "source": "src/Sonarr.Http/Ping/PingController.cs",
+      "symbol": "[HttpHead(\"/ping\")]"
     },
     {
       "id": "route:http:post:login",
@@ -10221,6 +10895,13 @@
       "kind": "schema",
       "source": "src/Sonarr.Api.V5/openapi.json",
       "symbol": "ValidationFailure"
+    },
+    {
+      "id": "table:autotagging",
+      "kind": "table",
+      "source": "src/NzbDrone.Core/Datastore/TableMapping.cs",
+      "symbol": "AutoTagging.AutoTag",
+      "table_name": "AutoTagging"
     },
     {
       "id": "table:blocklist",

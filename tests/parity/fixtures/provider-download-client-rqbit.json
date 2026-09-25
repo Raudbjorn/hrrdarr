@@ -1,5 +1,65 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "torrent-submission"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-rqbit/enqueue",
+        "query": {},
+        "transport": "http-api:RQBit"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "url": "https://fixture.invalid/release"
+        },
+        "method": "POST",
+        "path": "/provider-download-client-rqbit/enqueue",
+        "query": {},
+        "transport": "http-api:RQBit"
+      }
+    }
+  ],
+  "protocol": "http-api:RQBit",
   "provider": "provider:download-client:rqbit",
-  "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "url": "https://fixture.invalid/release"
+    },
+    "method": "POST",
+    "path": "/provider-download-client-rqbit/enqueue",
+    "query": {},
+    "transport": "http-api:RQBit"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:download-client:rqbit",
+      "transport": "http-api:RQBit"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:download-client:rqbit"
+    },
+    "status": 200
+  },
+  "settings": {
+    "Host": "fixture-secret",
+    "Port": 8080,
+    "UrlBase": "fixture-secret",
+    "UseSsl": true
+  },
+  "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs"
 }

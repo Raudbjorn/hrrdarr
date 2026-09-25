@@ -1,5 +1,76 @@
 {
+  "expected": {
+    "auth": "none",
+    "capabilities": [
+      "torrentrssindexer-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 400,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-torrentrssindexer/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "rss-feed"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/provider-indexer-torrentrssindexer/rss",
+        "query": {
+          "q": "fixture-series"
+        },
+        "transport": "rss-feed"
+      }
+    }
+  ],
+  "protocol": "rss-feed",
   "provider": "provider:indexer:torrentrssindexer",
-  "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
-  "synthetic": true
+  "request": {
+    "body": {},
+    "method": "GET",
+    "path": "/provider-indexer-torrentrssindexer/rss",
+    "query": {
+      "q": "fixture-series"
+    },
+    "transport": "rss-feed"
+  },
+  "response": {
+    "body": "<?xml version=\"1.0\"?><rss/>",
+    "normalization": {
+      "content_type": "application/xml",
+      "provider_id": "provider:indexer:torrentrssindexer"
+    },
+    "status": 200
+  },
+  "settings": {
+    "AllowZeroSize": true,
+    "BaseUrl": "fixture-secret",
+    "Cookie": "fixture-secret",
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs"
 }

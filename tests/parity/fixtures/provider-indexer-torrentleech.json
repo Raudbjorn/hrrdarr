@@ -1,5 +1,78 @@
 {
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "torrentleech-release-search"
+    ]
+  },
+  "faults": [
+    {
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-torrentleech/deliver",
+        "query": {},
+        "transport": "torrentleech-http-api"
+      }
+    },
+    {
+      "expected_status": 502,
+      "name": "malformed-response",
+      "request": {
+        "body": {
+          "event": "grab"
+        },
+        "method": "POST",
+        "path": "/provider-indexer-torrentleech/deliver",
+        "query": {},
+        "transport": "torrentleech-http-api"
+      }
+    }
+  ],
+  "protocol": "torrentleech-http-api",
   "provider": "provider:indexer:torrentleech",
-  "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
-  "synthetic": true
+  "request": {
+    "body": {
+      "event": "grab"
+    },
+    "method": "POST",
+    "path": "/provider-indexer-torrentleech/deliver",
+    "query": {},
+    "transport": "torrentleech-http-api"
+  },
+  "response": {
+    "body": {
+      "provider": "provider:indexer:torrentleech",
+      "transport": "torrentleech-http-api"
+    },
+    "normalization": {
+      "content_type": "application/json",
+      "provider_id": "provider:indexer:torrentleech"
+    },
+    "status": 200
+  },
+  "settings": {
+    "ApiKey": "fixture-secret",
+    "BaseUrl": "fixture-secret",
+    "FailDownloads": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "MinimumSeeders": 8080,
+    "MultiLanguages": {
+      "kind": "IEnumerable<int>",
+      "value": "fixture"
+    },
+    "RejectBlocklistedTorrentHashesWhileGrabbing": true,
+    "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
+    "SeedCriteria": {
+      "kind": "SeedCriteriaSettings",
+      "value": "fixture"
+    }
+  },
+  "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs"
 }
