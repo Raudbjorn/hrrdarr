@@ -56,7 +56,7 @@
     "transport": "fanzub-rss-feed"
   },
   "response": {
-    "body": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>fixture-series</title><guid>fixture-guid</guid></item></channel></rss>",
+    "body": "<?xml version=\"1.0\"?><rss version=\"2.0\" xmlns:newznab=\"http://www.newznab.com/DTD/2010/feeds/attributes/\"><channel><item><title>fixture-series</title><guid isPermaLink=\"false\">fixture-guid</guid><link>https://releases.example.test/details/fixture</link><enclosure url=\"https://releases.example.test/download/fixture.torrent\" length=\"1048576\" type=\"application/x-bittorrent\"/><category>TV</category><newznab:attr name=\"size\" value=\"1048576\"/><newznab:attr name=\"seeders\" value=\"42\"/></item></channel></rss>",
     "normalization": {
       "content_type": "application/xml",
       "provider_id": "provider:indexer:fanzub"
