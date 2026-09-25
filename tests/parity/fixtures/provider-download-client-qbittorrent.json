@@ -26,8 +26,8 @@
       },
       "evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "Category"
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "SetTorrentLabel"
         }
       ],
       "expected": {
@@ -85,8 +85,8 @@
       },
       "evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "GetStatus"
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "GetConfig"
         }
       ],
       "expected": {
@@ -142,7 +142,7 @@
       "evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "Completed"
+          "symbol": "DownloadItemStatus.Completed"
         }
       ],
       "expected": {
@@ -207,8 +207,8 @@
       },
       "evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "InitialState"
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "SetForceStart"
         }
       ],
       "expected": {
@@ -266,8 +266,8 @@
       },
       "evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "Priority"
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "MoveTorrentToTopInQueue"
         }
       ],
       "expected": {
@@ -324,8 +324,8 @@
       },
       "evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "GetItems"
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "GetTorrents"
         }
       ],
       "expected": {
@@ -390,8 +390,8 @@
       },
       "evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "RemoveItem"
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "RemoveTorrent"
         }
       ],
       "expected": {
@@ -449,8 +449,8 @@
       },
       "evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "AddFrom"
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "/api/v2/torrents/add"
         }
       ],
       "expected": {

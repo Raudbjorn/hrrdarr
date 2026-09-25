@@ -1,13 +1,11 @@
 {
   "cases": [
     {
-      "capability": "category",
+      "capability": "torrent-submission",
       "declared": {
         "auth": "basic:Username+Password",
         "capabilities": [
-          "category",
-          "removal",
-          "submission"
+          "torrent-submission"
         ],
         "parsed": {
           "accepted": true,
@@ -15,153 +13,7 @@
           "protocol": "http-api:Vuze"
         },
         "state": {
-          "operation": "category",
-          "queue_state": "accepted"
-        }
-      },
-      "evidence": [
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-          "symbol": "Label"
-        }
-      ],
-      "expected": {
-        "body": {
-          "arguments": {
-            "torrent-added": {
-              "hashString": "fixture"
-            }
-          },
-          "result": "success",
-          "tag": 1
-        },
-        "capability": "category",
-        "content_type": "application/json",
-        "status": 200
-      },
-      "request": {
-        "body": {
-          "arguments": {
-            "filename": "https://releases.example.test/fixture.torrent"
-          },
-          "method": "torrent-add",
-          "tag": 1
-        },
-        "encoding": "application/json",
-        "headers": {
-          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
-        },
-        "method": "POST",
-        "path": "/transmission/rpc",
-        "query": {},
-        "transport": "http-api:Vuze"
-      },
-      "response": {
-        "body": {
-          "arguments": {
-            "torrent-added": {
-              "hashString": "fixture"
-            }
-          },
-          "result": "success",
-          "tag": 1
-        },
-        "normalization": {
-          "content_type": "application/json",
-          "provider_id": "provider:download-client:vuze"
-        },
-        "status": 200
-      }
-    },
-    {
-      "capability": "removal",
-      "declared": {
-        "auth": "basic:Username+Password",
-        "capabilities": [
-          "category",
-          "removal",
-          "submission"
-        ],
-        "parsed": {
-          "accepted": true,
-          "entity": "download-submission",
-          "protocol": "http-api:Vuze"
-        },
-        "state": {
-          "operation": "removal",
-          "queue_state": "accepted"
-        }
-      },
-      "evidence": [
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
-          "symbol": "RemoveItem"
-        }
-      ],
-      "expected": {
-        "body": {
-          "arguments": {
-            "torrent-added": {
-              "hashString": "fixture"
-            }
-          },
-          "result": "success",
-          "tag": 1
-        },
-        "capability": "removal",
-        "content_type": "application/json",
-        "status": 200
-      },
-      "request": {
-        "body": {
-          "arguments": {
-            "filename": "https://releases.example.test/fixture.torrent"
-          },
-          "method": "torrent-add",
-          "tag": 1
-        },
-        "encoding": "application/json",
-        "headers": {
-          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
-        },
-        "method": "POST",
-        "path": "/transmission/rpc",
-        "query": {},
-        "transport": "http-api:Vuze"
-      },
-      "response": {
-        "body": {
-          "arguments": {
-            "torrent-added": {
-              "hashString": "fixture"
-            }
-          },
-          "result": "success",
-          "tag": 1
-        },
-        "normalization": {
-          "content_type": "application/json",
-          "provider_id": "provider:download-client:vuze"
-        },
-        "status": 200
-      }
-    },
-    {
-      "capability": "submission",
-      "declared": {
-        "auth": "basic:Username+Password",
-        "capabilities": [
-          "category",
-          "removal",
-          "submission"
-        ],
-        "parsed": {
-          "accepted": true,
-          "entity": "download-submission",
-          "protocol": "http-api:Vuze"
-        },
-        "state": {
-          "operation": "submission",
+          "operation": "torrent-submission",
           "queue_state": "accepted"
         }
       },
@@ -181,7 +33,7 @@
           "result": "success",
           "tag": 1
         },
-        "capability": "submission",
+        "capability": "torrent-submission",
         "content_type": "application/json",
         "status": 200
       },
@@ -223,9 +75,7 @@
   "expected": {
     "auth": "basic:Username+Password",
     "capabilities": [
-      "category",
-      "removal",
-      "submission"
+      "torrent-submission"
     ],
     "parsed": {
       "accepted": true,

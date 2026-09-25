@@ -12,11 +12,74 @@
         {
           "evidence": [
             {
-              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-              "symbol": "AddFromMagnetLink"
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "AddMagnet"
             }
           ],
-          "name": "torrent-submission"
+          "name": "submission-uri"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "AddTorrent"
+            }
+          ],
+          "name": "submission-torrent"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "aria2.tellActive"
+            }
+          ],
+          "name": "queue-active"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "aria2.tellWaiting"
+            }
+          ],
+          "name": "queue-waiting"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "aria2.tellStopped"
+            }
+          ],
+          "name": "completion-history"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "aria2.forceRemove"
+            }
+          ],
+          "name": "removal-active"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "aria2.removeDownloadResult"
+            }
+          ],
+          "name": "removal-completed"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+              "symbol": "GetGlobals"
+            }
+          ],
+          "name": "client-status"
         }
       ],
       "protocol_evidence": [
@@ -25,7 +88,18 @@
           "symbol": "IHttpClient"
         }
       ],
-      "public_protocol": "http-api:Aria2"
+      "public_protocol": "http-api:Aria2",
+      "wire_auth": {
+        "evidence": [
+          {
+            "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Proxy.cs",
+            "symbol": "GetToken"
+          }
+        ],
+        "location": "json-rpc-param",
+        "param_index": 0,
+        "scheme": "token"
+      }
     },
     "provider:download-client:deluge": {
       "auth": "password-session-cookie",
@@ -229,11 +303,74 @@
         {
           "evidence": [
             {
-              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-              "symbol": "AddFromMagnetLink"
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+              "symbol": "/api/v2/torrents/add"
             }
           ],
-          "name": "torrent-submission"
+          "name": "submission"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+              "symbol": "GetTorrents"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "DownloadItemStatus.Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+              "symbol": "SetTorrentLabel"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+              "symbol": "MoveTorrentToTopInQueue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+              "symbol": "SetForceStart"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+              "symbol": "RemoveTorrent"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+              "symbol": "GetConfig"
+            }
+          ],
+          "name": "client-status"
         }
       ],
       "protocol_evidence": [
@@ -246,7 +383,18 @@
           "symbol": "GetApiVersion"
         }
       ],
-      "public_protocol": "qbittorrent-web-api:v1-v2"
+      "public_protocol": "qbittorrent-web-api:v1-v2",
+      "wire_auth": {
+        "evidence": [
+          {
+            "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+            "symbol": "ApiKey"
+          }
+        ],
+        "header": "Authorization",
+        "location": "header",
+        "scheme": "Bearer"
+      }
     },
     "provider:download-client:rqbit": {
       "auth": "none",

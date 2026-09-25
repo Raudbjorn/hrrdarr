@@ -238,11 +238,7 @@ def provider_row(family: str, implementation: str, path: Path, inheritance: str,
     functional = contract.get("functional_capabilities")
     if not isinstance(functional, list) or not functional:
         raise SystemExit(f"missing functional capabilities for {identifier}")
-    contexts = provider_context(root, implementation, path, inheritance, fields)
-    reviewed = [{"name": "submission" if family == "download_client" and str(entry.get("name", "")).endswith("submission") else str(entry.get("name", "")), "evidence": entry.get("evidence", [])} for entry in functional if isinstance(entry, dict)]
-    by_capability = {str(entry["name"]): entry for entry in reviewed}
-    by_capability.update({str(entry["name"]): entry for entry in operation_capabilities(family, path, contexts)})
-    capability_evidence = [by_capability[name] for name in sorted(by_capability)]
+    capability_evidence = sorted(({"name": str(entry.get("name", "")), "evidence": entry.get("evidence", [])} for entry in functional if isinstance(entry, dict)), key=lambda entry: entry["name"])
     caps = [str(entry["name"]) for entry in capability_evidence]
     if not all(caps) or any(not entry.get("evidence") for entry in capability_evidence):
         raise SystemExit(f"invalid functional capability contract for {identifier}")
@@ -256,6 +252,7 @@ def provider_row(family: str, implementation: str, path: Path, inheritance: str,
         "protocol_evidence": protocol_evidence,
         "auth": auth,
         "auth_evidence": auth_evidence,
+        "wire_auth": contract.get("wire_auth", {"location": "provider-specific", "evidence": auth_evidence}),
         "config_fields": fields,
         "capabilities": caps,
         "capability_evidence": capability_evidence,
@@ -827,12 +824,14 @@ def wire_request(row: dict[str, object], request: dict[str, object], content_typ
     wire["headers"] = {}
     wire["encoding"] = "application/json" if isinstance(wire["body"], dict) else content_type
     ident, auth = str(row["id"]), str(row["auth"])
+    descriptor = row.get("wire_auth", {})
     if ident.endswith(":qbittorrent"):
         wire["body"] = {"urls": wire["body"]["value"], "category": wire["body"]["category"]}
         wire["encoding"] = "application/x-www-form-urlencoded"
-        wire["headers"]["Authorization"] = "Bearer fixture-api-key"
-    elif ident.endswith(":aria2"):
-        wire["body"]["params"].insert(0, "token:fixture-secret")
+    if descriptor.get("location") == "json-rpc-param":
+        wire["body"]["params"].insert(int(descriptor["param_index"]), "token:fixture-secret")
+    elif descriptor.get("location") == "header":
+        wire["headers"][str(descriptor["header"])] = f"{descriptor['scheme']} fixture-api-key"
     elif auth != "none":
         body, query, headers = wire["body"], wire["query"], wire["headers"]
         if isinstance(body, dict) and any(key in body for key in ("passkey", "apikey", "token", "key")):

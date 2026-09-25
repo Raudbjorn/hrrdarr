@@ -26,20 +26,13 @@ class ProtocolExecutionTests(unittest.TestCase):
                 self.assertEqual(set(provider["capabilities"]), {case["capability"] for case in cases})
                 self.assertTrue(all(case["evidence"] for case in cases))
                 self.assertTrue(all(case["request"]["encoding"] for case in cases))
-
     def test_download_capabilities_are_source_evidenced_when_supported(self):
-        required = {
-            "submission", "queue-status", "completion-detection", "category",
-            "priority", "pause-resume-control", "removal", "client-status",
-        }
         for provider in self.providers:
             if provider["family"] != "download_client":
                 continue
             evidence = {entry["name"] for entry in provider["capability_evidence"]}
-            self.assertTrue(set(provider["capabilities"]) <= evidence)
-            self.assertIn("submission", provider["capabilities"])
-            for capability in required & evidence:
-                self.assertIn(capability, provider["capabilities"])
+            self.assertEqual(set(provider["capabilities"]), evidence)
+            self.assertTrue(any(capability.endswith("submission") or capability.startswith("submission-") for capability in evidence))
 
     def test_qbittorrent_and_aria2_authentication_use_real_wire_locations(self):
         qbit = self.fixtures["provider:download-client:qbittorrent"]
@@ -47,14 +40,12 @@ class ProtocolExecutionTests(unittest.TestCase):
         self.assertEqual("application/x-www-form-urlencoded", submission["request"]["encoding"])
         self.assertEqual({"urls", "category"}, set(submission["request"]["body"]))
         self.assertNotIn("form", submission["request"]["body"])
-
         aria = self.fixtures["provider:download-client:aria2"]
-        request = next(case for case in aria["cases"] if case["capability"] == "submission")["request"]
+        request = next(case for case in aria["cases"] if case["capability"] == "submission-uri")["request"]
         self.assertEqual("token:fixture-secret", request["body"]["params"][0])
         auth_fault = next(fault for fault in aria["faults"] if fault["name"] == "authentication-rejected")
         self.assertEqual("token:invalid-secret", auth_fault["request"]["body"]["params"][0])
         self.assertEqual(request["body"]["params"][1:], auth_fault["request"]["body"]["params"][1:])
-
     def test_response_faults_do_not_mutate_outgoing_requests_and_all_cases_execute(self):
         response_faults = {"malformed-response", "malformed-json", "malformed-xml", "malformed-file", "network-timeout", "disconnect"}
         for provider in self.providers:
@@ -75,6 +66,17 @@ class ProtocolExecutionTests(unittest.TestCase):
                     self.assertEqual(case["response"]["status"], outcome["status"])
                     self.assertEqual(case["expected"], outcome["outcome"])
 
+    def test_independent_audited_operation_oracles_are_complete(self):
+        expected = {
+            "provider:download-client:aria2": {"submission-uri", "submission-torrent", "queue-active", "queue-waiting", "completion-history", "removal-active", "removal-completed", "client-status"},
+            "provider:download-client:qbittorrent": {"submission", "queue-status", "completion-detection", "category", "priority", "pause-resume-control", "removal", "client-status"},
+        }
+        rows = {row["id"]: row for row in self.providers}
+        for provider, capabilities in expected.items():
+            with self.subTest(provider=provider):
+                self.assertEqual(capabilities, set(rows[provider]["capabilities"]))
+                self.assertEqual(capabilities, {case["capability"] for case in self.fixtures[provider]["cases"]})
+                self.assertTrue(rows[provider]["wire_auth"]["evidence"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -253,3 +253,4 @@ Exact verification:
 - cargo test --all-targets — 8 passed across 5 suites.
 
 Scope: generator, generated provider contracts/72 fixtures, protocol executor tests, mock route regression, Rust/Python validators, and this report. No runtime or source-snapshot files changed.
+- Review closure: capability enumeration no longer augments contracts through sibling-file/token heuristics. The reviewed semantic table is the operation oracle; independent tests assert the complete Aria2 and qBittorrent operation sets and source evidence. Aria2 records separate URI/torrent submission, active/waiting/stopped queries, active/completed removal, and globals status. qBittorrent records its eight explicit WebAPI operations. Both declare source-evidenced wire-auth descriptors, which the generator uses to place credentials.

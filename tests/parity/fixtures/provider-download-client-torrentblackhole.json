@@ -1,16 +1,11 @@
 {
   "cases": [
     {
-      "capability": "category",
+      "capability": "torrent-submission",
       "declared": {
         "auth": "none",
         "capabilities": [
-          "category",
-          "client-status",
-          "completion-detection",
-          "queue-status",
-          "removal",
-          "submission"
+          "torrent-submission"
         ],
         "parsed": {
           "entity": "download-file",
@@ -18,311 +13,21 @@
         },
         "state": {
           "file_state": "written",
-          "operation": "category",
+          "operation": "torrent-submission",
           "path": "/var/lib/ultrasonic-fixtures/fixture"
         }
       },
       "evidence": [
         {
           "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "Category"
+          "symbol": "AddFromMagnetLink"
         }
       ],
       "expected": {
         "body": {
           "written": true
         },
-        "capability": "category",
-        "content_type": "application/json",
-        "status": 200
-      },
-      "request": {
-        "body": {
-          "bytes": "fixture-payload"
-        },
-        "encoding": "application/json",
-        "headers": {},
-        "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
-        "query": {},
-        "transport": "watch-folder:TorrentBlackhole"
-      },
-      "response": {
-        "body": {
-          "written": true
-        },
-        "normalization": {
-          "content_type": "application/json",
-          "provider_id": "provider:download-client:torrentblackhole"
-        },
-        "status": 200
-      }
-    },
-    {
-      "capability": "client-status",
-      "declared": {
-        "auth": "none",
-        "capabilities": [
-          "category",
-          "client-status",
-          "completion-detection",
-          "queue-status",
-          "removal",
-          "submission"
-        ],
-        "parsed": {
-          "entity": "download-file",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        },
-        "state": {
-          "file_state": "written",
-          "operation": "client-status",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        }
-      },
-      "evidence": [
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "GetStatus"
-        }
-      ],
-      "expected": {
-        "body": {
-          "written": true
-        },
-        "capability": "client-status",
-        "content_type": "application/json",
-        "status": 200
-      },
-      "request": {
-        "body": {
-          "bytes": "fixture-payload"
-        },
-        "encoding": "application/json",
-        "headers": {},
-        "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
-        "query": {},
-        "transport": "watch-folder:TorrentBlackhole"
-      },
-      "response": {
-        "body": {
-          "written": true
-        },
-        "normalization": {
-          "content_type": "application/json",
-          "provider_id": "provider:download-client:torrentblackhole"
-        },
-        "status": 200
-      }
-    },
-    {
-      "capability": "completion-detection",
-      "declared": {
-        "auth": "none",
-        "capabilities": [
-          "category",
-          "client-status",
-          "completion-detection",
-          "queue-status",
-          "removal",
-          "submission"
-        ],
-        "parsed": {
-          "entity": "download-file",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        },
-        "state": {
-          "file_state": "written",
-          "operation": "completion-detection",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        }
-      },
-      "evidence": [
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "Completed"
-        }
-      ],
-      "expected": {
-        "body": {
-          "written": true
-        },
-        "capability": "completion-detection",
-        "content_type": "application/json",
-        "status": 200
-      },
-      "request": {
-        "body": {
-          "bytes": "fixture-payload"
-        },
-        "encoding": "application/json",
-        "headers": {},
-        "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
-        "query": {},
-        "transport": "watch-folder:TorrentBlackhole"
-      },
-      "response": {
-        "body": {
-          "written": true
-        },
-        "normalization": {
-          "content_type": "application/json",
-          "provider_id": "provider:download-client:torrentblackhole"
-        },
-        "status": 200
-      }
-    },
-    {
-      "capability": "queue-status",
-      "declared": {
-        "auth": "none",
-        "capabilities": [
-          "category",
-          "client-status",
-          "completion-detection",
-          "queue-status",
-          "removal",
-          "submission"
-        ],
-        "parsed": {
-          "entity": "download-file",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        },
-        "state": {
-          "file_state": "written",
-          "operation": "queue-status",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        }
-      },
-      "evidence": [
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "GetItems"
-        }
-      ],
-      "expected": {
-        "body": {
-          "written": true
-        },
-        "capability": "queue-status",
-        "content_type": "application/json",
-        "status": 200
-      },
-      "request": {
-        "body": {
-          "bytes": "fixture-payload"
-        },
-        "encoding": "application/json",
-        "headers": {},
-        "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
-        "query": {},
-        "transport": "watch-folder:TorrentBlackhole"
-      },
-      "response": {
-        "body": {
-          "written": true
-        },
-        "normalization": {
-          "content_type": "application/json",
-          "provider_id": "provider:download-client:torrentblackhole"
-        },
-        "status": 200
-      }
-    },
-    {
-      "capability": "removal",
-      "declared": {
-        "auth": "none",
-        "capabilities": [
-          "category",
-          "client-status",
-          "completion-detection",
-          "queue-status",
-          "removal",
-          "submission"
-        ],
-        "parsed": {
-          "entity": "download-file",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        },
-        "state": {
-          "file_state": "written",
-          "operation": "removal",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        }
-      },
-      "evidence": [
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "RemoveItem"
-        }
-      ],
-      "expected": {
-        "body": {
-          "written": true
-        },
-        "capability": "removal",
-        "content_type": "application/json",
-        "status": 200
-      },
-      "request": {
-        "body": {
-          "bytes": "fixture-payload"
-        },
-        "encoding": "application/json",
-        "headers": {},
-        "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
-        "query": {},
-        "transport": "watch-folder:TorrentBlackhole"
-      },
-      "response": {
-        "body": {
-          "written": true
-        },
-        "normalization": {
-          "content_type": "application/json",
-          "provider_id": "provider:download-client:torrentblackhole"
-        },
-        "status": 200
-      }
-    },
-    {
-      "capability": "submission",
-      "declared": {
-        "auth": "none",
-        "capabilities": [
-          "category",
-          "client-status",
-          "completion-detection",
-          "queue-status",
-          "removal",
-          "submission"
-        ],
-        "parsed": {
-          "entity": "download-file",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        },
-        "state": {
-          "file_state": "written",
-          "operation": "submission",
-          "path": "/var/lib/ultrasonic-fixtures/fixture"
-        }
-      },
-      "evidence": [
-        {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "AddFrom"
-        }
-      ],
-      "expected": {
-        "body": {
-          "written": true
-        },
-        "capability": "submission",
+        "capability": "torrent-submission",
         "content_type": "application/json",
         "status": 200
       },
@@ -352,12 +57,7 @@
   "expected": {
     "auth": "none",
     "capabilities": [
-      "category",
-      "client-status",
-      "completion-detection",
-      "queue-status",
-      "removal",
-      "submission"
+      "torrent-submission"
     ],
     "parsed": {
       "entity": "download-file",
