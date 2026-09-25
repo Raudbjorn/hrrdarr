@@ -78,3 +78,40 @@ None known. The frontend has no configured test script, and this registry-only t
 - Confirmed the fixture is generated rather than hand-maintained, parent-owned files and globs are rejected before ownership overlap checks, and every structured prompt value is checked in its own role block on every applicable surface.
 - No concerns known; this remains a standard-library-only registry-generator change.
 - Final RED: python -m unittest tests/test_sync_agents.py exited 1 because src/main.rs/**, src/lib.rs/**, and src/providers/mod.rs/** were accepted; after reserving them, the final GREEN run again reported Ran 3 tests ... OK.
+
+## Fix Round 2
+
+### Changes
+
+- Replaced obsolete reserved paths with the actual parent-owned shared manifests at tests/parity/** and migration ordering file at src/db/migrations.rs; retained the other concrete generated, registry, root-module, and test-harness paths.
+- Assigned testing-verification the plan-owned tests/*.rs and tests/e2e/** paths alongside its contract and fixture directories. The ownership matcher now distinguishes top-level file globs from recursive directories, preserving disjoint ownership.
+- Strengthened renderer coverage to assert canonical name, description, dependencies, owns, tools, role, and every structured prompt list in its rendered section across root AGENTS, Claude AGENTS and role definitions, OMP role definitions, and the applicable OMP registry fields.
+- Regenerated all derived AGENTS, Claude, OMP, and golden-fixture surfaces from agents/registry.json.
+
+### TDD evidence
+
+- RED: python -m unittest tests/test_sync_agents.py exited 1 after adding the section-aware and ownership expectations; existing ownership omitted tests/*.rs and tests/e2e/**, and the old validator rejected concrete parent-owned paths before testing parent ownership.
+- GREEN: python -m unittest tests/test_sync_agents.py passed all 4 tests after the registry, matcher, reservations, and generated outputs were corrected.
+
+### Exact verification results
+
+| Command | Result |
+| --- | --- |
+| python -m py_compile tools/sync_agents.py tests/test_sync_agents.py | passed; no output |
+| python -m unittest tests/test_sync_agents.py | passed: 4 tests, OK |
+| python tools/sync_agents.py --check | passed: agent registry and generated outputs are current |
+| cargo test | passed: 1 suite, 1 test |
+| git diff --check | passed; no output |
+
+### Files changed
+
+- agents/registry.json; tests/fixtures/agents/registry.json
+- tools/sync_agents.py; tests/test_sync_agents.py
+- AGENTS.md; .claude/AGENTS.md; .claude/agents/testing-verification.md
+- .omp/agents/registry.yaml; .omp/agents/testing-verification.yaml
+
+### Fix Round 2 self-review
+
+- Confirmed tests/parity/** and src/db/migrations.rs are explicitly reserved, while testing-verification owns only disjoint test targets and cannot claim the parent paths.
+- Confirmed the new assertions parse and compare each list within its own section rather than searching the whole role block, so duplicated key-file text cannot mask a missing or misplaced field.
+- No concerns known; implementation remains deterministic and uses only the Python standard library.

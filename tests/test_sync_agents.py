@@ -30,17 +30,52 @@ FIELDS = {
     "name", "description", "dependencies", "owns", "tools", "role", "context",
     "responsibilities", "key_files", "constraints", "success_criteria", "handoff",
 }
-def canonical_values(entry: dict[str, str | list[str]]) -> list[str]:
-    role = entry["role"]
-    assert isinstance(role, str)
-    values = [role]
-    for field in (
-        "context", "responsibilities", "key_files", "constraints", "success_criteria", "handoff",
-    ):
-        value = entry[field]
-        assert isinstance(value, list)
-        values.extend(value)
-    return values
+PROMPT_SECTIONS = (
+    ("Context", "context"),
+    ("Responsibilities", "responsibilities"),
+    ("Key Files", "key_files"),
+    ("Constraints", "constraints"),
+    ("Success Criteria", "success_criteria"),
+    ("Handoff", "handoff"),
+)
+
+
+def markdown_section(surface: str, heading: str) -> list[str]:
+    marker = f"### {heading}\n"
+    _, found, remainder = surface.partition(marker)
+    assert found, heading
+    return [line[2:] for line in remainder.split("\n### ", 1)[0].splitlines() if line.startswith("- ")]
+
+
+def claude_section(surface: str, heading: str) -> list[str]:
+    marker = f"## {heading}\n"
+    _, found, remainder = surface.partition(marker)
+    assert found, heading
+    return [line[2:] for line in remainder.split("\n## ", 1)[0].splitlines() if line.startswith("- ")]
+
+
+def yaml_list_section(surface: str, heading: str, indent: int) -> list[str]:
+    marker = " " * indent + f"{heading}:"
+    lines = surface.splitlines()
+    if marker not in lines:
+        assert marker + " []" in lines, heading
+        return []
+    index = lines.index(marker)
+    item_prefix = " " * (indent + 2) + "- "
+    items = []
+    for line in lines[index + 1:]:
+        if line.startswith(item_prefix):
+            items.append(json.loads(line[len(item_prefix):]))
+        elif line and len(line) - len(line.lstrip()) <= indent:
+            break
+    return items
+
+
+def yaml_scalar(surface: str, key: str, indent: int = 0) -> str:
+    prefixes = (" " * indent + f"{key}: ", " " * indent + f"- {key}: ")
+    line = next(line for line in surface.splitlines() if line.startswith(prefixes))
+    prefix = next(prefix for prefix in prefixes if line.startswith(prefix))
+    return json.loads(line[len(prefix):])
 def markdown_role_block(surface: str, role: str) -> str:
     start = f"## {role}\n"
     _, marker, remainder = surface.partition(start)
@@ -102,23 +137,76 @@ class SyncAgentsTests(unittest.TestCase):
             self.assertIn(f'file: "{role}.yaml"', omp_registry)
             if not entry["dependencies"]:
                 self.assertIn(f'file: "{role}.yaml"\n    dependencies:\n      []', omp_registry)
-    def test_every_canonical_value_is_rendered_on_every_applicable_surface(self) -> None:
+    def test_every_canonical_field_is_rendered_in_its_own_section(self) -> None:
         registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
         root_agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         claude_agents = (ROOT / ".claude" / "AGENTS.md").read_text(encoding="utf-8")
         omp_registry = (ROOT / ".omp" / "agents" / "registry.yaml").read_text(encoding="utf-8")
         for entry in registry["agents"]:
             role = entry["name"]
-            role_surfaces = [
-                markdown_role_block(root_agents, role),
-                markdown_role_block(claude_agents, role),
-                omp_registry_role_block(omp_registry, role),
-                (ROOT / ".claude" / "agents" / f"{role}.md").read_text(encoding="utf-8"),
-                (ROOT / ".omp" / "agents" / f"{role}.yaml").read_text(encoding="utf-8"),
-            ]
-            for surface in role_surfaces:
-                for value in canonical_values(entry):
-                    self.assertIn(value, surface, (role, value))
+            root_block = markdown_role_block(root_agents, role)
+            claude_block = markdown_role_block(claude_agents, role)
+            claude_definition = (ROOT / ".claude" / "agents" / f"{role}.md").read_text(encoding="utf-8")
+            omp_definition = (ROOT / ".omp" / "agents" / f"{role}.yaml").read_text(encoding="utf-8")
+            omp_registry_block = omp_registry_role_block(omp_registry, role)
+
+            dependencies = entry["dependencies"] or ["none"]
+            self.assertTrue(root_block.startswith(
+                f"## {role}\n\n**Description:** {entry['description']}\n\n**Dependencies:** {', '.join(dependencies)}\n\n### Owns\n"
+            ))
+            self.assertTrue(claude_block.startswith(
+                f"## {role}\n\n**Description:** {entry['description']}\n\n**Dependencies:** {', '.join(dependencies)}\n\n### Owns\n"
+            ))
+            self.assertTrue(claude_definition.startswith(
+                f"---\nname: {role}\ndescription: {entry['description']}\ntools: {', '.join(entry['tools'])}\n---\n"
+            ))
+            self.assertEqual(yaml_scalar(omp_definition, "name"), role)
+            self.assertEqual(yaml_scalar(omp_definition, "description"), entry["description"])
+            self.assertEqual(yaml_scalar(omp_registry_block, "name", 2), role)
+
+            expected_dependencies = entry["dependencies"]
+            expected_owns = entry["owns"]
+            expected_tools = entry["tools"]
+            for surface, section in ((root_block, markdown_section), (claude_block, markdown_section)):
+                dependencies = entry["dependencies"] or ["none"]
+                self.assertEqual(section(surface, "Owns"), expected_owns, (role, "owns"))
+                self.assertEqual(section(surface, "Tools"), expected_tools, (role, "tools"))
+                self.assertIn(f"**Dependencies:** {', '.join(dependencies)}", surface, (role, "dependencies"))
+            self.assertEqual(claude_section(claude_definition, "Dependencies"), expected_dependencies or ["none"])
+            self.assertEqual(claude_section(claude_definition, "Owns"), expected_owns)
+            self.assertEqual(yaml_list_section(omp_definition, "dependencies", 0), expected_dependencies)
+            self.assertEqual(yaml_list_section(omp_definition, "owns", 0), expected_owns)
+            self.assertEqual(yaml_list_section(omp_definition, "tools", 0), expected_tools)
+            self.assertEqual(yaml_list_section(omp_registry_block, "dependencies", 4), expected_dependencies)
+            self.assertEqual(yaml_list_section(omp_registry_block, "owns", 4), expected_owns)
+
+            for heading, field in PROMPT_SECTIONS:
+                expected = entry[field]
+                for surface, section in ((root_block, markdown_section), (claude_block, markdown_section), (claude_definition, claude_section)):
+                    self.assertEqual(section(surface, heading), expected, (role, heading))
+                self.assertEqual(yaml_list_section(omp_definition, field, 2), expected, (role, field))
+                self.assertEqual(yaml_list_section(omp_registry_block, field, 6), expected, (role, field))
+            self.assertIn(f"### Role\n{entry['role']}\n", root_block)
+            self.assertIn(f"### Role\n{entry['role']}\n", claude_block)
+            self.assertEqual(claude_definition.split("\n# ", 1)[1].split("\n## ", 1)[0].strip(), entry["role"])
+            self.assertEqual(yaml_scalar(omp_definition, "role", 2), entry["role"])
+            self.assertEqual(yaml_scalar(omp_registry_block, "role", 6), entry["role"])
+
+    def test_testing_verification_owns_plan_test_targets_without_shared_manifests(self) -> None:
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        testing_entry = next(entry for entry in registry["agents"] if entry["name"] == "testing-verification")
+        self.assertEqual(
+            testing_entry["owns"],
+            [
+                "tests/contracts/**",
+                "tests/fixtures/providers/**",
+                "tests/fixtures/commands/**",
+                "tests/fixtures/domain/**",
+                "tests/*.rs",
+                "tests/e2e/**",
+            ],
+        )
+        self.assertEqual(testing_entry["key_files"][-2:], ["tests/*.rs", "tests/e2e/**"])
 
     def test_validation_rejects_missing_fields_aliases_dependencies_cycles_and_overlap(self) -> None:
         registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
@@ -148,17 +236,23 @@ class SyncAgentsTests(unittest.TestCase):
         with self.assertRaisesRegex(sync_agents.RegistryError, "ownership overlap"):
             sync_agents.validate_registry(overlapping_ownership)
         for parent_path in (
-            "tests/**",
-            "tests/fixtures/agents/**",
+            "AGENTS.md",
+            "agents/registry.json",
             "agents/templates/**",
-            "tests/manifests/**",
-            "src/app.rs/**",
-            "src/api/mod.rs/**",
-            "src/providers/registry.rs/**",
-            "src/main.rs/**",
-            "src/lib.rs/**",
-            "src/providers/mod.rs/**",
-            "migrations/**",
+            ".claude/AGENTS.md",
+            ".claude/agents/**",
+            ".omp/agents/**",
+            "tools/sync_agents.py",
+            "tests/test_sync_agents.py",
+            "tests/fixtures/agents/**",
+            "tests/parity/**",
+            "src/app.rs",
+            "src/api/mod.rs",
+            "src/providers/registry.rs",
+            "src/main.rs",
+            "src/lib.rs",
+            "src/providers/mod.rs",
+            "src/db/migrations.rs",
         ):
             with self.subTest(parent_path=parent_path):
                 reserved_parent_path = json.loads(json.dumps(registry))

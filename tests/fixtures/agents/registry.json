@@ -500,7 +500,9 @@
         "tests/contracts/**",
         "tests/fixtures/providers/**",
         "tests/fixtures/commands/**",
-        "tests/fixtures/domain/**"
+        "tests/fixtures/domain/**",
+        "tests/*.rs",
+        "tests/e2e/**"
       ],
       "tools": [
         "Read",
@@ -524,7 +526,9 @@
         "tests/contracts/**",
         "tests/fixtures/providers/**",
         "tests/fixtures/commands/**",
-        "tests/fixtures/domain/**"
+        "tests/fixtures/domain/**",
+        "tests/*.rs",
+        "tests/e2e/**"
       ],
       "constraints": [
         "Sonarr source is requirements and behavior reference only; never port C# logic directly.",

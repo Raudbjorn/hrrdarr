@@ -14,6 +14,8 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 - tests/fixtures/providers/**
 - tests/fixtures/commands/**
 - tests/fixtures/domain/**
+- tests/*.rs
+- tests/e2e/**
 
 ## Context
 - Own shared test fixtures and verification coverage only.
@@ -29,6 +31,8 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 - tests/fixtures/providers/**
 - tests/fixtures/commands/**
 - tests/fixtures/domain/**
+- tests/*.rs
+- tests/e2e/**
 
 ## Constraints
 - Sonarr source is requirements and behavior reference only; never port C# logic directly.

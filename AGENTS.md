@@ -507,6 +507,8 @@ Import List Provider Specialist
 - tests/fixtures/providers/**
 - tests/fixtures/commands/**
 - tests/fixtures/domain/**
+- tests/*.rs
+- tests/e2e/**
 
 ### Tools
 - Read
@@ -533,6 +535,8 @@ Testing and Verification Specialist
 - tests/fixtures/providers/**
 - tests/fixtures/commands/**
 - tests/fixtures/domain/**
+- tests/*.rs
+- tests/e2e/**
 
 ### Constraints
 - Sonarr source is requirements and behavior reference only; never port C# logic directly.

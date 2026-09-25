@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatchcase
 import json
 import sys
 from pathlib import Path
@@ -21,16 +22,17 @@ PARENT_OWNED_PATHS = (
     ".claude/AGENTS.md",
     ".claude/agents/**",
     ".omp/agents/**",
+    "tools/sync_agents.py",
     "tests/test_sync_agents.py",
     "tests/fixtures/agents/**",
-    "tests/manifests/**",
+    "tests/parity/**",
     "src/app.rs",
     "src/api/mod.rs",
     "src/providers/registry.rs",
     "src/main.rs",
     "src/lib.rs",
     "src/providers/mod.rs",
-    "migrations/**",
+    "src/db/migrations.rs",
 )
 CANONICAL_ROLES = (
     "schema-migration",
@@ -89,20 +91,42 @@ def _require_strings(value: Any, field: str, role: str, *, nonempty: bool = True
     for item in value:
         _require_string(item, field, role)
 
+def _glob_matches(pattern: str, path: str) -> bool:
+    pattern_parts = pattern.split("/")
+    path_parts = path.split("/")
 
-def _glob_prefix(pattern: str) -> str:
-    return pattern.split("*", 1)[0].rstrip("/")
+    def matches(pattern_index: int, path_index: int) -> bool:
+        if pattern_index == len(pattern_parts):
+            return path_index == len(path_parts)
+        pattern_part = pattern_parts[pattern_index]
+        if pattern_part == "**":
+            return any(matches(pattern_index + 1, index) for index in range(path_index, len(path_parts) + 1))
+        return (
+            path_index < len(path_parts)
+            and fnmatchcase(path_parts[path_index], pattern_part)
+            and matches(pattern_index + 1, path_index + 1)
+        )
+
+    return matches(0, 0)
+
+
+def _glob_samples(pattern: str) -> set[str]:
+    paths = [()]
+    for pattern_part in pattern.split("/"):
+        if pattern_part == "**":
+            variants = ((), ("owned",), ("owned.rs",), ("owned", "item.rs"))
+        elif "*" in pattern_part:
+            variants = (("owned",), ("owned.rs",))
+        else:
+            variants = ((pattern_part,),)
+        paths = [path + variant for path in paths for variant in variants]
+    return {"/".join(path) for path in paths}
 
 
 def _globs_overlap(left: str, right: str) -> bool:
-    if left == right:
-        return True
-    left_prefix, right_prefix = _glob_prefix(left), _glob_prefix(right)
-    if left_prefix == right_prefix:
-        return bool(left_prefix)
-    return bool(left_prefix and right_prefix and (
-        left_prefix.startswith(right_prefix + "/") or right_prefix.startswith(left_prefix + "/")
-    ))
+    return any(
+        _glob_matches(right, path) for path in _glob_samples(left)
+    ) or any(_glob_matches(left, path) for path in _glob_samples(right))
 
 
 def validate_registry(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -165,8 +189,6 @@ def validate_registry(data: dict[str, Any]) -> list[dict[str, Any]]:
     claimed: list[tuple[str, str]] = []
     for role in CANONICAL_ROLES:
         for pattern in by_name[role]["owns"]:
-            if not pattern.endswith("/**"):
-                raise RegistryError(f"{role}: owns glob must end in /**: {pattern}")
             for parent_path in PARENT_OWNED_PATHS:
                 if _globs_overlap(pattern, parent_path):
                     raise RegistryError(
