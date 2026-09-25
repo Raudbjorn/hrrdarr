@@ -1,8 +1,465 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "category",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "client-status",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "completion-detection",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "pause-resume-control",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "Priority"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "priority",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "queue-status",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "removal",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RTorrent"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": "methodResponse",
+        "capability": "submission",
+        "content_type": "text/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>",
+        "normalization": {
+          "content_type": "text/xml",
+          "provider_id": "provider:download-client:rtorrent"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "basic:Username+Password",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,42 +473,91 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
-        "method": "POST",
-        "path": "/RPC2",
-        "query": {
-          "authorization": "invalid"
-        },
-        "transport": "http-api:RTorrent"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-xml",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/RPC2",
         "query": {},
         "transport": "http-api:RTorrent"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-xml",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
         "method": "POST",
         "path": "/RPC2",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:RTorrent"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+        "encoding": "text/xml",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/RPC2",
+        "query": {},
+        "transport": "http-api:RTorrent"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -59,6 +565,10 @@
   "provider": "provider:download-client:rtorrent",
   "request": {
     "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
+    "encoding": "text/xml",
+    "headers": {
+      "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+    },
     "method": "POST",
     "path": "/RPC2",
     "query": {},

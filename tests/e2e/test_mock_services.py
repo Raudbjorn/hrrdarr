@@ -74,7 +74,7 @@ class MockServicesProtocolTests(unittest.TestCase):
         fixtures = {json.loads(path.read_text())["provider"]: json.loads(path.read_text()) for path in (ROOT / "tests/parity/fixtures").glob("provider-*.json")}
         qbit = fixtures["provider:download-client:qbittorrent"]
         request = qbit["request"]
-        status, _, body = self.request(request["path"], {request["body"]["form"]: request["body"]["value"], "category": request["body"]["category"]})
+        status, _, body = self.request(request["path"], request["body"])
         self.assertEqual((request["method"], qbit["response"]["status"], qbit["response"]["body"]), ("POST", status, body.decode()))
         sab = fixtures["provider:download-client:sabnzbd"]
         status, _, body = self.request(sab["request"]["path"] + "?" + urlencode(sab["request"]["query"]))

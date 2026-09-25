@@ -1,4 +1,70 @@
 {
+  "cases": [
+    {
+      "capability": "traktpopularimport-catalog-fetch",
+      "declared": {
+        "auth": "token:AccessToken+RefreshToken",
+        "capabilities": [
+          "traktpopularimport-catalog-fetch"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "trakt:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "candidate_count": 1,
+          "external_id": "trakt:1",
+          "operation": "traktpopularimport-catalog-fetch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
+          "symbol": "CleanupListItems"
+        }
+      ],
+      "expected": {
+        "body": [
+          {
+            "ids": {
+              "trakt": 1
+            },
+            "title": "fixture-series"
+          }
+        ],
+        "capability": "traktpopularimport-catalog-fetch",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "GET",
+        "path": "/movies/popular",
+        "query": {},
+        "transport": "http-api:TraktPopularImport"
+      },
+      "response": {
+        "body": [
+          {
+            "ids": {
+              "trakt": 1
+            },
+            "title": "fixture-series"
+          }
+        ],
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:import-list:traktpopularimport"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:AccessToken+RefreshToken",
     "capabilities": [
@@ -17,42 +83,91 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "GET",
         "path": "/movies/popular",
         "query": {},
         "transport": "http-api:TraktPopularImport"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
         },
         "method": "GET",
         "path": "/movies/popular",
         "query": {},
         "transport": "http-api:TraktPopularImport"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "GET",
         "path": "/movies/popular",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:TraktPopularImport"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "GET",
+        "path": "/movies/popular",
+        "query": {},
+        "transport": "http-api:TraktPopularImport"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -60,6 +175,10 @@
   "provider": "provider:import-list:traktpopularimport",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
+    },
     "method": "GET",
     "path": "/movies/popular",
     "query": {},

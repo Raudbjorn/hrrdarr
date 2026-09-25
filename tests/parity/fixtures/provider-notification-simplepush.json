@@ -1,4 +1,60 @@
 {
+  "cases": [
+    {
+      "capability": "simplepush-notification-delivery",
+      "declared": {
+        "auth": "token:Key",
+        "capabilities": [
+          "simplepush-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "simplepush-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "status": "ok"
+        },
+        "capability": "simplepush-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "key": "fixture-key",
+          "msg": "fixture-series",
+          "title": "Grab"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/send",
+        "query": {},
+        "transport": "simplepush-http-api"
+      },
+      "response": {
+        "body": {
+          "status": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:simplepush"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:Key",
     "capabilities": [
@@ -15,35 +71,58 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
-          "key": "fixture-key",
+          "key": "invalid-key",
           "msg": "fixture-series",
           "title": "Grab"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/send",
         "query": {},
         "transport": "simplepush-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "key": "fixture-key",
+          "msg": "fixture-series",
+          "title": "Grab"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/send",
         "query": {},
         "transport": "simplepush-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -52,12 +131,39 @@
           "msg": "fixture-series",
           "title": "Grab"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/send",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "simplepush-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "key": "fixture-key",
+          "msg": "fixture-series",
+          "title": "Grab"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/send",
+        "query": {},
+        "transport": "simplepush-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -69,6 +175,8 @@
       "msg": "fixture-series",
       "title": "Grab"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/send",
     "query": {},

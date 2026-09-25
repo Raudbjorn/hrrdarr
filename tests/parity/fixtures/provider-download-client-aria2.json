@@ -1,8 +1,588 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            "token:fixture-secret",
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": {
+            "version": "1.36.0"
+          }
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.getVersion",
+          "params": [
+            "token:fixture-secret"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": {
+            "version": "1.36.0"
+          }
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "complete"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": []
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.tellStopped",
+          "params": [
+            "token:fixture-secret",
+            0,
+            1
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": []
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            "token:fixture-secret",
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "Queue"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "capability": "priority",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            "token:fixture-secret",
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": []
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.tellActive",
+          "params": [
+            "token:fixture-secret"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": []
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "OK"
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.remove",
+          "params": [
+            "token:fixture-secret",
+            "fixture-gid"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "OK"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "token:SecretToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Aria2"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            "token:fixture-secret",
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "result": "2089b05ecca3d829"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:aria2"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:SecretToken",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,40 +596,70 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "id": "fixture",
           "jsonrpc": "2.0",
           "method": "aria2.addUri",
           "params": [
+            "token:invalid-secret",
             [
               "https://releases.example.test/fixture.torrent"
             ]
           ]
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/jsonrpc",
         "query": {},
         "transport": "http-api:Aria2"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            "token:fixture-secret",
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/jsonrpc",
         "query": {},
         "transport": "http-api:Aria2"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -58,17 +668,51 @@
           "jsonrpc": "2.0",
           "method": "aria2.addUri",
           "params": [
+            "token:fixture-secret",
             [
               "https://releases.example.test/fixture.torrent"
             ]
           ]
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/jsonrpc",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:Aria2"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            "token:fixture-secret",
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Aria2"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -80,11 +724,14 @@
       "jsonrpc": "2.0",
       "method": "aria2.addUri",
       "params": [
+        "token:fixture-secret",
         [
           "https://releases.example.test/fixture.torrent"
         ]
       ]
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/jsonrpc",
     "query": {},

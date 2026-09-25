@@ -1,8 +1,481 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "category",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "client-status",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "completion-detection",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "pause-resume-control",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "Priority"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "priority",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "queue-status",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "RemoveTorrent"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "removal",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:UTorrent"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "submission",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:utorrent"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "basic:Username+Password",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,29 +489,40 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/gui/",
         "query": {
           "action": "add-url",
           "s": "https://releases.example.test/fixture.torrent",
-          "token": "fixture-token"
+          "token": "invalid-token"
         },
         "transport": "http-api:UTorrent"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/gui/",
         "query": {
@@ -47,22 +531,57 @@
           "token": "fixture-token"
         },
         "transport": "http-api:UTorrent"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/gui/",
         "query": {
           "action": "add-url",
           "s": "https://releases.example.test/fixture.torrent",
-          "timeout": "1",
           "token": "fixture-token"
         },
         "transport": "http-api:UTorrent"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -70,6 +589,8 @@
   "provider": "provider:download-client:utorrent",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {},
     "method": "GET",
     "path": "/gui/",
     "query": {

@@ -1,4 +1,64 @@
 {
+  "cases": [
+    {
+      "capability": "pushbullet-notification-delivery",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "pushbullet-notification-delivery"
+        ],
+        "parsed": {
+          "delivery_id": "fixture-push",
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_id": "fixture-push",
+          "delivery_state": "accepted",
+          "operation": "pushbullet-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "iden": "fixture-push"
+        },
+        "capability": "pushbullet-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "body": "grabbed",
+          "title": "fixture-series",
+          "type": "note"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/v2/pushes",
+        "query": {},
+        "transport": "pushbullet-http-api"
+      },
+      "response": {
+        "body": {
+          "iden": "fixture-push"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:pushbullet"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -17,35 +77,62 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "body": "grabbed",
           "title": "fixture-series",
           "type": "note"
         },
-        "method": "POST",
-        "path": "/v2/pushes",
-        "query": {},
-        "transport": "pushbullet-http-api"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
         },
         "method": "POST",
         "path": "/v2/pushes",
         "query": {},
         "transport": "pushbullet-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "body": "grabbed",
+          "title": "fixture-series",
+          "type": "note"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/v2/pushes",
+        "query": {},
+        "transport": "pushbullet-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -54,12 +141,43 @@
           "title": "fixture-series",
           "type": "note"
         },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "POST",
         "path": "/v2/pushes",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "pushbullet-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "body": "grabbed",
+          "title": "fixture-series",
+          "type": "note"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/v2/pushes",
+        "query": {},
+        "transport": "pushbullet-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -70,6 +188,10 @@
       "body": "grabbed",
       "title": "fixture-series",
       "type": "note"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
     },
     "method": "POST",
     "path": "/v2/pushes",

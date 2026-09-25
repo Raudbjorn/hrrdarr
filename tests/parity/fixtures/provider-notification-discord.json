@@ -1,4 +1,60 @@
 {
+  "cases": [
+    {
+      "capability": "discord-notification-delivery",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "discord-notification-delivery"
+        ],
+        "parsed": {
+          "delivery_id": "fixture-message",
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_id": "fixture-message",
+          "delivery_state": "accepted",
+          "operation": "discord-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-message"
+        },
+        "capability": "discord-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "content": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/webhooks/fixture-id/fixture-token",
+        "query": {},
+        "transport": "http-webhook:Discord"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-message"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:discord"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -17,31 +73,69 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "content": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api/webhooks/fixture-id/fixture-token",
         "query": {},
         "transport": "http-webhook:Discord"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "content": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api/webhooks/fixture-id/fixture-token",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-webhook:Discord"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "content": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/webhooks/fixture-id/fixture-token",
+        "query": {},
+        "transport": "http-webhook:Discord"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -51,6 +145,8 @@
     "body": {
       "content": "fixture-series grabbed"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/api/webhooks/fixture-id/fixture-token",
     "query": {},

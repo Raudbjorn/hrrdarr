@@ -14,6 +14,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from xml.etree import ElementTree
 from typing import Iterable
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,7 +52,8 @@ PROPERTY = re.compile(
 )
 SCHEDULED = re.compile(r"new\s+ScheduledTask\s*\{(?P<body>.*?)\}", re.DOTALL)
 TYPE_NAME = re.compile(r"TypeName\s*=\s*typeof\((?P<name>\w+)\)")
-TABLE = re.compile(r'\bMapper\.Entity<(?P<model>[\w.]+(?:<[^>]+>)?)>\(\s*\"(?P<table>[^\"]+)\"\s*\)')
+TABLE = re.compile(r'\bMapper\.Entity<(?P<model>[\w.]+(?:<[^>]+>)?)>\(\s*"(?P<table>[^"]+)"\s*\)')
+OPERATION = re.compile(r"\b(?:public|protected)\s+(?:override\s+)?[\w.<>,?\[\]]+\s+(?P<name>[A-Z]\w*)\s*\(")
 
 
 def stable(value: str) -> str:
@@ -179,6 +181,30 @@ def first_symbol(paths: list[Path], pattern: str) -> tuple[Path, str] | None:
             return path, match.group(0)
     return None
 
+def operation_capabilities(family: str, implementation_path: Path, contexts: list[Path]) -> list[dict[str, object]]:
+    """Audit concrete download-client operations; other families use reviewed protocol contracts."""
+    if family != "download_client":
+        return []
+    paths = [implementation_path]
+    paths.extend(candidate for candidate in sorted(implementation_path.parent.glob("*.cs")) if candidate != implementation_path)
+    operations: dict[str, dict[str, object]] = {}
+    checks = (
+        ("submission", r"Add(?:From|Torrent|Url|Nzb|File|Magnet)"),
+        ("queue-status", r"Get(?:Items|Queue|Torrents|Downloads|History)"),
+        ("completion-detection", r"(?:Completed|complete)"),
+        ("category", r"(?:Category|Label)"),
+        ("priority", r"(?:Priority|TopPrio|Queue)"),
+        ("pause-resume-control", r"(?:Pause|Resume|ForceStart|InitialState)"),
+        ("removal", r"(?:RemoveItem|RemoveTorrent|Delete(?:Torrent|Task)?)"),
+        ("client-status", r"(?:GetStatus|GetVersion|TestConnection)"),
+    )
+    for candidate in paths:
+        body = text(candidate)
+        for name, pattern in checks:
+            match = re.search(pattern, body)
+            if match:
+                operations.setdefault(name, {"name": name, "evidence": [evidence(candidate, match.group(0))]})
+    return [operations[name] for name in sorted(operations)]
 
 def semantic_contracts() -> dict[str, dict[str, object]]:
     """Load the reviewed, exhaustive per-provider protocol/auth contract table."""
@@ -212,9 +238,13 @@ def provider_row(family: str, implementation: str, path: Path, inheritance: str,
     functional = contract.get("functional_capabilities")
     if not isinstance(functional, list) or not functional:
         raise SystemExit(f"missing functional capabilities for {identifier}")
-    caps = [str(entry.get("name", "")) for entry in functional if isinstance(entry, dict)]
-    capability_evidence = [evidence for entry in functional if isinstance(entry, dict) for evidence in entry.get("evidence", [])]
-    if not all(caps) or not capability_evidence:
+    contexts = provider_context(root, implementation, path, inheritance, fields)
+    reviewed = [{"name": "submission" if family == "download_client" and str(entry.get("name", "")).endswith("submission") else str(entry.get("name", "")), "evidence": entry.get("evidence", [])} for entry in functional if isinstance(entry, dict)]
+    by_capability = {str(entry["name"]): entry for entry in reviewed}
+    by_capability.update({str(entry["name"]): entry for entry in operation_capabilities(family, path, contexts)})
+    capability_evidence = [by_capability[name] for name in sorted(by_capability)]
+    caps = [str(entry["name"]) for entry in capability_evidence]
+    if not all(caps) or any(not entry.get("evidence") for entry in capability_evidence):
         raise SystemExit(f"invalid functional capability contract for {identifier}")
     return {
         "id": identifier,
@@ -499,10 +529,14 @@ def _validate_generated_round1(providers: list[dict[str, object]], batches_: lis
             if evidence_error: errors.append(evidence_error)
         for key in ("protocol_evidence", "auth_evidence", "capability_evidence"):
             values = provider.get(key, [])
-            if not values: errors.append(f"missing {key}")
+            if not values:
+                errors.append(f"missing {key}")
             for value in values:
-                evidence_error = validate_evidence(value, key)
-                if evidence_error: errors.append(evidence_error)
+                entries = value.get("evidence", []) if key == "capability_evidence" and isinstance(value, dict) else [value]
+                for entry in entries:
+                    evidence_error = validate_evidence(entry, key)
+                    if evidence_error:
+                        errors.append(evidence_error)
     members = [member for batch in batches_ for member in batch.get("members", [])]
     if len(members) != len(set(members)) or set(members) != set(provider_ids): errors.append("missing or duplicate batch member")
     if len(batches_) != len({str(batch.get("id")) for batch in batches_}): errors.append("duplicate batch")
@@ -788,6 +822,128 @@ def provider_faults(request: dict[str, object], auth: object, malformed_kind: st
     if auth != "none": faults.insert(0, {"name": "authentication-rejected", "request": altered("auth"), "expected_status": 401})
     return faults
 
+def wire_request(row: dict[str, object], request: dict[str, object], content_type: str) -> dict[str, object]:
+    wire = json.loads(json.dumps(request))
+    wire["headers"] = {}
+    wire["encoding"] = "application/json" if isinstance(wire["body"], dict) else content_type
+    ident, auth = str(row["id"]), str(row["auth"])
+    if ident.endswith(":qbittorrent"):
+        wire["body"] = {"urls": wire["body"]["value"], "category": wire["body"]["category"]}
+        wire["encoding"] = "application/x-www-form-urlencoded"
+        wire["headers"]["Authorization"] = "Bearer fixture-api-key"
+    elif ident.endswith(":aria2"):
+        wire["body"]["params"].insert(0, "token:fixture-secret")
+    elif auth != "none":
+        body, query, headers = wire["body"], wire["query"], wire["headers"]
+        if isinstance(body, dict) and any(key in body for key in ("passkey", "apikey", "token", "key")):
+            pass
+        elif "apikey" in query or "token" in query or "fixture-token" in str(wire["path"]):
+            pass
+        elif "basic" in auth or "username-password" in auth:
+            headers["Authorization"] = "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        elif "api-key" in auth:
+            headers["X-Api-Key"] = "fixture-api-key"
+        else:
+            headers["Authorization"] = "Bearer fixture-token"
+    return wire
+
+
+def invalid_auth_request(request: dict[str, object]) -> dict[str, object]:
+    altered = json.loads(json.dumps(request))
+    body, query, headers = altered["body"], altered["query"], altered["headers"]
+    if isinstance(body, dict) and isinstance(body.get("params"), list) and body["params"] and str(body["params"][0]).startswith("token:"):
+        body["params"][0] = "token:invalid-secret"
+        return altered
+    if "fixture-token" in str(altered["path"]):
+        altered["path"] = str(altered["path"]).replace("fixture-token", "invalid-token")
+        return altered
+    if headers:
+        name = next(iter(headers))
+        headers[name] = "invalid-credentials"
+        return altered
+    if isinstance(body, dict):
+        for name in ("passkey", "apikey", "token", "key", "username"):
+            if name in body:
+                body[name] = f"invalid-{name}"
+                return altered
+    for name in ("apikey", "token"):
+        if name in query:
+            query[name] = f"invalid-{name}"
+            return altered
+    raise ValueError("authenticated request has no wire credential")
+
+
+def provider_faults(request: dict[str, object], auth: object, malformed_kind: str) -> list[dict[str, object]]:
+    response_faults = [
+        {"name": malformed_kind, "request": request, "expected_status": 502, "response_behavior": {"kind": "malformed"}, "backoff": {"attempts": 0, "delay_ms": 0}},
+        {"name": "network-timeout", "request": request, "expected_status": 504, "response_behavior": {"kind": "timeout"}, "backoff": {"attempts": 3, "delay_ms": 500}},
+        {"name": "disconnect", "request": request, "expected_status": 503, "response_behavior": {"kind": "disconnect"}, "backoff": {"attempts": 3, "delay_ms": 500}},
+    ]
+    if str(request["transport"]).startswith("filesystem:"):
+        response_faults[0]["expected_status"] = 422
+        response_faults.extend([
+            {"name": "permission-denied", "request": request, "expected_status": 403, "response_behavior": {"kind": "status"}, "backoff": {"attempts": 0, "delay_ms": 0}},
+            {"name": "disk-full", "request": request, "expected_status": 507, "response_behavior": {"kind": "status"}, "backoff": {"attempts": 0, "delay_ms": 0}},
+        ])
+    if auth != "none":
+        response_faults.insert(0, {"name": "authentication-rejected", "request": invalid_auth_request(request), "expected_status": 401, "response_behavior": {"kind": "authentication"}, "backoff": {"attempts": 0, "delay_ms": 0}})
+    return response_faults
+
+
+def execution_outcome(capability: str, response: dict[str, object]) -> dict[str, object]:
+    content_type, body = str(response["normalization"]["content_type"]), response["body"]
+    if content_type.endswith("xml") and isinstance(body, str):
+        wire_body: object = ElementTree.fromstring(body).tag
+    elif isinstance(body, (dict, list)):
+        wire_body = json.loads(json.dumps(body, sort_keys=True))
+    else:
+        wire_body = body
+    return {"capability": capability, "status": response["status"], "content_type": content_type, "body": wire_body}
+def capability_case(row: dict[str, object], capability: str, request: dict[str, object], response_case: dict[str, object], expected: dict[str, object]) -> dict[str, object]:
+    case_request, case_response = json.loads(json.dumps(request)), json.loads(json.dumps(response_case))
+    ident = str(row["id"])
+    if ident.endswith(":qbittorrent"):
+        qbit = {
+            "queue-status": ("GET", "/api/v2/torrents/info", {}, [{"hash": "fixture", "state": "downloading"}]),
+            "completion-detection": ("GET", "/api/v2/torrents/info", {}, [{"hash": "fixture", "state": "uploading"}]),
+            "category": ("POST", "/api/v2/torrents/setCategory", {"hashes": "fixture", "category": "tv"}, "Ok."),
+            "priority": ("POST", "/api/v2/torrents/topPrio", {"hashes": "fixture"}, "Ok."),
+            "pause-resume-control": ("POST", "/api/v2/torrents/setForceStart", {"hashes": "fixture", "value": "true"}, "Ok."),
+            "removal": ("POST", "/api/v2/torrents/delete", {"hashes": "fixture", "deleteFiles": "false"}, "Ok."),
+            "client-status": ("GET", "/api/v2/app/version", {}, "v5.0.0"),
+        }.get(capability)
+        if qbit:
+            method, path, body, response = qbit
+            case_request.update({"method": method, "path": path, "query": {}, "body": body, "encoding": "application/x-www-form-urlencoded"})
+            case_response["body"] = response
+            case_response["normalization"]["content_type"] = "application/json" if isinstance(response, (dict, list)) else "text/plain"
+    elif ident.endswith(":aria2"):
+        aria = {
+            "queue-status": ("aria2.tellActive", [], []),
+            "completion-detection": ("aria2.tellStopped", [0, 1], []),
+            "removal": ("aria2.remove", ["fixture-gid"], "OK"),
+            "client-status": ("aria2.getVersion", [], {"version": "1.36.0"}),
+        }.get(capability)
+        if aria:
+            method, params, response = aria
+            case_request["body"] = {"jsonrpc": "2.0", "method": method, "params": ["token:fixture-secret", *params], "id": "fixture"}
+            case_response["body"] = {"jsonrpc": "2.0", "result": response, "id": "fixture"}
+    declared = json.loads(json.dumps(expected))
+    declared["state"]["operation"] = capability
+    return {"capability": capability, "request": case_request, "response": case_response, "expected": execution_outcome(capability, case_response), "declared": declared}
+def provider_fixture(row: dict[str, object]) -> dict[str, object]:
+    method, path, query, body, response, content_type = _case(row)
+    request = wire_request(row, {"transport": row["public_protocol"], "method": method, "path": path, "query": query, "body": body}, content_type)
+    fault_kind = "malformed-xml" if content_type.endswith("xml") else "malformed-json"
+    parsed, state = expected_outcome(row, response, content_type, path)
+    expected = {"capabilities": row["capabilities"], "auth": row["auth"], "parsed": parsed, "state": state}
+    response_case = {"status": 200, "body": response, "normalization": {"content_type": content_type, "provider_id": row["id"]}}
+    evidence = {str(entry["name"]): entry["evidence"] for entry in row["capability_evidence"]}
+    cases = [{**capability_case(row, capability, request, response_case, expected), "evidence": evidence[capability]} for capability in row["capabilities"]]
+    return {"provider": row["id"], "source": row["source"], "protocol": row["public_protocol"],
+            "settings": {str(f["name"]): fixture_value(f) for f in row.get("config_fields", [])}, "request": request,
+            "response": response_case, "expected": expected, "cases": cases,
+            "faults": provider_faults(request, row["auth"], fault_kind)}
 def validate_generated(providers: list[dict[str, object]], batches_: list[dict[str, object]], items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
     # Retain every Round 1 inventory/evidence assertion. These two findings are
     # intentionally superseded below: fixtures are generated after this check and

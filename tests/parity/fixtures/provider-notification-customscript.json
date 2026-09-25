@@ -1,4 +1,61 @@
 {
+  "cases": [
+    {
+      "capability": "customscript-notification-delivery",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "customscript-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "customscript-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "exit_code": 0
+        },
+        "capability": "customscript-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "argv": [
+            "--event",
+            "grab"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "EXEC",
+        "path": "/usr/local/lib/ultrasonic/notify-fixture",
+        "query": {},
+        "transport": "process-script"
+      },
+      "response": {
+        "body": {
+          "exit_code": 0
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:customscript"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -15,19 +72,35 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "argv": [
+            "--event",
+            "grab"
+          ]
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "EXEC",
         "path": "/usr/local/lib/ultrasonic/notify-fixture",
         "query": {},
         "transport": "process-script"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -37,12 +110,40 @@
             "grab"
           ]
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "EXEC",
         "path": "/usr/local/lib/ultrasonic/notify-fixture",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "process-script"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "argv": [
+            "--event",
+            "grab"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "EXEC",
+        "path": "/usr/local/lib/ultrasonic/notify-fixture",
+        "query": {},
+        "transport": "process-script"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -55,6 +156,8 @@
         "grab"
       ]
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "EXEC",
     "path": "/usr/local/lib/ultrasonic/notify-fixture",
     "query": {},

@@ -1,4 +1,78 @@
 {
+  "cases": [
+    {
+      "capability": "simkluserimport-catalog-fetch",
+      "declared": {
+        "auth": "token:AccessToken+RefreshToken",
+        "capabilities": [
+          "simkluserimport-catalog-fetch"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "simkl:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "candidate_count": 1,
+          "external_id": "simkl:1",
+          "operation": "simkluserimport-catalog-fetch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": {
+          "anime": [
+            {
+              "show": {
+                "ids": {
+                  "simkl": 1
+                },
+                "title": "fixture-series"
+              }
+            }
+          ]
+        },
+        "capability": "simkluserimport-catalog-fetch",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "GET",
+        "path": "/sync/all-items/fixture-user",
+        "query": {},
+        "transport": "http-api:SimklUserImport"
+      },
+      "response": {
+        "body": {
+          "anime": [
+            {
+              "show": {
+                "ids": {
+                  "simkl": 1
+                },
+                "title": "fixture-series"
+              }
+            }
+          ]
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:import-list:simkluserimport"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:AccessToken+RefreshToken",
     "capabilities": [
@@ -17,42 +91,91 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "GET",
         "path": "/sync/all-items/fixture-user",
         "query": {},
         "transport": "http-api:SimklUserImport"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
         },
         "method": "GET",
         "path": "/sync/all-items/fixture-user",
         "query": {},
         "transport": "http-api:SimklUserImport"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "GET",
         "path": "/sync/all-items/fixture-user",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:SimklUserImport"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "GET",
+        "path": "/sync/all-items/fixture-user",
+        "query": {},
+        "transport": "http-api:SimklUserImport"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -60,6 +183,10 @@
   "provider": "provider:import-list:simkluserimport",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
+    },
     "method": "GET",
     "path": "/sync/all-items/fixture-user",
     "query": {},

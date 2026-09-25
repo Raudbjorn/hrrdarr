@@ -1,4 +1,67 @@
 {
+  "cases": [
+    {
+      "capability": "telegram-notification-delivery",
+      "declared": {
+        "auth": "token:BotToken",
+        "capabilities": [
+          "telegram-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab",
+          "message_id": 1
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "message_id": 1,
+          "operation": "telegram-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "ok": true,
+          "result": {
+            "message_id": 1
+          }
+        },
+        "capability": "telegram-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "chat_id": "12345",
+          "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/botfixture-token/sendMessage",
+        "query": {},
+        "transport": "telegram-http-api"
+      },
+      "response": {
+        "body": {
+          "ok": true,
+          "result": {
+            "message_id": 1
+          }
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:telegram"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:BotToken",
     "capabilities": [
@@ -17,6 +80,10 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
@@ -24,26 +91,45 @@
           "chat_id": "12345",
           "text": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/botinvalid-token/sendMessage",
         "query": {},
         "transport": "telegram-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "chat_id": "12345",
+          "text": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/botfixture-token/sendMessage",
         "query": {},
         "transport": "telegram-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -51,12 +137,38 @@
           "chat_id": "12345",
           "text": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/botfixture-token/sendMessage",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "telegram-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "chat_id": "12345",
+          "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/botfixture-token/sendMessage",
+        "query": {},
+        "transport": "telegram-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -67,6 +179,8 @@
       "chat_id": "12345",
       "text": "fixture-series grabbed"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/botfixture-token/sendMessage",
     "query": {},

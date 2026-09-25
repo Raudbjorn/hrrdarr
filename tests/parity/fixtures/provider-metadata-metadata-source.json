@@ -1,10 +1,177 @@
 {
+  "cases": [
+    {
+      "capability": "artwork-mapping",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "artwork-mapping",
+          "series-lookup",
+          "series-search"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "skyhook:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "artwork-mapping",
+          "record_state": "resolved"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+          "symbol": "MapImage"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "capability": "artwork-mapping",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/series/1",
+        "query": {},
+        "transport": "http-api:SkyHookProxy"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:metadata:metadata-source"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "series-lookup",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "artwork-mapping",
+          "series-lookup",
+          "series-search"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "skyhook:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "series-lookup",
+          "record_state": "resolved"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+          "symbol": "GetSeriesInfo"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "capability": "series-lookup",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/series/1",
+        "query": {},
+        "transport": "http-api:SkyHookProxy"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:metadata:metadata-source"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "series-search",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "artwork-mapping",
+          "series-lookup",
+          "series-search"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "skyhook:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "series-search",
+          "record_state": "resolved"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+          "symbol": "SearchForNewSeries"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "capability": "series-search",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/series/1",
+        "query": {},
+        "transport": "http-api:SkyHookProxy"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:metadata:metadata-source"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
+      "artwork-mapping",
       "series-lookup",
-      "series-search",
-      "artwork-mapping"
+      "series-search"
     ],
     "parsed": {
       "entity": "series",
@@ -18,29 +185,63 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/v1/series/1",
         "query": {},
         "transport": "http-api:SkyHookProxy"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/v1/series/1",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:SkyHookProxy"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/series/1",
+        "query": {},
+        "transport": "http-api:SkyHookProxy"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -48,6 +249,8 @@
   "provider": "provider:metadata:metadata-source",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {},
     "method": "GET",
     "path": "/v1/series/1",
     "query": {},

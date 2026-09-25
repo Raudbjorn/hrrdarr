@@ -1,4 +1,58 @@
 {
+  "cases": [
+    {
+      "capability": "filelist-release-search",
+      "declared": {
+        "auth": "http-basic-username-passkey",
+        "capabilities": [
+          "filelist-release-search"
+        ],
+        "parsed": {
+          "entity": "release",
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "filelist-release-search",
+          "provider": "provider:indexer:filelist",
+          "release_count": 1
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": "<html><a href=\"details.php?id=1\">fixture-series</a></html>",
+        "capability": "filelist-release-search",
+        "content_type": "text/html",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "GET",
+        "path": "/browse.php",
+        "query": {
+          "category": "21",
+          "search": "fixture-series"
+        },
+        "transport": "filelist-http-api"
+      },
+      "response": {
+        "body": "<html><a href=\"details.php?id=1\">fixture-series</a></html>",
+        "normalization": {
+          "content_type": "text/html",
+          "provider_id": "provider:indexer:filelist"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "http-basic-username-passkey",
     "capabilities": [
@@ -16,11 +70,17 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "GET",
         "path": "/browse.php",
@@ -29,14 +89,23 @@
           "search": "fixture-series"
         },
         "transport": "filelist-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
         },
         "method": "GET",
         "path": "/browse.php",
@@ -45,21 +114,59 @@
           "search": "fixture-series"
         },
         "transport": "filelist-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
         "method": "GET",
         "path": "/browse.php",
         "query": {
           "category": "21",
-          "search": "fixture-series",
-          "timeout": "1"
+          "search": "fixture-series"
         },
         "transport": "filelist-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "GET",
+        "path": "/browse.php",
+        "query": {
+          "category": "21",
+          "search": "fixture-series"
+        },
+        "transport": "filelist-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -67,6 +174,10 @@
   "provider": "provider:indexer:filelist",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+    },
     "method": "GET",
     "path": "/browse.php",
     "query": {

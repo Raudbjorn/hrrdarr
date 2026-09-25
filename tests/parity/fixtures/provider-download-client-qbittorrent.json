@@ -1,8 +1,499 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": "Ok.",
+        "capability": "category",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "category": "tv",
+          "hashes": "fixture"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v2/torrents/setCategory",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": "Ok.",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": "v5.0.0",
+        "capability": "client-status",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "GET",
+        "path": "/api/v2/app/version",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": "v5.0.0",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": [
+          {
+            "hash": "fixture",
+            "state": "uploading"
+          }
+        ],
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "GET",
+        "path": "/api/v2/torrents/info",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": [
+          {
+            "hash": "fixture",
+            "state": "uploading"
+          }
+        ],
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "InitialState"
+        }
+      ],
+      "expected": {
+        "body": "Ok.",
+        "capability": "pause-resume-control",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "hashes": "fixture",
+          "value": "true"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v2/torrents/setForceStart",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": "Ok.",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "Priority"
+        }
+      ],
+      "expected": {
+        "body": "Ok.",
+        "capability": "priority",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "hashes": "fixture"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v2/torrents/topPrio",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": "Ok.",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": [
+          {
+            "hash": "fixture",
+            "state": "downloading"
+          }
+        ],
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "GET",
+        "path": "/api/v2/torrents/info",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": [
+          {
+            "hash": "fixture",
+            "state": "downloading"
+          }
+        ],
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": "Ok.",
+        "capability": "removal",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "deleteFiles": "false",
+          "hashes": "fixture"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v2/torrents/delete",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": "Ok.",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "qbittorrent-web-api:v1-v2"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": "Ok.",
+        "capability": "submission",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "category": "tv",
+          "urls": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v2/torrents/add",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response": {
+        "body": "Ok.",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:download-client:qbittorrent"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "alternatives:bearer-api-key|username-password-session-cookie",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,49 +507,103 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "category": "tv",
-          "form": "urls",
-          "value": "https://releases.example.test/fixture.torrent"
+          "urls": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/api/v2/torrents/add",
         "query": {},
         "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "category": "tv",
+          "urls": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
         },
         "method": "POST",
         "path": "/api/v2/torrents/add",
         "query": {},
         "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "category": "tv",
-          "form": "urls",
-          "value": "https://releases.example.test/fixture.torrent"
+          "urls": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
         },
         "method": "POST",
         "path": "/api/v2/torrents/add",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "category": "tv",
+          "urls": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/x-www-form-urlencoded",
+        "headers": {
+          "Authorization": "Bearer fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v2/torrents/add",
+        "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -67,8 +612,11 @@
   "request": {
     "body": {
       "category": "tv",
-      "form": "urls",
-      "value": "https://releases.example.test/fixture.torrent"
+      "urls": "https://releases.example.test/fixture.torrent"
+    },
+    "encoding": "application/x-www-form-urlencoded",
+    "headers": {
+      "Authorization": "Bearer fixture-api-key"
     },
     "method": "POST",
     "path": "/api/v2/torrents/add",

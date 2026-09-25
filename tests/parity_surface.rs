@@ -30,10 +30,12 @@ fn validate(inventory: &Value, mappings: &Value, contracts: &Value) -> Vec<Strin
     if provider_ids.len() != providers.len() { errors.push("duplicate provider".into()); }
     for provider in providers {
         if !exists(provider["fixture"].as_str().unwrap_or_default()) || !source_proves(&serde_json::json!({"source": provider["source"], "symbol": provider["implementation"]})) { errors.push("stale provider fixture or source".into()); }
-        for evidence in ["protocol_evidence", "auth_evidence", "capability_evidence"] {
+        for evidence in ["protocol_evidence", "auth_evidence"] {
             let valid = provider[evidence].as_array().map(|rows| !rows.is_empty() && rows.iter().all(source_proves)).unwrap_or(false);
             if !valid { errors.push(format!("unproven {evidence}")); }
         }
+        let valid_capabilities = provider["capability_evidence"].as_array().map(|rows| !rows.is_empty() && rows.iter().all(|capability| capability["evidence"].as_array().map(|evidence| !evidence.is_empty() && evidence.iter().all(source_proves)).unwrap_or(false))).unwrap_or(false);
+        if !valid_capabilities { errors.push("unproven capability_evidence".into()); }
     }
     let mut members = HashSet::new(); let mut batch_ids = HashSet::new();
     for batch in batches {

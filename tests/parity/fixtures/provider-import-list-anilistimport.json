@@ -1,4 +1,96 @@
 {
+  "cases": [
+    {
+      "capability": "anilistimport-catalog-fetch",
+      "declared": {
+        "auth": "token:AccessToken+RefreshToken",
+        "capabilities": [
+          "anilistimport-catalog-fetch"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "anilist:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "candidate_count": 1,
+          "external_id": "anilist:1",
+          "operation": "anilistimport-catalog-fetch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/AniList/AniListImportBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "MediaListCollection": {
+              "lists": [
+                {
+                  "entries": [
+                    {
+                      "media": {
+                        "id": 1,
+                        "title": {
+                          "romaji": "fixture-series"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "capability": "anilistimport-catalog-fetch",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/graphql",
+        "query": {},
+        "transport": "http-api:AniListImport"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "MediaListCollection": {
+              "lists": [
+                {
+                  "entries": [
+                    {
+                      "media": {
+                        "id": 1,
+                        "title": {
+                          "romaji": "fixture-series"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:import-list:anilistimport"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:AccessToken+RefreshToken",
     "capabilities": [
@@ -17,45 +109,99 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/graphql",
         "query": {},
         "transport": "http-api:AniListImport"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
         },
         "method": "POST",
         "path": "/graphql",
         "query": {},
         "transport": "http-api:AniListImport"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "POST",
         "path": "/graphql",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:AniListImport"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/graphql",
+        "query": {},
+        "transport": "http-api:AniListImport"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -64,6 +210,10 @@
   "request": {
     "body": {
       "query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
     },
     "method": "POST",
     "path": "/graphql",

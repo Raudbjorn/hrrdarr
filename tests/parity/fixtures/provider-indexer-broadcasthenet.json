@@ -1,4 +1,85 @@
 {
+  "cases": [
+    {
+      "capability": "broadcasthenet-release-search",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "broadcasthenet-release-search"
+        ],
+        "parsed": {
+          "entity": "release",
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "broadcasthenet-release-search",
+          "provider": "provider:indexer:broadcasthenet",
+          "release_count": 1
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "torrents": [
+              {
+                "id": 1,
+                "name": "fixture-series"
+              }
+            ]
+          }
+        },
+        "capability": "broadcasthenet-release-search",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "getTorrents",
+          "params": {
+            "search": "fixture-series"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/",
+        "query": {},
+        "transport": "json-rpc-http"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "torrents": [
+              {
+                "id": 1,
+                "name": "fixture-series"
+              }
+            ]
+          }
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:indexer:broadcasthenet"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -17,11 +98,14 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "id": 1,
           "jsonrpc": "2.0",
           "method": "getTorrents",
@@ -29,26 +113,53 @@
             "search": "fixture-series"
           }
         },
-        "method": "POST",
-        "path": "/",
-        "query": {},
-        "transport": "json-rpc-http"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
         },
         "method": "POST",
         "path": "/",
         "query": {},
         "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "getTorrents",
+          "params": {
+            "search": "fixture-series"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/",
+        "query": {},
+        "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -60,12 +171,46 @@
             "search": "fixture-series"
           }
         },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "POST",
         "path": "/",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "getTorrents",
+          "params": {
+            "search": "fixture-series"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/",
+        "query": {},
+        "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -79,6 +224,10 @@
       "params": {
         "search": "fixture-series"
       }
+    },
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
     },
     "method": "POST",
     "path": "/",

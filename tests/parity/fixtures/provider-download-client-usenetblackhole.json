@@ -1,8 +1,363 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download-file",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "category",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": true
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response": {
+        "body": {
+          "written": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:usenetblackhole"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download-file",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "client-status",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": true
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response": {
+        "body": {
+          "written": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:usenetblackhole"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download-file",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "completion-detection",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": true
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response": {
+        "body": {
+          "written": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:usenetblackhole"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download-file",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "queue-status",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": true
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response": {
+        "body": {
+          "written": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:usenetblackhole"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download-file",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "removal",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": true
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response": {
+        "body": {
+          "written": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:usenetblackhole"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download-file",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "submission",
+          "path": "/var/lib/ultrasonic-fixtures/fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": true
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response": {
+        "body": {
+          "written": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:usenetblackhole"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
-      "nzb-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "entity": "download-file",
@@ -16,31 +371,69 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "bytes": "fixture-payload"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "WRITE",
         "path": "/var/lib/ultrasonic-fixtures/fixture",
         "query": {},
         "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "bytes": "fixture-payload"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "WRITE",
         "path": "/var/lib/ultrasonic-fixtures/fixture",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "bytes": "fixture-payload"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {},
+        "transport": "watch-folder:UsenetBlackhole"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -50,6 +443,8 @@
     "body": {
       "bytes": "fixture-payload"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "WRITE",
     "path": "/var/lib/ultrasonic-fixtures/fixture",
     "query": {},

@@ -1,4 +1,58 @@
 {
+  "cases": [
+    {
+      "capability": "metadata-nfo-export",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "metadata-nfo-export"
+        ],
+        "parsed": {
+          "content_type": "application/xml",
+          "entity": "metadata-file",
+          "path": "/media/fixture-series/tvshow.nfo"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "metadata-nfo-export",
+          "path": "/media/fixture-series/tvshow.nfo"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
+          "symbol": "EpisodeImages"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": "tvshow.nfo"
+        },
+        "capability": "metadata-nfo-export",
+        "content_type": "application/xml",
+        "status": 200
+      },
+      "request": {
+        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
+        "encoding": "application/xml",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/tvshow.nfo",
+        "query": {},
+        "transport": "filesystem:XbmcMetadata"
+      },
+      "response": {
+        "body": {
+          "written": "tvshow.nfo"
+        },
+        "normalization": {
+          "content_type": "application/xml",
+          "provider_id": "provider:metadata:metadata-nfo"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -17,42 +71,103 @@
   },
   "faults": [
     {
-      "expected_status": 403,
-      "name": "permission-denied",
-      "request": {
-        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
-        "method": "WRITE",
-        "path": "/media/fixture-series/tvshow.nfo",
-        "query": {
-          "authorization": "invalid"
-        },
-        "transport": "filesystem:XbmcMetadata"
-      }
-    },
-    {
-      "expected_status": 507,
-      "name": "disk-full",
-      "request": {
-        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
-        "method": "WRITE",
-        "path": "/media/fixture-series/tvshow.nfo",
-        "query": {
-          "timeout": "1"
-        },
-        "transport": "filesystem:XbmcMetadata"
-      }
-    },
-    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 422,
       "name": "malformed-xml",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
+        "encoding": "application/xml",
+        "headers": {},
         "method": "WRITE",
         "path": "/media/fixture-series/tvshow.nfo",
         "query": {},
         "transport": "filesystem:XbmcMetadata"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
+        "encoding": "application/xml",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/tvshow.nfo",
+        "query": {},
+        "transport": "filesystem:XbmcMetadata"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
+        "encoding": "application/xml",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/tvshow.nfo",
+        "query": {},
+        "transport": "filesystem:XbmcMetadata"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 403,
+      "name": "permission-denied",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
+        "encoding": "application/xml",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/tvshow.nfo",
+        "query": {},
+        "transport": "filesystem:XbmcMetadata"
+      },
+      "response_behavior": {
+        "kind": "status"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 507,
+      "name": "disk-full",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
+        "encoding": "application/xml",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/tvshow.nfo",
+        "query": {},
+        "transport": "filesystem:XbmcMetadata"
+      },
+      "response_behavior": {
+        "kind": "status"
       }
     }
   ],
@@ -60,6 +175,8 @@
   "provider": "provider:metadata:metadata-nfo",
   "request": {
     "body": "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>",
+    "encoding": "application/xml",
+    "headers": {},
     "method": "WRITE",
     "path": "/media/fixture-series/tvshow.nfo",
     "query": {},

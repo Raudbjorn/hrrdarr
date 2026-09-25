@@ -1091,12 +1091,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "complete"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "Queue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1160,12 +1235,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "Priority"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1259,12 +1409,77 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+              "symbol": "complete"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1353,12 +1568,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "Queue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1427,12 +1717,87 @@
         }
       ],
       "capabilities": [
-        "nzb-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
-          "symbol": "AddFromNzbFile"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "Priority"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "GetQueue"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "Delete"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1512,12 +1877,87 @@
         }
       ],
       "capabilities": [
-        "nzb-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
-          "symbol": "AddFromNzbFile"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "Priority"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1582,12 +2022,67 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
-          "symbol": "GetItems"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/PneumaticSettings.cs",
+              "symbol": "Label"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1639,12 +2134,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "InitialState"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "Priority"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1758,12 +2328,77 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1817,12 +2452,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "Priority"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1912,12 +2622,87 @@
         }
       ],
       "capabilities": [
-        "nzb-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
-          "symbol": "AddFromNzbFile"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "Priority"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "GetQueue"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "Delete"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -1997,12 +2782,67 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2061,12 +2901,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "Queue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2131,12 +3046,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "Queue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "GetTorrents"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2225,12 +3215,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
+              "symbol": "Label"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionProxy.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
+              "symbol": "Queue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
+              "symbol": "GetTorrents"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2320,12 +3385,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "Queue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2400,12 +3540,67 @@
         }
       ],
       "capabilities": [
-        "nzb-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
-          "symbol": "AddFromNzbFile"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2449,12 +3644,87 @@
         }
       ],
       "capabilities": [
-        "nzb-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
-          "symbol": "AddFromNzbFile"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "Queue"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2523,12 +3793,87 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "client-status",
+        "completion-detection",
+        "pause-resume-control",
+        "priority",
+        "queue-status",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "Category"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "GetStatus"
+            }
+          ],
+          "name": "client-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "Completed"
+            }
+          ],
+          "name": "completion-detection"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "Pause"
+            }
+          ],
+          "name": "pause-resume-control"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "Priority"
+            }
+          ],
+          "name": "priority"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "GetItems"
+            }
+          ],
+          "name": "queue-status"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "RemoveTorrent"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+              "symbol": "AddFrom"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2617,12 +3962,37 @@
         }
       ],
       "capabilities": [
-        "torrent-submission"
+        "category",
+        "removal",
+        "submission"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
-          "symbol": "AddFromMagnetLink"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
+              "symbol": "Label"
+            }
+          ],
+          "name": "category"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
+              "symbol": "RemoveItem"
+            }
+          ],
+          "name": "removal"
+        },
+        {
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionBase.cs",
+              "symbol": "AddFromMagnetLink"
+            }
+          ],
+          "name": "submission"
         }
       ],
       "config_fields": [
@@ -2720,8 +4090,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/AniList/AniListImportBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/AniList/AniListImportBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "anilistimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -2840,8 +4215,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "customimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -2888,8 +4268,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "myanimelistimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -2958,8 +4343,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "pleximport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -3008,8 +4398,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Rss/RssImportBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Rss/RssImportBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "plexrssimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -3057,8 +4452,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklImportBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "simkluserimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -3132,8 +4532,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "sonarrimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -3206,8 +4611,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "CleanupListItems"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
+              "symbol": "CleanupListItems"
+            }
+          ],
+          "name": "traktlistimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -3310,8 +4720,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "CleanupListItems"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
+              "symbol": "CleanupListItems"
+            }
+          ],
+          "name": "traktpopularimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -3409,8 +4824,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
-          "symbol": "CleanupListItems"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktImportBase.cs",
+              "symbol": "CleanupListItems"
+            }
+          ],
+          "name": "traktuserimport-catalog-fetch"
         }
       ],
       "config_fields": [
@@ -3519,8 +4939,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "broadcasthenet-release-search"
         }
       ],
       "config_fields": [
@@ -3594,8 +5019,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "fanzub-release-search"
         }
       ],
       "config_fields": [
@@ -3657,8 +5087,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "filelist-release-search"
         }
       ],
       "config_fields": [
@@ -3747,8 +5182,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "hdbits-release-search"
         }
       ],
       "config_fields": [
@@ -3842,8 +5282,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "iptorrents-release-search"
         }
       ],
       "config_fields": [
@@ -3912,8 +5357,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "newznab-release-search"
         }
       ],
       "config_fields": [
@@ -3992,8 +5442,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "nyaa-release-search"
         }
       ],
       "config_fields": [
@@ -4072,8 +5527,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "torrentleech-release-search"
         }
       ],
       "config_fields": [
@@ -4147,8 +5607,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "torrentrssindexer-release-search"
         }
       ],
       "config_fields": [
@@ -4227,8 +5692,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
-          "symbol": "Fetch"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+              "symbol": "Fetch"
+            }
+          ],
+          "name": "torznab-release-search"
         }
       ],
       "config_fields": [
@@ -4327,8 +5797,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
-          "symbol": "ExistingExtraFileService"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
+              "symbol": "ExistingExtraFileService"
+            }
+          ],
+          "name": "extra-file-tracking"
         }
       ],
       "config_fields": [],
@@ -4361,8 +5836,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs",
-          "symbol": "MetadataFileService"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs",
+              "symbol": "MetadataFileService"
+            }
+          ],
+          "name": "metadata-artwork-management"
         }
       ],
       "config_fields": [],
@@ -4395,8 +5875,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
-          "symbol": "EpisodeImages"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
+              "symbol": "EpisodeImages"
+            }
+          ],
+          "name": "metadata-consumer-plex-metadata-artwork"
         }
       ],
       "config_fields": [
@@ -4440,8 +5925,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
-          "symbol": "EpisodeImages"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
+              "symbol": "EpisodeImages"
+            }
+          ],
+          "name": "metadata-consumer-roksbox-metadata-artwork"
         }
       ],
       "config_fields": [
@@ -4495,8 +5985,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
-          "symbol": "EpisodeImages"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
+              "symbol": "EpisodeImages"
+            }
+          ],
+          "name": "metadata-consumer-wdtv-metadata-artwork"
         }
       ],
       "config_fields": [
@@ -4550,8 +6045,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
-          "symbol": "EpisodeImages"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
+              "symbol": "EpisodeImages"
+            }
+          ],
+          "name": "metadata-nfo-export"
         }
       ],
       "config_fields": [
@@ -4621,22 +6121,37 @@
         }
       ],
       "capabilities": [
+        "artwork-mapping",
         "series-lookup",
-        "series-search",
-        "artwork-mapping"
+        "series-search"
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
-          "symbol": "GetSeriesInfo"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+              "symbol": "MapImage"
+            }
+          ],
+          "name": "artwork-mapping"
         },
         {
-          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
-          "symbol": "SearchForNewSeries"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+              "symbol": "GetSeriesInfo"
+            }
+          ],
+          "name": "series-lookup"
         },
         {
-          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
-          "symbol": "MapImage"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+              "symbol": "SearchForNewSeries"
+            }
+          ],
+          "name": "series-search"
         }
       ],
       "config_fields": [],
@@ -4673,8 +6188,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "apprise-notification-delivery"
         }
       ],
       "config_fields": [
@@ -4748,8 +6268,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "customscript-notification-delivery"
         }
       ],
       "config_fields": [
@@ -4793,8 +6318,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "discord-notification-delivery"
         }
       ],
       "config_fields": [
@@ -4867,8 +6397,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "email-notification-delivery"
         }
       ],
       "config_fields": [
@@ -4951,8 +6486,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "gotify-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5020,8 +6560,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "join-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5075,8 +6620,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "mailgun-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5135,8 +6685,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "mediabrowser-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5215,8 +6770,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "notifiarr-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5267,8 +6827,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "ntfy-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5342,8 +6907,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
-          "symbol": "Test"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
+              "symbol": "Test"
+            }
+          ],
+          "name": "plexserver-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5427,8 +6997,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "prowl-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5472,8 +7047,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "pushbullet-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5527,8 +7107,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "pushcut-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5587,8 +7172,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "pushover-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5667,8 +7257,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "sendgrid-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5730,8 +7325,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "signal-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5800,8 +7400,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "simplepush-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5845,8 +7450,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "slack-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5900,8 +7510,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
-          "symbol": "Test"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
+              "symbol": "Test"
+            }
+          ],
+          "name": "synologyindexer-notification-delivery"
         }
       ],
       "config_fields": [
@@ -5940,8 +7555,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "telegram-notification-delivery"
         }
       ],
       "config_fields": [
@@ -6019,8 +7639,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
-          "symbol": "Test"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
+              "symbol": "Test"
+            }
+          ],
+          "name": "trakt-notification-delivery"
         }
       ],
       "config_fields": [
@@ -6087,8 +7712,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "twitter-notification-delivery"
         }
       ],
       "config_fields": [
@@ -6165,8 +7795,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "webhook-notification-delivery"
         }
       ],
       "config_fields": [
@@ -6232,8 +7867,13 @@
       ],
       "capability_evidence": [
         {
-          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
-          "symbol": "OnGrab"
+          "evidence": [
+            {
+              "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
+              "symbol": "OnGrab"
+            }
+          ],
+          "name": "xbmc-notification-delivery"
         }
       ],
       "config_fields": [

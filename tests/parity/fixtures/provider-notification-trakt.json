@@ -1,4 +1,70 @@
 {
+  "cases": [
+    {
+      "capability": "trakt-notification-delivery",
+      "declared": {
+        "auth": "token:AccessToken+RefreshToken",
+        "capabilities": [
+          "trakt-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "trakt-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs",
+          "symbol": "Test"
+        }
+      ],
+      "expected": {
+        "body": {
+          "added": {
+            "shows": 1
+          }
+        },
+        "capability": "trakt-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "shows": [
+            {
+              "ids": {
+                "trakt": 1
+              }
+            }
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/sync/history",
+        "query": {},
+        "transport": "trakt-http-api"
+      },
+      "response": {
+        "body": {
+          "added": {
+            "shows": 1
+          }
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:trakt"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:AccessToken+RefreshToken",
     "capabilities": [
@@ -15,11 +81,14 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "shows": [
             {
               "ids": {
@@ -28,26 +97,54 @@
             }
           ]
         },
-        "method": "POST",
-        "path": "/sync/history",
-        "query": {},
-        "transport": "trakt-http-api"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/sync/history",
         "query": {},
         "transport": "trakt-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "shows": [
+            {
+              "ids": {
+                "trakt": 1
+              }
+            }
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/sync/history",
+        "query": {},
+        "transport": "trakt-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -60,12 +157,47 @@
             }
           ]
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "POST",
         "path": "/sync/history",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "trakt-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "shows": [
+            {
+              "ids": {
+                "trakt": 1
+              }
+            }
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/sync/history",
+        "query": {},
+        "transport": "trakt-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -80,6 +212,10 @@
           }
         }
       ]
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
     },
     "method": "POST",
     "path": "/sync/history",

@@ -1,8 +1,569 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "Priority"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "priority",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "GetQueue"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "Delete"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "entity": "download",
+          "remote_id": "SABnzbd_nzo_fixture"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "queued",
+          "remote_id": "SABnzbd_nzo_fixture"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response": {
+        "body": {
+          "nzo_ids": [
+            "SABnzbd_nzo_fixture"
+          ],
+          "status": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:sabnzbd"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
-      "nzb-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "entity": "download",
@@ -16,28 +577,41 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/api",
         "query": {
-          "apikey": "invalid-api-key",
+          "apikey": "invalid-apikey",
           "mode": "addurl",
           "name": "https://releases.example.test/fixture.nzb",
           "output": "json"
         },
         "transport": "http-api:Sabnzbd"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/api",
         "query": {
@@ -47,23 +621,59 @@
           "output": "json"
         },
         "transport": "http-api:Sabnzbd"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/api",
         "query": {
           "apikey": "fixture-api-key",
           "mode": "addurl",
           "name": "https://releases.example.test/fixture.nzb",
-          "output": "json",
-          "timeout": "1"
+          "output": "json"
         },
         "transport": "http-api:Sabnzbd"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -71,6 +681,8 @@
   "provider": "provider:download-client:sabnzbd",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {},
     "method": "GET",
     "path": "/api",
     "query": {

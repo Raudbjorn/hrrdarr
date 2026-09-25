@@ -1,4 +1,63 @@
 {
+  "cases": [
+    {
+      "capability": "pushcut-notification-delivery",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "pushcut-notification-delivery"
+        ],
+        "parsed": {
+          "delivery_id": "fixture",
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_id": "fixture",
+          "delivery_state": "accepted",
+          "operation": "pushcut-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture"
+        },
+        "capability": "pushcut-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "text": "fixture-series grabbed",
+          "title": "Grab"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v1/notifications/fixture",
+        "query": {},
+        "transport": "pushcut-http-api"
+      },
+      "response": {
+        "body": {
+          "id": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:pushcut"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -17,34 +76,60 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "text": "fixture-series grabbed",
           "title": "Grab"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
         },
         "method": "POST",
         "path": "/api/v1/notifications/fixture",
         "query": {},
         "transport": "pushcut-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "text": "fixture-series grabbed",
+          "title": "Grab"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
         },
         "method": "POST",
         "path": "/api/v1/notifications/fixture",
         "query": {},
         "transport": "pushcut-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -52,12 +137,42 @@
           "text": "fixture-series grabbed",
           "title": "Grab"
         },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "POST",
         "path": "/api/v1/notifications/fixture",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "pushcut-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "text": "fixture-series grabbed",
+          "title": "Grab"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v1/notifications/fixture",
+        "query": {},
+        "transport": "pushcut-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -67,6 +182,10 @@
     "body": {
       "text": "fixture-series grabbed",
       "title": "Grab"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
     },
     "method": "POST",
     "path": "/api/v1/notifications/fixture",

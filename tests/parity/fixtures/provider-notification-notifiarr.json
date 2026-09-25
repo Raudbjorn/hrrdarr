@@ -1,4 +1,61 @@
 {
+  "cases": [
+    {
+      "capability": "notifiarr-notification-delivery",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "notifiarr-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "notifiarr-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": "success"
+        },
+        "capability": "notifiarr-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "notification": "grab",
+          "series": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v1/notification/sonarr",
+        "query": {},
+        "transport": "notifiarr-http-api"
+      },
+      "response": {
+        "body": {
+          "result": "success"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:notifiarr"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -15,34 +72,60 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "notification": "grab",
           "series": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
         },
         "method": "POST",
         "path": "/api/v1/notification/sonarr",
         "query": {},
         "transport": "notifiarr-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "notification": "grab",
+          "series": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
         },
         "method": "POST",
         "path": "/api/v1/notification/sonarr",
         "query": {},
         "transport": "notifiarr-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -50,12 +133,42 @@
           "notification": "grab",
           "series": "fixture-series"
         },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "POST",
         "path": "/api/v1/notification/sonarr",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "notifiarr-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "notification": "grab",
+          "series": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/api/v1/notification/sonarr",
+        "query": {},
+        "transport": "notifiarr-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -65,6 +178,10 @@
     "body": {
       "notification": "grab",
       "series": "fixture-series"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
     },
     "method": "POST",
     "path": "/api/v1/notification/sonarr",

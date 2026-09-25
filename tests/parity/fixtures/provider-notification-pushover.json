@@ -1,4 +1,62 @@
 {
+  "cases": [
+    {
+      "capability": "pushover-notification-delivery",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "pushover-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "pushover-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "request": "fixture",
+          "status": 1
+        },
+        "capability": "pushover-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "message": "fixture-series grabbed",
+          "token": "fixture-token",
+          "user": "fixture-user"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/1/messages.json",
+        "query": {},
+        "transport": "pushover-http-api"
+      },
+      "response": {
+        "body": {
+          "request": "fixture",
+          "status": 1
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:pushover"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -15,6 +73,10 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
@@ -23,26 +85,46 @@
           "token": "invalid-token",
           "user": "fixture-user"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/1/messages.json",
         "query": {},
         "transport": "pushover-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "message": "fixture-series grabbed",
+          "token": "fixture-token",
+          "user": "fixture-user"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/1/messages.json",
         "query": {},
         "transport": "pushover-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -51,12 +133,39 @@
           "token": "fixture-token",
           "user": "fixture-user"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/1/messages.json",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "pushover-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "message": "fixture-series grabbed",
+          "token": "fixture-token",
+          "user": "fixture-user"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/1/messages.json",
+        "query": {},
+        "transport": "pushover-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -68,6 +177,8 @@
       "token": "fixture-token",
       "user": "fixture-user"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/1/messages.json",
     "query": {},

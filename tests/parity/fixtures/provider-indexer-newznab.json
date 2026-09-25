@@ -1,4 +1,60 @@
 {
+  "cases": [
+    {
+      "capability": "newznab-release-search",
+      "declared": {
+        "auth": "api-key",
+        "capabilities": [
+          "newznab-release-search"
+        ],
+        "parsed": {
+          "category": "TV",
+          "entity": "release",
+          "seeders": 42,
+          "size_bytes": 1048576,
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "newznab-release-search",
+          "provider": "provider:indexer:newznab",
+          "release_count": 1
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": "rss",
+        "capability": "newznab-release-search",
+        "content_type": "application/xml",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/newznab/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "q": "fixture-series",
+          "t": "tvsearch"
+        },
+        "transport": "newznab-http-api"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><rss version=\"2.0\" xmlns:newznab=\"http://www.newznab.com/DTD/2010/feeds/attributes/\"><channel><item><title>fixture-series</title><guid isPermaLink=\"false\">fixture-guid</guid><link>https://releases.example.test/details/fixture</link><enclosure url=\"https://releases.example.test/download/fixture.torrent\" length=\"1048576\" type=\"application/x-bittorrent\"/><category>TV</category><newznab:attr name=\"size\" value=\"1048576\"/><newznab:attr name=\"seeders\" value=\"42\"/></item></channel></rss>",
+        "normalization": {
+          "content_type": "application/xml",
+          "provider_id": "provider:indexer:newznab"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key",
     "capabilities": [
@@ -19,27 +75,40 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/newznab/api",
         "query": {
-          "apikey": "invalid-api-key",
+          "apikey": "invalid-apikey",
           "q": "fixture-series",
           "t": "tvsearch"
         },
         "transport": "newznab-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-xml",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/newznab/api",
         "query": {
@@ -48,22 +117,57 @@
           "t": "tvsearch"
         },
         "transport": "newznab-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/newznab/api",
         "query": {
           "apikey": "fixture-api-key",
           "q": "fixture-series",
-          "t": "tvsearch",
-          "timeout": "1"
+          "t": "tvsearch"
         },
         "transport": "newznab-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/newznab/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "q": "fixture-series",
+          "t": "tvsearch"
+        },
+        "transport": "newznab-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -71,6 +175,8 @@
   "provider": "provider:indexer:newznab",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {},
     "method": "GET",
     "path": "/newznab/api",
     "query": {

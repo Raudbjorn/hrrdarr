@@ -1,25 +1,35 @@
 {
-  "expected": {
-    "auth": "api-key:ApiKey",
-    "capabilities": [
-      "sendgrid-notification-delivery"
-    ],
-    "parsed": {
-      "entity": "notification",
-      "event": "Grab"
-    },
-    "state": {
-      "delivery_state": "accepted",
-      "operation": "deliver"
-    }
-  },
-  "faults": [
+  "cases": [
     {
-      "expected_status": 401,
-      "name": "authentication-rejected",
+      "capability": "sendgrid-notification-delivery",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "sendgrid-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "sendgrid-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": "",
+        "capability": "sendgrid-notification-delivery",
+        "content_type": "text/plain",
+        "status": 200
+      },
       "request": {
         "body": {
-          "authorization": "invalid",
           "content": [
             {
               "type": "text/plain",
@@ -40,26 +50,129 @@
           ],
           "subject": "fixture-series"
         },
-        "method": "POST",
-        "path": "/v3/mail/send",
-        "query": {},
-        "transport": "http-webhook:SendGrid"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
         },
         "method": "POST",
         "path": "/v3/mail/send",
         "query": {},
         "transport": "http-webhook:SendGrid"
+      },
+      "response": {
+        "body": "",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:notification:sendgrid"
+        },
+        "status": 200
+      }
+    }
+  ],
+  "expected": {
+    "auth": "api-key:ApiKey",
+    "capabilities": [
+      "sendgrid-notification-delivery"
+    ],
+    "parsed": {
+      "entity": "notification",
+      "event": "Grab"
+    },
+    "state": {
+      "delivery_state": "accepted",
+      "operation": "deliver"
+    }
+  },
+  "faults": [
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 401,
+      "name": "authentication-rejected",
+      "request": {
+        "body": {
+          "content": [
+            {
+              "type": "text/plain",
+              "value": "grabbed"
+            }
+          ],
+          "from": {
+            "email": "sender@example.test"
+          },
+          "personalizations": [
+            {
+              "to": [
+                {
+                  "email": "recipient@example.test"
+                }
+              ]
+            }
+          ],
+          "subject": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
+        },
+        "method": "POST",
+        "path": "/v3/mail/send",
+        "query": {},
+        "transport": "http-webhook:SendGrid"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "content": [
+            {
+              "type": "text/plain",
+              "value": "grabbed"
+            }
+          ],
+          "from": {
+            "email": "sender@example.test"
+          },
+          "personalizations": [
+            {
+              "to": [
+                {
+                  "email": "recipient@example.test"
+                }
+              ]
+            }
+          ],
+          "subject": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/v3/mail/send",
+        "query": {},
+        "transport": "http-webhook:SendGrid"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -84,12 +197,59 @@
           ],
           "subject": "fixture-series"
         },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "POST",
         "path": "/v3/mail/send",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-webhook:SendGrid"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "content": [
+            {
+              "type": "text/plain",
+              "value": "grabbed"
+            }
+          ],
+          "from": {
+            "email": "sender@example.test"
+          },
+          "personalizations": [
+            {
+              "to": [
+                {
+                  "email": "recipient@example.test"
+                }
+              ]
+            }
+          ],
+          "subject": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/v3/mail/send",
+        "query": {},
+        "transport": "http-webhook:SendGrid"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -116,6 +276,10 @@
         }
       ],
       "subject": "fixture-series"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
     },
     "method": "POST",
     "path": "/v3/mail/send",

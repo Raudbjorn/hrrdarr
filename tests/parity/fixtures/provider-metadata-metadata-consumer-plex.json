@@ -1,4 +1,58 @@
 {
+  "cases": [
+    {
+      "capability": "metadata-consumer-plex-metadata-artwork",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "metadata-consumer-plex-metadata-artwork"
+        ],
+        "parsed": {
+          "content_type": "text/plain",
+          "entity": "metadata-file",
+          "path": "/media/fixture-series/.plexmatch"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "metadata-consumer-plex-metadata-artwork",
+          "path": "/media/fixture-series/.plexmatch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
+          "symbol": "EpisodeImages"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": ".plexmatch"
+        },
+        "capability": "metadata-consumer-plex-metadata-artwork",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": "title: fixture-series\nyear: 2024\n",
+        "encoding": "text/plain",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/.plexmatch",
+        "query": {},
+        "transport": "filesystem:PlexMetadata"
+      },
+      "response": {
+        "body": {
+          "written": ".plexmatch"
+        },
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:metadata:metadata-consumer-plex"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -17,42 +71,103 @@
   },
   "faults": [
     {
-      "expected_status": 403,
-      "name": "permission-denied",
-      "request": {
-        "body": "title: fixture-series\nyear: 2024\n",
-        "method": "WRITE",
-        "path": "/media/fixture-series/.plexmatch",
-        "query": {
-          "authorization": "invalid"
-        },
-        "transport": "filesystem:PlexMetadata"
-      }
-    },
-    {
-      "expected_status": 507,
-      "name": "disk-full",
-      "request": {
-        "body": "title: fixture-series\nyear: 2024\n",
-        "method": "WRITE",
-        "path": "/media/fixture-series/.plexmatch",
-        "query": {
-          "timeout": "1"
-        },
-        "transport": "filesystem:PlexMetadata"
-      }
-    },
-    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 422,
-      "name": "malformed-file",
+      "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": "title: fixture-series\nyear: 2024\n",
+        "encoding": "text/plain",
+        "headers": {},
         "method": "WRITE",
         "path": "/media/fixture-series/.plexmatch",
         "query": {},
         "transport": "filesystem:PlexMetadata"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": "title: fixture-series\nyear: 2024\n",
+        "encoding": "text/plain",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/.plexmatch",
+        "query": {},
+        "transport": "filesystem:PlexMetadata"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": "title: fixture-series\nyear: 2024\n",
+        "encoding": "text/plain",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/.plexmatch",
+        "query": {},
+        "transport": "filesystem:PlexMetadata"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 403,
+      "name": "permission-denied",
+      "request": {
+        "body": "title: fixture-series\nyear: 2024\n",
+        "encoding": "text/plain",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/.plexmatch",
+        "query": {},
+        "transport": "filesystem:PlexMetadata"
+      },
+      "response_behavior": {
+        "kind": "status"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 507,
+      "name": "disk-full",
+      "request": {
+        "body": "title: fixture-series\nyear: 2024\n",
+        "encoding": "text/plain",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/.plexmatch",
+        "query": {},
+        "transport": "filesystem:PlexMetadata"
+      },
+      "response_behavior": {
+        "kind": "status"
       }
     }
   ],
@@ -60,6 +175,8 @@
   "provider": "provider:metadata:metadata-consumer-plex",
   "request": {
     "body": "title: fixture-series\nyear: 2024\n",
+    "encoding": "text/plain",
+    "headers": {},
     "method": "WRITE",
     "path": "/media/fixture-series/.plexmatch",
     "query": {},

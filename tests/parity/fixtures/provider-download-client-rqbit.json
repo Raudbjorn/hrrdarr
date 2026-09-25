@@ -1,8 +1,443 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RQBit"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:rqbit"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RQBit"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:rqbit"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RQBit"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:rqbit"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RQBit"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:rqbit"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RQBit"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:rqbit"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RQBit"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:rqbit"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:RQBit"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response": {
+        "body": {
+          "id": "fixture-rqbit"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:rqbit"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,19 +451,34 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api/torrents",
         "query": {},
         "transport": "http-api:RQBit"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -37,12 +487,39 @@
             "https://releases.example.test/fixture.torrent"
           ]
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api/torrents",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:RQBit"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "http-api:RQBit"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -54,6 +531,8 @@
         "https://releases.example.test/fixture.torrent"
       ]
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/api/torrents",
     "query": {},

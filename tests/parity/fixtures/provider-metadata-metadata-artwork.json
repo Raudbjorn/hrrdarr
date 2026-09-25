@@ -1,4 +1,61 @@
 {
+  "cases": [
+    {
+      "capability": "metadata-artwork-management",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "metadata-artwork-management"
+        ],
+        "parsed": {
+          "content_type": "application/json",
+          "entity": "metadata-file",
+          "path": "/media/fixture-series/poster.jpg"
+        },
+        "state": {
+          "file_state": "written",
+          "operation": "metadata-artwork-management",
+          "path": "/media/fixture-series/poster.jpg"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs",
+          "symbol": "MetadataFileService"
+        }
+      ],
+      "expected": {
+        "body": {
+          "written": "poster.jpg"
+        },
+        "capability": "metadata-artwork-management",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "media_type": "image/jpeg",
+          "sha256": "fixture-artwork"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/poster.jpg",
+        "query": {},
+        "transport": "filesystem:MetadataFileService"
+      },
+      "response": {
+        "body": {
+          "written": "poster.jpg"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:metadata:metadata-artwork"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -17,21 +74,102 @@
   },
   "faults": [
     {
-      "expected_status": 403,
-      "name": "permission-denied",
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 422,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "authorization": "invalid",
           "media_type": "image/jpeg",
           "sha256": "fixture-artwork"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "WRITE",
         "path": "/media/fixture-series/poster.jpg",
         "query": {},
         "transport": "filesystem:MetadataFileService"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "media_type": "image/jpeg",
+          "sha256": "fixture-artwork"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/poster.jpg",
+        "query": {},
+        "transport": "filesystem:MetadataFileService"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "media_type": "image/jpeg",
+          "sha256": "fixture-artwork"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/poster.jpg",
+        "query": {},
+        "transport": "filesystem:MetadataFileService"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 403,
+      "name": "permission-denied",
+      "request": {
+        "body": {
+          "media_type": "image/jpeg",
+          "sha256": "fixture-artwork"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "WRITE",
+        "path": "/media/fixture-series/poster.jpg",
+        "query": {},
+        "transport": "filesystem:MetadataFileService"
+      },
+      "response_behavior": {
+        "kind": "status"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 507,
       "name": "disk-full",
       "request": {
@@ -39,25 +177,15 @@
           "media_type": "image/jpeg",
           "sha256": "fixture-artwork"
         },
-        "method": "WRITE",
-        "path": "/media/fixture-series/poster.jpg",
-        "query": {
-          "timeout": "1"
-        },
-        "transport": "filesystem:MetadataFileService"
-      }
-    },
-    {
-      "expected_status": 422,
-      "name": "malformed-file",
-      "request": {
-        "body": {
-          "malformed": true
-        },
+        "encoding": "application/json",
+        "headers": {},
         "method": "WRITE",
         "path": "/media/fixture-series/poster.jpg",
         "query": {},
         "transport": "filesystem:MetadataFileService"
+      },
+      "response_behavior": {
+        "kind": "status"
       }
     }
   ],
@@ -68,6 +196,8 @@
       "media_type": "image/jpeg",
       "sha256": "fixture-artwork"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "WRITE",
     "path": "/media/fixture-series/poster.jpg",
     "query": {},

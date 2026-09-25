@@ -1,8 +1,561 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "Queue"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "priority",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "GetTorrents"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "token:AppToken",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentFreeboxDownload"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response": {
+        "body": {
+          "result": {
+            "id": 1
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentfreeboxdownload"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:AppToken",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,45 +569,99 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/api/v8/downloads/add",
         "query": {},
         "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
         },
         "method": "POST",
         "path": "/api/v8/downloads/add",
         "query": {},
         "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "download_url": "https://releases.example.test/fixture.torrent"
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "POST",
         "path": "/api/v8/downloads/add",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "download_url": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -63,6 +670,10 @@
   "request": {
     "body": {
       "download_url": "https://releases.example.test/fixture.torrent"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
     },
     "method": "POST",
     "path": "/api/v8/downloads/add",

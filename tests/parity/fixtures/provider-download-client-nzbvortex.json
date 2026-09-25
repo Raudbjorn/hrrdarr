@@ -1,8 +1,537 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "Priority"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "priority",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:NzbVortex"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response": {
+        "body": {
+          "nzbId": 1,
+          "result": "ok"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbvortex"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
-      "nzb-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,6 +545,10 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
@@ -23,30 +556,49 @@
           "action": "add",
           "url": "https://releases.example.test/fixture.nzb"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api",
         "query": {
-          "apikey": "invalid-api-key"
+          "apikey": "invalid-apikey"
         },
         "transport": "http-api:NzbVortex"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api",
         "query": {
           "apikey": "fixture-api-key"
         },
         "transport": "http-api:NzbVortex"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -54,13 +606,42 @@
           "action": "add",
           "url": "https://releases.example.test/fixture.nzb"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api",
         "query": {
-          "apikey": "fixture-api-key",
-          "timeout": "1"
+          "apikey": "fixture-api-key"
         },
         "transport": "http-api:NzbVortex"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key"
+        },
+        "transport": "http-api:NzbVortex"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -71,6 +652,8 @@
       "action": "add",
       "url": "https://releases.example.test/fixture.nzb"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/api",
     "query": {

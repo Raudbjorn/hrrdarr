@@ -1,4 +1,62 @@
 {
+  "cases": [
+    {
+      "capability": "synologyindexer-notification-delivery",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "synologyindexer-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "synologyindexer-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
+          "symbol": "Test"
+        }
+      ],
+      "expected": {
+        "body": {
+          "success": true
+        },
+        "capability": "synologyindexer-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.SDS.Notification",
+          "message": "fixture-series",
+          "method": "notify",
+          "title": "Grab",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "synologyindexer-http-api"
+      },
+      "response": {
+        "body": {
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:synologyindexer"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -15,19 +73,36 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "api": "SYNO.SDS.Notification",
+          "message": "fixture-series",
+          "method": "notify",
+          "title": "Grab",
+          "version": "1"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/webapi/entry.cgi",
         "query": {},
         "transport": "synologyindexer-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -38,12 +113,41 @@
           "title": "Grab",
           "version": "1"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/webapi/entry.cgi",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "synologyindexer-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "api": "SYNO.SDS.Notification",
+          "message": "fixture-series",
+          "method": "notify",
+          "title": "Grab",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "synologyindexer-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -57,6 +161,8 @@
       "title": "Grab",
       "version": "1"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/webapi/entry.cgi",
     "query": {},

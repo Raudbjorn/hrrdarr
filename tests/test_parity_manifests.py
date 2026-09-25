@@ -36,8 +36,11 @@ class ParityManifests(unittest.TestCase):
             self.assertTrue(all(not capability.startswith("implementation:") for capability in row["capabilities"]))
             self.assertEqual(len(row["config_fields"]), len({field["name"] for field in row["config_fields"]}))
             self.assertTrue((SNAPSHOT / row["source"]).is_file())
-            for evidence in row["protocol_evidence"] + row["auth_evidence"] + row["capability_evidence"]:
+            for evidence in row["protocol_evidence"] + row["auth_evidence"]:
                 self.assertIn(evidence["symbol"], (SNAPSHOT / evidence["source"]).read_text(errors="ignore"))
+            for capability in row["capability_evidence"]:
+                for evidence in capability["evidence"]:
+                    self.assertIn(evidence["symbol"], (SNAPSHOT / evidence["source"]).read_text(errors="ignore"))
             self.assertTrue((ROOT / row["fixture"]).is_file())
             self.assertNotIn(row["source"], seen_sources)
             seen_sources.add(row["source"])

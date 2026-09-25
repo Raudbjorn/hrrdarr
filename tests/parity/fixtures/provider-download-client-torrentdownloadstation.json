@@ -1,8 +1,585 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "Queue"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "priority",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TorrentDownloadStation"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "task_id": "fixture"
+          },
+          "success": true
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:torrentdownloadstation"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "basic:Username+Password",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,36 +593,64 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
           "api": "SYNO.DownloadStation.Task",
-          "authorization": "invalid",
           "method": "create",
           "uri": "https://releases.example.test/fixture.torrent",
           "version": "1"
         },
-        "method": "POST",
-        "path": "/webapi/entry.cgi",
-        "query": {},
-        "transport": "http-api:TorrentDownloadStation"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/webapi/entry.cgi",
         "query": {},
         "transport": "http-api:TorrentDownloadStation"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -55,12 +660,44 @@
           "uri": "https://releases.example.test/fixture.torrent",
           "version": "1"
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
         "method": "POST",
         "path": "/webapi/entry.cgi",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:TorrentDownloadStation"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.torrent",
+          "version": "1"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {},
+        "transport": "http-api:TorrentDownloadStation"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -72,6 +709,10 @@
       "method": "create",
       "uri": "https://releases.example.test/fixture.torrent",
       "version": "1"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
     },
     "method": "POST",
     "path": "/webapi/entry.cgi",

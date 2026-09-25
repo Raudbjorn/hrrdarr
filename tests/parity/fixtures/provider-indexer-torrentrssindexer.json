@@ -1,4 +1,56 @@
 {
+  "cases": [
+    {
+      "capability": "torrentrssindexer-release-search",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "torrentrssindexer-release-search"
+        ],
+        "parsed": {
+          "category": "TV",
+          "entity": "release",
+          "seeders": 42,
+          "size_bytes": 1048576,
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "torrentrssindexer-release-search",
+          "provider": "provider:indexer:torrentrssindexer",
+          "release_count": 1
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": "rss",
+        "capability": "torrentrssindexer-release-search",
+        "content_type": "application/xml",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/feed",
+        "query": {},
+        "transport": "rss-feed"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>fixture-series</title><guid isPermaLink=\"false\">fixture-guid</guid><link>https://releases.example.test/details/fixture</link><enclosure url=\"https://releases.example.test/download/fixture.torrent\" length=\"1048576\" type=\"application/x-bittorrent\"/><pubDate>Tue, 14 Nov 2023 22:13:20 +0000</pubDate><category>TV</category><torrent:seeds xmlns:torrent=\"http://xmlns.ezrss.it/0.1/\">42</torrent:seeds></item></channel></rss>",
+        "normalization": {
+          "content_type": "application/xml",
+          "provider_id": "provider:indexer:torrentrssindexer"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -19,29 +71,63 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-xml",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/feed",
         "query": {},
         "transport": "rss-feed"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/feed",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "rss-feed"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/feed",
+        "query": {},
+        "transport": "rss-feed"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -49,6 +135,8 @@
   "provider": "provider:indexer:torrentrssindexer",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {},
     "method": "GET",
     "path": "/feed",
     "query": {},

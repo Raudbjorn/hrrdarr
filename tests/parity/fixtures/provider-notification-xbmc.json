@@ -1,4 +1,70 @@
 {
+  "cases": [
+    {
+      "capability": "xbmc-notification-delivery",
+      "declared": {
+        "auth": "optional-basic-username-password",
+        "capabilities": [
+          "xbmc-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "xbmc-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": "OK"
+        },
+        "capability": "xbmc-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "GUI.ShowNotification",
+          "params": {
+            "message": "fixture-series",
+            "title": "Grab"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "json-rpc-http"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": "OK"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:xbmc"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "optional-basic-username-password",
     "capabilities": [
@@ -15,11 +81,14 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "id": 1,
           "jsonrpc": "2.0",
           "method": "GUI.ShowNotification",
@@ -28,26 +97,54 @@
             "title": "Grab"
           }
         },
-        "method": "POST",
-        "path": "/jsonrpc",
-        "query": {},
-        "transport": "json-rpc-http"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/jsonrpc",
         "query": {},
         "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "GUI.ShowNotification",
+          "params": {
+            "message": "fixture-series",
+            "title": "Grab"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -60,12 +157,47 @@
             "title": "Grab"
           }
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
         "method": "POST",
         "path": "/jsonrpc",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "GUI.ShowNotification",
+          "params": {
+            "message": "fixture-series",
+            "title": "Grab"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "json-rpc-http"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -80,6 +212,10 @@
         "message": "fixture-series",
         "title": "Grab"
       }
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
     },
     "method": "POST",
     "path": "/jsonrpc",

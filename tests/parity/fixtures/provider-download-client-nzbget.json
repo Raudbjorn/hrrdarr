@@ -1,8 +1,585 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "Priority"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "priority",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "GetQueue"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "Delete"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "basic:Username+Password",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:Nzbget"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response": {
+        "body": {
+          "id": 1,
+          "result": 1,
+          "version": "1.1"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:nzbget"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "basic:Username+Password",
     "capabilities": [
-      "nzb-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,11 +593,14 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "id": 1,
           "method": "append",
           "params": [
@@ -28,26 +608,53 @@
             "https://releases.example.test/fixture.nzb"
           ]
         },
-        "method": "POST",
-        "path": "/jsonrpc",
-        "query": {},
-        "transport": "http-api:Nzbget"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/jsonrpc",
         "query": {},
         "transport": "http-api:Nzbget"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -59,12 +666,46 @@
             "https://releases.example.test/fixture.nzb"
           ]
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
         "method": "POST",
         "path": "/jsonrpc",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:Nzbget"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {},
+        "transport": "http-api:Nzbget"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -78,6 +719,10 @@
         "fixture",
         "https://releases.example.test/fixture.nzb"
       ]
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
     },
     "method": "POST",
     "path": "/jsonrpc",

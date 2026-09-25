@@ -1,4 +1,62 @@
 {
+  "cases": [
+    {
+      "capability": "gotify-notification-delivery",
+      "declared": {
+        "auth": "query-token-app-token",
+        "capabilities": [
+          "gotify-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "gotify-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "id": 1
+        },
+        "capability": "gotify-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "priority": 5,
+          "title": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/message",
+        "query": {},
+        "transport": "http-json-post"
+      },
+      "response": {
+        "body": {
+          "id": 1
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:gotify"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "query-token-app-token",
     "capabilities": [
@@ -15,35 +73,62 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "message": "grabbed",
           "priority": 5,
           "title": "fixture-series"
         },
-        "method": "POST",
-        "path": "/message",
-        "query": {},
-        "transport": "http-json-post"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/message",
         "query": {},
         "transport": "http-json-post"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "priority": 5,
+          "title": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/message",
+        "query": {},
+        "transport": "http-json-post"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -52,12 +137,43 @@
           "priority": 5,
           "title": "fixture-series"
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "POST",
         "path": "/message",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-json-post"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "priority": 5,
+          "title": "fixture-series"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/message",
+        "query": {},
+        "transport": "http-json-post"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -68,6 +184,10 @@
       "message": "grabbed",
       "priority": 5,
       "title": "fixture-series"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
     },
     "method": "POST",
     "path": "/message",

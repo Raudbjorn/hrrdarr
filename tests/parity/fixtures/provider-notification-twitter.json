@@ -1,4 +1,66 @@
 {
+  "cases": [
+    {
+      "capability": "twitter-notification-delivery",
+      "declared": {
+        "auth": "token:AccessToken+AccessTokenSecret+ConsumerKey",
+        "capabilities": [
+          "twitter-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "twitter-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": {
+            "id": "fixture",
+            "text": "fixture-series grabbed"
+          }
+        },
+        "capability": "twitter-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/2/tweets",
+        "query": {},
+        "transport": "twitter-http-api"
+      },
+      "response": {
+        "body": {
+          "data": {
+            "id": "fixture",
+            "text": "fixture-series grabbed"
+          }
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:twitter"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:AccessToken+AccessTokenSecret+ConsumerKey",
     "capabilities": [
@@ -15,45 +77,99 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/2/tweets",
         "query": {},
         "transport": "twitter-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
         },
         "method": "POST",
         "path": "/2/tweets",
         "query": {},
         "transport": "twitter-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "text": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "POST",
         "path": "/2/tweets",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "twitter-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "POST",
+        "path": "/2/tweets",
+        "query": {},
+        "transport": "twitter-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -62,6 +178,10 @@
   "request": {
     "body": {
       "text": "fixture-series grabbed"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
     },
     "method": "POST",
     "path": "/2/tweets",

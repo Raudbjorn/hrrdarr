@@ -1,4 +1,68 @@
 {
+  "cases": [
+    {
+      "capability": "sonarrimport-catalog-fetch",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "sonarrimport-catalog-fetch"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "sonarr:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "candidate_count": 1,
+          "external_id": "sonarr:1",
+          "operation": "sonarrimport-catalog-fetch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": [
+          {
+            "id": 1,
+            "title": "fixture-series",
+            "tvdbId": 1
+          }
+        ],
+        "capability": "sonarrimport-catalog-fetch",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "GET",
+        "path": "/api/v3/series",
+        "query": {},
+        "transport": "sonarr-v3-http-api:SonarrImport"
+      },
+      "response": {
+        "body": [
+          {
+            "id": 1,
+            "title": "fixture-series",
+            "tvdbId": 1
+          }
+        ],
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:import-list:sonarrimport"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -17,42 +81,91 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
         },
         "method": "GET",
         "path": "/api/v3/series",
         "query": {},
         "transport": "sonarr-v3-http-api:SonarrImport"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
         },
         "method": "GET",
         "path": "/api/v3/series",
         "query": {},
         "transport": "sonarr-v3-http-api:SonarrImport"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "GET",
         "path": "/api/v3/series",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "sonarr-v3-http-api:SonarrImport"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "GET",
+        "path": "/api/v3/series",
+        "query": {},
+        "transport": "sonarr-v3-http-api:SonarrImport"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -60,6 +173,10 @@
   "provider": "provider:import-list:sonarrimport",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
+    },
     "method": "GET",
     "path": "/api/v3/series",
     "query": {},

@@ -1,4 +1,63 @@
 {
+  "cases": [
+    {
+      "capability": "email-notification-delivery",
+      "declared": {
+        "auth": "optional-smtp-username-password",
+        "capabilities": [
+          "email-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "email-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": "250 queued",
+        "capability": "email-notification-delivery",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "dialogue": [
+            "EHLO fixture.example.test",
+            "MAIL FROM:<sender@example.test>",
+            "RCPT TO:<recipient@example.test>",
+            "DATA",
+            "Subject: fixture",
+            "."
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "SMTP",
+        "path": "DATA",
+        "query": {},
+        "transport": "smtp:Email"
+      },
+      "response": {
+        "body": "250 queued",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:notification:email"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "optional-smtp-username-password",
     "capabilities": [
@@ -15,11 +74,14 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "dialogue": [
             "EHLO fixture.example.test",
             "MAIL FROM:<sender@example.test>",
@@ -29,26 +91,55 @@
             "."
           ]
         },
-        "method": "SMTP",
-        "path": "DATA",
-        "query": {},
-        "transport": "smtp:Email"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "SMTP",
         "path": "DATA",
         "query": {},
         "transport": "smtp:Email"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "dialogue": [
+            "EHLO fixture.example.test",
+            "MAIL FROM:<sender@example.test>",
+            "RCPT TO:<recipient@example.test>",
+            "DATA",
+            "Subject: fixture",
+            "."
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "SMTP",
+        "path": "DATA",
+        "query": {},
+        "transport": "smtp:Email"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -62,12 +153,48 @@
             "."
           ]
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
         "method": "SMTP",
         "path": "DATA",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "smtp:Email"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "dialogue": [
+            "EHLO fixture.example.test",
+            "MAIL FROM:<sender@example.test>",
+            "RCPT TO:<recipient@example.test>",
+            "DATA",
+            "Subject: fixture",
+            "."
+          ]
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "SMTP",
+        "path": "DATA",
+        "query": {},
+        "transport": "smtp:Email"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -83,6 +210,10 @@
         "Subject: fixture",
         "."
       ]
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
     },
     "method": "SMTP",
     "path": "DATA",

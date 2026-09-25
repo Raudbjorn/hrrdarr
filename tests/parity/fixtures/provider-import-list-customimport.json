@@ -1,4 +1,64 @@
 {
+  "cases": [
+    {
+      "capability": "customimport-catalog-fetch",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "customimport-catalog-fetch"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "custom:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "candidate_count": 1,
+          "external_id": "custom:1",
+          "operation": "customimport-catalog-fetch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": [
+          {
+            "title": "fixture-series",
+            "tvdbId": 1
+          }
+        ],
+        "capability": "customimport-catalog-fetch",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/custom/list.json",
+        "query": {},
+        "transport": "http-json-get"
+      },
+      "response": {
+        "body": [
+          {
+            "title": "fixture-series",
+            "tvdbId": 1
+          }
+        ],
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:import-list:customimport"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -17,29 +77,63 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/custom/list.json",
         "query": {},
         "transport": "http-json-get"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/custom/list.json",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-json-get"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/custom/list.json",
+        "query": {},
+        "transport": "http-json-get"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -47,6 +141,8 @@
   "provider": "provider:import-list:customimport",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {},
     "method": "GET",
     "path": "/custom/list.json",
     "query": {},

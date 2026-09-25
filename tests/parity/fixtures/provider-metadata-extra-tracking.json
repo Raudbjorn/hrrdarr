@@ -1,4 +1,72 @@
 {
+  "cases": [
+    {
+      "capability": "extra-file-tracking",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "extra-file-tracking"
+        ],
+        "parsed": {
+          "candidate_count": 2,
+          "entity": "extra-file-import",
+          "imported_paths": [
+            "/media/fixture-series/fixture-series.en.srt"
+          ]
+        },
+        "state": {
+          "imported_count": 1,
+          "imported_paths": [
+            "/media/fixture-series/fixture-series.en.srt"
+          ],
+          "operation": "extra-file-tracking"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
+          "symbol": "ExistingExtraFileService"
+        }
+      ],
+      "expected": {
+        "body": {
+          "imported_paths": [
+            "/media/fixture-series/fixture-series.en.srt"
+          ]
+        },
+        "capability": "extra-file-tracking",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "candidate_paths": [
+            "/media/fixture-series/fixture-series.en.srt",
+            "/media/fixture-series/fixture-series-thumb.jpg"
+          ],
+          "file_name_before_rename": "fixture-series.mkv"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "SCAN",
+        "path": "/media/fixture-series",
+        "query": {},
+        "transport": "filesystem:ExistingExtraFileService"
+      },
+      "response": {
+        "body": {
+          "imported_paths": [
+            "/media/fixture-series/fixture-series.en.srt"
+          ]
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:metadata:extra-tracking"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -21,24 +89,114 @@
   },
   "faults": [
     {
-      "expected_status": 403,
-      "name": "permission-denied",
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 422,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "authorization": "invalid",
           "candidate_paths": [
             "/media/fixture-series/fixture-series.en.srt",
             "/media/fixture-series/fixture-series-thumb.jpg"
           ],
           "file_name_before_rename": "fixture-series.mkv"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "SCAN",
         "path": "/media/fixture-series",
         "query": {},
         "transport": "filesystem:ExistingExtraFileService"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "candidate_paths": [
+            "/media/fixture-series/fixture-series.en.srt",
+            "/media/fixture-series/fixture-series-thumb.jpg"
+          ],
+          "file_name_before_rename": "fixture-series.mkv"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "SCAN",
+        "path": "/media/fixture-series",
+        "query": {},
+        "transport": "filesystem:ExistingExtraFileService"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "candidate_paths": [
+            "/media/fixture-series/fixture-series.en.srt",
+            "/media/fixture-series/fixture-series-thumb.jpg"
+          ],
+          "file_name_before_rename": "fixture-series.mkv"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "SCAN",
+        "path": "/media/fixture-series",
+        "query": {},
+        "transport": "filesystem:ExistingExtraFileService"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 403,
+      "name": "permission-denied",
+      "request": {
+        "body": {
+          "candidate_paths": [
+            "/media/fixture-series/fixture-series.en.srt",
+            "/media/fixture-series/fixture-series-thumb.jpg"
+          ],
+          "file_name_before_rename": "fixture-series.mkv"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "SCAN",
+        "path": "/media/fixture-series",
+        "query": {},
+        "transport": "filesystem:ExistingExtraFileService"
+      },
+      "response_behavior": {
+        "kind": "status"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 507,
       "name": "disk-full",
       "request": {
@@ -49,25 +207,15 @@
           ],
           "file_name_before_rename": "fixture-series.mkv"
         },
-        "method": "SCAN",
-        "path": "/media/fixture-series",
-        "query": {
-          "timeout": "1"
-        },
-        "transport": "filesystem:ExistingExtraFileService"
-      }
-    },
-    {
-      "expected_status": 422,
-      "name": "malformed-file",
-      "request": {
-        "body": {
-          "malformed": true
-        },
+        "encoding": "application/json",
+        "headers": {},
         "method": "SCAN",
         "path": "/media/fixture-series",
         "query": {},
         "transport": "filesystem:ExistingExtraFileService"
+      },
+      "response_behavior": {
+        "kind": "status"
       }
     }
   ],
@@ -81,6 +229,8 @@
       ],
       "file_name_before_rename": "fixture-series.mkv"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "SCAN",
     "path": "/media/fixture-series",
     "query": {},

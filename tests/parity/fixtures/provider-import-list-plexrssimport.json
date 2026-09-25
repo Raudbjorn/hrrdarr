@@ -1,4 +1,54 @@
 {
+  "cases": [
+    {
+      "capability": "plexrssimport-catalog-fetch",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "plexrssimport-catalog-fetch"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "plex:fixture",
+          "title": "fixture-series"
+        },
+        "state": {
+          "candidate_count": 1,
+          "external_id": "plex:fixture",
+          "operation": "plexrssimport-catalog-fetch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Rss/RssImportBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": "rss",
+        "capability": "plexrssimport-catalog-fetch",
+        "content_type": "application/xml",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/library/sections/1/all?type=2",
+        "query": {},
+        "transport": "http-api:PlexRssImport"
+      },
+      "response": {
+        "body": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>fixture-series</title><guid>plex-fixture</guid><enclosure url=\"https://releases.example.test/fixture\" length=\"1\" type=\"application/octet-stream\"/></item></channel></rss>",
+        "normalization": {
+          "content_type": "application/xml",
+          "provider_id": "provider:import-list:plexrssimport"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -17,29 +67,63 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-xml",
       "request": {
-        "body": {
-          "malformed": true
-        },
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/library/sections/1/all?type=2",
         "query": {},
         "transport": "http-api:PlexRssImport"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {},
         "method": "GET",
         "path": "/library/sections/1/all?type=2",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:PlexRssImport"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {},
+        "method": "GET",
+        "path": "/library/sections/1/all?type=2",
+        "query": {},
+        "transport": "http-api:PlexRssImport"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -47,6 +131,8 @@
   "provider": "provider:import-list:plexrssimport",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {},
     "method": "GET",
     "path": "/library/sections/1/all?type=2",
     "query": {},

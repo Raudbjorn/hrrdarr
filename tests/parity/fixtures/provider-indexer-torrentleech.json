@@ -1,4 +1,72 @@
 {
+  "cases": [
+    {
+      "capability": "torrentleech-release-search",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "torrentleech-release-search"
+        ],
+        "parsed": {
+          "entity": "release",
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "torrentleech-release-search",
+          "provider": "provider:indexer:torrentleech",
+          "release_count": 1
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": {
+          "torrentList": [
+            {
+              "fid": 1,
+              "filename": "fixture-series"
+            }
+          ]
+        },
+        "capability": "torrentleech-release-search",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "GET",
+        "path": "/torrents/browse/list",
+        "query": {
+          "query": "fixture-series"
+        },
+        "transport": "torrentleech-http-api"
+      },
+      "response": {
+        "body": {
+          "torrentList": [
+            {
+              "fid": 1,
+              "filename": "fixture-series"
+            }
+          ]
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:indexer:torrentleech"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -17,11 +85,17 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
         },
         "method": "GET",
         "path": "/torrents/browse/list",
@@ -29,14 +103,23 @@
           "query": "fixture-series"
         },
         "transport": "torrentleech-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
         },
         "method": "GET",
         "path": "/torrents/browse/list",
@@ -44,20 +127,57 @@
           "query": "fixture-series"
         },
         "transport": "torrentleech-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "GET",
         "path": "/torrents/browse/list",
         "query": {
-          "query": "fixture-series",
-          "timeout": "1"
+          "query": "fixture-series"
         },
         "transport": "torrentleech-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "GET",
+        "path": "/torrents/browse/list",
+        "query": {
+          "query": "fixture-series"
+        },
+        "transport": "torrentleech-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -65,6 +185,10 @@
   "provider": "provider:indexer:torrentleech",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
+    },
     "method": "GET",
     "path": "/torrents/browse/list",
     "query": {

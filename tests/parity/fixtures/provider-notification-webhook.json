@@ -1,4 +1,65 @@
 {
+  "cases": [
+    {
+      "capability": "webhook-notification-delivery",
+      "declared": {
+        "auth": "optional-basic-username-password",
+        "capabilities": [
+          "webhook-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "webhook-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": {
+          "accepted": true,
+          "event": "Grab"
+        },
+        "capability": "webhook-notification-delivery",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "event": "Grab",
+          "series": {
+            "title": "fixture-series"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webhook",
+        "query": {},
+        "transport": "http-json-webhook"
+      },
+      "response": {
+        "body": {
+          "accepted": true,
+          "event": "Grab"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:notification:webhook"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "optional-basic-username-password",
     "capabilities": [
@@ -15,36 +76,64 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "event": "Grab",
           "series": {
             "title": "fixture-series"
           }
         },
-        "method": "POST",
-        "path": "/webhook",
-        "query": {},
-        "transport": "http-json-webhook"
-      }
-    },
-    {
-      "expected_status": 502,
-      "name": "malformed-json",
-      "request": {
-        "body": {
-          "malformed": true
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "POST",
         "path": "/webhook",
         "query": {},
         "transport": "http-json-webhook"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
+      "expected_status": 502,
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "event": "Grab",
+          "series": {
+            "title": "fixture-series"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webhook",
+        "query": {},
+        "transport": "http-json-webhook"
+      },
+      "response_behavior": {
+        "kind": "malformed"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -54,12 +143,44 @@
             "title": "fixture-series"
           }
         },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
         "method": "POST",
         "path": "/webhook",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-json-webhook"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "event": "Grab",
+          "series": {
+            "title": "fixture-series"
+          }
+        },
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
+        },
+        "method": "POST",
+        "path": "/webhook",
+        "query": {},
+        "transport": "http-json-webhook"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -71,6 +192,10 @@
       "series": {
         "title": "fixture-series"
       }
+    },
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Basic Zml4dHVyZS11c2VyOnRlc3QtcGFzc3dvcmQ="
     },
     "method": "POST",
     "path": "/webhook",

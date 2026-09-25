@@ -1,8 +1,513 @@
 {
+  "cases": [
+    {
+      "capability": "category",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "category",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "Category"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "category",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "client-status",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "client-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "GetStatus"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "client-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "completion-detection",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "completion-detection",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "Completed"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "completion-detection",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "pause-resume-control",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "pause-resume-control",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "Pause"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "pause-resume-control",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "priority",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "priority",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "Queue"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "priority",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "queue-status",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "queue-status",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "GetItems"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "queue-status",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "removal",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "removal",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "RemoveItem"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "removal",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    },
+    {
+      "capability": "submission",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "category",
+          "client-status",
+          "completion-detection",
+          "pause-resume-control",
+          "priority",
+          "queue-status",
+          "removal",
+          "submission"
+        ],
+        "parsed": {
+          "accepted": true,
+          "entity": "download-submission",
+          "protocol": "http-api:TriblerDownloadClient"
+        },
+        "state": {
+          "operation": "submission",
+          "queue_state": "accepted"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "AddFrom"
+        }
+      ],
+      "expected": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "capability": "submission",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response": {
+        "body": {
+          "infohash": "fixture"
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:download-client:triblerdownloadclient"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
-      "torrent-submission"
+      "category",
+      "client-status",
+      "completion-detection",
+      "pause-resume-control",
+      "priority",
+      "queue-status",
+      "removal",
+      "submission"
     ],
     "parsed": {
       "accepted": true,
@@ -16,45 +521,99 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "invalid-credentials"
         },
         "method": "POST",
         "path": "/downloads",
         "query": {},
         "transport": "http-api:TriblerDownloadClient"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
         },
         "method": "POST",
         "path": "/downloads",
         "query": {},
         "transport": "http-api:TriblerDownloadClient"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "uri": "https://releases.example.test/fixture.torrent"
         },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
         "method": "POST",
         "path": "/downloads",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:TriblerDownloadClient"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "uri": "https://releases.example.test/fixture.torrent"
+        },
+        "encoding": "application/json",
+        "headers": {
+          "X-Api-Key": "fixture-api-key"
+        },
+        "method": "POST",
+        "path": "/downloads",
+        "query": {},
+        "transport": "http-api:TriblerDownloadClient"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -63,6 +622,10 @@
   "request": {
     "body": {
       "uri": "https://releases.example.test/fixture.torrent"
+    },
+    "encoding": "application/json",
+    "headers": {
+      "X-Api-Key": "fixture-api-key"
     },
     "method": "POST",
     "path": "/downloads",

@@ -1,4 +1,76 @@
 {
+  "cases": [
+    {
+      "capability": "pleximport-catalog-fetch",
+      "declared": {
+        "auth": "token:AccessToken",
+        "capabilities": [
+          "pleximport-catalog-fetch"
+        ],
+        "parsed": {
+          "entity": "series",
+          "external_id": "plex:1",
+          "title": "fixture-series"
+        },
+        "state": {
+          "candidate_count": 1,
+          "external_id": "plex:1",
+          "operation": "pleximport-catalog-fetch"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": {
+          "MediaContainer": {
+            "Metadata": [
+              {
+                "ratingKey": "1",
+                "title": "fixture-series",
+                "type": "show"
+              }
+            ]
+          }
+        },
+        "capability": "pleximport-catalog-fetch",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "GET",
+        "path": "/library/sections/1/all",
+        "query": {},
+        "transport": "http-api:PlexImport"
+      },
+      "response": {
+        "body": {
+          "MediaContainer": {
+            "Metadata": [
+              {
+                "ratingKey": "1",
+                "title": "fixture-series",
+                "type": "show"
+              }
+            ]
+          }
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:import-list:pleximport"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "token:AccessToken",
     "capabilities": [
@@ -17,42 +89,91 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "invalid-credentials"
         },
         "method": "GET",
         "path": "/library/sections/1/all",
         "query": {},
         "transport": "http-api:PlexImport"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
-        "body": {
-          "malformed": true
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
         },
         "method": "GET",
         "path": "/library/sections/1/all",
         "query": {},
         "transport": "http-api:PlexImport"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
         "method": "GET",
         "path": "/library/sections/1/all",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-api:PlexImport"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {},
+        "encoding": "application/json",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        },
+        "method": "GET",
+        "path": "/library/sections/1/all",
+        "query": {},
+        "transport": "http-api:PlexImport"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -60,6 +181,10 @@
   "provider": "provider:import-list:pleximport",
   "request": {
     "body": {},
+    "encoding": "application/json",
+    "headers": {
+      "Authorization": "Bearer fixture-token"
+    },
     "method": "GET",
     "path": "/library/sections/1/all",
     "query": {},

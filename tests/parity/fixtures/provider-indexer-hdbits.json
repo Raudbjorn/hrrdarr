@@ -1,4 +1,84 @@
 {
+  "cases": [
+    {
+      "capability": "hdbits-release-search",
+      "declared": {
+        "auth": "api-key:ApiKey",
+        "capabilities": [
+          "hdbits-release-search"
+        ],
+        "parsed": {
+          "entity": "release",
+          "id": 1,
+          "title": "fixture-series"
+        },
+        "state": {
+          "operation": "hdbits-release-search",
+          "provider": "provider:indexer:hdbits",
+          "release_count": 1
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+          "symbol": "Fetch"
+        }
+      ],
+      "expected": {
+        "body": {
+          "data": [
+            {
+              "id": 1,
+              "name": "fixture-series"
+            }
+          ],
+          "status": 0
+        },
+        "capability": "hdbits-release-search",
+        "content_type": "application/json",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "category": [
+            2
+          ],
+          "codec": [
+            1
+          ],
+          "limit": 100,
+          "medium": [
+            5
+          ],
+          "passkey": "fixture-passkey",
+          "search": "fixture-series",
+          "username": "fixture-user"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "hdbits-http-api"
+      },
+      "response": {
+        "body": {
+          "data": [
+            {
+              "id": 1,
+              "name": "fixture-series"
+            }
+          ],
+          "status": 0
+        },
+        "normalization": {
+          "content_type": "application/json",
+          "provider_id": "provider:indexer:hdbits"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "api-key:ApiKey",
     "capabilities": [
@@ -17,6 +97,10 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
@@ -35,26 +119,56 @@
           "search": "fixture-series",
           "username": "fixture-user"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api/torrents",
         "query": {},
         "transport": "hdbits-http-api"
+      },
+      "response_behavior": {
+        "kind": "authentication"
       }
     },
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "category": [
+            2
+          ],
+          "codec": [
+            1
+          ],
+          "limit": 100,
+          "medium": [
+            5
+          ],
+          "passkey": "fixture-passkey",
+          "search": "fixture-series",
+          "username": "fixture-user"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api/torrents",
         "query": {},
         "transport": "hdbits-http-api"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
@@ -73,12 +187,49 @@
           "search": "fixture-series",
           "username": "fixture-user"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/api/torrents",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "hdbits-http-api"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "category": [
+            2
+          ],
+          "codec": [
+            1
+          ],
+          "limit": 100,
+          "medium": [
+            5
+          ],
+          "passkey": "fixture-passkey",
+          "search": "fixture-series",
+          "username": "fixture-user"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {},
+        "transport": "hdbits-http-api"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -100,6 +251,8 @@
       "search": "fixture-series",
       "username": "fixture-user"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/api/torrents",
     "query": {},

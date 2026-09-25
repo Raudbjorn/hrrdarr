@@ -1,4 +1,54 @@
 {
+  "cases": [
+    {
+      "capability": "slack-notification-delivery",
+      "declared": {
+        "auth": "none",
+        "capabilities": [
+          "slack-notification-delivery"
+        ],
+        "parsed": {
+          "entity": "notification",
+          "event": "Grab"
+        },
+        "state": {
+          "delivery_state": "accepted",
+          "operation": "slack-notification-delivery"
+        }
+      },
+      "evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
+          "symbol": "OnGrab"
+        }
+      ],
+      "expected": {
+        "body": "ok",
+        "capability": "slack-notification-delivery",
+        "content_type": "text/plain",
+        "status": 200
+      },
+      "request": {
+        "body": {
+          "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/services/T000/B000/fixture",
+        "query": {},
+        "transport": "http-webhook:Slack"
+      },
+      "response": {
+        "body": "ok",
+        "normalization": {
+          "content_type": "text/plain",
+          "provider_id": "provider:notification:slack"
+        },
+        "status": 200
+      }
+    }
+  ],
   "expected": {
     "auth": "none",
     "capabilities": [
@@ -15,31 +65,69 @@
   },
   "faults": [
     {
+      "backoff": {
+        "attempts": 0,
+        "delay_ms": 0
+      },
       "expected_status": 502,
       "name": "malformed-json",
       "request": {
         "body": {
-          "malformed": true
+          "text": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/services/T000/B000/fixture",
         "query": {},
         "transport": "http-webhook:Slack"
+      },
+      "response_behavior": {
+        "kind": "malformed"
       }
     },
     {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
         "body": {
           "text": "fixture-series grabbed"
         },
+        "encoding": "application/json",
+        "headers": {},
         "method": "POST",
         "path": "/services/T000/B000/fixture",
-        "query": {
-          "timeout": "1"
-        },
+        "query": {},
         "transport": "http-webhook:Slack"
+      },
+      "response_behavior": {
+        "kind": "timeout"
+      }
+    },
+    {
+      "backoff": {
+        "attempts": 3,
+        "delay_ms": 500
+      },
+      "expected_status": 503,
+      "name": "disconnect",
+      "request": {
+        "body": {
+          "text": "fixture-series grabbed"
+        },
+        "encoding": "application/json",
+        "headers": {},
+        "method": "POST",
+        "path": "/services/T000/B000/fixture",
+        "query": {},
+        "transport": "http-webhook:Slack"
+      },
+      "response_behavior": {
+        "kind": "disconnect"
       }
     }
   ],
@@ -49,6 +137,8 @@
     "body": {
       "text": "fixture-series grabbed"
     },
+    "encoding": "application/json",
+    "headers": {},
     "method": "POST",
     "path": "/services/T000/B000/fixture",
     "query": {},

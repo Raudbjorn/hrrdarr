@@ -241,3 +241,15 @@ Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches;
 
 - Fix Round 2 notification outcome follow-up: ID-less delivery transports now normalize only accepted/status semantics. Delivery IDs are included solely where raw responses return an ID (for example Discord) and Telegram retains its returned message ID.
 - GREEN final rerun: complete generator/agent/Python-E2E/Rust-all-targets/Compose/diff gate passed after this change.
+### Fix Round 3
+
+- RED: the new protocol-execution regression initially failed because no executor existed; the pre-fix fixture schema also encoded qBittorrent as a meta form/value translation, omitted Aria2's first JSON-RPC token parameter, and mutated outbound requests for malformed and timeout faults.
+- GREEN: generated contracts now retain per-capability name/evidence records. Every fixture has an evidence-backed replay case. Download-client source scans record submission, queue/status, completion detection, category, priority, pause/resume control, removal, and client status only when the concrete implementation/proxy surface proves support. Existing reviewed contracts retain source-backed indexer search, notification delivery, import-list synchronization, and metadata operations.
+- qBittorrent uses an actual application/x-www-form-urlencoded urls/category body and bearer API-key header, without executor translation. Its eight cases cover add, info/status, completion state, category, priority, force-start, deletion, and app-version routes. Aria2's token is the first JSON-RPC parameter and its authentication fault changes only that parameter.
+- Malformed, timeout, and disconnect cases keep canonical outbound requests and instead declare route response behavior; execution serializes native form/JSON/XML payloads, validates qBittorrent and Aria2 wire forms, normalizes response bodies, and computes fault status/backoff from mock route behavior.
+
+Exact verification:
+- python3 tests/parity/generate_inventory.py --check && python3 tools/sync_agents.py --check && python3 tests/e2e/validate_compose.py && python3 -m unittest tests/test_parity_manifests.py tests/test_inventory_regressions.py tests/test_provider_fixtures.py tests/test_protocol_execution.py tests/e2e/test_mock_services.py tests/e2e/test_mock_service_legacy_routes.py tests/e2e/test_download_client_fixtures.py tests/e2e/test_reset.py && docker compose -f tests/e2e/docker-compose.yml config >/dev/null && git diff --check — 27 tests OK; Compose/config and diff checks exit 0.
+- cargo test --all-targets — 8 passed across 5 suites.
+
+Scope: generator, generated provider contracts/72 fixtures, protocol executor tests, mock route regression, Rust/Python validators, and this report. No runtime or source-snapshot files changed.
