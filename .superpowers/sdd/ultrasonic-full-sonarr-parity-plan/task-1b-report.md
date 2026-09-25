@@ -226,3 +226,6 @@ Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches;
 
 - Fix Round 2 follow-up: Torznab/Newznab caps now expose TV search parameters, result XML uses the Newznab namespace plus enclosure, TV category, size, and seeders attributes. Both generated fixture contracts and static mock protocol tests assert these parsing-relevant release fields.
 - GREEN follow-up: `python -m unittest tests.test_provider_fixtures tests.e2e.test_mock_services` — 8 tests, OK; generator check and diff check passed.
+
+- Fix Round 2 final protocol follow-up: removed the generic provider fallback entirely; generation now fails for an implementation without an explicit public-protocol profile. Added top-level HDBits username/passkey/search/category/codec/medium/limit input, credential-mutating auth-fault proof, JSON-RPC/Browse/DownloadStation/client profiles, and protocol-native import-list result shapes (AniList GraphQL, MAL, Plex, Simkl, Sonarr, and Trakt). Native RSS fixtures use standard feed release fields without a fabricated Fanzub namespace.
+- GREEN final: full Python/Rust/Compose/diff gates passed after regeneration.

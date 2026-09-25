@@ -55,6 +55,8 @@ class ProviderFixtureTests(unittest.TestCase):
         serialized = json.dumps(fixtures, sort_keys=True)
         self.assertNotIn("fixture.operation", serialized)
         self.assertNotIn("fixture-secret", serialized)
+        self.assertNotIn('"operation": "submit"', serialized)
+        self.assertNotIn('"accepted": true, "id": "fixture-id"', serialized)
         self.assertNotIn("provider-", " ".join(fixture["request"]["path"] for fixture in fixtures.values()))
         qbit = fixtures["provider:download-client:qbittorrent"]
         self.assertEqual("/api/v2/torrents/add", qbit["request"]["path"])
@@ -65,8 +67,12 @@ class ProviderFixtureTests(unittest.TestCase):
         self.assertEqual("addurl", sab["request"]["query"]["mode"])
         self.assertTrue(sab["response"]["body"]["status"])
         hdbits = fixtures["provider:indexer:hdbits"]
-        self.assertEqual("search", hdbits["request"]["body"]["method"])
+        self.assertEqual({"username", "passkey", "search", "category", "codec", "medium", "limit"}, set(hdbits["request"]["body"]))
+        self.assertEqual("fixture-series", hdbits["request"]["body"]["search"])
         self.assertIn("data", hdbits["response"]["body"])
+        hdbits_auth_fault = next(fault for fault in hdbits["faults"] if fault["name"] == "authentication-rejected")
+        self.assertEqual("fixture-passkey", hdbits["request"]["body"]["passkey"])
+        self.assertEqual("invalid-passkey", hdbits_auth_fault["request"]["body"]["passkey"])
         slack = fixtures["provider:notification:slack"]
         self.assertEqual({"text": "fixture-series grabbed"}, slack["request"]["body"])
         self.assertEqual("ok", slack["response"]["body"])
@@ -78,6 +84,12 @@ class ProviderFixtureTests(unittest.TestCase):
             self.assertIn("<enclosure url=", fixture["response"]["body"])
             self.assertIn('name=\"size\" value=\"1048576\"', fixture["response"]["body"])
             self.assertIn('name=\"seeders\" value=\"42\"', fixture["response"]["body"])
+        for provider in ("provider:indexer:fanzub", "provider:indexer:iptorrents", "provider:indexer:nyaa", "provider:indexer:torrentrssindexer"):
+            rss = fixtures[provider]["response"]["body"]
+            self.assertNotIn("newznab.com", rss)
+            self.assertIn("<enclosure url=", rss)
+            self.assertIn("<pubDate>", rss)
+            self.assertIn("<category>TV</category>", rss)
         for fixture in fixtures.values():
             self.assertIn("parsed", fixture["expected"])
             self.assertIn("state", fixture["expected"])

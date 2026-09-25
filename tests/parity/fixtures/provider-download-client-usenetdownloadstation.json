@@ -19,9 +19,11 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
+          "api": "SYNO.DownloadStation.Task",
           "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.nzb",
+          "version": "1"
         },
         "method": "POST",
         "path": "/webapi/entry.cgi",
@@ -47,8 +49,10 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "api": "SYNO.DownloadStation.Task",
+          "method": "create",
+          "uri": "https://releases.example.test/fixture.nzb",
+          "version": "1"
         },
         "method": "POST",
         "path": "/webapi/entry.cgi",
@@ -63,8 +67,10 @@
   "provider": "provider:download-client:usenetdownloadstation",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "api": "SYNO.DownloadStation.Task",
+      "method": "create",
+      "uri": "https://releases.example.test/fixture.nzb",
+      "version": "1"
     },
     "method": "POST",
     "path": "/webapi/entry.cgi",
@@ -73,8 +79,10 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "data": {
+        "task_id": "fixture"
+      },
+      "success": true
     },
     "normalization": {
       "content_type": "application/json",

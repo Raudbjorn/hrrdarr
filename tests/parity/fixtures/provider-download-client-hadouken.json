@@ -20,8 +20,8 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "label": "tv",
+          "torrentUrl": "https://releases.example.test/fixture.torrent"
         },
         "method": "POST",
         "path": "/api/torrents/add",
@@ -47,8 +47,8 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "label": "tv",
+          "torrentUrl": "https://releases.example.test/fixture.torrent"
         },
         "method": "POST",
         "path": "/api/torrents/add",
@@ -63,8 +63,8 @@
   "provider": "provider:download-client:hadouken",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "label": "tv",
+      "torrentUrl": "https://releases.example.test/fixture.torrent"
     },
     "method": "POST",
     "path": "/api/torrents/add",
@@ -73,8 +73,7 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "id": "fixture-hadouken"
     },
     "normalization": {
       "content_type": "application/json",

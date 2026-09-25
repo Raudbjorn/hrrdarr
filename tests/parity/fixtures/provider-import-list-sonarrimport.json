@@ -64,14 +64,13 @@
     "transport": "sonarr-v3-http-api:SonarrImport"
   },
   "response": {
-    "body": {
-      "items": [
-        {
-          "id": 1,
-          "title": "fixture-series"
-        }
-      ]
-    },
+    "body": [
+      {
+        "id": 1,
+        "title": "fixture-series",
+        "tvdbId": 1
+      }
+    ],
     "normalization": {
       "content_type": "application/json",
       "provider_id": "provider:import-list:sonarrimport"

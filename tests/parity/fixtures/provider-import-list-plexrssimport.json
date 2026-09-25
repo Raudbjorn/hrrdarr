@@ -6,7 +6,7 @@
     ],
     "parsed": {
       "items": 1,
-      "kind": "application/json"
+      "kind": "application/xml"
     },
     "state": {
       "outcome": "accepted",
@@ -16,7 +16,7 @@
   "faults": [
     {
       "expected_status": 502,
-      "name": "malformed-json",
+      "name": "malformed-xml",
       "request": {
         "body": {
           "malformed": true
@@ -51,16 +51,9 @@
     "transport": "http-api:PlexRssImport"
   },
   "response": {
-    "body": {
-      "items": [
-        {
-          "id": 1,
-          "title": "fixture-series"
-        }
-      ]
-    },
+    "body": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>fixture-series</title><guid>plex-fixture</guid><enclosure url=\"https://releases.example.test/fixture\" length=\"1\" type=\"application/octet-stream\"/></item></channel></rss>",
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "application/xml",
       "provider_id": "provider:import-list:plexrssimport"
     },
     "status": 200

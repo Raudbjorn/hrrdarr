@@ -19,9 +19,8 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "message": "fixture-series grabbed",
-          "token": "fixture-token",
+          "token": "invalid-token",
           "user": "fixture-user"
         },
         "method": "POST",

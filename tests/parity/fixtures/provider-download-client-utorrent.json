@@ -18,12 +18,13 @@
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {},
+        "body": {
+          "authorization": "invalid"
+        },
         "method": "GET",
         "path": "/gui/",
         "query": {
           "action": "add-url",
-          "apikey": "invalid-api-key",
           "s": "https://releases.example.test/fixture.torrent",
           "token": "fixture-token"
         },

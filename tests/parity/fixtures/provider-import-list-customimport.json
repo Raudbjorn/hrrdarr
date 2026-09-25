@@ -51,14 +51,12 @@
     "transport": "http-json-get"
   },
   "response": {
-    "body": {
-      "items": [
-        {
-          "id": 1,
-          "title": "fixture-series"
-        }
-      ]
-    },
+    "body": [
+      {
+        "title": "fixture-series",
+        "tvdbId": 1
+      }
+    ],
     "normalization": {
       "content_type": "application/json",
       "provider_id": "provider:import-list:customimport"

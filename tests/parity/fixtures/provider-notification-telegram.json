@@ -19,12 +19,11 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
           "chat_id": "12345",
           "text": "fixture-series grabbed"
         },
         "method": "POST",
-        "path": "/botfixture-token/sendMessage",
+        "path": "/botinvalid-token/sendMessage",
         "query": {},
         "transport": "telegram-http-api"
       }

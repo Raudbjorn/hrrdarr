@@ -20,8 +20,10 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "destination": "/downloads/tv",
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
         },
         "method": "POST",
         "path": "/api/client/add",
@@ -47,8 +49,10 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "destination": "/downloads/tv",
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
         },
         "method": "POST",
         "path": "/api/client/add",
@@ -63,8 +67,10 @@
   "provider": "provider:download-client:flood",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "destination": "/downloads/tv",
+      "urls": [
+        "https://releases.example.test/fixture.torrent"
+      ]
     },
     "method": "POST",
     "path": "/api/client/add",
@@ -73,8 +79,7 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "id": "fixture-flood"
     },
     "normalization": {
       "content_type": "application/json",

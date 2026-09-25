@@ -18,12 +18,12 @@
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "authorization": "invalid"
-        },
+        "body": "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>",
         "method": "POST",
         "path": "/RPC2",
-        "query": {},
+        "query": {
+          "authorization": "invalid"
+        },
         "transport": "http-api:RTorrent"
       }
     },

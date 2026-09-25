@@ -64,14 +64,14 @@
     "transport": "http-api:TraktPopularImport"
   },
   "response": {
-    "body": {
-      "items": [
-        {
-          "id": 1,
-          "title": "fixture-series"
-        }
-      ]
-    },
+    "body": [
+      {
+        "ids": {
+          "trakt": 1
+        },
+        "title": "fixture-series"
+      }
+    ],
     "normalization": {
       "content_type": "application/json",
       "provider_id": "provider:import-list:traktpopularimport"

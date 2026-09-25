@@ -70,12 +70,24 @@
   },
   "response": {
     "body": {
-      "items": [
-        {
-          "id": 1,
-          "title": "fixture-series"
+      "data": {
+        "MediaListCollection": {
+          "lists": [
+            {
+              "entries": [
+                {
+                  "media": {
+                    "id": 1,
+                    "title": {
+                      "romaji": "fixture-series"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
         }
-      ]
+      }
     },
     "normalization": {
       "content_type": "application/json",

@@ -65,10 +65,12 @@
   },
   "response": {
     "body": {
-      "items": [
+      "data": [
         {
-          "id": 1,
-          "title": "fixture-series"
+          "node": {
+            "id": 1,
+            "title": "fixture-series"
+          }
         }
       ]
     },

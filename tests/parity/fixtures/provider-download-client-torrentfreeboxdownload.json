@@ -20,8 +20,7 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "download_url": "https://releases.example.test/fixture.torrent"
         },
         "method": "POST",
         "path": "/api/v8/downloads/add",
@@ -47,8 +46,7 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "download_url": "https://releases.example.test/fixture.torrent"
         },
         "method": "POST",
         "path": "/api/v8/downloads/add",
@@ -63,8 +61,7 @@
   "provider": "provider:download-client:torrentfreeboxdownload",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "download_url": "https://releases.example.test/fixture.torrent"
     },
     "method": "POST",
     "path": "/api/v8/downloads/add",
@@ -73,8 +70,10 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "result": {
+        "id": 1
+      },
+      "success": true
     },
     "normalization": {
       "content_type": "application/json",

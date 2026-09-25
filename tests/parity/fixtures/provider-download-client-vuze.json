@@ -19,9 +19,12 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
+          "arguments": {
+            "filename": "https://releases.example.test/fixture.torrent"
+          },
           "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "method": "torrent-add",
+          "tag": 1
         },
         "method": "POST",
         "path": "/transmission/rpc",
@@ -47,8 +50,11 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "arguments": {
+            "filename": "https://releases.example.test/fixture.torrent"
+          },
+          "method": "torrent-add",
+          "tag": 1
         },
         "method": "POST",
         "path": "/transmission/rpc",
@@ -63,8 +69,11 @@
   "provider": "provider:download-client:vuze",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "arguments": {
+        "filename": "https://releases.example.test/fixture.torrent"
+      },
+      "method": "torrent-add",
+      "tag": 1
     },
     "method": "POST",
     "path": "/transmission/rpc",
@@ -73,8 +82,13 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "arguments": {
+        "torrent-added": {
+          "hashString": "fixture"
+        }
+      },
+      "result": "success",
+      "tag": 1
     },
     "normalization": {
       "content_type": "application/json",

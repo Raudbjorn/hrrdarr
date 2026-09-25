@@ -32,8 +32,9 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "urls": [
+            "https://releases.example.test/fixture.torrent"
+          ]
         },
         "method": "POST",
         "path": "/api/torrents",
@@ -48,8 +49,9 @@
   "provider": "provider:download-client:rqbit",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "urls": [
+        "https://releases.example.test/fixture.torrent"
+      ]
     },
     "method": "POST",
     "path": "/api/torrents",
@@ -58,8 +60,7 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "id": "fixture-rqbit"
     },
     "normalization": {
       "content_type": "application/json",

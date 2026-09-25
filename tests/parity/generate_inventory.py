@@ -625,7 +625,22 @@ def _case(row: dict[str, object]) -> tuple[str, str, dict[str, str], object, obj
         return "WRITE", "/var/lib/ultrasonic-fixtures/fixture", {}, {"bytes": "fixture-payload"}, {"written": True}, "application/json"
     if family == "import_list":
         paths = {"anilistimport": ("POST", "/graphql", {"query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"}), "myanimelistimport": ("GET", "/v2/users/@me/animelist", {}), "pleximport": ("GET", "/library/sections/1/all", {}), "plexrssimport": ("GET", "/library/sections/1/all?type=2", {}), "simkluserimport": ("GET", "/sync/all-items/fixture-user", {}), "sonarrimport": ("GET", "/api/v3/series", {}), "traktlistimport": ("GET", "/users/fixture-user/lists/fixture/items", {}), "traktpopularimport": ("GET", "/movies/popular", {}), "traktuserimport": ("GET", "/users/fixture-user/watched/shows", {})}
-        method,path,body=paths.get(ident.rsplit(":",1)[-1], ("GET", "/custom/list.json", {})); return method,path,{},body,{"items":[{"id":1,"title":"fixture-series"}]},"application/json"
+        name = ident.rsplit(":", 1)[-1]
+        method, path, body = paths.get(name, ("GET", "/custom/list.json", {}))
+        responses = {
+            "anilistimport": {"data": {"MediaListCollection": {"lists": [{"entries": [{"media": {"id": 1, "title": {"romaji": "fixture-series"}}}]}]}}},
+            "customimport": [{"title": "fixture-series", "tvdbId": 1}],
+            "myanimelistimport": {"data": [{"node": {"id": 1, "title": "fixture-series"}}]},
+            "pleximport": {"MediaContainer": {"Metadata": [{"ratingKey": "1", "title": "fixture-series", "type": "show"}]}},
+            "plexrssimport": '<?xml version="1.0"?><rss version="2.0"><channel><item><title>fixture-series</title><guid>plex-fixture</guid><enclosure url="https://releases.example.test/fixture" length="1" type="application/octet-stream"/></item></channel></rss>',
+            "simkluserimport": {"anime": [{"show": {"ids": {"simkl": 1}, "title": "fixture-series"}}]},
+            "sonarrimport": [{"id": 1, "title": "fixture-series", "tvdbId": 1}],
+            "traktlistimport": [{"type": "show", "show": {"ids": {"trakt": 1}, "title": "fixture-series"}}],
+            "traktpopularimport": [{"title": "fixture-series", "ids": {"trakt": 1}}],
+            "traktuserimport": [{"show": {"ids": {"trakt": 1}, "title": "fixture-series"}}],
+        }
+        response = responses[name]
+        return method, path, {}, body, response, "application/xml" if name == "plexrssimport" else "application/json"
     if family == "notification":
         if ident.endswith(":webhook"): return "POST", "/webhook", {}, {"event":"Grab","series":{"title":"fixture-series"}}, {"accepted":True,"event":"Grab"}, "application/json"
         if ident.endswith(":discord"): return "POST", "/api/webhooks/fixture-id/fixture-token", {}, {"content":"fixture-series grabbed"}, {"id":"fixture-message"}, "application/json"
@@ -640,12 +655,29 @@ def _case(row: dict[str, object]) -> tuple[str, str, dict[str, str], object, obj
     if family == "metadata":
         return "GET", "/v1/series/1", {}, {}, {"id":1,"title":"fixture-series"}, "application/json"
     if "rss" in protocol:
+        name = ident.rsplit(":", 1)[-1]
         rss_paths = {"fanzub":"/rss", "iptorrents":"/t", "nyaa":"/", "torrentrssindexer":"/feed"}
-        return "GET", rss_paths.get(ident.rsplit(":", 1)[-1], "/rss"), {"q":"fixture-series"}, {}, '<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>fixture-series</title><guid isPermaLink="false">fixture-guid</guid><link>https://releases.example.test/details/fixture</link><enclosure url="https://releases.example.test/download/fixture.torrent" length="1048576" type="application/x-bittorrent"/><category>TV</category><newznab:attr name="size" value="1048576"/><newznab:attr name="seeders" value="42"/></item></channel></rss>', "application/xml"
+        extensions = {"fanzub": "", "iptorrents": "<torrent:seeds xmlns:torrent=\"http://xmlns.ezrss.it/0.1/\">42</torrent:seeds><torrent:peers xmlns:torrent=\"http://xmlns.ezrss.it/0.1/\">7</torrent:peers>", "nyaa": "<nyaa:seeders xmlns:nyaa=\"https://nyaa.si/xmlns/nyaa\">42</nyaa:seeders><nyaa:leechers xmlns:nyaa=\"https://nyaa.si/xmlns/nyaa\">7</nyaa:leechers>", "torrentrssindexer": "<torrent:seeds xmlns:torrent=\"http://xmlns.ezrss.it/0.1/\">42</torrent:seeds>"}
+        response = f'<?xml version="1.0"?><rss version="2.0"><channel><item><title>fixture-series</title><guid isPermaLink="false">fixture-guid</guid><link>https://releases.example.test/details/fixture</link><enclosure url="https://releases.example.test/download/fixture.torrent" length="1048576" type="application/x-bittorrent"/><pubDate>Tue, 14 Nov 2023 22:13:20 +0000</pubDate><category>TV</category>{extensions[name]}</item></channel></rss>'
+        return "GET", rss_paths.get(name, "/rss"), {"q":"fixture-series"}, {}, response, "application/xml"
     if ident.endswith(":hdbits"):
-        return "POST", "/api/torrents", {}, {"method": "search", "params": {"search": "fixture-series", "category": [2]}}, {"status": 0, "data": [{"id": 1, "name": "fixture-series"}]}, "application/json"
-    public_paths = {"hadouken":"/api/torrents/add", "flood":"/api/client/add", "nzbvortex":"/api", "rqbit":"/api/torrents", "torrentdownloadstation":"/webapi/entry.cgi", "torrentfreeboxdownload":"/api/v8/downloads/add", "triblerdownloadclient":"/downloads", "usenetdownloadstation":"/webapi/entry.cgi", "vuze":"/transmission/rpc", "broadcasthenet":"/", "filelist":"/browse.php", "hdbits":"/api/torrents", "torrentleech":"/torrents/browse/list"}
-    return "POST", public_paths.get(ident.rsplit(":", 1)[-1], "/api/v1/submit"), {}, {"operation":"submit","resource":"fixture-series"}, {"accepted":True,"id":"fixture-id"}, "application/json"
+        return "POST", "/api/torrents", {}, {"username": "fixture-user", "passkey": "fixture-passkey", "search": "fixture-series", "category": [2], "codec": "x264", "medium": "WEB-DL", "limit": 100}, {"status": 0, "data": [{"id": 1, "name": "fixture-series"}]}, "application/json"
+    profiles = {
+        "hadouken": ("POST", "/api/torrents/add", {}, {"torrentUrl": "https://releases.example.test/fixture.torrent", "label": "tv"}, {"id": "fixture-hadouken"}, "application/json"),
+        "flood": ("POST", "/api/client/add", {}, {"urls": ["https://releases.example.test/fixture.torrent"], "destination": "/downloads/tv"}, {"id": "fixture-flood"}, "application/json"),
+        "nzbvortex": ("POST", "/api", {"apikey": "fixture-api-key"}, {"action": "add", "url": "https://releases.example.test/fixture.nzb"}, {"result": "ok", "nzbId": 1}, "application/json"),
+        "rqbit": ("POST", "/api/torrents", {}, {"urls": ["https://releases.example.test/fixture.torrent"]}, {"id": "fixture-rqbit"}, "application/json"),
+        "torrentdownloadstation": ("POST", "/webapi/entry.cgi", {}, {"api": "SYNO.DownloadStation.Task", "version": "1", "method": "create", "uri": "https://releases.example.test/fixture.torrent"}, {"success": True, "data": {"task_id": "fixture"}}, "application/json"),
+        "torrentfreeboxdownload": ("POST", "/api/v8/downloads/add", {}, {"download_url": "https://releases.example.test/fixture.torrent"}, {"success": True, "result": {"id": 1}}, "application/json"),
+        "triblerdownloadclient": ("POST", "/downloads", {}, {"uri": "https://releases.example.test/fixture.torrent"}, {"infohash": "fixture"}, "application/json"),
+        "usenetdownloadstation": ("POST", "/webapi/entry.cgi", {}, {"api": "SYNO.DownloadStation.Task", "version": "1", "method": "create", "uri": "https://releases.example.test/fixture.nzb"}, {"success": True, "data": {"task_id": "fixture"}}, "application/json"),
+        "vuze": ("POST", "/transmission/rpc", {}, {"method": "torrent-add", "arguments": {"filename": "https://releases.example.test/fixture.torrent"}, "tag": 1}, {"result": "success", "arguments": {"torrent-added": {"hashString": "fixture"}}, "tag": 1}, "application/json"),
+        "broadcasthenet": ("POST", "/", {}, {"jsonrpc": "2.0", "method": "getTorrents", "params": {"search": "fixture-series"}, "id": 1}, {"jsonrpc": "2.0", "result": {"torrents": [{"id": 1, "name": "fixture-series"}]}, "id": 1}, "application/json"),
+        "filelist": ("GET", "/browse.php", {"search": "fixture-series", "category": "21"}, {}, '<html><a href="details.php?id=1">fixture-series</a></html>', "text/html"),
+        "torrentleech": ("GET", "/torrents/browse/list", {"query": "fixture-series"}, {}, {"torrentList": [{"fid": 1, "filename": "fixture-series"}]}, "application/json"),
+    }
+    try: return profiles[ident.rsplit(":", 1)[-1]]
+    except KeyError as error: raise ValueError(f"missing explicit public protocol profile: {ident}") from error
 
 def provider_fixture(row: dict[str, object]) -> dict[str, object]:
     method, path, query, body, response, content_type = _case(row)
@@ -661,9 +693,13 @@ def provider_faults(request: dict[str, object], auth: object, malformed_kind: st
     def altered(kind: str) -> dict[str, object]:
         copy = json.loads(json.dumps(request))
         if kind == "auth":
-            if copy["query"]: copy["query"]["apikey"] = "invalid-api-key"
+            if "apikey" in copy["query"]: copy["query"]["apikey"] = "invalid-api-key"
+            elif "fixture-token" in str(copy["path"]): copy["path"] = str(copy["path"]).replace("fixture-token", "invalid-token")
+            elif isinstance(copy["body"], dict) and "passkey" in copy["body"]: copy["body"]["passkey"] = "invalid-passkey"
+            elif isinstance(copy["body"], dict) and "token" in copy["body"]: copy["body"]["token"] = "invalid-token"
+            elif isinstance(copy["body"], dict) and "username" in copy["body"]: copy["body"]["username"] = "invalid-user"
             elif isinstance(copy["body"], dict): copy["body"]["authorization"] = "invalid"
-            else: copy["body"] = {"authorization": "invalid"}
+            else: copy["query"]["authorization"] = "invalid"
         elif kind == "malformed":
             copy["body"] = {"malformed": True}
         else:

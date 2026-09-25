@@ -19,13 +19,14 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
         },
         "method": "POST",
         "path": "/api",
-        "query": {},
+        "query": {
+          "apikey": "invalid-api-key"
+        },
         "transport": "http-api:NzbVortex"
       }
     },
@@ -38,7 +39,9 @@
         },
         "method": "POST",
         "path": "/api",
-        "query": {},
+        "query": {
+          "apikey": "fixture-api-key"
+        },
         "transport": "http-api:NzbVortex"
       }
     },
@@ -47,12 +50,13 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "action": "add",
+          "url": "https://releases.example.test/fixture.nzb"
         },
         "method": "POST",
         "path": "/api",
         "query": {
+          "apikey": "fixture-api-key",
           "timeout": "1"
         },
         "transport": "http-api:NzbVortex"
@@ -63,18 +67,20 @@
   "provider": "provider:download-client:nzbvortex",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "action": "add",
+      "url": "https://releases.example.test/fixture.nzb"
     },
     "method": "POST",
     "path": "/api",
-    "query": {},
+    "query": {
+      "apikey": "fixture-api-key"
+    },
     "transport": "http-api:NzbVortex"
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "nzbId": 1,
+      "result": "ok"
     },
     "normalization": {
       "content_type": "application/json",

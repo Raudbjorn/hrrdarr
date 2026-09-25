@@ -6,7 +6,7 @@
     ],
     "parsed": {
       "items": 1,
-      "kind": "application/json"
+      "kind": "text/html"
     },
     "state": {
       "outcome": "accepted",
@@ -19,13 +19,14 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "authorization": "invalid"
         },
-        "method": "POST",
+        "method": "GET",
         "path": "/browse.php",
-        "query": {},
+        "query": {
+          "category": "21",
+          "search": "fixture-series"
+        },
         "transport": "filelist-http-api"
       }
     },
@@ -36,9 +37,12 @@
         "body": {
           "malformed": true
         },
-        "method": "POST",
+        "method": "GET",
         "path": "/browse.php",
-        "query": {},
+        "query": {
+          "category": "21",
+          "search": "fixture-series"
+        },
         "transport": "filelist-http-api"
       }
     },
@@ -46,13 +50,12 @@
       "expected_status": 504,
       "name": "network-timeout",
       "request": {
-        "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
-        },
-        "method": "POST",
+        "body": {},
+        "method": "GET",
         "path": "/browse.php",
         "query": {
+          "category": "21",
+          "search": "fixture-series",
           "timeout": "1"
         },
         "transport": "filelist-http-api"
@@ -62,22 +65,19 @@
   "protocol": "filelist-http-api",
   "provider": "provider:indexer:filelist",
   "request": {
-    "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
-    },
-    "method": "POST",
+    "body": {},
+    "method": "GET",
     "path": "/browse.php",
-    "query": {},
+    "query": {
+      "category": "21",
+      "search": "fixture-series"
+    },
     "transport": "filelist-http-api"
   },
   "response": {
-    "body": {
-      "accepted": true,
-      "id": "fixture-id"
-    },
+    "body": "<html><a href=\"details.php?id=1\">fixture-series</a></html>",
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "text/html",
       "provider_id": "provider:indexer:filelist"
     },
     "status": 200

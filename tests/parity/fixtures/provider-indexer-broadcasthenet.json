@@ -20,8 +20,12 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "getTorrents",
+          "params": {
+            "search": "fixture-series"
+          }
         },
         "method": "POST",
         "path": "/",
@@ -47,8 +51,12 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "getTorrents",
+          "params": {
+            "search": "fixture-series"
+          }
         },
         "method": "POST",
         "path": "/",
@@ -63,8 +71,12 @@
   "provider": "provider:indexer:broadcasthenet",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "getTorrents",
+      "params": {
+        "search": "fixture-series"
+      }
     },
     "method": "POST",
     "path": "/",
@@ -73,8 +85,16 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "torrents": [
+          {
+            "id": 1,
+            "name": "fixture-series"
+          }
+        ]
+      }
     },
     "normalization": {
       "content_type": "application/json",

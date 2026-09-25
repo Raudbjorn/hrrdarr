@@ -20,8 +20,7 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "operation": "submit",
-          "resource": "fixture-series"
+          "uri": "https://releases.example.test/fixture.torrent"
         },
         "method": "POST",
         "path": "/downloads",
@@ -47,8 +46,7 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "operation": "submit",
-          "resource": "fixture-series"
+          "uri": "https://releases.example.test/fixture.torrent"
         },
         "method": "POST",
         "path": "/downloads",
@@ -63,8 +61,7 @@
   "provider": "provider:download-client:triblerdownloadclient",
   "request": {
     "body": {
-      "operation": "submit",
-      "resource": "fixture-series"
+      "uri": "https://releases.example.test/fixture.torrent"
     },
     "method": "POST",
     "path": "/downloads",
@@ -73,8 +70,7 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "id": "fixture-id"
+      "infohash": "fixture"
     },
     "normalization": {
       "content_type": "application/json",

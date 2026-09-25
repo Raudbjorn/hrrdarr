@@ -65,10 +65,14 @@
   },
   "response": {
     "body": {
-      "items": [
+      "anime": [
         {
-          "id": 1,
-          "title": "fixture-series"
+          "show": {
+            "ids": {
+              "simkl": 1
+            },
+            "title": "fixture-series"
+          }
         }
       ]
     },

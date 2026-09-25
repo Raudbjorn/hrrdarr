@@ -64,14 +64,16 @@
     "transport": "http-api:TraktUserImport"
   },
   "response": {
-    "body": {
-      "items": [
-        {
-          "id": 1,
+    "body": [
+      {
+        "show": {
+          "ids": {
+            "trakt": 1
+          },
           "title": "fixture-series"
         }
-      ]
-    },
+      }
+    ],
     "normalization": {
       "content_type": "application/json",
       "provider_id": "provider:import-list:traktuserimport"

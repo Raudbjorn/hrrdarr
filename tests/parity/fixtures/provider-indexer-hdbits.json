@@ -19,14 +19,15 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
-          "method": "search",
-          "params": {
-            "category": [
-              2
-            ],
-            "search": "fixture-series"
-          }
+          "category": [
+            2
+          ],
+          "codec": "x264",
+          "limit": 100,
+          "medium": "WEB-DL",
+          "passkey": "invalid-passkey",
+          "search": "fixture-series",
+          "username": "fixture-user"
         },
         "method": "POST",
         "path": "/api/torrents",
@@ -52,13 +53,15 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "method": "search",
-          "params": {
-            "category": [
-              2
-            ],
-            "search": "fixture-series"
-          }
+          "category": [
+            2
+          ],
+          "codec": "x264",
+          "limit": 100,
+          "medium": "WEB-DL",
+          "passkey": "fixture-passkey",
+          "search": "fixture-series",
+          "username": "fixture-user"
         },
         "method": "POST",
         "path": "/api/torrents",
@@ -73,13 +76,15 @@
   "provider": "provider:indexer:hdbits",
   "request": {
     "body": {
-      "method": "search",
-      "params": {
-        "category": [
-          2
-        ],
-        "search": "fixture-series"
-      }
+      "category": [
+        2
+      ],
+      "codec": "x264",
+      "limit": 100,
+      "medium": "WEB-DL",
+      "passkey": "fixture-passkey",
+      "search": "fixture-series",
+      "username": "fixture-user"
     },
     "method": "POST",
     "path": "/api/torrents",

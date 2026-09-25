@@ -65,12 +65,15 @@
   },
   "response": {
     "body": {
-      "items": [
-        {
-          "id": 1,
-          "title": "fixture-series"
-        }
-      ]
+      "MediaContainer": {
+        "Metadata": [
+          {
+            "ratingKey": "1",
+            "title": "fixture-series",
+            "type": "show"
+          }
+        ]
+      }
     },
     "normalization": {
       "content_type": "application/json",
