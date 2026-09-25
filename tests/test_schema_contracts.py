@@ -474,7 +474,7 @@ class SchemaContractTests(unittest.TestCase):
         self.assertEqual(upgrade["prototype_detection"], {
             "schema_migrations_absent": True,
             "required_tables": ["series", "episodes", "operations"],
-            "required_columns": {"series": ["id", "title", "path"], "episodes": ["id", "series_id", "file_path"], "operations": ["id", "episode_id", "source", "mode", "destination", "status", "message"]},
+            "required_columns": {"series": ["id", "title", "year", "path", "poster"], "episodes": ["id", "series_id", "season", "number", "title", "file_path"], "operations": ["id", "episode_id", "source", "mode", "destination", "status", "message"]},
             "partial_or_ambiguous_policy": "reject_before_target_writes",
         })
         self.assertEqual(upgrade["sequence"], [
