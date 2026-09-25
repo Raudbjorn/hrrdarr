@@ -1,0 +1,2150 @@
+{
+  "contract_version": 1,
+  "source_product": "Sonarr",
+  "supported_source_versions": [
+    233
+  ],
+  "source_version_evidence": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/233_quality_profile_quality_ranks.cs (highest checked-in migration number; Sonarr VersionInfo is required at import)",
+  "unsupported_source_version_policy": "fail_before_target_writes",
+  "local_publish_policy": "retain_original",
+  "remote_publish_policy": "create_new_target_never_switch_live_url",
+  "table_mappings": [
+    {
+      "source_table": "Config",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Key",
+          "target": "key"
+        },
+        {
+          "source": "Value",
+          "target": "value"
+        }
+      ],
+      "target_table": "config",
+      "converter_id": "sonarr_config_v1",
+      "embedded_json_conversion": [
+        "value: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "RootFolders",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Path",
+          "target": "path"
+        }
+      ],
+      "target_table": "root_folders",
+      "converter_id": "sonarr_root_folders_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "ScheduledTasks",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "TypeName",
+          "target": "type_name"
+        },
+        {
+          "source": "Interval",
+          "target": "interval"
+        },
+        {
+          "source": "LastExecution",
+          "target": "last_execution"
+        },
+        {
+          "source": "LastStartTime",
+          "target": "last_start_time"
+        }
+      ],
+      "target_table": "scheduled_tasks",
+      "converter_id": "sonarr_scheduled_tasks_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Indexers",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Implementation",
+          "target": "implementation"
+        },
+        {
+          "source": "ConfigContract",
+          "target": "config_contract"
+        },
+        {
+          "source": "Settings",
+          "target": "settings"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        },
+        {
+          "source": "EnableRss",
+          "target": "enable_rss"
+        },
+        {
+          "source": "EnableAutomaticSearch",
+          "target": "enable_automatic_search"
+        },
+        {
+          "source": "EnableInteractiveSearch",
+          "target": "enable_interactive_search"
+        },
+        {
+          "source": "DownloadClientId",
+          "target": "download_client_id"
+        },
+        {
+          "source": "Priority",
+          "target": "priority"
+        },
+        {
+          "source": "SeasonSearchMaximumSingleEpisodeAge",
+          "target": "season_search_maximum_single_episode_age"
+        }
+      ],
+      "target_table": "indexers",
+      "converter_id": "sonarr_indexers_v1",
+      "embedded_json_conversion": [
+        "settings: versioned_json_v1",
+        "tags: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "ImportLists",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Implementation",
+          "target": "implementation"
+        },
+        {
+          "source": "Enabled",
+          "target": "enabled"
+        },
+        {
+          "source": "Settings",
+          "target": "settings"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        },
+        {
+          "source": "CreatedAt",
+          "target": "created_at"
+        },
+        {
+          "source": "UpdatedAt",
+          "target": "updated_at"
+        }
+      ],
+      "target_table": "import_lists",
+      "converter_id": "sonarr_import_lists_v1",
+      "embedded_json_conversion": [
+        "settings: versioned_json_v1",
+        "tags: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "ImportListItems",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "ImportListId",
+          "target": "import_list_id"
+        },
+        {
+          "source": "ForeignId",
+          "target": "foreign_id"
+        },
+        {
+          "source": "Title",
+          "target": "title"
+        },
+        {
+          "source": "TvdbId",
+          "target": "tvdb_id"
+        },
+        {
+          "source": "Seasons",
+          "target": "seasons"
+        },
+        {
+          "source": "AddedAt",
+          "target": "added_at"
+        }
+      ],
+      "target_table": "import_list_items",
+      "converter_id": "sonarr_import_list_items_v1",
+      "embedded_json_conversion": [
+        "seasons: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Notifications",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Implementation",
+          "target": "implementation"
+        },
+        {
+          "source": "Enabled",
+          "target": "enabled"
+        },
+        {
+          "source": "Settings",
+          "target": "settings"
+        },
+        {
+          "source": "Events",
+          "target": "events"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        }
+      ],
+      "target_table": "notifications",
+      "converter_id": "sonarr_notifications_v1",
+      "embedded_json_conversion": [
+        "settings: versioned_json_v1",
+        "events: versioned_json_v1",
+        "tags: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Metadata",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Implementation",
+          "target": "implementation"
+        },
+        {
+          "source": "Enabled",
+          "target": "enabled"
+        },
+        {
+          "source": "Settings",
+          "target": "settings"
+        }
+      ],
+      "target_table": "metadata",
+      "converter_id": "sonarr_metadata_v1",
+      "embedded_json_conversion": [
+        "settings: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "DownloadClients",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Implementation",
+          "target": "implementation"
+        },
+        {
+          "source": "Enabled",
+          "target": "enabled"
+        },
+        {
+          "source": "Priority",
+          "target": "priority"
+        },
+        {
+          "source": "Settings",
+          "target": "settings"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        }
+      ],
+      "target_table": "download_clients",
+      "converter_id": "sonarr_download_clients_v1",
+      "embedded_json_conversion": [
+        "settings: versioned_json_v1",
+        "tags: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "SceneMappings",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Title",
+          "target": "title"
+        },
+        {
+          "source": "SearchTitle",
+          "target": "search_title"
+        },
+        {
+          "source": "TvdbId",
+          "target": "tvdb_id"
+        },
+        {
+          "source": "ImdbId",
+          "target": "imdb_id"
+        },
+        {
+          "source": "Origin",
+          "target": "origin"
+        },
+        {
+          "source": "SeasonNumber",
+          "target": "season_number"
+        }
+      ],
+      "target_table": "scene_mappings",
+      "converter_id": "sonarr_scene_mappings_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "History",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "EpisodeId",
+          "target": "episode_id"
+        },
+        {
+          "source": "SeriesId",
+          "target": "series_id"
+        },
+        {
+          "source": "EventType",
+          "target": "event_type"
+        },
+        {
+          "source": "SourceTitle",
+          "target": "source_title"
+        },
+        {
+          "source": "Quality",
+          "target": "quality"
+        },
+        {
+          "source": "Data",
+          "target": "data"
+        },
+        {
+          "source": "Date",
+          "target": "date"
+        }
+      ],
+      "target_table": "history",
+      "converter_id": "sonarr_history_v1",
+      "embedded_json_conversion": [
+        "quality: versioned_json_v1",
+        "data: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Series",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Title",
+          "target": "title"
+        },
+        {
+          "source": "SortTitle",
+          "target": "sort_title"
+        },
+        {
+          "source": "TvdbId",
+          "target": "tvdb_id"
+        },
+        {
+          "source": "ImdbId",
+          "target": "imdb_id"
+        },
+        {
+          "source": "QualityProfileId",
+          "target": "quality_profile_id"
+        },
+        {
+          "source": "RootFolderId",
+          "target": "root_folder_id"
+        },
+        {
+          "source": "Path",
+          "target": "path"
+        },
+        {
+          "source": "Monitored",
+          "target": "monitored"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        },
+        {
+          "source": "AddedAt",
+          "target": "added_at"
+        }
+      ],
+      "target_table": "series",
+      "converter_id": "sonarr_series_v1",
+      "embedded_json_conversion": [
+        "tags: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "map source RootFolderPath to root_folders.id",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "EpisodeFiles",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "SeriesId",
+          "target": "series_id"
+        },
+        {
+          "source": "SeasonNumber",
+          "target": "season_number"
+        },
+        {
+          "source": "RelativePath",
+          "target": "relative_path"
+        },
+        {
+          "source": "Size",
+          "target": "size_bytes"
+        },
+        {
+          "source": "DateAdded",
+          "target": "date_added"
+        },
+        {
+          "source": "OriginalFilePath",
+          "target": "original_file_path"
+        },
+        {
+          "source": "SceneName",
+          "target": "scene_name"
+        },
+        {
+          "source": "ReleaseGroup",
+          "target": "release_group"
+        },
+        {
+          "source": "ReleaseHash",
+          "target": "release_hash"
+        },
+        {
+          "source": "Quality",
+          "target": "quality"
+        },
+        {
+          "source": "IndexerFlags",
+          "target": "indexer_flags"
+        },
+        {
+          "source": "MediaInfo",
+          "target": "media_info"
+        },
+        {
+          "source": "Languages",
+          "target": "languages"
+        },
+        {
+          "source": "ReleaseType",
+          "target": "release_type"
+        }
+      ],
+      "target_table": "episode_files",
+      "converter_id": "sonarr_episode_files_v1",
+      "embedded_json_conversion": "Quality, MediaInfo, and Languages: versioned_json_v1",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Episodes",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "SeriesId",
+          "target": "series_id"
+        },
+        {
+          "source": "EpisodeFileId",
+          "target": "episode_file_id"
+        },
+        {
+          "source": "SeasonNumber",
+          "target": "season_number"
+        },
+        {
+          "source": "EpisodeNumber",
+          "target": "episode_number"
+        },
+        {
+          "source": "AbsoluteEpisodeNumber",
+          "target": "absolute_episode_number"
+        },
+        {
+          "source": "Title",
+          "target": "title"
+        },
+        {
+          "source": "AirDateUtc",
+          "target": "air_date_utc"
+        },
+        {
+          "source": "Monitored",
+          "target": "monitored"
+        }
+      ],
+      "target_table": "episodes",
+      "converter_id": "sonarr_episodes_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "resolve EpisodeFileId to episode_files.id; missing file becomes NULL",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "QualityDefinitions",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Quality",
+          "target": "quality"
+        },
+        {
+          "source": "Title",
+          "target": "quality"
+        }
+      ],
+      "target_table": "quality_definitions",
+      "converter_id": "sonarr_quality_definitions_v1",
+      "embedded_json_conversion": "Quality: embedded_json_v1 expands source/id/resolution; Title is retained as the quality display value",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "CustomFormats",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "IncludeSpecifications",
+          "target": "include_specifications"
+        },
+        {
+          "source": "Specifications",
+          "target": "specifications"
+        },
+        {
+          "source": "Score",
+          "target": "score"
+        }
+      ],
+      "target_table": "custom_formats",
+      "converter_id": "sonarr_custom_formats_v1",
+      "embedded_json_conversion": [
+        "include_specifications: versioned_json_v1",
+        "specifications: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "QualityProfiles",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "UpgradeAllowed",
+          "target": "upgrade_allowed"
+        },
+        {
+          "source": "Cutoff",
+          "target": "cutoff"
+        },
+        {
+          "source": "Items",
+          "target": "items"
+        },
+        {
+          "source": "FormatItems",
+          "target": "format_items"
+        },
+        {
+          "source": "MinFormatScore",
+          "target": "min_format_score"
+        },
+        {
+          "source": "CutoffFormatScore",
+          "target": "cutoff_format_score"
+        },
+        {
+          "source": "MinUpgradeFormatScore",
+          "target": "min_upgrade_format_score"
+        }
+      ],
+      "target_table": "quality_profiles",
+      "converter_id": "sonarr_quality_profiles_v1",
+      "embedded_json_conversion": [
+        "items: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "QualityProfileQualityRanks",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "QualityProfileId",
+          "target": "quality_profile_id"
+        },
+        {
+          "source": "Quality",
+          "target": "quality"
+        },
+        {
+          "source": "Rank",
+          "target": "rank"
+        }
+      ],
+      "target_table": "quality_profile_quality_ranks",
+      "converter_id": "sonarr_quality_profile_quality_ranks_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Logs",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Time",
+          "target": "time"
+        },
+        {
+          "source": "Level",
+          "target": "level"
+        },
+        {
+          "source": "Logger",
+          "target": "logger"
+        },
+        {
+          "source": "Message",
+          "target": "message"
+        },
+        {
+          "source": "Exception",
+          "target": "exception"
+        },
+        {
+          "source": "Properties",
+          "target": "properties"
+        }
+      ],
+      "target_table": "logs",
+      "converter_id": "sonarr_logs_v1",
+      "embedded_json_conversion": [
+        "properties: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "import_to_separate_diagnostic_store",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "NamingConfig",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Settings",
+          "target": "settings"
+        },
+        {
+          "source": "UpdatedAt",
+          "target": "updated_at"
+        }
+      ],
+      "target_table": "naming_config",
+      "converter_id": "sonarr_naming_config_v1",
+      "embedded_json_conversion": [
+        "settings: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Blocklist",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "SeriesId",
+          "target": "series_id"
+        },
+        {
+          "source": "EpisodeIds",
+          "target": "episode_ids"
+        },
+        {
+          "source": "SourceTitle",
+          "target": "source_title"
+        },
+        {
+          "source": "Quality",
+          "target": "quality"
+        },
+        {
+          "source": "Date",
+          "target": "date"
+        },
+        {
+          "source": "Message",
+          "target": "message"
+        }
+      ],
+      "target_table": "blocklist",
+      "converter_id": "sonarr_blocklist_v1",
+      "embedded_json_conversion": [
+        "episode_ids: versioned_json_v1",
+        "quality: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "MetadataFiles",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "SeriesId",
+          "target": "series_id"
+        },
+        {
+          "source": "EpisodeFileId",
+          "target": "episode_file_id"
+        },
+        {
+          "source": "RelativePath",
+          "target": "relative_path"
+        },
+        {
+          "source": "Type",
+          "target": "type"
+        },
+        {
+          "source": "DateAdded",
+          "target": "date_added"
+        }
+      ],
+      "target_table": "metadata_files",
+      "converter_id": "sonarr_metadata_files_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "SubtitleFiles",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "EpisodeFileId",
+          "target": "episode_file_id"
+        },
+        {
+          "source": "RelativePath",
+          "target": "relative_path"
+        },
+        {
+          "source": "Language",
+          "target": "language"
+        },
+        {
+          "source": "Format",
+          "target": "format"
+        },
+        {
+          "source": "HearingImpaired",
+          "target": "hearing_impaired"
+        }
+      ],
+      "target_table": "subtitle_files",
+      "converter_id": "sonarr_subtitle_files_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "ExtraFiles",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "SeriesId",
+          "target": "series_id"
+        },
+        {
+          "source": "EpisodeFileId",
+          "target": "episode_file_id"
+        },
+        {
+          "source": "RelativePath",
+          "target": "relative_path"
+        },
+        {
+          "source": "Extension",
+          "target": "extension"
+        },
+        {
+          "source": "DateAdded",
+          "target": "date_added"
+        }
+      ],
+      "target_table": "extra_files",
+      "converter_id": "sonarr_extra_files_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "PendingReleases",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "DownloadClientId",
+          "target": "download_client_id"
+        },
+        {
+          "source": "DownloadId",
+          "target": "download_id"
+        },
+        {
+          "source": "Title",
+          "target": "title"
+        },
+        {
+          "source": "ParsedRelease",
+          "target": "parsed_release"
+        },
+        {
+          "source": "AdditionalInfo",
+          "target": "additional_info"
+        },
+        {
+          "source": "AddedAt",
+          "target": "added_at"
+        }
+      ],
+      "target_table": "pending_releases",
+      "converter_id": "sonarr_pending_releases_v1",
+      "embedded_json_conversion": [
+        "parsed_release: versioned_json_v1",
+        "additional_info: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "RemotePathMappings",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Host",
+          "target": "host"
+        },
+        {
+          "source": "RemotePath",
+          "target": "remote_path"
+        },
+        {
+          "source": "LocalPath",
+          "target": "local_path"
+        }
+      ],
+      "target_table": "remote_path_mappings",
+      "converter_id": "sonarr_remote_path_mappings_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Tags",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Label",
+          "target": "label"
+        }
+      ],
+      "target_table": "tags",
+      "converter_id": "sonarr_tags_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "ReleaseProfiles",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Required",
+          "target": "required"
+        },
+        {
+          "source": "Ignored",
+          "target": "ignored"
+        },
+        {
+          "source": "Preferred",
+          "target": "preferred"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        },
+        {
+          "source": "IncludePreferredWhenRenaming",
+          "target": "include_preferred_when_renaming"
+        }
+      ],
+      "target_table": "release_profiles",
+      "converter_id": "sonarr_release_profiles_v1",
+      "embedded_json_conversion": [
+        "required: versioned_json_v1",
+        "ignored: versioned_json_v1",
+        "preferred: versioned_json_v1",
+        "tags: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "DelayProfiles",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "EnableUsenet",
+          "target": "enable_usenet"
+        },
+        {
+          "source": "EnableTorrent",
+          "target": "enable_torrent"
+        },
+        {
+          "source": "UsenetDelay",
+          "target": "usenet_delay"
+        },
+        {
+          "source": "TorrentDelay",
+          "target": "torrent_delay"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        }
+      ],
+      "target_table": "delay_profiles",
+      "converter_id": "sonarr_delay_profiles_v1",
+      "embedded_json_conversion": [
+        "tags: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Users",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Username",
+          "target": "username"
+        },
+        {
+          "source": "PasswordHash",
+          "target": "password_hash"
+        },
+        {
+          "source": "Salt",
+          "target": "salt"
+        },
+        {
+          "source": "Roles",
+          "target": "roles"
+        },
+        {
+          "source": "CreatedAt",
+          "target": "created_at"
+        },
+        {
+          "source": "UpdatedAt",
+          "target": "updated_at"
+        }
+      ],
+      "target_table": "users",
+      "converter_id": "sonarr_users_v1",
+      "embedded_json_conversion": [
+        "roles: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "Commands",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Body",
+          "target": "body"
+        },
+        {
+          "source": "State",
+          "target": "state"
+        },
+        {
+          "source": "Priority",
+          "target": "priority"
+        },
+        {
+          "source": "QueuedAt",
+          "target": "queued_at"
+        },
+        {
+          "source": "StartedAt",
+          "target": "started_at"
+        },
+        {
+          "source": "EndedAt",
+          "target": "ended_at"
+        },
+        {
+          "source": "Error",
+          "target": "error"
+        }
+      ],
+      "target_table": "commands",
+      "converter_id": "sonarr_commands_v1",
+      "embedded_json_conversion": [
+        "body: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "IndexerStatus",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "ProviderId",
+          "target": "provider_id"
+        },
+        {
+          "source": "LastRssSync",
+          "target": "last_rss_sync"
+        },
+        {
+          "source": "LastSeen",
+          "target": "last_seen"
+        },
+        {
+          "source": "Status",
+          "target": "status"
+        }
+      ],
+      "target_table": "indexer_status",
+      "converter_id": "sonarr_indexer_status_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "DownloadClientStatus",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "ProviderId",
+          "target": "provider_id"
+        },
+        {
+          "source": "LastSeen",
+          "target": "last_seen"
+        },
+        {
+          "source": "Status",
+          "target": "status"
+        },
+        {
+          "source": "Details",
+          "target": "details"
+        }
+      ],
+      "target_table": "download_client_status",
+      "converter_id": "sonarr_download_client_status_v1",
+      "embedded_json_conversion": [
+        "details: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "ImportListStatus",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "ProviderId",
+          "target": "provider_id"
+        },
+        {
+          "source": "LastSync",
+          "target": "last_sync"
+        },
+        {
+          "source": "Status",
+          "target": "status"
+        }
+      ],
+      "target_table": "import_list_status",
+      "converter_id": "sonarr_import_list_status_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "NotificationStatus",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "ProviderId",
+          "target": "provider_id"
+        },
+        {
+          "source": "LastSent",
+          "target": "last_sent"
+        },
+        {
+          "source": "Status",
+          "target": "status"
+        },
+        {
+          "source": "Details",
+          "target": "details"
+        }
+      ],
+      "target_table": "notification_status",
+      "converter_id": "sonarr_notification_status_v1",
+      "embedded_json_conversion": [
+        "details: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "CustomFilters",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Filters",
+          "target": "filters"
+        },
+        {
+          "source": "SortKey",
+          "target": "sort_key"
+        },
+        {
+          "source": "SortDirection",
+          "target": "sort_direction"
+        }
+      ],
+      "target_table": "custom_filters",
+      "converter_id": "sonarr_custom_filters_v1",
+      "embedded_json_conversion": [
+        "filters: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "DownloadHistory",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "DownloadId",
+          "target": "download_id"
+        },
+        {
+          "source": "EventType",
+          "target": "event_type"
+        },
+        {
+          "source": "SourceTitle",
+          "target": "source_title"
+        },
+        {
+          "source": "Data",
+          "target": "data"
+        },
+        {
+          "source": "Date",
+          "target": "date"
+        }
+      ],
+      "target_table": "download_history",
+      "converter_id": "sonarr_download_history_v1",
+      "embedded_json_conversion": [
+        "data: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "UpdateHistory",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Version",
+          "target": "version"
+        },
+        {
+          "source": "Branch",
+          "target": "branch"
+        },
+        {
+          "source": "InstalledAt",
+          "target": "installed_at"
+        },
+        {
+          "source": "PackageFile",
+          "target": "package_file"
+        }
+      ],
+      "target_table": "update_history",
+      "converter_id": "sonarr_update_history_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "ImportListExclusions",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "ForeignId",
+          "target": "foreign_id"
+        },
+        {
+          "source": "Title",
+          "target": "title"
+        },
+        {
+          "source": "TvdbId",
+          "target": "tvdb_id"
+        },
+        {
+          "source": "CreatedAt",
+          "target": "created_at"
+        }
+      ],
+      "target_table": "import_list_exclusions",
+      "converter_id": "sonarr_import_list_exclusions_v1",
+      "embedded_json_conversion": "none",
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    },
+    {
+      "source_table": "AutoTagging",
+      "source_fields": [
+        {
+          "source": "Id",
+          "target": "id"
+        },
+        {
+          "source": "Name",
+          "target": "name"
+        },
+        {
+          "source": "Tags",
+          "target": "tags"
+        },
+        {
+          "source": "Specifications",
+          "target": "specifications"
+        },
+        {
+          "source": "CreatedAt",
+          "target": "created_at"
+        }
+      ],
+      "target_table": "auto_tagging",
+      "converter_id": "sonarr_auto_tagging_v1",
+      "embedded_json_conversion": [
+        "tags: versioned_json_v1",
+        "specifications: versioned_json_v1"
+      ],
+      "id_remap": "preserve_source_id_when_unused_else_record_old_to_new_mapping",
+      "path_remap": "normalize_path_and_apply_configured_root_mapping",
+      "episode_file_join": "not_applicable",
+      "root_remap": "not_applicable",
+      "log_database_behavior": "main_database",
+      "orphan_policy": "report_and_skip_orphan_row_without_partial_target_write",
+      "unsupported_row_report": "write_structured_unsupported_row_report",
+      "staging_validations": [
+        "validate_source_row",
+        "validate_json_envelope",
+        "validate_foreign_keys",
+        "validate_normalized_path"
+      ],
+      "restart_semantics": "resume_from_staged_checkpoint_using_idempotency_key",
+      "rollback": "discard_staging_and_restore_pre_migration_target",
+      "publish_policy": {
+        "local": "retain_original",
+        "remote": "create_new_target_never_switch_live_url"
+      }
+    }
+  ]
+}

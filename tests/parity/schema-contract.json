@@ -1,0 +1,5033 @@
+{
+  "contract_version": 1,
+  "storage_engine": "libSQL",
+  "foreign_keys": "enabled",
+  "json_envelope": {
+    "contract_version": 1,
+    "required_keys": [
+      "contract_version",
+      "kind",
+      "value"
+    ]
+  },
+  "authoritative_source": {
+    "table_mapping": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/TableMapping.cs",
+    "mapped_store_count": 40
+  },
+  "tables": [
+    {
+      "id": "sonarr-01-config",
+      "name": "config",
+      "sonarr_table": "Config",
+      "owner": "configuration",
+      "purpose": "application configuration key/value",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "value",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "key"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_config_key",
+          "columns": [
+            "key"
+          ],
+          "unique": true
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "value",
+          "contract_version": 1,
+          "kind": "config_value",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_config",
+        "list_config",
+        "upsert_config",
+        "delete_config"
+      ],
+      "migration": {
+        "id": "001_create_config",
+        "order": 1,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-02-root_folders",
+      "name": "root_folders",
+      "sonarr_table": "RootFolders",
+      "owner": "library",
+      "purpose": "configured series roots",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "path"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_root_folders_path",
+          "columns": [
+            "path"
+          ],
+          "unique": true
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_root_folders",
+        "list_root_folders",
+        "upsert_root_folders",
+        "delete_root_folders"
+      ],
+      "migration": {
+        "id": "002_create_root_folders",
+        "order": 2,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-03-scheduled_tasks",
+      "name": "scheduled_tasks",
+      "sonarr_table": "ScheduledTasks",
+      "owner": "commands",
+      "purpose": "durable scheduled task definitions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "type_name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "interval",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_execution",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_start_time",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_scheduled_tasks_type_name",
+          "columns": [
+            "type_name"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_scheduled_tasks",
+        "list_scheduled_tasks",
+        "upsert_scheduled_tasks",
+        "delete_scheduled_tasks"
+      ],
+      "migration": {
+        "id": "003_create_scheduled_tasks",
+        "order": 3,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-04-indexers",
+      "name": "indexers",
+      "sonarr_table": "Indexers",
+      "owner": "providers",
+      "purpose": "indexer provider definitions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "implementation",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "config_contract",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "settings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enable_rss",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enable_automatic_search",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enable_interactive_search",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "download_client_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "priority",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_search_maximum_single_episode_age",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_indexers_name",
+          "columns": [
+            "name"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "settings",
+          "contract_version": 1,
+          "kind": "provider_settings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_indexers",
+        "list_indexers",
+        "upsert_indexers",
+        "delete_indexers"
+      ],
+      "migration": {
+        "id": "004_create_indexers",
+        "order": 4,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-05-import_lists",
+      "name": "import_lists",
+      "sonarr_table": "ImportLists",
+      "owner": "providers",
+      "purpose": "import-list provider definitions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "implementation",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "settings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_import_lists_created",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "settings",
+          "contract_version": 1,
+          "kind": "provider_settings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_import_lists",
+        "list_import_lists",
+        "upsert_import_lists",
+        "delete_import_lists"
+      ],
+      "migration": {
+        "id": "005_create_import_lists",
+        "order": 5,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-06-import_list_items",
+      "name": "import_list_items",
+      "sonarr_table": "ImportListItems",
+      "owner": "providers",
+      "purpose": "imported series candidates",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "import_list_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "foreign_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tvdb_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "seasons",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "added_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "import_list_id",
+            "foreign_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_import_list_items_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "seasons",
+          "contract_version": 1,
+          "kind": "season_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_import_list_items",
+        "list_import_list_items",
+        "upsert_import_list_items",
+        "delete_import_list_items"
+      ],
+      "migration": {
+        "id": "006_create_import_list_items",
+        "order": 6,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-07-notifications",
+      "name": "notifications",
+      "sonarr_table": "Notifications",
+      "owner": "providers",
+      "purpose": "notification provider definitions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "implementation",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "settings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "events",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_notifications_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "settings",
+          "contract_version": 1,
+          "kind": "provider_settings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "events",
+          "contract_version": 1,
+          "kind": "notification_events",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_notifications",
+        "list_notifications",
+        "upsert_notifications",
+        "delete_notifications"
+      ],
+      "migration": {
+        "id": "007_create_notifications",
+        "order": 7,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-08-metadata",
+      "name": "metadata",
+      "sonarr_table": "Metadata",
+      "owner": "providers",
+      "purpose": "metadata provider definitions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "implementation",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "settings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_metadata_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "settings",
+          "contract_version": 1,
+          "kind": "provider_settings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_metadata",
+        "list_metadata",
+        "upsert_metadata",
+        "delete_metadata"
+      ],
+      "migration": {
+        "id": "008_create_metadata",
+        "order": 8,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-09-download_clients",
+      "name": "download_clients",
+      "sonarr_table": "DownloadClients",
+      "owner": "providers",
+      "purpose": "download client definitions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "implementation",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "priority",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "settings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_download_clients_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "settings",
+          "contract_version": 1,
+          "kind": "provider_settings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_download_clients",
+        "list_download_clients",
+        "upsert_download_clients",
+        "delete_download_clients"
+      ],
+      "migration": {
+        "id": "009_create_download_clients",
+        "order": 9,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-10-scene_mappings",
+      "name": "scene_mappings",
+      "sonarr_table": "SceneMappings",
+      "owner": "metadata",
+      "purpose": "scene-name and external-id aliases",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "search_title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tvdb_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "imdb_id",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "origin",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "title",
+            "season_number"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_scene_mappings_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_scene_mappings",
+        "list_scene_mappings",
+        "upsert_scene_mappings",
+        "delete_scene_mappings"
+      ],
+      "migration": {
+        "id": "010_create_scene_mappings",
+        "order": 10,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-11-history",
+      "name": "history",
+      "sonarr_table": "History",
+      "owner": "history",
+      "purpose": "episode event history",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "episode_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "event_type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "source_title",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "quality",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "data",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "date",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_history_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "quality",
+          "contract_version": 1,
+          "kind": "quality_model",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "data",
+          "contract_version": 1,
+          "kind": "history_data",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_history",
+        "list_history",
+        "upsert_history",
+        "delete_history"
+      ],
+      "migration": {
+        "id": "011_create_history",
+        "order": 11,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-12-series",
+      "name": "series",
+      "sonarr_table": "Series",
+      "owner": "library",
+      "purpose": "series identities and lifecycle state",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "sort_title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tvdb_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "imdb_id",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "quality_profile_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "root_folder_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "monitored",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "added_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "tvdb_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "quality_profile_id"
+            ],
+            "references": "quality_profiles(id)",
+            "on_delete": "RESTRICT"
+          },
+          {
+            "columns": [
+              "root_folder_id"
+            ],
+            "references": "root_folders(id)",
+            "on_delete": "RESTRICT"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_series_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_series",
+        "list_series",
+        "upsert_series",
+        "delete_series"
+      ],
+      "migration": {
+        "id": "012_create_series",
+        "order": 12,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-13-episode_files",
+      "name": "episode_files",
+      "sonarr_table": "EpisodeFiles",
+      "owner": "library",
+      "purpose": "owned physical episode-file metadata",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_number",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "relative_path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "size_bytes",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "date_added",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "original_file_path",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "scene_name",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "release_group",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "release_hash",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "quality",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "indexer_flags",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        },
+        {
+          "name": "media_info",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "languages",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "release_type",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "series_id",
+            "relative_path"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_episode_files_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "quality",
+          "contract_version": 1,
+          "kind": "quality_model",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "media_info",
+          "contract_version": 1,
+          "kind": "media_info",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "languages",
+          "contract_version": 1,
+          "kind": "language_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_episode_files",
+        "list_episode_files",
+        "upsert_episode_files",
+        "delete_episode_files"
+      ],
+      "migration": {
+        "id": "013_create_episode_files",
+        "order": 13,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-14-episodes",
+      "name": "episodes",
+      "sonarr_table": "Episodes",
+      "owner": "library",
+      "purpose": "episode identity and optional normalized file ownership",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "episode_file_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_number",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "episode_number",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "absolute_episode_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "air_date_utc",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "monitored",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "series_id",
+            "season_number",
+            "episode_number"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
+          },
+          {
+            "columns": [
+              "episode_file_id"
+            ],
+            "references": "episode_files(id)",
+            "on_delete": "SET NULL"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_episodes_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_episodes",
+        "list_episodes",
+        "upsert_episodes",
+        "delete_episodes"
+      ],
+      "migration": {
+        "id": "014_create_episodes",
+        "order": 14,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-15-quality_definitions",
+      "name": "quality_definitions",
+      "sonarr_table": "QualityDefinitions",
+      "owner": "quality",
+      "purpose": "quality size limits",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "quality",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "resolution",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "weight",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "min_size",
+          "type": "REAL",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "max_size",
+          "type": "REAL",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "preferred_size",
+          "type": "REAL",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "group_name",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "quality"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_quality_definitions_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_quality_definitions",
+        "list_quality_definitions",
+        "upsert_quality_definitions",
+        "delete_quality_definitions"
+      ],
+      "migration": {
+        "id": "015_create_quality_definitions",
+        "order": 15,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": [
+        {
+          "id": 0,
+          "quality": "Unknown",
+          "source": "Unknown",
+          "resolution": 0,
+          "weight": 1,
+          "min_size": 1,
+          "max_size": 199.9,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 1,
+          "quality": "SDTV",
+          "source": "Television",
+          "resolution": 480,
+          "weight": 2,
+          "min_size": 2,
+          "max_size": 100,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 2,
+          "quality": "DVD",
+          "source": "DVD",
+          "resolution": 480,
+          "weight": 4,
+          "min_size": 2,
+          "max_size": 100,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 3,
+          "quality": "WEBDL-1080p",
+          "source": "Web",
+          "resolution": 1080,
+          "weight": 12,
+          "min_size": 4,
+          "max_size": 130,
+          "preferred_size": 95,
+          "group_name": "WEB 1080p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 4,
+          "quality": "HDTV-720p",
+          "source": "Television",
+          "resolution": 720,
+          "weight": 7,
+          "min_size": 3,
+          "max_size": 125,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 5,
+          "quality": "WEBDL-720p",
+          "source": "Web",
+          "resolution": 720,
+          "weight": 10,
+          "min_size": 3,
+          "max_size": 130,
+          "preferred_size": 95,
+          "group_name": "WEB 720p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 6,
+          "quality": "Bluray-720p",
+          "source": "Bluray",
+          "resolution": 720,
+          "weight": 11,
+          "min_size": 4,
+          "max_size": 130,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 7,
+          "quality": "Bluray-1080p",
+          "source": "Bluray",
+          "resolution": 1080,
+          "weight": 13,
+          "min_size": 4,
+          "max_size": 155,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 8,
+          "quality": "WEBDL-480p",
+          "source": "Web",
+          "resolution": 480,
+          "weight": 3,
+          "min_size": 2,
+          "max_size": 100,
+          "preferred_size": 95,
+          "group_name": "WEB 480p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 9,
+          "quality": "HDTV-1080p",
+          "source": "Television",
+          "resolution": 1080,
+          "weight": 8,
+          "min_size": 4,
+          "max_size": 125,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 10,
+          "quality": "Raw-HD",
+          "source": "TelevisionRaw",
+          "resolution": 1080,
+          "weight": 9,
+          "min_size": 4,
+          "max_size": null,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 12,
+          "quality": "WEBRip-480p",
+          "source": "WebRip",
+          "resolution": 480,
+          "weight": 3,
+          "min_size": 2,
+          "max_size": 100,
+          "preferred_size": 95,
+          "group_name": "WEB 480p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 13,
+          "quality": "Bluray-480p",
+          "source": "Bluray",
+          "resolution": 480,
+          "weight": 5,
+          "min_size": 2,
+          "max_size": 100,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 14,
+          "quality": "WEBRip-720p",
+          "source": "WebRip",
+          "resolution": 720,
+          "weight": 10,
+          "min_size": 3,
+          "max_size": 130,
+          "preferred_size": 95,
+          "group_name": "WEB 720p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 15,
+          "quality": "WEBRip-1080p",
+          "source": "WebRip",
+          "resolution": 1080,
+          "weight": 12,
+          "min_size": 4,
+          "max_size": 130,
+          "preferred_size": 95,
+          "group_name": "WEB 1080p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 16,
+          "quality": "HDTV-2160p",
+          "source": "Television",
+          "resolution": 2160,
+          "weight": 15,
+          "min_size": 35,
+          "max_size": 199.9,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 17,
+          "quality": "WEBRip-2160p",
+          "source": "WebRip",
+          "resolution": 2160,
+          "weight": 16,
+          "min_size": 35,
+          "max_size": null,
+          "preferred_size": 95,
+          "group_name": "WEB 2160p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 18,
+          "quality": "WEBDL-2160p",
+          "source": "Web",
+          "resolution": 2160,
+          "weight": 16,
+          "min_size": 35,
+          "max_size": null,
+          "preferred_size": 95,
+          "group_name": "WEB 2160p",
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 19,
+          "quality": "Bluray-2160p",
+          "source": "Bluray",
+          "resolution": 2160,
+          "weight": 17,
+          "min_size": 35,
+          "max_size": null,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 20,
+          "quality": "Bluray-1080p Remux",
+          "source": "BlurayRaw",
+          "resolution": 1080,
+          "weight": 14,
+          "min_size": 35,
+          "max_size": null,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 21,
+          "quality": "Bluray-2160p Remux",
+          "source": "BlurayRaw",
+          "resolution": 2160,
+          "weight": 18,
+          "min_size": 35,
+          "max_size": null,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        },
+        {
+          "id": 22,
+          "quality": "Bluray-576p",
+          "source": "Bluray",
+          "resolution": 576,
+          "weight": 6,
+          "min_size": 2,
+          "max_size": 100,
+          "preferred_size": 95,
+          "group_name": null,
+          "idempotency": "insert_or_ignore_by_id"
+        }
+      ]
+    },
+    {
+      "id": "sonarr-16-custom_formats",
+      "name": "custom_formats",
+      "sonarr_table": "CustomFormats",
+      "owner": "quality",
+      "purpose": "custom format specifications",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "include_specifications",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "specifications",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "name"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_custom_formats_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "include_specifications",
+          "contract_version": 1,
+          "kind": "custom_format_specification_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "specifications",
+          "contract_version": 1,
+          "kind": "custom_format_specification_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_custom_formats",
+        "list_custom_formats",
+        "upsert_custom_formats",
+        "delete_custom_formats"
+      ],
+      "migration": {
+        "id": "016_create_custom_formats",
+        "order": 16,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-17-quality_profiles",
+      "name": "quality_profiles",
+      "sonarr_table": "QualityProfiles",
+      "owner": "quality",
+      "purpose": "quality selection profiles",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "upgrade_allowed",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "cutoff",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "items",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "format_items",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "min_format_score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        },
+        {
+          "name": "cutoff_format_score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        },
+        {
+          "name": "min_upgrade_format_score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "name"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_quality_profiles_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "items",
+          "contract_version": 1,
+          "kind": "quality_profile_items",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "format_items",
+          "contract_version": 1,
+          "kind": "profile_format_items",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_quality_profiles",
+        "list_quality_profiles",
+        "upsert_quality_profiles",
+        "delete_quality_profiles"
+      ],
+      "migration": {
+        "id": "017_create_quality_profiles",
+        "order": 17,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": [
+        {
+          "id": 1,
+          "name": "Any",
+          "upgrade_allowed": 1,
+          "cutoff": 1,
+          "items": {
+            "contract_version": 1,
+            "kind": "quality_profile_items",
+            "value": [
+              1,
+              12,
+              8,
+              2,
+              13,
+              22,
+              4,
+              9,
+              14,
+              5,
+              15,
+              3,
+              6,
+              7
+            ]
+          },
+          "min_format_score": 0,
+          "cutoff_format_score": 0,
+          "min_upgrade_format_score": 1,
+          "idempotency": "insert_or_ignore_by_id",
+          "format_items": {
+            "contract_version": 1,
+            "kind": "profile_format_items",
+            "value": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "sonarr-18-quality_profile_quality_ranks",
+      "name": "quality_profile_quality_ranks",
+      "sonarr_table": "QualityProfileQualityRanks",
+      "owner": "quality",
+      "purpose": "explicit profile quality ordering",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "quality_profile_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "quality",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "rank",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "quality_profile_id",
+            "quality"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "quality_profile_id"
+            ],
+            "references": "quality_profiles(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_quality_profile_quality_ranks_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_quality_profile_quality_ranks",
+        "list_quality_profile_quality_ranks",
+        "upsert_quality_profile_quality_ranks",
+        "delete_quality_profile_quality_ranks"
+      ],
+      "migration": {
+        "id": "018_create_quality_profile_quality_ranks",
+        "order": 18,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-19-logs",
+      "name": "logs",
+      "sonarr_table": "Logs",
+      "owner": "diagnostics",
+      "purpose": "separate diagnostic log database storage",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "time",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "level",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "logger",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "message",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "exception",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "properties",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_logs_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "properties",
+          "contract_version": 1,
+          "kind": "log_properties",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_logs",
+        "list_logs",
+        "upsert_logs",
+        "delete_logs"
+      ],
+      "migration": {
+        "id": "019_create_logs",
+        "order": 19,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-20-naming_config",
+      "name": "naming_config",
+      "sonarr_table": "NamingConfig",
+      "owner": "configuration",
+      "purpose": "release and file naming configuration",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "settings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_naming_config_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "settings",
+          "contract_version": 1,
+          "kind": "naming_settings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_naming_config",
+        "list_naming_config",
+        "upsert_naming_config",
+        "delete_naming_config"
+      ],
+      "migration": {
+        "id": "020_create_naming_config",
+        "order": 20,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-21-blocklist",
+      "name": "blocklist",
+      "sonarr_table": "Blocklist",
+      "owner": "history",
+      "purpose": "rejected release records",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "episode_ids",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "source_title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "quality",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "date",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "message",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_blocklist_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "episode_ids",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "quality",
+          "contract_version": 1,
+          "kind": "quality_model",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_blocklist",
+        "list_blocklist",
+        "upsert_blocklist",
+        "delete_blocklist"
+      ],
+      "migration": {
+        "id": "021_create_blocklist",
+        "order": 21,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-22-metadata_files",
+      "name": "metadata_files",
+      "sonarr_table": "MetadataFiles",
+      "owner": "library",
+      "purpose": "written metadata sidecar files",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "episode_file_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "relative_path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "date_added",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
+          },
+          {
+            "columns": [
+              "episode_file_id"
+            ],
+            "references": "episode_files(id)",
+            "on_delete": "SET NULL"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_metadata_files_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_metadata_files",
+        "list_metadata_files",
+        "upsert_metadata_files",
+        "delete_metadata_files"
+      ],
+      "migration": {
+        "id": "022_create_metadata_files",
+        "order": 22,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-23-subtitle_files",
+      "name": "subtitle_files",
+      "sonarr_table": "SubtitleFiles",
+      "owner": "library",
+      "purpose": "episode subtitle sidecar files",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "episode_file_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "relative_path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "language",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "format",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "hearing_impaired",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "episode_file_id"
+            ],
+            "references": "episode_files(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_subtitle_files_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_subtitle_files",
+        "list_subtitle_files",
+        "upsert_subtitle_files",
+        "delete_subtitle_files"
+      ],
+      "migration": {
+        "id": "023_create_subtitle_files",
+        "order": 23,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-24-extra_files",
+      "name": "extra_files",
+      "sonarr_table": "ExtraFiles",
+      "owner": "library",
+      "purpose": "other episode extra files",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "episode_file_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "relative_path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "extension",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "date_added",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_extra_files_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_extra_files",
+        "list_extra_files",
+        "upsert_extra_files",
+        "delete_extra_files"
+      ],
+      "migration": {
+        "id": "024_create_extra_files",
+        "order": 24,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-25-pending_releases",
+      "name": "pending_releases",
+      "sonarr_table": "PendingReleases",
+      "owner": "downloads",
+      "purpose": "releases awaiting download-client visibility",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "download_client_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "download_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "parsed_release",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "additional_info",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "added_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "download_client_id",
+            "download_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_pending_releases_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "parsed_release",
+          "contract_version": 1,
+          "kind": "parsed_release",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "additional_info",
+          "contract_version": 1,
+          "kind": "pending_release_info",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_pending_releases",
+        "list_pending_releases",
+        "upsert_pending_releases",
+        "delete_pending_releases"
+      ],
+      "migration": {
+        "id": "025_create_pending_releases",
+        "order": 25,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-26-remote_path_mappings",
+      "name": "remote_path_mappings",
+      "sonarr_table": "RemotePathMappings",
+      "owner": "configuration",
+      "purpose": "remote-to-local path mappings",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "host",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "remote_path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "local_path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "host",
+            "remote_path"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_remote_path_mappings_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_remote_path_mappings",
+        "list_remote_path_mappings",
+        "upsert_remote_path_mappings",
+        "delete_remote_path_mappings"
+      ],
+      "migration": {
+        "id": "026_create_remote_path_mappings",
+        "order": 26,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-27-tags",
+      "name": "tags",
+      "sonarr_table": "Tags",
+      "owner": "library",
+      "purpose": "user-assigned tags",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "label",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "label"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_tags_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_tags",
+        "list_tags",
+        "upsert_tags",
+        "delete_tags"
+      ],
+      "migration": {
+        "id": "027_create_tags",
+        "order": 27,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-28-release_profiles",
+      "name": "release_profiles",
+      "sonarr_table": "ReleaseProfiles",
+      "owner": "quality",
+      "purpose": "release restriction profiles",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "required",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "ignored",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "preferred",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "include_preferred_when_renaming",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_release_profiles_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "required",
+          "contract_version": 1,
+          "kind": "string_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "ignored",
+          "contract_version": 1,
+          "kind": "string_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "preferred",
+          "contract_version": 1,
+          "kind": "string_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_release_profiles",
+        "list_release_profiles",
+        "upsert_release_profiles",
+        "delete_release_profiles"
+      ],
+      "migration": {
+        "id": "028_create_release_profiles",
+        "order": 28,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-29-delay_profiles",
+      "name": "delay_profiles",
+      "sonarr_table": "DelayProfiles",
+      "owner": "quality",
+      "purpose": "protocol and tag download delays",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "enable_usenet",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "enable_torrent",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "identity": false
+        },
+        {
+          "name": "usenet_delay",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        },
+        {
+          "name": "torrent_delay",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_delay_profiles_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_delay_profiles",
+        "list_delay_profiles",
+        "upsert_delay_profiles",
+        "delete_delay_profiles"
+      ],
+      "migration": {
+        "id": "029_create_delay_profiles",
+        "order": 29,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-30-users",
+      "name": "users",
+      "sonarr_table": "Users",
+      "owner": "auth",
+      "purpose": "local user identities",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "username",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "password_hash",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "salt",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "roles",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "username"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_users_created",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "roles",
+          "contract_version": 1,
+          "kind": "role_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_users",
+        "list_users",
+        "upsert_users",
+        "delete_users"
+      ],
+      "migration": {
+        "id": "030_create_users",
+        "order": 30,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-31-commands",
+      "name": "commands",
+      "sonarr_table": "Commands",
+      "owner": "commands",
+      "purpose": "persistent command queue records",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "body",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "priority",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "queued_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "started_at",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "ended_at",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "error",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_commands_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "body",
+          "contract_version": 1,
+          "kind": "command_body",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_commands",
+        "list_commands",
+        "upsert_commands",
+        "delete_commands"
+      ],
+      "migration": {
+        "id": "031_create_commands",
+        "order": 31,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-32-indexer_status",
+      "name": "indexer_status",
+      "sonarr_table": "IndexerStatus",
+      "owner": "providers",
+      "purpose": "indexer runtime status",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "provider_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_rss_sync",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_seen",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "provider_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_indexer_status_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_indexer_status",
+        "list_indexer_status",
+        "upsert_indexer_status",
+        "delete_indexer_status"
+      ],
+      "migration": {
+        "id": "032_create_indexer_status",
+        "order": 32,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-33-download_client_status",
+      "name": "download_client_status",
+      "sonarr_table": "DownloadClientStatus",
+      "owner": "providers",
+      "purpose": "download-client runtime status",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "provider_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_seen",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "details",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "provider_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_download_client_status_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "details",
+          "contract_version": 1,
+          "kind": "provider_status",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_download_client_status",
+        "list_download_client_status",
+        "upsert_download_client_status",
+        "delete_download_client_status"
+      ],
+      "migration": {
+        "id": "033_create_download_client_status",
+        "order": 33,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-34-import_list_status",
+      "name": "import_list_status",
+      "sonarr_table": "ImportListStatus",
+      "owner": "providers",
+      "purpose": "import-list runtime status",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "provider_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_sync",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "provider_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_import_list_status_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_import_list_status",
+        "list_import_list_status",
+        "upsert_import_list_status",
+        "delete_import_list_status"
+      ],
+      "migration": {
+        "id": "034_create_import_list_status",
+        "order": 34,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-35-notification_status",
+      "name": "notification_status",
+      "sonarr_table": "NotificationStatus",
+      "owner": "providers",
+      "purpose": "notification runtime status",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "provider_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_sent",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "details",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "provider_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_notification_status_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "details",
+          "contract_version": 1,
+          "kind": "provider_status",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_notification_status",
+        "list_notification_status",
+        "upsert_notification_status",
+        "delete_notification_status"
+      ],
+      "migration": {
+        "id": "035_create_notification_status",
+        "order": 35,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-36-custom_filters",
+      "name": "custom_filters",
+      "sonarr_table": "CustomFilters",
+      "owner": "library",
+      "purpose": "saved custom series filters",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "filters",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "sort_key",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "sort_direction",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "name"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_custom_filters_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "filters",
+          "contract_version": 1,
+          "kind": "custom_filter",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_custom_filters",
+        "list_custom_filters",
+        "upsert_custom_filters",
+        "delete_custom_filters"
+      ],
+      "migration": {
+        "id": "036_create_custom_filters",
+        "order": 36,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-37-download_history",
+      "name": "download_history",
+      "sonarr_table": "DownloadHistory",
+      "owner": "history",
+      "purpose": "download client activity history",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "download_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "event_type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "source_title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "data",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "date",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_download_history_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "data",
+          "contract_version": 1,
+          "kind": "download_history_data",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_download_history",
+        "list_download_history",
+        "upsert_download_history",
+        "delete_download_history"
+      ],
+      "migration": {
+        "id": "037_create_download_history",
+        "order": 37,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-38-update_history",
+      "name": "update_history",
+      "sonarr_table": "UpdateHistory",
+      "owner": "history",
+      "purpose": "application update history",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "version",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "branch",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "installed_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "package_file",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "version"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_update_history_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_update_history",
+        "list_update_history",
+        "upsert_update_history",
+        "delete_update_history"
+      ],
+      "migration": {
+        "id": "038_create_update_history",
+        "order": 38,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-39-import_list_exclusions",
+      "name": "import_list_exclusions",
+      "sonarr_table": "ImportListExclusions",
+      "owner": "providers",
+      "purpose": "excluded external import-list entries",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "foreign_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tvdb_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "foreign_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_import_list_exclusions_created",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_import_list_exclusions",
+        "list_import_list_exclusions",
+        "upsert_import_list_exclusions",
+        "delete_import_list_exclusions"
+      ],
+      "migration": {
+        "id": "039_create_import_list_exclusions",
+        "order": 39,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-40-auto_tagging",
+      "name": "auto_tagging",
+      "sonarr_table": "AutoTagging",
+      "owner": "quality",
+      "purpose": "automatic tag specifications",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "specifications",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_auto_tagging_created",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "tags",
+          "contract_version": 1,
+          "kind": "integer_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "specifications",
+          "contract_version": 1,
+          "kind": "auto_tagging_specification_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_auto_tagging",
+        "list_auto_tagging",
+        "upsert_auto_tagging",
+        "delete_auto_tagging"
+      ],
+      "migration": {
+        "id": "040_create_auto_tagging",
+        "order": 40,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-41-schema_migrations",
+      "name": "schema_migrations",
+      "sonarr_table": null,
+      "owner": "schema-migration",
+      "purpose": "applied migration bookkeeping",
+      "columns": [
+        {
+          "name": "version",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "applied_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "version"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_schema_migrations_created",
+          "columns": [
+            "version"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_schema_migrations",
+        "list_schema_migrations",
+        "upsert_schema_migrations",
+        "delete_schema_migrations"
+      ],
+      "migration": {
+        "id": "041_create_schema_migrations",
+        "order": 41,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-42-worker_leases",
+      "name": "worker_leases",
+      "sonarr_table": null,
+      "owner": "commands",
+      "purpose": "single active worker leases",
+      "columns": [
+        {
+          "name": "worker_name",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "lease_token",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "acquired_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "worker_name"
+        ],
+        "unique": [
+          [
+            "lease_token"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_worker_leases_created",
+          "columns": [
+            "worker_name"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_worker_leases",
+        "list_worker_leases",
+        "upsert_worker_leases",
+        "delete_worker_leases"
+      ],
+      "migration": {
+        "id": "042_create_worker_leases",
+        "order": 42,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-43-sessions",
+      "name": "sessions",
+      "sonarr_table": null,
+      "owner": "auth",
+      "purpose": "authenticated browser sessions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "user_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "csrf_token",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "revoked_at",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [],
+        "check": [],
+        "foreign_keys": [
+          {
+            "columns": [
+              "user_id"
+            ],
+            "references": "users(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_sessions_created",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_sessions",
+        "list_sessions",
+        "upsert_sessions",
+        "delete_sessions"
+      ],
+      "migration": {
+        "id": "043_create_sessions",
+        "order": 43,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-44-operation_journal",
+      "name": "operation_journal",
+      "sonarr_table": null,
+      "owner": "imports",
+      "purpose": "durable import and transfer lifecycle journal",
+      "columns": [
+        {
+          "name": "uuid",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "episode_ids",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "source_path",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "staging_path",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "destination_path",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "transfer_mode",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "size_bytes",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "error",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "finalized_at",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "uuid"
+        ],
+        "unique": [
+          [
+            "idempotency_key"
+          ]
+        ],
+        "check": [
+          "state IN ('planned','staged','verified','finalized','rolled_back','failed')"
+        ],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_operation_journal_created",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "episode_ids",
+          "contract_version": 1,
+          "kind": "episode_id_list",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_operation_journal",
+        "list_operation_journal",
+        "upsert_operation_journal",
+        "delete_operation_journal"
+      ],
+      "migration": {
+        "id": "044_create_operation_journal",
+        "order": 44,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-45-event_outbox",
+      "name": "event_outbox",
+      "sonarr_table": null,
+      "owner": "events",
+      "purpose": "transactional event publication queue",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": true
+        },
+        {
+          "name": "event_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "event_type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "occurred_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "id"
+        ],
+        "unique": [
+          [
+            "event_id"
+          ]
+        ],
+        "check": [],
+        "foreign_keys": []
+      },
+      "indexes": [
+        {
+          "name": "idx_event_outbox_created",
+          "columns": [
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [
+        {
+          "name": "payload",
+          "contract_version": 1,
+          "kind": "event_payload",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
+      "repository_methods": [
+        "get_event_outbox",
+        "list_event_outbox",
+        "upsert_event_outbox",
+        "delete_event_outbox"
+      ],
+      "migration": {
+        "id": "045_create_event_outbox",
+        "order": 45,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    },
+    {
+      "id": "sonarr-46-event_outbox_deliveries",
+      "name": "event_outbox_deliveries",
+      "sonarr_table": null,
+      "owner": "events",
+      "purpose": "durable consumer delivery state",
+      "columns": [
+        {
+          "name": "event_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "durable_consumer",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "attempts",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "identity": false
+        },
+        {
+          "name": "last_error",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        }
+      ],
+      "constraints": {
+        "primary_key": [
+          "event_id",
+          "durable_consumer"
+        ],
+        "unique": [],
+        "check": [
+          "state IN ('pending','published','failed')"
+        ],
+        "foreign_keys": [
+          {
+            "columns": [
+              "event_id"
+            ],
+            "references": "event_outbox(event_id)",
+            "on_delete": "CASCADE"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_event_outbox_deliveries_created",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "json_fields": [],
+      "repository_methods": [
+        "get_event_outbox_deliveries",
+        "list_event_outbox_deliveries",
+        "upsert_event_outbox_deliveries",
+        "delete_event_outbox_deliveries"
+      ],
+      "migration": {
+        "id": "046_create_event_outbox_deliveries",
+        "order": 46,
+        "forward": "create_table_then_indexes_and_constraints"
+      },
+      "rollback": {
+        "behavior": "drop_if_empty_else_restore_backup",
+        "create_copy_swap": "create_replacement_copy_valid_rows_verify_then_atomic_rename"
+      },
+      "seed_rows": []
+    }
+  ]
+}
