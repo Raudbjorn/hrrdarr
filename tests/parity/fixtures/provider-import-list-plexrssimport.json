@@ -5,12 +5,14 @@
       "plexrssimport-catalog-fetch"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/xml"
+      "entity": "series",
+      "external_id": "plex:fixture",
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:import-list:plexrssimport"
+      "candidate_count": 1,
+      "external_id": "plex:fixture",
+      "operation": "import-list-sync"
     }
   },
   "faults": [

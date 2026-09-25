@@ -5,12 +5,13 @@
       "torrent-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "deluge-json-rpc"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:deluge"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

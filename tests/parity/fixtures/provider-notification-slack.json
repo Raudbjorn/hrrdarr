@@ -5,12 +5,14 @@
       "slack-notification-delivery"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "text/plain"
+      "delivery_id": "fixture-delivery",
+      "entity": "notification",
+      "event": "Grab"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:notification:slack"
+      "delivery_id": "fixture-delivery",
+      "delivery_state": "accepted",
+      "operation": "deliver"
     }
   },
   "faults": [

@@ -5,12 +5,13 @@
       "torrent-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "text/plain"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "qbittorrent-web-api:v1-v2"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:qbittorrent"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

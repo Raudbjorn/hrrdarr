@@ -5,12 +5,13 @@
       "torrent-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "http-api:Aria2"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:aria2"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

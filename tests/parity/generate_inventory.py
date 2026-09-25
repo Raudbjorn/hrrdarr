@@ -713,11 +713,43 @@ def provider_fixture(row: dict[str, object]) -> dict[str, object]:
     method, path, query, body, response, content_type = _case(row)
     request = {"transport": row["public_protocol"], "method": method, "path": path, "query": query, "body": body}
     fault_kind = "malformed-xml" if content_type.endswith("xml") else "malformed-json"
+    parsed, state = expected_outcome(row, response, content_type, path)
     return {"provider": row["id"], "source": row["source"], "protocol": row["public_protocol"],
             "settings": {str(f["name"]): fixture_value(f) for f in row.get("config_fields", [])}, "request": request,
             "response": {"status": 200, "body": response, "normalization": {"content_type": content_type, "provider_id": row["id"]}},
-            "expected": {"capabilities": row["capabilities"], "auth": row["auth"], "parsed": {"kind": content_type, "items": 1}, "state": {"outcome": "accepted", "provider": row["id"]}},
+            "expected": {"capabilities": row["capabilities"], "auth": row["auth"], "parsed": parsed, "state": state},
             "faults": provider_faults(request, row["auth"], fault_kind)}
+
+def expected_outcome(row: dict[str, object], response: object, content_type: str, path: str) -> tuple[dict[str, object], dict[str, object]]:
+    family, ident = str(row["family"]), str(row["id"])
+    if family == "indexer":
+        rich_xml = any(token in str(response) for token in ("<enclosure", "newznab:attr", "torrent:seeds", "nyaa:seeders"))
+        if rich_xml:
+            return ({"entity": "release", "title": "fixture-series", "category": "TV", "size_bytes": 1048576, "seeders": 42}, {"operation": "search", "release_count": 1, "provider": ident})
+        if ident.endswith(":hdbits"):
+            return ({"entity": "release", "id": 1, "title": "fixture-series"}, {"operation": "search", "release_count": 1, "provider": ident})
+        if ident.endswith(":broadcasthenet"):
+            return ({"entity": "release", "id": 1, "title": "fixture-series"}, {"operation": "search", "release_count": 1, "provider": ident})
+        if ident.endswith(":torrentleech"):
+            return ({"entity": "release", "id": 1, "title": "fixture-series"}, {"operation": "search", "release_count": 1, "provider": ident})
+        return ({"entity": "release", "title": "fixture-series"}, {"operation": "search", "release_count": 1, "provider": ident})
+    if family == "download_client":
+        if ident.endswith(":sabnzbd"):
+            return ({"entity": "download", "remote_id": "SABnzbd_nzo_fixture"}, {"operation": "enqueue", "queue_state": "queued", "remote_id": "SABnzbd_nzo_fixture"})
+        if str(row["public_protocol"]).startswith("watch-folder:"):
+            return ({"entity": "download-file", "path": path}, {"operation": "write", "file_state": "written", "path": path})
+        return ({"entity": "download-submission", "accepted": True, "protocol": str(row["public_protocol"])}, {"operation": "enqueue", "queue_state": "accepted"})
+    if family == "import_list":
+        external = {"anilistimport": "anilist:1", "myanimelistimport": "mal:1", "pleximport": "plex:1", "plexrssimport": "plex:fixture", "simkluserimport": "simkl:1", "sonarrimport": "sonarr:1", "traktlistimport": "trakt:1", "traktpopularimport": "trakt:1", "traktuserimport": "trakt:1"}.get(ident.rsplit(":", 1)[-1], "custom:1")
+        return ({"entity": "series", "external_id": external, "title": "fixture-series"}, {"operation": "import-list-sync", "candidate_count": 1, "external_id": external})
+    if family == "notification":
+        delivery = "fixture-message" if ident.endswith(":discord") else "fixture-delivery"
+        return ({"entity": "notification", "delivery_id": delivery, "event": "Grab"}, {"operation": "deliver", "delivery_state": "accepted", "delivery_id": delivery})
+    if family == "metadata":
+        if str(row["public_protocol"]).startswith("filesystem:"):
+            return ({"entity": "metadata-file", "path": path, "content_type": content_type}, {"operation": "write", "file_state": "written", "path": path})
+        return ({"entity": "series", "external_id": "skyhook:1", "title": "fixture-series"}, {"operation": "metadata-lookup", "record_state": "resolved"})
+    raise ValueError(f"missing expected outcome profile: {ident}")
 
 def provider_faults(request: dict[str, object], auth: object, malformed_kind: str) -> list[dict[str, object]]:
     def altered(kind: str) -> dict[str, object]:

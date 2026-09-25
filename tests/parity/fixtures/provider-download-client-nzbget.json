@@ -5,12 +5,13 @@
       "nzb-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "http-api:Nzbget"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:nzbget"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

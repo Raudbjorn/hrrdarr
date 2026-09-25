@@ -5,12 +5,14 @@
       "metadata-artwork-management"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "content_type": "application/json",
+      "entity": "metadata-file",
+      "path": "/media/fixture-series/poster.jpg"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:metadata:metadata-artwork"
+      "file_state": "written",
+      "operation": "write",
+      "path": "/media/fixture-series/poster.jpg"
     }
   },
   "faults": [

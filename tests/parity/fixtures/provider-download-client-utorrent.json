@@ -5,12 +5,13 @@
       "torrent-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "text/plain"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "http-api:UTorrent"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:utorrent"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

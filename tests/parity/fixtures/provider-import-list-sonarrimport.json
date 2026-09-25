@@ -5,12 +5,14 @@
       "sonarrimport-catalog-fetch"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "entity": "series",
+      "external_id": "sonarr:1",
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:import-list:sonarrimport"
+      "candidate_count": 1,
+      "external_id": "sonarr:1",
+      "operation": "import-list-sync"
     }
   },
   "faults": [

@@ -5,12 +5,13 @@
       "torrent-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "text/xml"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "http-api:RTorrent"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:rtorrent"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

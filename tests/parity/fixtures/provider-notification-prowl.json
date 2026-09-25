@@ -5,12 +5,14 @@
       "prowl-notification-delivery"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/xml"
+      "delivery_id": "fixture-delivery",
+      "entity": "notification",
+      "event": "Grab"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:notification:prowl"
+      "delivery_id": "fixture-delivery",
+      "delivery_state": "accepted",
+      "operation": "deliver"
     }
   },
   "faults": [

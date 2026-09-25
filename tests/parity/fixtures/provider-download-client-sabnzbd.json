@@ -5,12 +5,13 @@
       "nzb-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "entity": "download",
+      "remote_id": "SABnzbd_nzo_fixture"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:sabnzbd"
+      "operation": "enqueue",
+      "queue_state": "queued",
+      "remote_id": "SABnzbd_nzo_fixture"
     }
   },
   "faults": [

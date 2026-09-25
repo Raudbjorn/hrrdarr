@@ -5,12 +5,13 @@
       "torrent-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "http-api:TorrentDownloadStation"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:torrentdownloadstation"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

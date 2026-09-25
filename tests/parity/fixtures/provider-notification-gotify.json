@@ -5,12 +5,14 @@
       "gotify-notification-delivery"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "delivery_id": "fixture-delivery",
+      "entity": "notification",
+      "event": "Grab"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:notification:gotify"
+      "delivery_id": "fixture-delivery",
+      "delivery_state": "accepted",
+      "operation": "deliver"
     }
   },
   "faults": [

@@ -232,3 +232,6 @@ Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches;
 
 - Fix Round 2 contract-audit follow-up: corrected Flood add-URLs payload, Hadouken JSON-RPC, HDBits numeric filter arrays and credential fault, non-search RSS queries, notification vendor profiles, and filesystem metadata paths/content/faults. The generator now fails when a concrete provider or notification lacks an explicit profile; tests ban generic sentinels and assert audit-critical payloads.
 - GREEN audit follow-up: full generator, Python (17), Rust (6), Compose, and diff gates passed.
+
+- Fix Round 2 outcome follow-up: replaced family-wide placeholder parsed/state records with response-traceable typed release, submission, queue, import, delivery, and filesystem outcomes. qBittorrent and watch-folder cases no longer claim invented remote IDs; only SAB’s returned Nzo ID is normalized as remote state. Rich release fields are confined to XML feeds that return them.
+- GREEN final full gate: inventory and agent generation checks passed; 23 Python/E2E tests and 8 Rust all-target tests passed; Compose config and diff check passed.

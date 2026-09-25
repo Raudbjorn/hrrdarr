@@ -5,12 +5,14 @@
       "simkluserimport-catalog-fetch"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "entity": "series",
+      "external_id": "simkl:1",
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:import-list:simkluserimport"
+      "candidate_count": 1,
+      "external_id": "simkl:1",
+      "operation": "import-list-sync"
     }
   },
   "faults": [

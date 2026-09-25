@@ -5,12 +5,14 @@
       "torrentleech-release-search"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "entity": "release",
+      "id": 1,
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:indexer:torrentleech"
+      "operation": "search",
+      "provider": "provider:indexer:torrentleech",
+      "release_count": 1
     }
   },
   "faults": [

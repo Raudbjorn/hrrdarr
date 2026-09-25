@@ -5,12 +5,13 @@
       "nzb-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "entity": "download-file",
+      "path": "/var/lib/ultrasonic-fixtures/fixture"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:usenetblackhole"
+      "file_state": "written",
+      "operation": "write",
+      "path": "/var/lib/ultrasonic-fixtures/fixture"
     }
   },
   "faults": [

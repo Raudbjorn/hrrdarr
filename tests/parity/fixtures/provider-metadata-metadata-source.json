@@ -7,12 +7,13 @@
       "artwork-mapping"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "entity": "series",
+      "external_id": "skyhook:1",
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:metadata:metadata-source"
+      "operation": "metadata-lookup",
+      "record_state": "resolved"
     }
   },
   "faults": [

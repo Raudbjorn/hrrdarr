@@ -5,12 +5,13 @@
       "filelist-release-search"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "text/html"
+      "entity": "release",
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:indexer:filelist"
+      "operation": "search",
+      "provider": "provider:indexer:filelist",
+      "release_count": 1
     }
   },
   "faults": [

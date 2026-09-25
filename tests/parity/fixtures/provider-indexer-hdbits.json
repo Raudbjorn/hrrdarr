@@ -5,12 +5,14 @@
       "hdbits-release-search"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "entity": "release",
+      "id": 1,
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:indexer:hdbits"
+      "operation": "search",
+      "provider": "provider:indexer:hdbits",
+      "release_count": 1
     }
   },
   "faults": [

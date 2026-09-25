@@ -5,12 +5,14 @@
       "extra-file-tracking"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "content_type": "application/json",
+      "entity": "metadata-file",
+      "path": "/media/fixture-series/tracking.json"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:metadata:extra-tracking"
+      "file_state": "written",
+      "operation": "write",
+      "path": "/media/fixture-series/tracking.json"
     }
   },
   "faults": [

@@ -5,12 +5,16 @@
       "torrentrssindexer-release-search"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/xml"
+      "category": "TV",
+      "entity": "release",
+      "seeders": 42,
+      "size_bytes": 1048576,
+      "title": "fixture-series"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:indexer:torrentrssindexer"
+      "operation": "search",
+      "provider": "provider:indexer:torrentrssindexer",
+      "release_count": 1
     }
   },
   "faults": [

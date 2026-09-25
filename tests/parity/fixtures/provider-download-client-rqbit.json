@@ -5,12 +5,13 @@
       "torrent-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "http-api:RQBit"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:rqbit"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [

@@ -5,12 +5,14 @@
       "discord-notification-delivery"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "delivery_id": "fixture-message",
+      "entity": "notification",
+      "event": "Grab"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:notification:discord"
+      "delivery_id": "fixture-message",
+      "delivery_state": "accepted",
+      "operation": "deliver"
     }
   },
   "faults": [

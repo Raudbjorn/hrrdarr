@@ -5,12 +5,13 @@
       "nzb-submission"
     ],
     "parsed": {
-      "items": 1,
-      "kind": "application/json"
+      "accepted": true,
+      "entity": "download-submission",
+      "protocol": "http-api:NzbVortex"
     },
     "state": {
-      "outcome": "accepted",
-      "provider": "provider:download-client:nzbvortex"
+      "operation": "enqueue",
+      "queue_state": "accepted"
     }
   },
   "faults": [
