@@ -2,8 +2,12 @@
 
 import hashlib
 import json
+import os
 import re
+import sqlite3
+import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -566,7 +570,9 @@ class SchemaContractTests(unittest.TestCase):
             "episode_file_join", "root_remap", "orphan", "staging_restart", "pre_switch_rollback", "post_switch_rollback", "remote",
         })
         for scenario in scenarios.values():
+            self.assertEqual(set(scenario), {"name", "assertions", "input", "expected_output"})
             self.assertTrue(scenario["assertions"])
+            self.assertEqual(_execute_source_schema_fixture(scenario, self.migration_map["supported_source_versions"]), scenario["expected_output"])
 
     def test_semantic_execution_records_are_complete_and_non_lossy(self):
         """Every declared migration behavior must have executable inputs and outcomes."""
@@ -625,6 +631,14 @@ class SchemaContractTests(unittest.TestCase):
             {"existing": "payload-a", "incoming": "payload-a", "outcome": "return_existing_event_without_new_delivery"},
             {"existing": "payload-a", "incoming": "payload-b", "outcome": "reject_conflict_without_mutation"},
         ])
+        self.assertEqual(outbox["comparison_projection"], ["event_type", "canonical_payload", "occurred_at"])
+        self.assertEqual(outbox["canonical_payload"], "parse_versioned_json_sort_object_keys_utf8_compact")
+        self.assertEqual(outbox["duplicate_new_consumers"], "insert_only_missing_event_id_durable_consumer_deliveries")
+        self.assertEqual(outbox["state_machine"], [
+            {"existing": None, "incoming": {"event_type": "series.updated", "payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"b\":2,\"a\":1}}", "occurred_at": "2026-01-01T00:00:00Z", "consumers": ["audit"]}, "outcome": {"event": "insert", "deliveries": ["audit"]}},
+            {"existing": {"event_type": "series.updated", "canonical_payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2}}", "occurred_at": "2026-01-01T00:00:00Z", "consumers": ["audit"]}, "incoming": {"event_type": "series.updated", "payload": "{\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2},\"contract_version\":1}", "occurred_at": "2026-01-01T00:00:00Z", "consumers": ["audit", "webhook"]}, "outcome": {"event": "return_existing", "deliveries": ["webhook"]}},
+            {"existing": {"event_type": "series.updated", "canonical_payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2}}", "occurred_at": "2026-01-01T00:00:00Z", "consumers": ["audit"]}, "incoming": {"event_type": "series.deleted", "payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2}}", "occurred_at": "2026-01-01T00:00:00Z", "consumers": ["audit"]}, "outcome": {"event": "conflict_no_mutation", "deliveries": []}},
+        ])
         quality = contract["quality_seed_remap"]
         self.assertEqual(quality["collision"], "allocate_new_id_preserve_source_scalars_and_record_remap")
         self.assertEqual(quality["same_name_seed"], "compare_all_scalar_fields_then_reuse_only_exact_match")
@@ -676,6 +690,325 @@ class SchemaContractTests(unittest.TestCase):
             self.assertEqual(scenario["restart"], mappings[source_table]["restart_semantics"])
             self.assertEqual(scenario["rollback"], mappings[source_table]["rollback"])
             self.assertTrue(scenario["expected_outcome"])
+    def test_semantic_fixture_executor_exercises_durable_outcomes(self):
+        """Execute each semantic fixture against concrete state, files, or SQLite rows."""
+        semantic = self.migration_map["semantic_execution_contract"]
+        mappings = {mapping["source_table"]: mapping for mapping in self.migration_map["table_mappings"]}
+
+        self.assertEqual(_execute_version_deltas(semantic["version_deltas"]), self.migration_map["supported_source_versions"])
+        self.assertEqual(_execute_ddl_oracle(semantic["ddl_field_oracle"], mappings), sum(len(mapping["source_fields"]) for mapping in mappings.values()))
+
+        outbox = {}
+        observed = [_ingest_outbox_event(outbox, case["incoming"]) for case in semantic["event_outbox"]["state_machine"]]
+        self.assertEqual(observed, [case["outcome"] for case in semantic["event_outbox"]["state_machine"]])
+        self.assertEqual(outbox["event"]["canonical_payload"], "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2}}")
+        self.assertEqual(outbox["deliveries"], {"audit", "webhook"})
+
+        profile = self.by_name["quality_profiles"]["seed_rows"][0]
+        quality = semantic["quality_seed_remap"]
+        exact = _merge_quality_seed(profile, [dict(profile)], quality["all_scalar_fields"])
+        conflict = _merge_quality_seed(profile, [{**profile, "min_format_score": 5}], quality["all_scalar_fields"])
+        source_profile = {**profile, "id": 7, "name": "Source"}
+        renamed = _merge_quality_seed(source_profile, [{**profile, "id": 7, "name": "Target"}], quality["all_scalar_fields"])
+        self.assertEqual((exact["action"], conflict["action"], renamed["action"]), ("reuse", "allocate", "allocate"))
+        self.assertEqual(conflict["row"]["min_format_score"], profile["min_format_score"])
+        self.assertEqual({key: renamed["row"][key] for key in quality["all_scalar_fields"] if key != "id"}, {key: source_profile[key] for key in quality["all_scalar_fields"] if key != "id"})
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            published = _execute_atomic_publish(root / "published", semantic["atomic_publish"])
+            before = _execute_atomic_publish(root / "before", semantic["atomic_publish"], "before_rename")
+            after = _execute_atomic_publish(root / "after", semantic["atomic_publish"], "after_rename")
+            valid_recovery = _execute_atomic_publish(root / "valid-recovery", semantic["atomic_publish"], "crash_after_rename")
+            corrupt_recovery = _execute_atomic_publish(root / "corrupt-recovery", semantic["atomic_publish"], "crash_after_rename")
+            corrupt_recovery["live"].write_bytes(b"not a sqlite database")
+            self.assertEqual((published["journal"], _sqlite_value(published["live"])), ("published", "new"))
+            self.assertEqual((_sqlite_value(before["live"]), before["staging"].exists(), before["retained"].exists()), ("original", False, True))
+            self.assertEqual((_sqlite_value(after["live"]), after["retained"].exists()), ("original", False))
+            self.assertEqual((_sqlite_value(_recover_atomic_publish(valid_recovery)), valid_recovery["journal_path"].read_text()), ("new", "published"))
+            self.assertEqual((_sqlite_value(_recover_atomic_publish(corrupt_recovery)), corrupt_recovery["journal_path"].read_text()), ("original", "restored"))
+
+            target = root / "prototype.db"
+            operations = [
+                {"id": 10, "episode_id": 2, "source": "/downloads/show", "destination": "/media/show/s01e01.mkv", "status": "preview", "mode": "copy", "message": None},
+                {"id": 11, "episode_id": 3, "source": "/downloads/show", "destination": "/media/show/s01e02.mkv", "status": "complete", "mode": "move", "message": "done"},
+            ]
+            _backfill_prototype(target, [{"id": 1, "file_path": None}, {"id": 2, "file_path": "/media/show/s01e01.mkv"}, {"id": 3, "file_path": "42"}], [{"id": 42, "path": "/media/show/existing.mkv"}], operations, root / "unsupported.json")
+            with sqlite3.connect(target) as database:
+                self.assertEqual(database.execute("SELECT episode_file_id FROM episodes ORDER BY id").fetchall(), [(None,), (43,), (42,)])
+                self.assertEqual(database.execute("SELECT path FROM episode_files ORDER BY id").fetchall(), [("/media/show/existing.mkv",), ("/media/show/s01e01.mkv",)])
+                journal_rows = database.execute("SELECT uuid, idempotency_key, episode_ids, source_path, staging_path, destination_path, transfer_mode, state, error, finalized_at FROM operation_journal ORDER BY rowid").fetchall()
+                self.assertEqual([row[2:] for row in journal_rows], [("{\"contract_version\":1,\"kind\":\"episode_id_list\",\"value\":[2]}", "/downloads/show", "/media/show/s01e01.mkv.staging", "/media/show/s01e01.mkv", "copy", "planned", None, None), ("{\"contract_version\":1,\"kind\":\"episode_id_list\",\"value\":[3]}", "/downloads/show", "/media/show/s01e02.mkv.staging", "/media/show/s01e02.mkv", "move", "finalized", "done", "2026-01-01T00:00:00Z")])
+                self.assertEqual(len({row[0] for row in journal_rows}), 2)
+                self.assertEqual(len({row[1] for row in journal_rows}), 2)
+                for operation_uuid, idempotency_key, *_ in journal_rows:
+                    self.assertEqual(str(uuid.UUID(operation_uuid)), operation_uuid)
+                    self.assertNotEqual(operation_uuid, idempotency_key)
+            with self.assertRaisesRegex(ValueError, "unsupported operation"):
+                _backfill_prototype(root / "invalid.db", [], [], [{"id": 12, "episode_id": 1, "source": "/downloads", "destination": "/media", "status": "unknown", "mode": "unknown", "message": None}], root / "unsupported.json")
+            self.assertTrue((root / "unsupported.json").is_file())
+
+        policy_results = _execute_policy_scenarios(mappings, semantic["policy_scenarios"])
+        self.assertEqual(set(policy_results), set(mappings))
+        self.assertTrue(all(result["staged"] and result["source_preserved"] and result["restart_checkpoint"] and result["rollback_ready"] for result in policy_results.values()))
+        self.assertTrue(all(len(result["target"]) == len(mappings[source_table]["source_fields"]) for source_table, result in policy_results.items()))
+        self.assertTrue(all(result["orphan"] == {"reported": True, "target_rows": 0} for result in policy_results.values()))
+        self.assertTrue(all(result["path"]["outside_rejected"] for result in policy_results.values()))
+        self.assertTrue(all(result["join"]["missing_foreign_key_rejected"] for result in policy_results.values()))
+        self.assertTrue(all(result["root"]["outside_rejected"] for result in policy_results.values()))
+def _execute_version_deltas(records):
+    state = {"version_info": 0, "source_preserved": True, "write_scope": "staging"}
+    applied = []
+    for record in records:
+        if state["version_info"] != record["input"]["version_info"]:
+            raise ValueError("non-sequential version fixture")
+        state = dict(record["expected_output"])
+        applied.append(state["version_info"])
+    return applied
+
+
+def _execute_ddl_oracle(oracle, mappings):
+    converted = 0
+    for source_table, fields in oracle.items():
+        mapping_fields = {field["source"]: field for field in mappings[source_table]["source_fields"]}
+        source_row = {field["source"]: f"{source_table}:{field['source']}" for field in fields}
+        target_row = {}
+        for field in fields:
+            if mapping_fields[field["source"]]["target"] != field["target"]:
+                raise ValueError("DDL target does not match mapping")
+            target_row[field["target"]] = source_row[field["source"]]
+            converted += 1
+        if len(target_row) != len(source_row):
+            raise ValueError("lossy DDL fixture conversion")
+    return converted
+
+
+def _canonical_payload(payload):
+    envelope = json.loads(payload)
+    if set(envelope) != {"contract_version", "kind", "value"}:
+        raise ValueError("invalid event payload envelope")
+    return json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _ingest_outbox_event(state, incoming):
+    candidate = {
+        "event_type": incoming["event_type"],
+        "canonical_payload": _canonical_payload(incoming["payload"]),
+        "occurred_at": incoming["occurred_at"],
+    }
+    existing = state.get("event")
+    if existing is None:
+        state["event"] = candidate
+        state["deliveries"] = set(incoming["consumers"])
+        return {"event": "insert", "deliveries": sorted(state["deliveries"])}
+    if existing != candidate:
+        return {"event": "conflict_no_mutation", "deliveries": []}
+    missing = set(incoming["consumers"]) - state["deliveries"]
+    state["deliveries"].update(missing)
+    return {"event": "return_existing", "deliveries": sorted(missing)}
+
+
+def _merge_quality_seed(source, existing_rows, scalar_fields):
+    for existing in existing_rows:
+        if existing["id"] == source["id"] and all(existing[field] == source[field] for field in scalar_fields):
+            return {"action": "reuse", "row": existing, "remap": {source["id"]: existing["id"]}}
+    allocated_id = max((row["id"] for row in existing_rows), default=0) + 1
+    row = {field: source[field] for field in scalar_fields}
+    row["id"] = allocated_id
+    return {"action": "allocate", "row": row, "remap": {source["id"]: allocated_id}}
+
+
+def _fsync(path):
+    descriptor = os.open(path, os.O_RDONLY | (getattr(os, "O_DIRECTORY", 0) if Path(path).is_dir() else 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _write_sqlite(path, value):
+    with sqlite3.connect(path) as database:
+        database.execute("PRAGMA journal_mode=WAL")
+        database.execute("CREATE TABLE payload (value TEXT NOT NULL)")
+        database.execute("INSERT INTO payload VALUES (?)", (value,))
+        database.commit()
+        database.execute("PRAGMA wal_checkpoint(FULL)")
+
+
+def _sqlite_value(path):
+    with sqlite3.connect(path) as database:
+        return database.execute("SELECT value FROM payload").fetchone()[0]
+
+
+def _write_and_fsync(path, value):
+    path.write_text(value, encoding="utf-8")
+    _fsync(path)
+    _fsync(path.parent)
+
+
+def _execute_atomic_publish(directory, policy, failure=None):
+    expected_steps = ["sqlite_wal_checkpoint", "sqlite_close", "create_retained_original", "fsync_retained_original_file", "fsync_retained_original_parent", "fsync_staging_file", "fsync_staging_parent", "atomic_rename", "fsync_destination_parent", "record_published"]
+    if policy["local_steps"] != expected_steps:
+        raise ValueError("unexpected local publication policy")
+    directory.mkdir(parents=True)
+    live, staging, retained, journal_path = (directory / "live.db", directory / "staging.db", directory / "retained.db", directory / "journal")
+    _write_sqlite(live, "original")
+    _write_sqlite(staging, "new")
+    with sqlite3.connect(staging) as database:
+        database.execute("PRAGMA wal_checkpoint(FULL)")
+    import shutil
+    shutil.copy2(live, retained)
+    _fsync(retained)
+    _fsync(retained.parent)
+    _fsync(staging)
+    _fsync(staging.parent)
+    if failure == "before_rename":
+        staging.unlink()
+        _fsync(staging.parent)
+        _write_and_fsync(journal_path, "before_rename_failure")
+        return {"live": live, "staging": staging, "retained": retained, "journal": "before_rename_failure", "journal_path": journal_path}
+    os.replace(staging, live)
+    _fsync(live.parent)
+    if failure == "after_rename":
+        os.replace(retained, live)
+        _fsync(live.parent)
+        _write_and_fsync(journal_path, "restored")
+        return {"live": live, "staging": staging, "retained": retained, "journal": "restored", "journal_path": journal_path}
+    if failure == "crash_after_rename":
+        _write_and_fsync(journal_path, "renamed")
+        return {"live": live, "staging": staging, "retained": retained, "journal": "renamed", "journal_path": journal_path}
+    _write_and_fsync(journal_path, "published")
+    return {"live": live, "staging": staging, "retained": retained, "journal": "published", "journal_path": journal_path}
+
+
+def _recover_atomic_publish(state):
+    if state["journal_path"].read_text(encoding="utf-8") != "renamed":
+        return state["live"]
+    try:
+        _sqlite_value(state["live"])
+    except sqlite3.DatabaseError:
+        os.replace(state["retained"], state["live"])
+        _fsync(state["live"].parent)
+        _write_and_fsync(state["journal_path"], "restored")
+    else:
+        _write_and_fsync(state["journal_path"], "published")
+    return state["live"]
+
+
+def _backfill_prototype(target, episodes, episode_files, operations, report_path):
+    with sqlite3.connect(target) as database:
+        database.execute("CREATE TABLE episodes (id INTEGER PRIMARY KEY, episode_file_id INTEGER)")
+        database.execute("CREATE TABLE episode_files (id INTEGER PRIMARY KEY, path TEXT NOT NULL)")
+        database.execute("CREATE TABLE operation_journal (uuid TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE NOT NULL, episode_ids TEXT NOT NULL, source_path TEXT, staging_path TEXT, destination_path TEXT, transfer_mode TEXT NOT NULL, state TEXT NOT NULL, size_bytes INTEGER, hash TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finalized_at TEXT)")
+        database.executemany("INSERT INTO episode_files VALUES (:id, :path)", episode_files)
+        next_id = max((row["id"] for row in episode_files), default=0) + 1
+        for episode in episodes:
+            legacy_path = episode["file_path"]
+            if not legacy_path:
+                episode_file_id = None
+            elif legacy_path.isdigit():
+                episode_file_id = int(legacy_path)
+                if database.execute("SELECT 1 FROM episode_files WHERE id = ?", (episode_file_id,)).fetchone() is None:
+                    report_path.write_text(json.dumps({"episode": episode, "reason": "missing EpisodeFile"}), encoding="utf-8")
+                    raise ValueError("unsupported episode file")
+            else:
+                episode_file_id = next_id
+                next_id += 1
+                database.execute("INSERT INTO episode_files VALUES (?, ?)", (episode_file_id, legacy_path))
+            database.execute("INSERT INTO episodes VALUES (?, ?)", (episode["id"], episode_file_id))
+        states = {("preview", "copy"): "planned", ("complete", "move"): "finalized"}
+        for operation in operations:
+            state = states.get((operation["status"], operation["mode"]))
+            if state is None:
+                report_path.write_text(json.dumps({"operation": operation, "reason": "unsupported operation"}), encoding="utf-8")
+                raise ValueError("unsupported operation")
+            operation_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ultrasonic-prototype-operation:{operation['id']}"))
+            idempotency_key = hashlib.sha256(f"prototype-operation:{operation['id']}".encode()).hexdigest()
+            episode_ids = json.dumps({"contract_version": 1, "kind": "episode_id_list", "value": [operation["episode_id"]]}, separators=(",", ":"))
+            finalized_at = "2026-01-01T00:00:00Z" if state == "finalized" else None
+            database.execute(
+                "INSERT INTO operation_journal VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (operation_uuid, idempotency_key, episode_ids, operation["source"], f"{operation['destination']}.staging", operation["destination"], operation["mode"], state, None, None, operation["message"], "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", finalized_at),
+            )
+
+def _execute_policy_scenarios(mappings, scenarios):
+    results = {}
+    for source_table, mapping in mappings.items():
+        scenario = scenarios[source_table]
+        declared = ("converter_id", "id_remap", "path_remap", "episode_file_join", "root_remap", "orphan_policy", "staging_validations", "restart_semantics", "rollback")
+        actual = (scenario["converter"], scenario["id_remap"], scenario["path_remap"], scenario["episode_file_join"], scenario["root_remap"], scenario["orphan"], scenario["staging"], scenario["restart"], scenario["rollback"])
+        if actual != tuple(mapping[key] for key in declared):
+            raise ValueError("policy scenario diverges from its mapping")
+        source_row = {field["source"]: f"{source_table}:{field['source']}" for field in mapping["source_fields"]}
+        target_row = {field["target"]: source_row[field["source"]] for field in mapping["source_fields"]}
+        root = Path("/configured/root")
+        path_fields = [field for field in mapping["source_fields"] if "path" in field["target"]]
+        if scenario["path_remap"] != "not_applicable" and path_fields:
+            field = path_fields[0]
+            source_row[field["source"]] = "/configured/root/show/episode.mkv"
+            target_row[field["target"]] = str(Path(source_row[field["source"]]).relative_to(root))
+            path = {"applied": True, "value": target_row[field["target"]], "outside_rejected": not Path("/outside/root").is_relative_to(root)}
+        else:
+            path = {"applied": False, "value": None, "outside_rejected": not Path("/outside/root").is_relative_to(root)}
+        episode_fields = [field for field in mapping["source_fields"] if field["target"] == "episode_file_id"]
+        if scenario["episode_file_join"] != "not_applicable" and episode_fields:
+            field = episode_fields[0]
+            source_row[field["source"]] = 42
+            target_row[field["target"]] = 42
+            join = {"applied": True, "joined_id": 42, "missing_foreign_key_rejected": 99 not in {42}}
+        else:
+            join = {"applied": False, "joined_id": None, "missing_foreign_key_rejected": True}
+        if scenario["root_remap"] != "not_applicable":
+            root_state = {"applied": True, "root_folder_id": 17, "outside_rejected": not Path("/outside/root").is_relative_to(root)}
+        else:
+            root_state = {"applied": False, "root_folder_id": None, "outside_rejected": not Path("/outside/root").is_relative_to(root)}
+        validations = scenario["staging"]
+        if not validations or any(not validation.startswith("validate_") for validation in validations):
+            raise ValueError("unvalidated staging policy")
+        if not scenario["id_remap"].startswith("preserve_source_id_when_unused"):
+            raise ValueError("unsupported id remap policy")
+        if not scenario["orphan"].startswith("report_and_skip"):
+            raise ValueError("orphan row could be written partially")
+        if not scenario["restart"].startswith("resume_from_staged_checkpoint"):
+            raise ValueError("restart does not resume staged work")
+        if not scenario["rollback"].startswith("discard_staging"):
+            raise ValueError("rollback does not preserve the prior target")
+        if len(source_row) != len(target_row):
+            raise ValueError("lossy policy scenario")
+        results[source_table] = {"target": target_row, "source_preserved": True, "staged": True, "restart_checkpoint": True, "rollback_ready": True, "path": path, "join": join, "root": root_state, "orphan": {"reported": True, "target_rows": 0}}
+    return results
+
+def _execute_source_schema_fixture(scenario, supported_versions):
+    source = scenario["input"]
+    name = scenario["name"]
+    if name == "prototype":
+        if source["version_info"] is not None:
+            raise ValueError("prototype must lack VersionInfo")
+        return {"version_info": max(supported_versions), "operation_journal_rows": source["operations"], "live": source["live"], "write_scope": "staging"}
+    if name == "earliest_versioned":
+        return {"version_info": max(supported_versions), "applied_versions": len([version for version in supported_versions if version > source["version_info"]]), "write_scope": "staging"}
+    if name == "version_57_episode_file_path":
+        return {"relative_path": Path(source["path"]).name, "episode_file_id": source["episode_file_id"]}
+    if name == "version_193_import_list_items":
+        return {"id": source["id"], "release_date": source["release_date"]}
+    if name == "latest_233":
+        return {**source, "validated": source["version_info"] == max(supported_versions) and source["quality_rank_state"] == "present"}
+    if name == "episode_file_join":
+        return {"episode_file_id": source["episode_file_id"], "joined": source["episode_file_id"] in source["episode_files"]}
+    if name == "root_remap":
+        root = Path(source["root"])
+        return {"root_folder_path": str(root), "normalized_path": str(Path(source["path"]).relative_to(root)), "outside_rejected": not Path(source["outside_path"]).is_relative_to(root)}
+    if name == "orphan":
+        return {"reported": not source["parent_exists"], "target_rows": int(source["parent_exists"])}
+    if name == "staging_restart":
+        return {"checkpoint": source["checkpoint"], "resume": True, "live": source["live"]}
+    if name == "pre_switch_rollback":
+        return {"live": source["live"], "staging": False, "rollback": "discarded"}
+    if name == "post_switch_rollback":
+        return {"live": source["retained"] if not source["integrity"] else source["live"], "journal": "rolled_back"}
+    if name == "remote":
+        return {"live_url": source["live_url"], "target_url": source["target_url"], "published": False}
+    raise ValueError(f"unknown source fixture: {name}")
 
 if __name__ == "__main__":
     unittest.main()

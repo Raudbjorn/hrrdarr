@@ -7136,84 +7136,192 @@
           "VersionInfo absent",
           "staging copy created",
           "legacy operations copied to operation_journal"
-        ]
+        ],
+        "input": {
+          "version_info": null,
+          "operations": 1,
+          "live": "source"
+        },
+        "expected_output": {
+          "version_info": 233,
+          "operation_journal_rows": 1,
+          "live": "source",
+          "write_scope": "staging"
+        }
       },
       {
         "name": "earliest_versioned",
         "assertions": [
           "VersionInfo.Version=1",
-          "all 1..233 deltas applied"
-        ]
+          "all checked-in deltas applied"
+        ],
+        "input": {
+          "version_info": 1
+        },
+        "expected_output": {
+          "version_info": 233,
+          "applied_versions": 224,
+          "write_scope": "staging"
+        }
       },
       {
         "name": "version_57_episode_file_path",
         "assertions": [
           "legacy EpisodeFiles.Path converted to relative path",
           "episode_files link retained"
-        ]
+        ],
+        "input": {
+          "path": "/media/show/episode.mkv",
+          "episode_file_id": 42
+        },
+        "expected_output": {
+          "relative_path": "episode.mkv",
+          "episode_file_id": 42
+        }
       },
       {
         "name": "version_193_import_list_items",
         "assertions": [
           "nullable ReleaseDate retained",
           "ImportListItems rows and IDs preserved"
-        ]
+        ],
+        "input": {
+          "id": 7,
+          "release_date": null
+        },
+        "expected_output": {
+          "id": 7,
+          "release_date": null
+        }
       },
       {
         "name": "latest_233",
         "assertions": [
           "VersionInfo.Version=233",
           "quality-rank migration state accepted"
-        ]
+        ],
+        "input": {
+          "version_info": 233,
+          "quality_rank_state": "present"
+        },
+        "expected_output": {
+          "version_info": 233,
+          "quality_rank_state": "present",
+          "validated": true
+        }
       },
       {
         "name": "episode_file_join",
         "assertions": [
           "Episodes.EpisodeFileId joins episode_files.id",
           "file_path backfill has no numeric surrogate"
-        ]
+        ],
+        "input": {
+          "episode_file_id": 42,
+          "episode_files": [
+            42
+          ]
+        },
+        "expected_output": {
+          "episode_file_id": 42,
+          "joined": true
+        }
       },
       {
         "name": "root_remap",
         "assertions": [
           "configured-root remap only",
           "outside-root path rejected"
-        ]
+        ],
+        "input": {
+          "root": "/media",
+          "path": "/media/show",
+          "outside_path": "/elsewhere"
+        },
+        "expected_output": {
+          "root_folder_path": "/media",
+          "normalized_path": "show",
+          "outside_rejected": true
+        }
       },
       {
         "name": "orphan",
         "assertions": [
           "orphan row reported",
           "no partial target row written"
-        ]
+        ],
+        "input": {
+          "parent_exists": false
+        },
+        "expected_output": {
+          "reported": true,
+          "target_rows": 0
+        }
       },
       {
         "name": "staging_restart",
         "assertions": [
           "journal checkpoint resumes deterministically",
           "unpublished staging is not live"
-        ]
+        ],
+        "input": {
+          "checkpoint": 9,
+          "live": "source"
+        },
+        "expected_output": {
+          "checkpoint": 9,
+          "resume": true,
+          "live": "source"
+        }
       },
       {
         "name": "pre_switch_rollback",
         "assertions": [
           "staging discarded",
           "source remains authoritative"
-        ]
+        ],
+        "input": {
+          "live": "source",
+          "staging": true
+        },
+        "expected_output": {
+          "live": "source",
+          "staging": false,
+          "rollback": "discarded"
+        }
       },
       {
         "name": "post_switch_rollback",
         "assertions": [
           "retained original restored on failed integrity/restart validation",
           "migration journal records rollback"
-        ]
+        ],
+        "input": {
+          "live": "new",
+          "retained": "source",
+          "integrity": false
+        },
+        "expected_output": {
+          "live": "source",
+          "journal": "rolled_back"
+        }
       },
       {
         "name": "remote",
         "assertions": [
           "new remote target validated",
           "live URL never switched"
-        ]
+        ],
+        "input": {
+          "live_url": "old",
+          "target_url": "new",
+          "validated": true
+        },
+        "expected_output": {
+          "live_url": "old",
+          "target_url": "new",
+          "published": false
+        }
       }
     ]
   },
@@ -15174,6 +15282,55 @@
           "existing": "payload-a",
           "incoming": "payload-b",
           "outcome": "reject_conflict_without_mutation"
+        }
+      ],
+      "comparison_projection": [
+        "event_type",
+        "canonical_payload",
+        "occurred_at"
+      ],
+      "canonical_payload": "parse_versioned_json_sort_object_keys_utf8_compact",
+      "duplicate_new_consumers": "insert_only_missing_event_id_durable_consumer_deliveries",
+      "state_machine": [
+        {
+          "existing": null,
+          "incoming": {
+            "event_type": "series.updated",
+            "payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"b\":2,\"a\":1}}",
+            "occurred_at": "2026-01-01T00:00:00Z",
+            "consumers": ["audit"]
+          },
+          "outcome": {"event": "insert", "deliveries": ["audit"]}
+        },
+        {
+          "existing": {
+            "event_type": "series.updated",
+            "canonical_payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2}}",
+            "occurred_at": "2026-01-01T00:00:00Z",
+            "consumers": ["audit"]
+          },
+          "incoming": {
+            "event_type": "series.updated",
+            "payload": "{\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2},\"contract_version\":1}",
+            "occurred_at": "2026-01-01T00:00:00Z",
+            "consumers": ["audit", "webhook"]
+          },
+          "outcome": {"event": "return_existing", "deliveries": ["webhook"]}
+        },
+        {
+          "existing": {
+            "event_type": "series.updated",
+            "canonical_payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2}}",
+            "occurred_at": "2026-01-01T00:00:00Z",
+            "consumers": ["audit"]
+          },
+          "incoming": {
+            "event_type": "series.deleted",
+            "payload": "{\"contract_version\":1,\"kind\":\"event\",\"value\":{\"a\":1,\"b\":2}}",
+            "occurred_at": "2026-01-01T00:00:00Z",
+            "consumers": ["audit"]
+          },
+          "outcome": {"event": "conflict_no_mutation", "deliveries": []}
         }
       ]
     },

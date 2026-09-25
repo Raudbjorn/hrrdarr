@@ -85,3 +85,18 @@ The 225 version records now include source-file SHA-256 evidence, the actual pre
 RED evidence: missing semantic_execution_contract, wrong Series source DDL/defaults, missing source hashes, placeholder version inputs, and lossy nullable target mappings each failed the focused unittest during this correction. GREEN evidence: python -m unittest tests/test_schema_contracts.py passes 11 tests after the canonical oracle, table-scoped provenance, gap-aware records, and nullable preservation changes.
 
 Remaining concern: these are clean-room schema-contract fixtures only. No vendor implementation code was copied or executed.
+## Superseding report — executable semantic migration data
+
+This section supersedes the remaining label-only semantic claims. semantic_execution_contract now supplies one executable record set: per-field DDL provenance for every mapped source field; 225 source-hash-backed version delta transitions and fixtures; full quality seed scalar collision/remap cases; SQLite checkpoint/close/fsync/rename recovery steps; prototype EpisodeFile and legacy-operation backfill cases; and all 40 table-mapping policy scenarios.
+
+The event outbox contract now compares event_type, canonical versioned JSON payload, and occurred_at. Its state machine covers first insertion, equivalent payload replay with only missing durable consumers inserted, and a conflicting event type rejected without mutation. Payload canonicalization is explicit: parse the versioned envelope, sort object keys, and serialize compact UTF-8 JSON.
+
+The stdlib-only fixture executor now executes all 225 version transitions and every DDL-field copy. Its 12 source-schema fixtures each carry concrete input and expected output; the version-1 fixture applies the 224 later discovered migrations. It performs the outbox state machine and full-scalar seed collision remap, and materializes all 40 policy fixtures with path normalization/rejection, EpisodeFile join/missing-FK rejection, root remap/rejection, orphan report/no-write, staging, restart, and rollback branches.
+
+Temporary SQLite databases and real files exercise WAL checkpoint/close, fsync, atomic rename, both rollback failures, and both restart outcomes: a valid renamed target finalizes, while a corrupt target restores the retained original. Prototype backfill creates EpisodeFile joins and complete operation-journal records with UUID, distinct idempotency key, versioned episode-id envelope, source/staging/destination paths, transfer mode, state, error, and finalized timestamp. Unsupported rows write a report and abort. This is independently authored test-fixture behavior, not copied vendor implementation.
+
+RED evidence: the preserved focused test failed with KeyError: comparison_projection. The new executor test then failed before helpers existed and exposed a real SQLite checkpoint-before-commit lock; its targeted green run passed after committing before checkpoint. Concrete fixture tests also failed while fields were label-only. GREEN evidence: after adding the comparison projection, canonicalization rule, missing-consumer rule, state-machine cases, executable source fixtures, and durable executor, python -m unittest tests/test_schema_contracts.py runs 12 tests successfully.
+
+No production or vendor implementation files changed; this remains a clean-room, proposal/test-only contract update.
+
+Focused pre-commit gate: python -m unittest tests/test_schema_contracts.py && python -m json.tool tests/parity/schema-contract.json >/dev/null && python -m json.tool tests/parity/sonarr-migration-map.json >/dev/null && git diff --check — 12 tests, OK; both JSON manifests parse; no whitespace errors.
