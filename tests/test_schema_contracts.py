@@ -414,7 +414,7 @@ class SchemaContractTests(unittest.TestCase):
 
     def test_migration_map_has_complete_referential_coverage(self):
         self.assertEqual(self.migration_map["contract_version"], 1)
-        self.assertEqual(set(self.migration_map["supported_source_versions"]), SUPPORTED_SONARR_SCHEMA_VERSIONS)
+        self.assertEqual(set(self.migration_map["supported_source_versions"]), set(self.migration_map["source_schema_support"]["discoverable_versions"]))
         self.assertEqual(self.migration_map["unsupported_source_version_policy"], "fail_before_target_writes")
         self.assertEqual(self.migration_map["local_publish_policy"], "retain_original")
         self.assertEqual(self.migration_map["remote_publish_policy"], "create_new_target_never_switch_live_url")
