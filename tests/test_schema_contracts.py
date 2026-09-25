@@ -1,6 +1,7 @@
 """Contract-level tests for the Step 1A schema and Sonarr migration manifests."""
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -9,6 +10,8 @@ PARITY = ROOT / "tests" / "parity"
 CONTRACT_PATH = PARITY / "schema-contract.json"
 MAP_PATH = PARITY / "sonarr-migration-map.json"
 PROJECT_ROOT = ROOT if (ROOT / ".do-no-commit" / "Sonarr").is_dir() else ROOT.parents[1]
+TABLE_MAPPING_PATH = PROJECT_ROOT / ".do-no-commit" / "Sonarr" / "src" / "NzbDrone.Core" / "Datastore" / "TableMapping.cs"
+MIGRATION_PATH = PROJECT_ROOT / ".do-no-commit" / "Sonarr" / "src" / "NzbDrone.Core" / "Datastore" / "Migration"
 
 SONARR_TABLES = {
     "Config", "RootFolders", "ScheduledTasks", "Indexers", "ImportLists",
@@ -428,10 +431,10 @@ class SchemaContractTests(unittest.TestCase):
             expected_fields = AUDITED_SOURCE_FIELDS[mapping["source_table"]]
             self.assertEqual({field["source"]: field["target"] for field in mapping["source_fields"]}, AUDITED_SOURCE_TO_TARGET[mapping["source_table"]])
             self.assertEqual(sorted(column["name"] for column in self.by_name[mapping["target_table"]]["columns"]), AUDITED_TARGET_COLUMNS[mapping["source_table"]])
-            self.assertEqual(mapping["source_model"]["class"], AUDITED_SOURCE_MODELS[mapping["source_table"]])
+            self.assertEqual(mapping["source_model"]["class"].split(".")[-1], AUDITED_SOURCE_MODELS[mapping["source_table"]])
             self.assertRegex(mapping["source_model"]["declaration"], r"^\.do-no-commit/Sonarr/src/NzbDrone\.Core/.+\.cs:\d+$")
             declaration_file, declaration_line = mapping["source_model"]["declaration"].rsplit(":", 1)
-            self.assertIn(f"class {mapping['source_model']['class']}", (PROJECT_ROOT / declaration_file).read_text(encoding="utf-8").splitlines()[int(declaration_line) - 1])
+            self.assertIn(f"class {mapping['source_model']['class'].split('.')[-1]}", (PROJECT_ROOT / declaration_file).read_text(encoding="utf-8").splitlines()[int(declaration_line) - 1])
             # The TableMapping registration is a source location, not a generic file reference.
             self.assertRegex(mapping["source_model"]["table_mapping"], r"TableMapping\.cs:\d+$")
             registration_file, registration_line = mapping["source_model"]["table_mapping"].rsplit(":", 1)
@@ -466,6 +469,105 @@ class SchemaContractTests(unittest.TestCase):
             self.assertEqual(mapping["publish_policy"], {
                 "local": "retain_original", "remote": "create_new_target_never_switch_live_url",
             })
+    def test_prototype_upgrade_and_publication_are_recoverable(self):
+        upgrade = self.migration_map["prototype_to_versioned_migration"]
+        self.assertEqual(upgrade["prototype_detection"], {
+            "schema_migrations_absent": True,
+            "required_tables": ["series", "episodes", "operations"],
+            "required_columns": {"series": ["id", "title", "path"], "episodes": ["id", "series_id", "file_path"], "operations": ["id", "episode_id", "source", "mode", "destination", "status", "message"]},
+            "partial_or_ambiguous_policy": "reject_before_target_writes",
+        })
+        self.assertEqual(upgrade["sequence"], [
+            "detect_prototype", "create_staging_copy", "backfill_episode_files_from_legacy_file_path",
+            "validate_foreign_keys_and_episode_file_join", "validate_source_and_target_row_counts",
+            "integrity_check", "fsync_staging_and_parent_directory", "atomic_switch",
+        ])
+        self.assertEqual(upgrade["legacy_operations_disposition"], {
+            "source": "operations", "target": "operation_journal",
+            "policy": "copy_with_uuid_and_idempotency_key_then_validate_before_switch",
+        })
+        self.assertEqual(upgrade["local_recovery"], {
+            "retained_original_name": "{source}.pre-ultrasonic-{migration_uuid}",
+            "before_switch": "discard_staging_and_keep_original",
+            "after_switch": "restore_retained_original_if_integrity_or_restart_validation_fails",
+            "restart": "inspect_migration_journal_and_resume_or_rollback_deterministically",
+        })
+        self.assertEqual(upgrade["remote_policy"], "create_new_target_validate_never_switch_live_url")
+
+    def test_outbox_insert_conflict_contract_and_quality_id_remap_are_complete(self):
+        outbox = self.by_name["event_outbox"]
+        outbox_columns = {column["name"]: column for column in outbox["columns"]}
+        self.assertEqual(outbox_columns["idempotency_key"], {
+            "name": "idempotency_key", "type": "TEXT", "nullable": False,
+            "default": None, "identity": False,
+        })
+        self.assertIn(["idempotency_key"], outbox["constraints"]["unique"])
+        self.assertIn("insert_event_outbox_on_conflict_idempotency_key_do_nothing", outbox["repository_methods"])
+        self.assertEqual(self.migration_map["quality_profile_id_remap"], {
+            "collision_policy": "preserve_nonconflicting_source_id_else_allocate_new_id_and_record_remap",
+            "seed_merge_policy": "replace_same_named_seed_only_after_all_dependents_remap",
+            "dependent_foreign_keys": ["Series.QualityProfileId", "ImportLists.QualityProfileId", "QualityProfileQualityRanks.ProfileId"],
+            "validation": "every_dependent_fk_resolves_after_remap_and_no_seed_id_collision_remains",
+        })
+
+    def test_any_seed_and_all_source_ddl_fields_are_lossless(self):
+        any_profile = next(seed for seed in self.by_name["quality_profiles"]["seed_rows"] if seed["name"] == "Any")
+        self.assertEqual(any_profile, {
+            "id": 1, "name": "Any", "upgrade_allowed": False, "cutoff": 1,
+            "min_format_score": 0, "cutoff_format_score": 0, "min_upgrade_format_score": 1,
+            "format_items": {"contract_version": 1, "kind": "quality_profile_format_items", "value": []},
+            "items": {"contract_version": 1, "kind": "quality_profile_items", "value": ANY_PROFILE_ALLOWED_QUALITY_IDS},
+            "idempotency": "insert_or_ignore_by_id",
+        })
+        oracle = self.migration_map["source_ddl_oracle"]
+        mappings = {mapping["source_table"]: mapping for mapping in self.migration_map["table_mappings"]}
+        self.assertEqual(set(oracle), set(mappings))
+        for source_table, mapping in mappings.items():
+            fields = {field["source"]: field for field in oracle[source_table]["fields"]}
+            expected = {field["name"]: field for field in mapping["source_physical_fields"]}
+            self.assertEqual(set(fields), set(expected), source_table)
+            for name, expected_field in expected.items():
+                field = fields[name]
+                self.assertEqual(field["source_type"], expected_field["type"], (source_table, name))
+                self.assertEqual(field["source_location"], expected_field["source_location"], (source_table, name))
+                self.assertIn(field["ddl_type"], {"INTEGER", "REAL", "TEXT", "DATETIME_OFFSET"})
+                self.assertIsInstance(field["nullable"], bool)
+                self.assertIn("conversion", field)
+                target = next(column for column in self.by_name[mapping["target_table"]]["columns"] if column["name"] == field["target"])
+                self.assertEqual(field["target_type"], target["type"], (source_table, name))
+                self.assertEqual(field["target_nullable"], target["nullable"], (source_table, name))
+        for source_table, field_name in {
+            ("ScheduledTasks", "LastStartTime"), ("Episodes", "AirDate"), ("EpisodeFiles", "OriginalFilePath"),
+            ("ImportListItems", "ReleaseDate"), ("History", "Quality"), ("IndexerStatus", "InitialFailure"),
+            ("DownloadClientStatus", "DisabledTill"), ("ImportListStatus", "LastInfoSync"), ("NotificationStatus", "MostRecentFailure"),
+        }:
+            field = next(field for field in oracle[source_table]["fields"] if field["source"] == field_name)
+            self.assertTrue(field["nullable"], (source_table, field_name))
+            self.assertEqual(field["conversion"], "preserve_null", (source_table, field_name))
+
+    def test_table_mapping_and_full_version_catalog_are_source_derived(self):
+        mapping_text = TABLE_MAPPING_PATH.read_text(encoding="utf-8")
+        registrations = re.findall(r'Mapper\.Entity<(?P<model>[A-Za-z_][\w.]*)>\(\"(?P<table>[^\"]+)\"\)', mapping_text)
+        self.assertEqual(len(registrations), 40)
+        expected = {(mapping["source_model"]["class"], mapping["source_table"]) for mapping in self.migration_map["table_mappings"]}
+        self.assertEqual(set(registrations), expected)
+        self.assertIn(("AutoTagging.AutoTag", "AutoTagging"), set(registrations))
+        catalog = self.migration_map["source_schema_support"]
+        discovered = sorted(
+            int(match.group(1))
+            for path in MIGRATION_PATH.glob("[0-9][0-9][0-9]_*.cs")
+            if (match := re.search(r"\[Migration\((\d+)\)\]", path.read_text(encoding="utf-8")))
+        )
+        self.assertEqual(catalog["discoverable_versions"], discovered)
+        self.assertEqual(catalog["supported_range"], {"minimum": discovered[0], "maximum": discovered[-1]})
+        self.assertEqual(catalog["version_delta_policy"], "apply_checked_in_migrations_in_numeric_order_with_converter_validation")
+        scenarios = {scenario["name"]: scenario for scenario in catalog["fixture_scenarios"]}
+        self.assertEqual(set(scenarios), {
+            "prototype", "earliest_versioned", "version_57_episode_file_path", "version_193_import_list_items", "latest_233",
+            "episode_file_join", "root_remap", "orphan", "staging_restart", "pre_switch_rollback", "post_switch_rollback", "remote",
+        })
+        for scenario in scenarios.values():
+            self.assertTrue(scenario["assertions"])
 
 
 if __name__ == "__main__":

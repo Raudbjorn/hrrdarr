@@ -2733,7 +2733,7 @@
           "cutoff": 1,
           "min_format_score": 0,
           "cutoff_format_score": 0,
-          "min_upgrade_format_score": 0,
+          "min_upgrade_format_score": 1,
           "format_items": {
             "contract_version": 1,
             "kind": "quality_profile_format_items",
@@ -5753,6 +5753,13 @@
           "identity": false
         },
         {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "event_type",
           "type": "TEXT",
           "nullable": false,
@@ -5788,6 +5795,9 @@
         "unique": [
           [
             "event_id"
+          ],
+          [
+            "idempotency_key"
           ]
         ],
         "check": [],
@@ -5810,6 +5820,7 @@
         "get_event_outbox",
         "list_event_outbox",
         "upsert_event_outbox",
+        "insert_event_outbox_on_conflict_idempotency_key_do_nothing",
         "delete_event_outbox"
       ],
       "migration": {
