@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:join",
+  "source": "src/NzbDrone.Core/Notifications/Join/Join.cs",
+  "synthetic": true
+}

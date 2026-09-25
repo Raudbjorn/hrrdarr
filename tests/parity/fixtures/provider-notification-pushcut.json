@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:pushcut",
+  "source": "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs",
+  "synthetic": true
+}

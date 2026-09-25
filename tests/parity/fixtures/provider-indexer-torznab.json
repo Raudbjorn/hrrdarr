@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:torznab",
+  "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
+  "synthetic": true
+}

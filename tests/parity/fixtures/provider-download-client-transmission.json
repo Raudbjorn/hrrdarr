@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:transmission",
+  "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
+  "synthetic": true
+}

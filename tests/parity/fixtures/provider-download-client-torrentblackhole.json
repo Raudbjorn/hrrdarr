@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:torrentblackhole",
+  "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+  "synthetic": true
+}

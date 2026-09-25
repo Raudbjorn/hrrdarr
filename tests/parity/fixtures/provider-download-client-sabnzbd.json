@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:sabnzbd",
+  "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+  "synthetic": true
+}

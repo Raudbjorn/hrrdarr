@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:sonarrimport",
+  "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
+  "synthetic": true
+}

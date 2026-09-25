@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:hdbits",
+  "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs",
+  "synthetic": true
+}

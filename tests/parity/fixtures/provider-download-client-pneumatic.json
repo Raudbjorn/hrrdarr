@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:pneumatic",
+  "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
+  "synthetic": true
+}

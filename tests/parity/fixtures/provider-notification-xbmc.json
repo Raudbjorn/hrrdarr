@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:xbmc",
+  "source": "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs",
+  "synthetic": true
+}

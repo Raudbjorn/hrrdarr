@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:pushover",
+  "source": "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs",
+  "synthetic": true
+}

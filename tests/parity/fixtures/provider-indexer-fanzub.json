@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:fanzub",
+  "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
+  "synthetic": true
+}

@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:ntfy",
+  "source": "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs",
+  "synthetic": true
+}

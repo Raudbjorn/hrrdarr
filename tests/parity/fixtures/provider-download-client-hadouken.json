@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:hadouken",
+  "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+  "synthetic": true
+}

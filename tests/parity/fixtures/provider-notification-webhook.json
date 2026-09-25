@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:webhook",
+  "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs",
+  "synthetic": true
+}

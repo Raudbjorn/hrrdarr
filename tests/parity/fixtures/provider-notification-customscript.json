@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:customscript",
+  "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
+  "synthetic": true
+}

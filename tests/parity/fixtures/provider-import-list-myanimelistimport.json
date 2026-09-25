@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:myanimelistimport",
+  "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
+  "synthetic": true
+}

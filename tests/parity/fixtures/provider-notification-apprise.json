@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:apprise",
+  "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs",
+  "synthetic": true
+}

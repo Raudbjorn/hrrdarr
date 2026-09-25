@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:mailgun",
+  "source": "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs",
+  "synthetic": true
+}

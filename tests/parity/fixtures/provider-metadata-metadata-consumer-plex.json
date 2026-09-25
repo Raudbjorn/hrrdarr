@@ -1,0 +1,5 @@
+{
+  "provider": "provider:metadata:metadata-consumer-plex",
+  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
+  "synthetic": true
+}

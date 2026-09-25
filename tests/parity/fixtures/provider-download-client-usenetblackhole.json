@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:usenetblackhole",
+  "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+  "synthetic": true
+}

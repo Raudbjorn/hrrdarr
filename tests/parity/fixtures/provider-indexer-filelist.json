@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:filelist",
+  "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
+  "synthetic": true
+}

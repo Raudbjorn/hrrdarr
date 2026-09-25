@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:gotify",
+  "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs",
+  "synthetic": true
+}

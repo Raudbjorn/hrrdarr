@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:utorrent",
+  "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+  "synthetic": true
+}

@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:mediabrowser",
+  "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs",
+  "synthetic": true
+}

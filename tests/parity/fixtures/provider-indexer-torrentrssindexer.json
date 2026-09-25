@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:torrentrssindexer",
+  "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
+  "synthetic": true
+}

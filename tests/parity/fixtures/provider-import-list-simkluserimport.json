@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:simkluserimport",
+  "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs",
+  "synthetic": true
+}

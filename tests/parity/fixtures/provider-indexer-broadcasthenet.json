@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:broadcasthenet",
+  "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs",
+  "synthetic": true
+}

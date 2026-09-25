@@ -1,0 +1,5 @@
+{
+  "provider": "provider:metadata:extra-tracking",
+  "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
+  "synthetic": true
+}

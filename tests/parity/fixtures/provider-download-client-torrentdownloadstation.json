@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:torrentdownloadstation",
+  "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+  "synthetic": true
+}

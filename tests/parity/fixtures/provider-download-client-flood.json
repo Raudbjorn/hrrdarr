@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:flood",
+  "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+  "synthetic": true
+}

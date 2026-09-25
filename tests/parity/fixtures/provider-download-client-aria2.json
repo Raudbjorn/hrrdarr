@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:aria2",
+  "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+  "synthetic": true
+}

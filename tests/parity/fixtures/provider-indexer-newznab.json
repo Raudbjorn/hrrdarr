@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:newznab",
+  "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
+  "synthetic": true
+}

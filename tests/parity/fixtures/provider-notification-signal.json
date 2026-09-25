@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:signal",
+  "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs",
+  "synthetic": true
+}

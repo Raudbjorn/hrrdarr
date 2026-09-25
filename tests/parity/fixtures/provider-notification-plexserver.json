@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:plexserver",
+  "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs",
+  "synthetic": true
+}

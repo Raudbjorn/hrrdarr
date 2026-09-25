@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:iptorrents",
+  "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
+  "synthetic": true
+}

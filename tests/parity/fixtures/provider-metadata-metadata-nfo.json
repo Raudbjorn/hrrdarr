@@ -1,0 +1,5 @@
+{
+  "provider": "provider:metadata:metadata-nfo",
+  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
+  "synthetic": true
+}

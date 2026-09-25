@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:torrentfreeboxdownload",
+  "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+  "synthetic": true
+}

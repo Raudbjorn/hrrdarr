@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:vuze",
+  "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
+  "synthetic": true
+}

@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:synologyindexer",
+  "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
+  "synthetic": true
+}

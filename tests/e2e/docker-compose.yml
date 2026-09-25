@@ -1,0 +1,18 @@
+services:
+  qbittorrent:
+    image: linuxserver/qbittorrent@sha256:457e4eec2ee3f5e4ef59f237ad51f6143deba9f7445ab48bb5204a98888ef9aa
+    ports: ["19001:8080"]
+    volumes: [qbittorrent-data:/config]
+    healthcheck: {test: ["CMD-SHELL", "curl -fsS http://localhost:8080/ >/dev/null"], interval: 5s, timeout: 2s, retries: 3}
+  sabnzbd:
+    image: linuxserver/sabnzbd@sha256:4f7ee6c53834bc336365bd0a7c35f4fc870156a72d33a334753010258aa077a4
+    ports: ["19002:8080"]
+    volumes: [sabnzbd-data:/config]
+    healthcheck: {test: ["CMD-SHELL", "curl -fsS http://localhost:8080/ >/dev/null"], interval: 5s, timeout: 2s, retries: 3}
+  mock-services:
+    build: ./mock-services
+    ports: ["19003:19003", "19004:19004"]
+    healthcheck: {test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:19003/health')"], interval: 5s, timeout: 2s, retries: 3}
+volumes:
+  qbittorrent-data: {}
+  sabnzbd-data: {}

@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:rqbit",
+  "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+  "synthetic": true
+}

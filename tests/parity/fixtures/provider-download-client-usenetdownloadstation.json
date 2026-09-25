@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:usenetdownloadstation",
+  "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+  "synthetic": true
+}

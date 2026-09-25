@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:sendgrid",
+  "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs",
+  "synthetic": true
+}

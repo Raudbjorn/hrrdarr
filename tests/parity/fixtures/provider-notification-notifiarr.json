@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:notifiarr",
+  "source": "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs",
+  "synthetic": true
+}

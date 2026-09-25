@@ -1,0 +1,5 @@
+{
+  "provider": "provider:metadata:metadata-consumer-wdtv",
+  "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
+  "synthetic": true
+}

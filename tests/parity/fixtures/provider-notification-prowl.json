@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:prowl",
+  "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs",
+  "synthetic": true
+}

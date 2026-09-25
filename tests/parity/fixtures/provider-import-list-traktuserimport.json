@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:traktuserimport",
+  "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs",
+  "synthetic": true
+}

@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:plexrssimport",
+  "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
+  "synthetic": true
+}

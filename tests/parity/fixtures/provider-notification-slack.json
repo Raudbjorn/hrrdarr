@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:slack",
+  "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
+  "synthetic": true
+}

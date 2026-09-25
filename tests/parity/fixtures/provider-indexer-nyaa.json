@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:nyaa",
+  "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
+  "synthetic": true
+}

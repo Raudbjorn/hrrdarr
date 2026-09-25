@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:telegram",
+  "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs",
+  "synthetic": true
+}

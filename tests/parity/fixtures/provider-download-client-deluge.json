@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:deluge",
+  "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs",
+  "synthetic": true
+}

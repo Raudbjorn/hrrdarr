@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:discord",
+  "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
+  "synthetic": true
+}

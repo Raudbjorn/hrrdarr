@@ -1,0 +1,5 @@
+{
+  "provider": "provider:metadata:metadata-source",
+  "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+  "synthetic": true
+}

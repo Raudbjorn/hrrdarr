@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:twitter",
+  "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs",
+  "synthetic": true
+}

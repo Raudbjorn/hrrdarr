@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:traktpopularimport",
+  "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs",
+  "synthetic": true
+}

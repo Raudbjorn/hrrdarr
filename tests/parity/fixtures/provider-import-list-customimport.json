@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:customimport",
+  "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs",
+  "synthetic": true
+}

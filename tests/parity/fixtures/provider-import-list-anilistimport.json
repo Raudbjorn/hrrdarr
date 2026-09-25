@@ -1,0 +1,5 @@
+{
+  "provider": "provider:import-list:anilistimport",
+  "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
+  "synthetic": true
+}

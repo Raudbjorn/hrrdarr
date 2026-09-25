@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:qbittorrent",
+  "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+  "synthetic": true
+}

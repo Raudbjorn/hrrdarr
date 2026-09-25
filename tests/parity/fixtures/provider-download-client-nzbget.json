@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:nzbget",
+  "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+  "synthetic": true
+}

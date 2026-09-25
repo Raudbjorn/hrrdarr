@@ -1,0 +1,5 @@
+{
+  "provider": "provider:notification:email",
+  "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
+  "synthetic": true
+}

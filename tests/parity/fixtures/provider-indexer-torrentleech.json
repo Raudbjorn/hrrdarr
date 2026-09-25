@@ -1,0 +1,5 @@
+{
+  "provider": "provider:indexer:torrentleech",
+  "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
+  "synthetic": true
+}

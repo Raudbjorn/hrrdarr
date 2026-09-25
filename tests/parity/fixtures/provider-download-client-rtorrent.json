@@ -1,0 +1,5 @@
+{
+  "provider": "provider:download-client:rtorrent",
+  "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+  "synthetic": true
+}
