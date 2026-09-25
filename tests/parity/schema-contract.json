@@ -65,18 +65,7 @@
           "unique": true
         }
       ],
-      "json_fields": [
-        {
-          "name": "value",
-          "contract_version": 1,
-          "kind": "config_value",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "json_fields": [],
       "repository_methods": [
         "get_config",
         "list_config",
@@ -186,14 +175,14 @@
         {
           "name": "last_execution",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
           "name": "last_start_time",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -320,7 +309,7 @@
         {
           "name": "season_search_maximum_single_episode_age",
           "type": "INTEGER",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -331,13 +320,28 @@
         ],
         "unique": [],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "download_client_id"
+            ],
+            "references": "download_clients(id)",
+            "on_delete": "SET NULL"
+          }
+        ]
       },
       "indexes": [
         {
           "name": "idx_indexers_name",
           "columns": [
             "name"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_indexers_download_client_id",
+          "columns": [
+            "download_client_id"
           ],
           "unique": false
         }
@@ -356,7 +360,7 @@
         {
           "name": "tags",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "hashset_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -410,10 +414,10 @@
           "identity": false
         },
         {
-          "name": "enabled",
-          "type": "INTEGER",
+          "name": "config_contract",
+          "type": "TEXT",
           "nullable": false,
-          "default": "1",
+          "default": null,
           "identity": false
         },
         {
@@ -431,15 +435,64 @@
           "identity": false
         },
         {
-          "name": "created_at",
+          "name": "enable_automatic_add",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "search_for_missing_episodes",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "should_monitor",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "monitor_new_items",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "quality_profile_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "series_type",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_folder",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "root_folder_path",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "updated_at",
-          "type": "TEXT",
+          "name": "tag_existing",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -451,13 +504,28 @@
         ],
         "unique": [],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "quality_profile_id"
+            ],
+            "references": "quality_profiles(id)",
+            "on_delete": "SET NULL"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_import_lists_created",
+          "name": "idx_import_lists_name",
           "columns": [
-            "created_at"
+            "name"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_import_lists_quality_profile_id",
+          "columns": [
+            "quality_profile_id"
           ],
           "unique": false
         }
@@ -476,7 +544,7 @@
         {
           "name": "tags",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "hashset_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -518,14 +586,7 @@
         {
           "name": "import_list_id",
           "type": "INTEGER",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "foreign_id",
-          "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -537,21 +598,49 @@
           "identity": false
         },
         {
-          "name": "tvdb_id",
+          "name": "year",
           "type": "INTEGER",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "seasons",
+          "name": "tvdb_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tmdb_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "imdb_id",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "added_at",
+          "name": "mal_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "ani_list_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "release_date",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -562,36 +651,28 @@
         "primary_key": [
           "id"
         ],
-        "unique": [
-          [
-            "import_list_id",
-            "foreign_id"
-          ]
-        ],
+        "unique": [],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "import_list_id"
+            ],
+            "references": "import_lists(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_import_list_items_created",
+          "name": "idx_import_list_items_import_list_id",
           "columns": [
-            "id"
+            "import_list_id"
           ],
           "unique": false
         }
       ],
-      "json_fields": [
-        {
-          "name": "seasons",
-          "contract_version": 1,
-          "kind": "season_list",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "json_fields": [],
       "repository_methods": [
         "get_import_list_items",
         "list_import_list_items",
@@ -638,10 +719,10 @@
           "identity": false
         },
         {
-          "name": "enabled",
-          "type": "INTEGER",
+          "name": "config_contract",
+          "type": "TEXT",
           "nullable": false,
-          "default": "1",
+          "default": null,
           "identity": false
         },
         {
@@ -652,15 +733,106 @@
           "identity": false
         },
         {
-          "name": "events",
+          "name": "tags",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "tags",
-          "type": "TEXT",
+          "name": "on_grab",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_download",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_upgrade",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_import_complete",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_rename",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_series_add",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_series_delete",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_episode_file_delete",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_episode_file_delete_for_upgrade",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_health_issue",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "include_health_warnings",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_health_restored",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_application_update",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "on_manual_interaction_required",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -674,15 +846,7 @@
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_notifications_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
+      "indexes": [],
       "json_fields": [
         {
           "name": "settings",
@@ -695,19 +859,9 @@
           ]
         },
         {
-          "name": "events",
-          "contract_version": 1,
-          "kind": "notification_events",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        },
-        {
           "name": "tags",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "hashset_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -761,10 +915,17 @@
           "identity": false
         },
         {
-          "name": "enabled",
+          "name": "config_contract",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "enable",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1",
+          "default": null,
           "identity": false
         },
         {
@@ -783,15 +944,7 @@
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_metadata_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
+      "indexes": [],
       "json_fields": [
         {
           "name": "settings",
@@ -850,14 +1003,14 @@
           "identity": false
         },
         {
-          "name": "enabled",
-          "type": "INTEGER",
+          "name": "config_contract",
+          "type": "TEXT",
           "nullable": false,
-          "default": "1",
+          "default": null,
           "identity": false
         },
         {
-          "name": "priority",
+          "name": "enable",
           "type": "INTEGER",
           "nullable": false,
           "default": null,
@@ -876,6 +1029,27 @@
           "nullable": false,
           "default": null,
           "identity": false
+        },
+        {
+          "name": "priority",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "remove_completed_downloads",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "remove_failed_downloads",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
         }
       ],
       "constraints": {
@@ -886,15 +1060,7 @@
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_download_clients_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
+      "indexes": [],
       "json_fields": [
         {
           "name": "settings",
@@ -909,7 +1075,7 @@
         {
           "name": "tags",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "hashset_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -949,6 +1115,13 @@
           "identity": true
         },
         {
+          "name": "mapping_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "title",
           "type": "TEXT",
           "nullable": false,
@@ -956,7 +1129,14 @@
           "identity": false
         },
         {
-          "name": "search_title",
+          "name": "parse_term",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "search_term",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -965,20 +1145,6 @@
         {
           "name": "tvdb_id",
           "type": "INTEGER",
-          "nullable": true,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "imdb_id",
-          "type": "TEXT",
-          "nullable": true,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "origin",
-          "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
@@ -987,6 +1153,48 @@
           "name": "season_number",
           "type": "INTEGER",
           "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "scene_season_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "scene_origin",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "search_mode",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "comment",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "filter_regex",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "type",
+          "type": "TEXT",
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -1006,11 +1214,11 @@
       },
       "indexes": [
         {
-          "name": "idx_scene_mappings_created",
+          "name": "idx_scene_mappings_mapping_id",
           "columns": [
-            "id"
+            "mapping_id"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [],
@@ -1048,34 +1256,41 @@
         {
           "name": "episode_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "series_id",
           "type": "INTEGER",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "event_type",
-          "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "source_title",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
           "name": "quality",
           "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "date",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "event_type",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -1088,7 +1303,14 @@
           "identity": false
         },
         {
-          "name": "date",
+          "name": "languages",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "download_id",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -1101,13 +1323,37 @@
         ],
         "unique": [],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "episode_id"
+            ],
+            "references": "episodes(id)",
+            "on_delete": "SET NULL"
+          },
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_history_created",
+          "name": "idx_history_episode_id_date",
           "columns": [
-            "id"
+            "episode_id",
+            "date"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_history_series_id_date",
+          "columns": [
+            "series_id",
+            "date"
           ],
           "unique": false
         }
@@ -1116,7 +1362,7 @@
         {
           "name": "quality",
           "contract_version": 1,
-          "kind": "quality_model",
+          "kind": "qualitymodel",
           "envelope": [
             "contract_version",
             "kind",
@@ -1126,7 +1372,17 @@
         {
           "name": "data",
           "contract_version": 1,
-          "kind": "history_data",
+          "kind": "dictionary_string_string",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "languages",
+          "contract_version": 1,
+          "kind": "list_language",
           "envelope": [
             "contract_version",
             "kind",
@@ -1166,7 +1422,63 @@
           "identity": true
         },
         {
+          "name": "tvdb_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tv_rage_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tv_maze_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "imdb_id",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tmdb_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "mal_ids",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "ani_list_ids",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "clean_title",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -1180,16 +1492,37 @@
           "identity": false
         },
         {
-          "name": "tvdb_id",
+          "name": "status",
           "type": "INTEGER",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "imdb_id",
+          "name": "overview",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "air_time",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "monitored",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "monitor_new_items",
+          "type": "INTEGER",
+          "nullable": false,
           "default": null,
           "identity": false
         },
@@ -1201,8 +1534,57 @@
           "identity": false
         },
         {
-          "name": "root_folder_id",
+          "name": "season_folder",
           "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_info_sync",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "runtime",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "images",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "series_type",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "network",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "use_scene_numbering",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "title_slug",
+          "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
@@ -1215,10 +1597,80 @@
           "identity": false
         },
         {
-          "name": "monitored",
+          "name": "year",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1",
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "ratings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "genres",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "actors",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "certification",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "added",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "first_aired",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_aired",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "original_language",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "original_country",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "seasons",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
           "identity": false
         },
         {
@@ -1229,9 +1681,30 @@
           "identity": false
         },
         {
-          "name": "added_at",
+          "name": "root_folder_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "add_options",
           "type": "TEXT",
           "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_disk_sync",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "next_airing",
+          "type": "TEXT",
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -1265,18 +1738,105 @@
       },
       "indexes": [
         {
-          "name": "idx_series_created",
+          "name": "idx_series_tvdb_id",
           "columns": [
-            "id"
+            "tvdb_id"
+          ],
+          "unique": true
+        },
+        {
+          "name": "idx_series_quality_profile_id",
+          "columns": [
+            "quality_profile_id"
           ],
           "unique": false
         }
       ],
       "json_fields": [
         {
+          "name": "mal_ids",
+          "contract_version": 1,
+          "kind": "hashset_int",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "ani_list_ids",
+          "contract_version": 1,
+          "kind": "hashset_int",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "images",
+          "contract_version": 1,
+          "kind": "list_mediacover_mediacover",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "ratings",
+          "contract_version": 1,
+          "kind": "ratings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "genres",
+          "contract_version": 1,
+          "kind": "list_string",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "actors",
+          "contract_version": 1,
+          "kind": "list_actor",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "seasons",
+          "contract_version": 1,
+          "kind": "list_season",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
           "name": "tags",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "hashset_int",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "add_options",
+          "contract_version": 1,
+          "kind": "add_series_options",
           "envelope": [
             "contract_version",
             "kind",
@@ -1353,28 +1913,28 @@
         {
           "name": "original_file_path",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
           "name": "scene_name",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
           "name": "release_group",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
           "name": "release_hash",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
@@ -1389,7 +1949,7 @@
           "name": "indexer_flags",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0",
+          "default": null,
           "identity": false
         },
         {
@@ -1408,8 +1968,8 @@
         },
         {
           "name": "release_type",
-          "type": "TEXT",
-          "nullable": true,
+          "type": "INTEGER",
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -1437,18 +1997,19 @@
       },
       "indexes": [
         {
-          "name": "idx_episode_files_created",
+          "name": "idx_episode_files_series_id_relative_path",
           "columns": [
-            "id"
+            "series_id",
+            "relative_path"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [
         {
           "name": "quality",
           "contract_version": 1,
-          "kind": "quality_model",
+          "kind": "qualitymodel",
           "envelope": [
             "contract_version",
             "kind",
@@ -1458,7 +2019,7 @@
         {
           "name": "media_info",
           "contract_version": 1,
-          "kind": "media_info",
+          "kind": "mediainfomodel",
           "envelope": [
             "contract_version",
             "kind",
@@ -1468,7 +2029,7 @@
         {
           "name": "languages",
           "contract_version": 1,
-          "kind": "language_list",
+          "kind": "list_language",
           "envelope": [
             "contract_version",
             "kind",
@@ -1515,6 +2076,13 @@
           "identity": false
         },
         {
+          "name": "tvdb_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "episode_file_id",
           "type": "INTEGER",
           "nullable": true,
@@ -1536,14 +2104,14 @@
           "identity": false
         },
         {
-          "name": "absolute_episode_number",
-          "type": "INTEGER",
-          "nullable": true,
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "title",
+          "name": "air_date",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -1557,10 +2125,108 @@
           "identity": false
         },
         {
+          "name": "overview",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "monitored",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1",
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "absolute_episode_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "scene_absolute_episode_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "scene_season_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "scene_episode_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "aired_after_season_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "aired_before_season_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "aired_before_episode_number",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "unverified_scene_numbering",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "ratings",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "images",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_search_time",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "runtime",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "finale_type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
           "identity": false
         }
       ],
@@ -1595,14 +2261,37 @@
       },
       "indexes": [
         {
-          "name": "idx_episodes_created",
+          "name": "idx_episodes_series_id_season_number_episode_number",
           "columns": [
-            "id"
+            "series_id",
+            "season_number",
+            "episode_number"
           ],
           "unique": false
         }
       ],
-      "json_fields": [],
+      "json_fields": [
+        {
+          "name": "ratings",
+          "contract_version": 1,
+          "kind": "ratings",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "images",
+          "contract_version": 1,
+          "kind": "list_mediacover_mediacover",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
       "repository_methods": [
         "get_episodes",
         "list_episodes",
@@ -1636,57 +2325,15 @@
         },
         {
           "name": "quality",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "source",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "resolution",
           "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "weight",
-          "type": "INTEGER",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "min_size",
-          "type": "REAL",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "max_size",
-          "type": "REAL",
-          "nullable": true,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "preferred_size",
-          "type": "REAL",
-          "nullable": true,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "group_name",
+          "name": "title",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -1705,11 +2352,11 @@
       },
       "indexes": [
         {
-          "name": "idx_quality_definitions_created",
+          "name": "idx_quality_definitions_quality",
           "columns": [
-            "id"
+            "quality"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [],
@@ -1731,266 +2378,134 @@
       "seed_rows": [
         {
           "id": 0,
-          "quality": "Unknown",
-          "source": "Unknown",
-          "resolution": 0,
-          "weight": 1,
-          "min_size": 1,
-          "max_size": 199.9,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 0,
+          "title": "Unknown",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 1,
-          "quality": "SDTV",
-          "source": "Television",
-          "resolution": 480,
-          "weight": 2,
-          "min_size": 2,
-          "max_size": 100,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 1,
+          "title": "SDTV",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 2,
-          "quality": "DVD",
-          "source": "DVD",
-          "resolution": 480,
-          "weight": 4,
-          "min_size": 2,
-          "max_size": 100,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 2,
+          "title": "DVD",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 3,
-          "quality": "WEBDL-1080p",
-          "source": "Web",
-          "resolution": 1080,
-          "weight": 12,
-          "min_size": 4,
-          "max_size": 130,
-          "preferred_size": 95,
-          "group_name": "WEB 1080p",
+          "quality": 3,
+          "title": "WEBDL-1080p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 4,
-          "quality": "HDTV-720p",
-          "source": "Television",
-          "resolution": 720,
-          "weight": 7,
-          "min_size": 3,
-          "max_size": 125,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 4,
+          "title": "HDTV-720p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 5,
-          "quality": "WEBDL-720p",
-          "source": "Web",
-          "resolution": 720,
-          "weight": 10,
-          "min_size": 3,
-          "max_size": 130,
-          "preferred_size": 95,
-          "group_name": "WEB 720p",
+          "quality": 5,
+          "title": "WEBDL-720p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 6,
-          "quality": "Bluray-720p",
-          "source": "Bluray",
-          "resolution": 720,
-          "weight": 11,
-          "min_size": 4,
-          "max_size": 130,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 6,
+          "title": "Bluray-720p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 7,
-          "quality": "Bluray-1080p",
-          "source": "Bluray",
-          "resolution": 1080,
-          "weight": 13,
-          "min_size": 4,
-          "max_size": 155,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 7,
+          "title": "Bluray-1080p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 8,
-          "quality": "WEBDL-480p",
-          "source": "Web",
-          "resolution": 480,
-          "weight": 3,
-          "min_size": 2,
-          "max_size": 100,
-          "preferred_size": 95,
-          "group_name": "WEB 480p",
+          "quality": 8,
+          "title": "WEBDL-480p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 9,
-          "quality": "HDTV-1080p",
-          "source": "Television",
-          "resolution": 1080,
-          "weight": 8,
-          "min_size": 4,
-          "max_size": 125,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 9,
+          "title": "HDTV-1080p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 10,
-          "quality": "Raw-HD",
-          "source": "TelevisionRaw",
-          "resolution": 1080,
-          "weight": 9,
-          "min_size": 4,
-          "max_size": null,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 10,
+          "title": "Raw-HD",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 12,
-          "quality": "WEBRip-480p",
-          "source": "WebRip",
-          "resolution": 480,
-          "weight": 3,
-          "min_size": 2,
-          "max_size": 100,
-          "preferred_size": 95,
-          "group_name": "WEB 480p",
+          "quality": 12,
+          "title": "WEBRip-480p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 13,
-          "quality": "Bluray-480p",
-          "source": "Bluray",
-          "resolution": 480,
-          "weight": 5,
-          "min_size": 2,
-          "max_size": 100,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 13,
+          "title": "Bluray-480p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 14,
-          "quality": "WEBRip-720p",
-          "source": "WebRip",
-          "resolution": 720,
-          "weight": 10,
-          "min_size": 3,
-          "max_size": 130,
-          "preferred_size": 95,
-          "group_name": "WEB 720p",
+          "quality": 14,
+          "title": "WEBRip-720p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 15,
-          "quality": "WEBRip-1080p",
-          "source": "WebRip",
-          "resolution": 1080,
-          "weight": 12,
-          "min_size": 4,
-          "max_size": 130,
-          "preferred_size": 95,
-          "group_name": "WEB 1080p",
+          "quality": 15,
+          "title": "WEBRip-1080p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 16,
-          "quality": "HDTV-2160p",
-          "source": "Television",
-          "resolution": 2160,
-          "weight": 15,
-          "min_size": 35,
-          "max_size": 199.9,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 16,
+          "title": "HDTV-2160p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 17,
-          "quality": "WEBRip-2160p",
-          "source": "WebRip",
-          "resolution": 2160,
-          "weight": 16,
-          "min_size": 35,
-          "max_size": null,
-          "preferred_size": 95,
-          "group_name": "WEB 2160p",
+          "quality": 17,
+          "title": "WEBRip-2160p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 18,
-          "quality": "WEBDL-2160p",
-          "source": "Web",
-          "resolution": 2160,
-          "weight": 16,
-          "min_size": 35,
-          "max_size": null,
-          "preferred_size": 95,
-          "group_name": "WEB 2160p",
+          "quality": 18,
+          "title": "WEBDL-2160p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 19,
-          "quality": "Bluray-2160p",
-          "source": "Bluray",
-          "resolution": 2160,
-          "weight": 17,
-          "min_size": 35,
-          "max_size": null,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 19,
+          "title": "Bluray-2160p",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 20,
-          "quality": "Bluray-1080p Remux",
-          "source": "BlurayRaw",
-          "resolution": 1080,
-          "weight": 14,
-          "min_size": 35,
-          "max_size": null,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 20,
+          "title": "Bluray-1080p Remux",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 21,
-          "quality": "Bluray-2160p Remux",
-          "source": "BlurayRaw",
-          "resolution": 2160,
-          "weight": 18,
-          "min_size": 35,
-          "max_size": null,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 21,
+          "title": "Bluray-2160p Remux",
           "idempotency": "insert_or_ignore_by_id"
         },
         {
           "id": 22,
-          "quality": "Bluray-576p",
-          "source": "Bluray",
-          "resolution": 576,
-          "weight": 6,
-          "min_size": 2,
-          "max_size": 100,
-          "preferred_size": 95,
-          "group_name": null,
+          "quality": 22,
+          "title": "Bluray-576p",
           "idempotency": "insert_or_ignore_by_id"
         }
       ]
@@ -2017,8 +2532,8 @@
           "identity": false
         },
         {
-          "name": "include_specifications",
-          "type": "TEXT",
+          "name": "include_custom_format_when_renaming",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -2028,13 +2543,6 @@
           "type": "TEXT",
           "nullable": false,
           "default": null,
-          "identity": false
-        },
-        {
-          "name": "score",
-          "type": "INTEGER",
-          "nullable": false,
-          "default": "0",
           "identity": false
         }
       ],
@@ -2052,28 +2560,18 @@
       },
       "indexes": [
         {
-          "name": "idx_custom_formats_created",
+          "name": "idx_custom_formats_name",
           "columns": [
-            "id"
+            "name"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [
         {
-          "name": "include_specifications",
-          "contract_version": 1,
-          "kind": "custom_format_specification_list",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        },
-        {
           "name": "specifications",
           "contract_version": 1,
-          "kind": "custom_format_specification_list",
+          "kind": "list_icustomformatspecification",
           "envelope": [
             "contract_version",
             "kind",
@@ -2123,7 +2621,7 @@
           "name": "upgrade_allowed",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1",
+          "default": null,
           "identity": false
         },
         {
@@ -2134,8 +2632,22 @@
           "identity": false
         },
         {
-          "name": "items",
-          "type": "TEXT",
+          "name": "min_format_score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "cutoff_format_score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "min_upgrade_format_score",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -2148,24 +2660,10 @@
           "identity": false
         },
         {
-          "name": "min_format_score",
-          "type": "INTEGER",
+          "name": "items",
+          "type": "TEXT",
           "nullable": false,
-          "default": "0",
-          "identity": false
-        },
-        {
-          "name": "cutoff_format_score",
-          "type": "INTEGER",
-          "nullable": false,
-          "default": "0",
-          "identity": false
-        },
-        {
-          "name": "min_upgrade_format_score",
-          "type": "INTEGER",
-          "nullable": false,
-          "default": "1",
+          "default": null,
           "identity": false
         }
       ],
@@ -2183,18 +2681,18 @@
       },
       "indexes": [
         {
-          "name": "idx_quality_profiles_created",
+          "name": "idx_quality_profiles_name",
           "columns": [
-            "id"
+            "name"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [
         {
-          "name": "items",
+          "name": "format_items",
           "contract_version": 1,
-          "kind": "quality_profile_items",
+          "kind": "quality_profile_format_items",
           "envelope": [
             "contract_version",
             "kind",
@@ -2202,9 +2700,9 @@
           ]
         },
         {
-          "name": "format_items",
+          "name": "items",
           "contract_version": 1,
-          "kind": "profile_format_items",
+          "kind": "quality_profile_items",
           "envelope": [
             "contract_version",
             "kind",
@@ -2231,8 +2729,16 @@
         {
           "id": 1,
           "name": "Any",
-          "upgrade_allowed": 1,
+          "upgrade_allowed": false,
           "cutoff": 1,
+          "min_format_score": 0,
+          "cutoff_format_score": 0,
+          "min_upgrade_format_score": 0,
+          "format_items": {
+            "contract_version": 1,
+            "kind": "quality_profile_format_items",
+            "value": []
+          },
           "items": {
             "contract_version": 1,
             "kind": "quality_profile_items",
@@ -2253,15 +2759,7 @@
               7
             ]
           },
-          "min_format_score": 0,
-          "cutoff_format_score": 0,
-          "min_upgrade_format_score": 1,
-          "idempotency": "insert_or_ignore_by_id",
-          "format_items": {
-            "contract_version": 1,
-            "kind": "profile_format_items",
-            "value": []
-          }
+          "idempotency": "insert_or_ignore_by_id"
         }
       ]
     },
@@ -2280,22 +2778,22 @@
           "identity": true
         },
         {
-          "name": "quality_profile_id",
+          "name": "profile_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "quality",
-          "type": "TEXT",
-          "nullable": false,
+          "name": "quality_id",
+          "type": "INTEGER",
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "rank",
-          "type": "INTEGER",
+          "name": "score",
+          "type": "REAL",
           "nullable": false,
           "default": null,
           "identity": false
@@ -2305,30 +2803,33 @@
         "primary_key": [
           "id"
         ],
-        "unique": [
-          [
-            "quality_profile_id",
-            "quality"
-          ]
-        ],
+        "unique": [],
         "check": [],
         "foreign_keys": [
           {
             "columns": [
-              "quality_profile_id"
+              "profile_id"
             ],
             "references": "quality_profiles(id)",
             "on_delete": "CASCADE"
+          },
+          {
+            "columns": [
+              "quality_id"
+            ],
+            "references": "quality_definitions(id)",
+            "on_delete": "RESTRICT"
           }
         ]
       },
       "indexes": [
         {
-          "name": "idx_quality_profile_quality_ranks_created",
+          "name": "idx_quality_profile_quality_ranks_profile_id_quality_id",
           "columns": [
-            "id"
+            "profile_id",
+            "quality_id"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [],
@@ -2364,14 +2865,14 @@
           "identity": true
         },
         {
-          "name": "time",
+          "name": "message",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "level",
+          "name": "time",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -2385,23 +2886,23 @@
           "identity": false
         },
         {
-          "name": "message",
+          "name": "exception",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "exception",
+          "name": "exception_type",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "properties",
+          "name": "level",
           "type": "TEXT",
-          "nullable": true,
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -2416,25 +2917,14 @@
       },
       "indexes": [
         {
-          "name": "idx_logs_created",
+          "name": "idx_logs_time",
           "columns": [
-            "id"
+            "time"
           ],
           "unique": false
         }
       ],
-      "json_fields": [
-        {
-          "name": "properties",
-          "contract_version": 1,
-          "kind": "log_properties",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "json_fields": [],
       "repository_methods": [
         "get_logs",
         "list_logs",
@@ -2467,14 +2957,77 @@
           "identity": true
         },
         {
-          "name": "settings",
+          "name": "rename_episodes",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "replace_illegal_characters",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "colon_replacement_format",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "custom_colon_replacement_format",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "updated_at",
+          "name": "multi_episode_style",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "standard_episode_format",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "daily_episode_format",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "anime_episode_format",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "series_folder_format",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_folder_format",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "specials_folder_format",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -2489,27 +3042,8 @@
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_naming_config_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
-      "json_fields": [
-        {
-          "name": "settings",
-          "contract_version": 1,
-          "kind": "naming_settings",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "indexes": [],
+      "json_fields": [],
       "repository_methods": [
         "get_naming_config",
         "list_naming_config",
@@ -2577,9 +3111,72 @@
           "identity": false
         },
         {
-          "name": "message",
+          "name": "published_date",
           "type": "TEXT",
           "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "size",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "protocol",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "indexer",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "indexer_flags",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "release_type",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "message",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "torrent_info_hash",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "languages",
+          "type": "TEXT",
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -2590,13 +3187,22 @@
         ],
         "unique": [],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_blocklist_created",
+          "name": "idx_blocklist_series_id_date",
           "columns": [
-            "id"
+            "series_id",
+            "date"
           ],
           "unique": false
         }
@@ -2605,7 +3211,7 @@
         {
           "name": "episode_ids",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "list_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -2615,7 +3221,17 @@
         {
           "name": "quality",
           "contract_version": 1,
-          "kind": "quality_model",
+          "kind": "qualitymodel",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "languages",
+          "contract_version": 1,
+          "kind": "list_language",
           "envelope": [
             "contract_version",
             "kind",
@@ -2657,12 +3273,19 @@
         {
           "name": "series_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "episode_file_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_number",
           "type": "INTEGER",
           "nullable": true,
           "default": null,
@@ -2676,15 +3299,43 @@
           "identity": false
         },
         {
-          "name": "type",
+          "name": "added",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "date_added",
+          "name": "last_updated",
           "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "extension",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "consumer",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "type",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -2715,9 +3366,10 @@
       },
       "indexes": [
         {
-          "name": "idx_metadata_files_created",
+          "name": "idx_metadata_files_series_id_relative_path",
           "columns": [
-            "id"
+            "series_id",
+            "relative_path"
           ],
           "unique": false
         }
@@ -2755,9 +3407,23 @@
           "identity": true
         },
         {
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "episode_file_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_number",
+          "type": "INTEGER",
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2769,24 +3435,52 @@
           "identity": false
         },
         {
+          "name": "added",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_updated",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "extension",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "language",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "format",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "hearing_impaired",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0",
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "copy",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "language_tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
           "identity": false
         }
       ],
@@ -2803,19 +3497,37 @@
             ],
             "references": "episode_files(id)",
             "on_delete": "CASCADE"
+          },
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
           }
         ]
       },
       "indexes": [
         {
-          "name": "idx_subtitle_files_created",
+          "name": "idx_subtitle_files_episode_file_id",
           "columns": [
-            "id"
+            "episode_file_id"
           ],
           "unique": false
         }
       ],
-      "json_fields": [],
+      "json_fields": [
+        {
+          "name": "language_tags",
+          "contract_version": 1,
+          "kind": "list_string",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
       "repository_methods": [
         "get_subtitle_files",
         "list_subtitle_files",
@@ -2850,12 +3562,19 @@
         {
           "name": "series_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "episode_file_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "season_number",
           "type": "INTEGER",
           "nullable": true,
           "default": null,
@@ -2869,14 +3588,21 @@
           "identity": false
         },
         {
-          "name": "extension",
+          "name": "added",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "date_added",
+          "name": "last_updated",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "extension",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -2896,14 +3622,21 @@
             ],
             "references": "series(id)",
             "on_delete": "CASCADE"
+          },
+          {
+            "columns": [
+              "episode_file_id"
+            ],
+            "references": "episode_files(id)",
+            "on_delete": "SET NULL"
           }
         ]
       },
       "indexes": [
         {
-          "name": "idx_extra_files_created",
+          "name": "idx_extra_files_episode_file_id",
           "columns": [
-            "id"
+            "episode_file_id"
           ],
           "unique": false
         }
@@ -2941,16 +3674,9 @@
           "identity": true
         },
         {
-          "name": "download_client_id",
+          "name": "series_id",
           "type": "INTEGER",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "download_id",
-          "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2962,21 +3688,35 @@
           "identity": false
         },
         {
-          "name": "parsed_release",
+          "name": "added",
           "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "parsed_episode_info",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "release",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "reason",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
           "name": "additional_info",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "added_at",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -2987,29 +3727,42 @@
         "primary_key": [
           "id"
         ],
-        "unique": [
-          [
-            "download_client_id",
-            "download_id"
-          ]
-        ],
+        "unique": [],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_pending_releases_created",
+          "name": "idx_pending_releases_series_id",
           "columns": [
-            "id"
+            "series_id"
           ],
           "unique": false
         }
       ],
       "json_fields": [
         {
-          "name": "parsed_release",
+          "name": "parsed_episode_info",
           "contract_version": 1,
-          "kind": "parsed_release",
+          "kind": "parsedepisodeinfo",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "release",
+          "contract_version": 1,
+          "kind": "releaseinfo",
           "envelope": [
             "contract_version",
             "kind",
@@ -3019,7 +3772,7 @@
         {
           "name": "additional_info",
           "contract_version": 1,
-          "kind": "pending_release_info",
+          "kind": "pendingreleaseadditionalinfo",
           "envelope": [
             "contract_version",
             "kind",
@@ -3095,11 +3848,12 @@
       },
       "indexes": [
         {
-          "name": "idx_remote_path_mappings_created",
+          "name": "idx_remote_path_mappings_host_remote_path",
           "columns": [
-            "id"
+            "host",
+            "remote_path"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [],
@@ -3156,11 +3910,11 @@
       },
       "indexes": [
         {
-          "name": "idx_tags_created",
+          "name": "idx_tags_label",
           "columns": [
-            "id"
+            "label"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [],
@@ -3203,6 +3957,13 @@
           "identity": false
         },
         {
+          "name": "enabled",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "required",
           "type": "TEXT",
           "nullable": false,
@@ -3217,7 +3978,28 @@
           "identity": false
         },
         {
-          "name": "preferred",
+          "name": "air_date_restriction",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "air_date_grace_period",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "allow_season_pack_without_all_episodes_aired",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "indexer_ids",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -3231,10 +4013,10 @@
           "identity": false
         },
         {
-          "name": "include_preferred_when_renaming",
-          "type": "INTEGER",
+          "name": "excluded_tags",
+          "type": "TEXT",
           "nullable": false,
-          "default": "0",
+          "default": null,
           "identity": false
         }
       ],
@@ -3248,18 +4030,18 @@
       },
       "indexes": [
         {
-          "name": "idx_release_profiles_created",
+          "name": "idx_release_profiles_name",
           "columns": [
-            "id"
+            "name"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [
         {
           "name": "required",
           "contract_version": 1,
-          "kind": "string_list",
+          "kind": "list_string",
           "envelope": [
             "contract_version",
             "kind",
@@ -3269,7 +4051,7 @@
         {
           "name": "ignored",
           "contract_version": 1,
-          "kind": "string_list",
+          "kind": "list_string",
           "envelope": [
             "contract_version",
             "kind",
@@ -3277,9 +4059,9 @@
           ]
         },
         {
-          "name": "preferred",
+          "name": "indexer_ids",
           "contract_version": 1,
-          "kind": "string_list",
+          "kind": "list_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -3289,7 +4071,17 @@
         {
           "name": "tags",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "hashset_int",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "name": "excluded_tags",
+          "contract_version": 1,
+          "kind": "hashset_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -3332,28 +4124,63 @@
           "name": "enable_usenet",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1",
+          "default": null,
           "identity": false
         },
         {
           "name": "enable_torrent",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1",
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "preferred_protocol",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
           "identity": false
         },
         {
           "name": "usenet_delay",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0",
+          "default": null,
           "identity": false
         },
         {
           "name": "torrent_delay",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0",
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "order",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "bypass_if_highest_quality",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "bypass_if_above_custom_format_score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "minimum_custom_format_score",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
           "identity": false
         },
         {
@@ -3372,20 +4199,12 @@
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_delay_profiles_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
+      "indexes": [],
       "json_fields": [
         {
           "name": "tags",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "hashset_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -3425,6 +4244,13 @@
           "identity": true
         },
         {
+          "name": "identifier",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "username",
           "type": "TEXT",
           "nullable": false,
@@ -3432,7 +4258,7 @@
           "identity": false
         },
         {
-          "name": "password_hash",
+          "name": "password",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -3446,22 +4272,8 @@
           "identity": false
         },
         {
-          "name": "roles",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "created_at",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "updated_at",
-          "type": "TEXT",
+          "name": "iterations",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -3481,25 +4293,14 @@
       },
       "indexes": [
         {
-          "name": "idx_users_created",
+          "name": "idx_users_username",
           "columns": [
-            "created_at"
+            "username"
           ],
-          "unique": false
+          "unique": true
         }
       ],
-      "json_fields": [
-        {
-          "name": "roles",
-          "contract_version": 1,
-          "kind": "role_list",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "json_fields": [],
       "repository_methods": [
         "get_users",
         "list_users",
@@ -3546,14 +4347,21 @@
           "identity": false
         },
         {
-          "name": "state",
-          "type": "TEXT",
+          "name": "priority",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "priority",
+          "name": "status",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "result",
           "type": "INTEGER",
           "nullable": false,
           "default": null,
@@ -3581,9 +4389,23 @@
           "identity": false
         },
         {
-          "name": "error",
+          "name": "duration",
           "type": "TEXT",
           "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "exception",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "trigger",
+          "type": "INTEGER",
+          "nullable": false,
           "default": null,
           "identity": false
         }
@@ -3598,9 +4420,10 @@
       },
       "indexes": [
         {
-          "name": "idx_commands_created",
+          "name": "idx_commands_status_queued_at",
           "columns": [
-            "id"
+            "status",
+            "queued_at"
           ],
           "unique": false
         }
@@ -3609,7 +4432,7 @@
         {
           "name": "body",
           "contract_version": 1,
-          "kind": "command_body",
+          "kind": "command",
           "envelope": [
             "contract_version",
             "kind",
@@ -3651,26 +4474,40 @@
         {
           "name": "provider_id",
           "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "initial_failure",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "most_recent_failure",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "escalation_level",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "last_rss_sync",
+          "name": "disabled_till",
           "type": "TEXT",
           "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "last_seen",
-          "type": "TEXT",
-          "nullable": true,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "status",
+          "name": "last_rss_sync_release_info",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -3687,18 +4524,37 @@
           ]
         ],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "provider_id"
+            ],
+            "references": "indexers(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_indexer_status_created",
+          "name": "idx_indexer_status_provider_id",
           "columns": [
-            "id"
+            "provider_id"
           ],
-          "unique": false
+          "unique": true
         }
       ],
-      "json_fields": [],
+      "json_fields": [
+        {
+          "name": "last_rss_sync_release_info",
+          "contract_version": 1,
+          "kind": "releaseinfo",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        }
+      ],
       "repository_methods": [
         "get_indexer_status",
         "list_indexer_status",
@@ -3733,26 +4589,33 @@
         {
           "name": "provider_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "last_seen",
+          "name": "initial_failure",
           "type": "TEXT",
           "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "status",
+          "name": "most_recent_failure",
           "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "escalation_level",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "details",
+          "name": "disabled_till",
           "type": "TEXT",
           "nullable": true,
           "default": null,
@@ -3769,29 +4632,26 @@
           ]
         ],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "provider_id"
+            ],
+            "references": "download_clients(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_download_client_status_created",
+          "name": "idx_download_client_status_provider_id",
           "columns": [
-            "id"
+            "provider_id"
           ],
-          "unique": false
+          "unique": true
         }
       ],
-      "json_fields": [
-        {
-          "name": "details",
-          "contract_version": 1,
-          "kind": "provider_status",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "json_fields": [],
       "repository_methods": [
         "get_download_client_status",
         "list_download_client_status",
@@ -3826,20 +4686,48 @@
         {
           "name": "provider_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "last_sync",
+          "name": "initial_failure",
           "type": "TEXT",
           "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "status",
+          "name": "most_recent_failure",
           "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "escalation_level",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "disabled_till",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "last_info_sync",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "has_removed_item_since_last_clean",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -3855,15 +4743,23 @@
           ]
         ],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "provider_id"
+            ],
+            "references": "import_lists(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_import_list_status_created",
+          "name": "idx_import_list_status_provider_id",
           "columns": [
-            "id"
+            "provider_id"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [],
@@ -3901,26 +4797,33 @@
         {
           "name": "provider_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "last_sent",
+          "name": "initial_failure",
           "type": "TEXT",
           "nullable": true,
           "default": null,
           "identity": false
         },
         {
-          "name": "status",
+          "name": "most_recent_failure",
           "type": "TEXT",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "escalation_level",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "details",
+          "name": "disabled_till",
           "type": "TEXT",
           "nullable": true,
           "default": null,
@@ -3937,29 +4840,26 @@
           ]
         ],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "provider_id"
+            ],
+            "references": "notifications(id)",
+            "on_delete": "CASCADE"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_notification_status_created",
+          "name": "idx_notification_status_provider_id",
           "columns": [
-            "id"
+            "provider_id"
           ],
-          "unique": false
+          "unique": true
         }
       ],
-      "json_fields": [
-        {
-          "name": "details",
-          "contract_version": 1,
-          "kind": "provider_status",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "json_fields": [],
       "repository_methods": [
         "get_notification_status",
         "list_notification_status",
@@ -3992,7 +4892,14 @@
           "identity": true
         },
         {
-          "name": "name",
+          "name": "type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "label",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -4002,20 +4909,6 @@
           "name": "filters",
           "type": "TEXT",
           "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "sort_key",
-          "type": "TEXT",
-          "nullable": true,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "sort_direction",
-          "type": "TEXT",
-          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -4024,35 +4917,12 @@
         "primary_key": [
           "id"
         ],
-        "unique": [
-          [
-            "name"
-          ]
-        ],
+        "unique": [],
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_custom_filters_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
-      "json_fields": [
-        {
-          "name": "filters",
-          "contract_version": 1,
-          "kind": "custom_filter",
-          "envelope": [
-            "contract_version",
-            "kind",
-            "value"
-          ]
-        }
-      ],
+      "indexes": [],
+      "json_fields": [],
       "repository_methods": [
         "get_custom_filters",
         "list_custom_filters",
@@ -4085,14 +4955,21 @@
           "identity": true
         },
         {
-          "name": "download_id",
-          "type": "TEXT",
+          "name": "event_type",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "event_type",
+          "name": "series_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "download_id",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -4106,14 +4983,42 @@
           "identity": false
         },
         {
-          "name": "data",
+          "name": "date",
           "type": "TEXT",
           "nullable": false,
           "default": null,
           "identity": false
         },
         {
-          "name": "date",
+          "name": "protocol",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "indexer_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "download_client_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "release",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "data",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -4126,22 +5031,62 @@
         ],
         "unique": [],
         "check": [],
-        "foreign_keys": []
+        "foreign_keys": [
+          {
+            "columns": [
+              "series_id"
+            ],
+            "references": "series(id)",
+            "on_delete": "SET NULL"
+          },
+          {
+            "columns": [
+              "indexer_id"
+            ],
+            "references": "indexers(id)",
+            "on_delete": "SET NULL"
+          },
+          {
+            "columns": [
+              "download_client_id"
+            ],
+            "references": "download_clients(id)",
+            "on_delete": "SET NULL"
+          }
+        ]
       },
       "indexes": [
         {
-          "name": "idx_download_history_created",
+          "name": "idx_download_history_download_id",
           "columns": [
-            "id"
+            "download_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_download_history_series_id_date",
+          "columns": [
+            "series_id",
+            "date"
           ],
           "unique": false
         }
       ],
       "json_fields": [
         {
+          "name": "release",
+          "contract_version": 1,
+          "kind": "releaseinfo",
+          "envelope": [
+            "contract_version",
+            "kind",
+            "value"
+          ]
+        },
+        {
           "name": "data",
           "contract_version": 1,
-          "kind": "download_history_data",
+          "kind": "dictionary_string_string",
           "envelope": [
             "contract_version",
             "kind",
@@ -4181,6 +5126,13 @@
           "identity": true
         },
         {
+          "name": "date",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
           "name": "version",
           "type": "TEXT",
           "nullable": false,
@@ -4188,23 +5140,9 @@
           "identity": false
         },
         {
-          "name": "branch",
-          "type": "TEXT",
+          "name": "event_type",
+          "type": "INTEGER",
           "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "installed_at",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "package_file",
-          "type": "TEXT",
-          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -4221,15 +5159,7 @@
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_update_history_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
+      "indexes": [],
       "json_fields": [],
       "repository_methods": [
         "get_update_history",
@@ -4263,8 +5193,8 @@
           "identity": true
         },
         {
-          "name": "foreign_id",
-          "type": "TEXT",
+          "name": "tvdb_id",
+          "type": "INTEGER",
           "nullable": false,
           "default": null,
           "identity": false
@@ -4275,41 +5205,23 @@
           "nullable": false,
           "default": null,
           "identity": false
-        },
-        {
-          "name": "tvdb_id",
-          "type": "INTEGER",
-          "nullable": true,
-          "default": null,
-          "identity": false
-        },
-        {
-          "name": "created_at",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
         }
       ],
       "constraints": {
         "primary_key": [
           "id"
         ],
-        "unique": [
-          [
-            "foreign_id"
-          ]
-        ],
+        "unique": [],
         "check": [],
         "foreign_keys": []
       },
       "indexes": [
         {
-          "name": "idx_import_list_exclusions_created",
+          "name": "idx_import_list_exclusions_tvdb_id",
           "columns": [
-            "created_at"
+            "tvdb_id"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [],
@@ -4352,13 +5264,6 @@
           "identity": false
         },
         {
-          "name": "tags",
-          "type": "TEXT",
-          "nullable": false,
-          "default": null,
-          "identity": false
-        },
-        {
           "name": "specifications",
           "type": "TEXT",
           "nullable": false,
@@ -4366,7 +5271,14 @@
           "identity": false
         },
         {
-          "name": "created_at",
+          "name": "remove_tags_automatically",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null,
+          "identity": false
+        },
+        {
+          "name": "tags",
           "type": "TEXT",
           "nullable": false,
           "default": null,
@@ -4383,18 +5295,18 @@
       },
       "indexes": [
         {
-          "name": "idx_auto_tagging_created",
+          "name": "idx_auto_tagging_name",
           "columns": [
-            "created_at"
+            "name"
           ],
-          "unique": false
+          "unique": true
         }
       ],
       "json_fields": [
         {
-          "name": "tags",
+          "name": "specifications",
           "contract_version": 1,
-          "kind": "integer_list",
+          "kind": "list_iautotaggingspecification",
           "envelope": [
             "contract_version",
             "kind",
@@ -4402,9 +5314,9 @@
           ]
         },
         {
-          "name": "specifications",
+          "name": "tags",
           "contract_version": 1,
-          "kind": "auto_tagging_specification_list",
+          "kind": "hashset_int",
           "envelope": [
             "contract_version",
             "kind",
@@ -4881,15 +5793,7 @@
         "check": [],
         "foreign_keys": []
       },
-      "indexes": [
-        {
-          "name": "idx_event_outbox_created",
-          "columns": [
-            "id"
-          ],
-          "unique": false
-        }
-      ],
+      "indexes": [],
       "json_fields": [
         {
           "name": "payload",
