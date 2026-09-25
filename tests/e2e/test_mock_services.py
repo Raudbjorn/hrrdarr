@@ -85,6 +85,10 @@ class MockServicesProtocolTests(unittest.TestCase):
             status, _, body = self.request(fixture["request"]["path"] + "?" + urlencode(fixture["request"]["query"]))
             self.assertEqual(fixture["response"]["status"], status)
             self.assertIn(b"<rss", body)
+            self.assertIn(b"xmlns:newznab=\"http://www.newznab.com/DTD/2010/feeds/attributes/\"", body)
+            self.assertIn(b"<enclosure url=", body)
+            self.assertIn(b'name=\"size\" value=\"1048576\"', body)
+            self.assertIn(b'name=\"seeders\" value=\"42\"', body)
 
     def test_torznab_and_newznab_validate_operation_and_api_key(self):
         for endpoint in ("/torznab/api", "/newznab/api"):

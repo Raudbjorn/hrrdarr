@@ -223,3 +223,6 @@ Exact verification:
 - `docker compose -f tests/e2e/docker-compose.yml config` and `git diff --check` — exit 0.
 
 Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches; family totals are 20 download clients, 10 indexers, 25 notifications, 10 import lists, and 7 metadata/extra contracts. Scope remained confined to Task 1B-owned parity, E2E, and report artifacts.
+
+- Fix Round 2 follow-up: Torznab/Newznab caps now expose TV search parameters, result XML uses the Newznab namespace plus enclosure, TV category, size, and seeders attributes. Both generated fixture contracts and static mock protocol tests assert these parsing-relevant release fields.
+- GREEN follow-up: `python -m unittest tests.test_provider_fixtures tests.e2e.test_mock_services` — 8 tests, OK; generator check and diff check passed.

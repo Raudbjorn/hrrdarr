@@ -104,17 +104,23 @@ def xml_error(code: int, message: str) -> bytes:
 
 def xml_caps(name: str) -> bytes:
     return (
-        '<?xml version="1.0"?><caps><server title="%s fixture" type="%s"/>'
-        '<searching><search available="yes" supportedParams="q"/></searching></caps>' % (name, name)
+        '<?xml version="1.0"?><caps><server title="%s fixture" type="%s"/> '
+        '<limits default="100" max="100"/><searching><search available="yes" supportedParams="q"/>'
+        '<tv-search available="yes" supportedParams="q,season,ep,imdbid,tvdbid"/></searching>'
+        '<categories><category id="5000" name="TV"/></categories></caps>' % (name, name)
     ).encode()
 
 
 def xml_search(name: str, query: str) -> bytes:
     title = html.escape(f"{name} fixture result for {query}", quote=True)
+    release = html.escape(query, quote=True)
     return (
-        '<?xml version="1.0"?><rss version="2.0"><channel><title>%s</title>'
-        '<item><title>%s</title><guid isPermaLink="false">fixture-%s</guid></item>'
-        '</channel></rss>' % (title, title, html.escape(query, quote=True))
+        '<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">'
+        '<channel><title>%s</title><item><title>%s</title><guid isPermaLink="false">fixture-%s</guid>'
+        '<link>https://releases.example.test/details/fixture</link>'
+        '<enclosure url="https://releases.example.test/download/fixture.torrent" length="1048576" type="application/x-bittorrent"/>'
+        '<category>TV</category><newznab:attr name="size" value="1048576"/>'
+        '<newznab:attr name="seeders" value="42"/></item></channel></rss>' % (title, title, release)
     ).encode()
 
 

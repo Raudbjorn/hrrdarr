@@ -74,6 +74,10 @@ class ProviderFixtureTests(unittest.TestCase):
             fixture = fixtures[provider]
             self.assertEqual({"t": "tvsearch", "q": "fixture-series", "apikey": "fixture-api-key"}, fixture["request"]["query"])
             self.assertIn("<rss", fixture["response"]["body"])
+            self.assertIn("xmlns:newznab=\"http://www.newznab.com/DTD/2010/feeds/attributes/\"", fixture["response"]["body"])
+            self.assertIn("<enclosure url=", fixture["response"]["body"])
+            self.assertIn('name=\"size\" value=\"1048576\"', fixture["response"]["body"])
+            self.assertIn('name=\"seeders\" value=\"42\"', fixture["response"]["body"])
         for fixture in fixtures.values():
             self.assertIn("parsed", fixture["expected"])
             self.assertIn("state", fixture["expected"])
