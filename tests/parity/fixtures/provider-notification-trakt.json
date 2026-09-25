@@ -20,8 +20,13 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "message": "grabbed",
-          "title": "fixture-series"
+          "shows": [
+            {
+              "ids": {
+                "trakt": 1
+              }
+            }
+          ]
         },
         "method": "POST",
         "path": "/sync/history",
@@ -47,8 +52,13 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "shows": [
+            {
+              "ids": {
+                "trakt": 1
+              }
+            }
+          ]
         },
         "method": "POST",
         "path": "/sync/history",
@@ -63,8 +73,13 @@
   "provider": "provider:notification:trakt",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "shows": [
+        {
+          "ids": {
+            "trakt": 1
+          }
+        }
+      ]
     },
     "method": "POST",
     "path": "/sync/history",
@@ -73,8 +88,9 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "trakt"
+      "added": {
+        "shows": 1
+      }
     },
     "normalization": {
       "content_type": "application/json",

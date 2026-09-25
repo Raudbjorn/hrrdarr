@@ -20,8 +20,7 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "message": "grabbed",
-          "title": "fixture-series"
+          "text": "fixture-series grabbed"
         },
         "method": "POST",
         "path": "/2/tweets",
@@ -47,8 +46,7 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "text": "fixture-series grabbed"
         },
         "method": "POST",
         "path": "/2/tweets",
@@ -63,8 +61,7 @@
   "provider": "provider:notification:twitter",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "text": "fixture-series grabbed"
     },
     "method": "POST",
     "path": "/2/tweets",
@@ -73,8 +70,10 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "twitter"
+      "data": {
+        "id": "fixture",
+        "text": "fixture-series grabbed"
+      }
     },
     "normalization": {
       "content_type": "application/json",

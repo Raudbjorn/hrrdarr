@@ -32,8 +32,11 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "api": "SYNO.SDS.Notification",
+          "message": "fixture-series",
+          "method": "notify",
+          "title": "Grab",
+          "version": "1"
         },
         "method": "POST",
         "path": "/webapi/entry.cgi",
@@ -48,8 +51,11 @@
   "provider": "provider:notification:synologyindexer",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "api": "SYNO.SDS.Notification",
+      "message": "fixture-series",
+      "method": "notify",
+      "title": "Grab",
+      "version": "1"
     },
     "method": "POST",
     "path": "/webapi/entry.cgi",
@@ -58,8 +64,7 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "synologyindexer"
+      "success": true
     },
     "normalization": {
       "content_type": "application/json",

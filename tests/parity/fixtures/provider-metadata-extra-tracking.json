@@ -15,30 +15,46 @@
   },
   "faults": [
     {
-      "expected_status": 502,
-      "name": "malformed-json",
+      "expected_status": 403,
+      "name": "permission-denied",
       "request": {
         "body": {
-          "malformed": true
+          "authorization": "invalid",
+          "position": 120,
+          "watched": true
         },
         "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "path": "/media/fixture-series/tracking.json",
         "query": {},
         "transport": "filesystem:ExistingExtraFileService"
       }
     },
     {
-      "expected_status": 504,
-      "name": "network-timeout",
+      "expected_status": 507,
+      "name": "disk-full",
       "request": {
         "body": {
-          "bytes": "fixture-payload"
+          "position": 120,
+          "watched": true
         },
         "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "path": "/media/fixture-series/tracking.json",
         "query": {
           "timeout": "1"
         },
+        "transport": "filesystem:ExistingExtraFileService"
+      }
+    },
+    {
+      "expected_status": 422,
+      "name": "malformed-file",
+      "request": {
+        "body": {
+          "malformed": true
+        },
+        "method": "WRITE",
+        "path": "/media/fixture-series/tracking.json",
+        "query": {},
         "transport": "filesystem:ExistingExtraFileService"
       }
     }
@@ -47,16 +63,17 @@
   "provider": "provider:metadata:extra-tracking",
   "request": {
     "body": {
-      "bytes": "fixture-payload"
+      "position": 120,
+      "watched": true
     },
     "method": "WRITE",
-    "path": "/var/lib/ultrasonic-fixtures/fixture",
+    "path": "/media/fixture-series/tracking.json",
     "query": {},
     "transport": "filesystem:ExistingExtraFileService"
   },
   "response": {
     "body": {
-      "written": true
+      "tracked": true
     },
     "normalization": {
       "content_type": "application/json",

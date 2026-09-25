@@ -6,7 +6,7 @@
     ],
     "parsed": {
       "items": 1,
-      "kind": "application/json"
+      "kind": "application/xml"
     },
     "state": {
       "outcome": "accepted",
@@ -15,30 +15,41 @@
   },
   "faults": [
     {
-      "expected_status": 502,
-      "name": "malformed-json",
+      "expected_status": 403,
+      "name": "permission-denied",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><movie><title>fixture-series</title></movie>",
+        "method": "WRITE",
+        "path": "/media/fixture-series/fixture-series.xml",
+        "query": {
+          "authorization": "invalid"
+        },
+        "transport": "filesystem:RoksboxMetadata"
+      }
+    },
+    {
+      "expected_status": 507,
+      "name": "disk-full",
+      "request": {
+        "body": "<?xml version=\"1.0\"?><movie><title>fixture-series</title></movie>",
+        "method": "WRITE",
+        "path": "/media/fixture-series/fixture-series.xml",
+        "query": {
+          "timeout": "1"
+        },
+        "transport": "filesystem:RoksboxMetadata"
+      }
+    },
+    {
+      "expected_status": 422,
+      "name": "malformed-xml",
       "request": {
         "body": {
           "malformed": true
         },
         "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "path": "/media/fixture-series/fixture-series.xml",
         "query": {},
-        "transport": "filesystem:RoksboxMetadata"
-      }
-    },
-    {
-      "expected_status": 504,
-      "name": "network-timeout",
-      "request": {
-        "body": {
-          "bytes": "fixture-payload"
-        },
-        "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
-        "query": {
-          "timeout": "1"
-        },
         "transport": "filesystem:RoksboxMetadata"
       }
     }
@@ -46,20 +57,18 @@
   "protocol": "filesystem:RoksboxMetadata",
   "provider": "provider:metadata:metadata-consumer-roksbox",
   "request": {
-    "body": {
-      "bytes": "fixture-payload"
-    },
+    "body": "<?xml version=\"1.0\"?><movie><title>fixture-series</title></movie>",
     "method": "WRITE",
-    "path": "/var/lib/ultrasonic-fixtures/fixture",
+    "path": "/media/fixture-series/fixture-series.xml",
     "query": {},
     "transport": "filesystem:RoksboxMetadata"
   },
   "response": {
     "body": {
-      "written": true
+      "written": "roksbox.xml"
     },
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "application/xml",
       "provider_id": "provider:metadata:metadata-consumer-roksbox"
     },
     "status": 200

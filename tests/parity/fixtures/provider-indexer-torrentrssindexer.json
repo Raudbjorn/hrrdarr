@@ -23,9 +23,7 @@
         },
         "method": "GET",
         "path": "/feed",
-        "query": {
-          "q": "fixture-series"
-        },
+        "query": {},
         "transport": "rss-feed"
       }
     },
@@ -37,7 +35,6 @@
         "method": "GET",
         "path": "/feed",
         "query": {
-          "q": "fixture-series",
           "timeout": "1"
         },
         "transport": "rss-feed"
@@ -50,9 +47,7 @@
     "body": {},
     "method": "GET",
     "path": "/feed",
-    "query": {
-      "q": "fixture-series"
-    },
+    "query": {},
     "transport": "rss-feed"
   },
   "response": {

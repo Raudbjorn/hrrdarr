@@ -20,8 +20,8 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "message": "grabbed",
-          "title": "fixture-series"
+          "text": "fixture-series grabbed",
+          "title": "Grab"
         },
         "method": "POST",
         "path": "/api/v1/notifications/fixture",
@@ -47,8 +47,8 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "text": "fixture-series grabbed",
+          "title": "Grab"
         },
         "method": "POST",
         "path": "/api/v1/notifications/fixture",
@@ -63,8 +63,8 @@
   "provider": "provider:notification:pushcut",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "text": "fixture-series grabbed",
+      "title": "Grab"
     },
     "method": "POST",
     "path": "/api/v1/notifications/fixture",
@@ -73,8 +73,7 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "pushcut"
+      "id": "fixture"
     },
     "normalization": {
       "content_type": "application/json",

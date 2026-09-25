@@ -20,11 +20,19 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "label": "tv",
-          "torrentUrl": "https://releases.example.test/fixture.torrent"
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "webui.addTorrent",
+          "params": [
+            "url",
+            "https://releases.example.test/fixture.torrent",
+            {
+              "label": "tv"
+            }
+          ]
         },
         "method": "POST",
-        "path": "/api/torrents/add",
+        "path": "/api",
         "query": {},
         "transport": "http-api:Hadouken"
       }
@@ -37,7 +45,7 @@
           "malformed": true
         },
         "method": "POST",
-        "path": "/api/torrents/add",
+        "path": "/api",
         "query": {},
         "transport": "http-api:Hadouken"
       }
@@ -47,11 +55,19 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "label": "tv",
-          "torrentUrl": "https://releases.example.test/fixture.torrent"
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "webui.addTorrent",
+          "params": [
+            "url",
+            "https://releases.example.test/fixture.torrent",
+            {
+              "label": "tv"
+            }
+          ]
         },
         "method": "POST",
-        "path": "/api/torrents/add",
+        "path": "/api",
         "query": {
           "timeout": "1"
         },
@@ -63,17 +79,27 @@
   "provider": "provider:download-client:hadouken",
   "request": {
     "body": {
-      "label": "tv",
-      "torrentUrl": "https://releases.example.test/fixture.torrent"
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "webui.addTorrent",
+      "params": [
+        "url",
+        "https://releases.example.test/fixture.torrent",
+        {
+          "label": "tv"
+        }
+      ]
     },
     "method": "POST",
-    "path": "/api/torrents/add",
+    "path": "/api",
     "query": {},
     "transport": "http-api:Hadouken"
   },
   "response": {
     "body": {
-      "id": "fixture-hadouken"
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": "fixture-hadouken"
     },
     "normalization": {
       "content_type": "application/json",

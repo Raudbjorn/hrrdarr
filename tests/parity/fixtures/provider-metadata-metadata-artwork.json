@@ -15,30 +15,46 @@
   },
   "faults": [
     {
-      "expected_status": 502,
-      "name": "malformed-json",
+      "expected_status": 403,
+      "name": "permission-denied",
       "request": {
         "body": {
-          "malformed": true
+          "authorization": "invalid",
+          "media_type": "image/jpeg",
+          "sha256": "fixture-artwork"
         },
         "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "path": "/media/fixture-series/poster.jpg",
         "query": {},
         "transport": "filesystem:MetadataFileService"
       }
     },
     {
-      "expected_status": 504,
-      "name": "network-timeout",
+      "expected_status": 507,
+      "name": "disk-full",
       "request": {
         "body": {
-          "bytes": "fixture-payload"
+          "media_type": "image/jpeg",
+          "sha256": "fixture-artwork"
         },
         "method": "WRITE",
-        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "path": "/media/fixture-series/poster.jpg",
         "query": {
           "timeout": "1"
         },
+        "transport": "filesystem:MetadataFileService"
+      }
+    },
+    {
+      "expected_status": 422,
+      "name": "malformed-file",
+      "request": {
+        "body": {
+          "malformed": true
+        },
+        "method": "WRITE",
+        "path": "/media/fixture-series/poster.jpg",
+        "query": {},
         "transport": "filesystem:MetadataFileService"
       }
     }
@@ -47,16 +63,17 @@
   "provider": "provider:metadata:metadata-artwork",
   "request": {
     "body": {
-      "bytes": "fixture-payload"
+      "media_type": "image/jpeg",
+      "sha256": "fixture-artwork"
     },
     "method": "WRITE",
-    "path": "/var/lib/ultrasonic-fixtures/fixture",
+    "path": "/media/fixture-series/poster.jpg",
     "query": {},
     "transport": "filesystem:MetadataFileService"
   },
   "response": {
     "body": {
-      "written": true
+      "written": "poster.jpg"
     },
     "normalization": {
       "content_type": "application/json",

@@ -20,8 +20,10 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "message": "grabbed",
-          "title": "fixture-series"
+          "from": "sender@example.test",
+          "subject": "fixture-series",
+          "text": "grabbed",
+          "to": "recipient@example.test"
         },
         "method": "POST",
         "path": "/v3/example.test/messages",
@@ -47,8 +49,10 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "from": "sender@example.test",
+          "subject": "fixture-series",
+          "text": "grabbed",
+          "to": "recipient@example.test"
         },
         "method": "POST",
         "path": "/v3/example.test/messages",
@@ -63,8 +67,10 @@
   "provider": "provider:notification:mailgun",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "from": "sender@example.test",
+      "subject": "fixture-series",
+      "text": "grabbed",
+      "to": "recipient@example.test"
     },
     "method": "POST",
     "path": "/v3/example.test/messages",
@@ -73,8 +79,8 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "mailgun"
+      "id": "<fixture>",
+      "message": "Queued. Thank you."
     },
     "normalization": {
       "content_type": "application/json",

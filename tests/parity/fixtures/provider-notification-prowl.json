@@ -6,7 +6,7 @@
     ],
     "parsed": {
       "items": 1,
-      "kind": "application/json"
+      "kind": "application/xml"
     },
     "state": {
       "outcome": "accepted",
@@ -19,9 +19,11 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
+          "apikey": "fixture-api-key",
+          "application": "Ultrasonic",
           "authorization": "invalid",
-          "message": "grabbed",
-          "title": "fixture-series"
+          "description": "fixture-series",
+          "event": "Grab"
         },
         "method": "POST",
         "path": "/publicapi/add",
@@ -31,7 +33,7 @@
     },
     {
       "expected_status": 502,
-      "name": "malformed-json",
+      "name": "malformed-xml",
       "request": {
         "body": {
           "malformed": true
@@ -47,8 +49,10 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "apikey": "fixture-api-key",
+          "application": "Ultrasonic",
+          "description": "fixture-series",
+          "event": "Grab"
         },
         "method": "POST",
         "path": "/publicapi/add",
@@ -63,8 +67,10 @@
   "provider": "provider:notification:prowl",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "apikey": "fixture-api-key",
+      "application": "Ultrasonic",
+      "description": "fixture-series",
+      "event": "Grab"
     },
     "method": "POST",
     "path": "/publicapi/add",
@@ -72,12 +78,9 @@
     "transport": "prowl-http-api"
   },
   "response": {
-    "body": {
-      "accepted": true,
-      "provider": "prowl"
-    },
+    "body": "<?xml version=\"1.0\"?><prowl><success code=\"200\"/></prowl>",
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "application/xml",
       "provider_id": "provider:notification:prowl"
     },
     "status": 200

@@ -621,6 +621,17 @@ def _case(row: dict[str, object]) -> tuple[str, str, dict[str, str], object, obj
         return "SMTP", "DATA", {}, {"dialogue": ["EHLO fixture.example.test", "MAIL FROM:<sender@example.test>", "RCPT TO:<recipient@example.test>", "DATA", "Subject: fixture", "."]}, "250 queued", "text/plain"
     if protocol == "process-script":
         return "EXEC", "/usr/local/lib/ultrasonic/notify-fixture", {}, {"argv": ["--event", "grab"]}, {"exit_code": 0}, "application/json"
+    if family == "metadata" and protocol.startswith("filesystem:"):
+        files = {
+            "extra-tracking": ("/media/fixture-series/tracking.json", {"watched": True, "position": 120}, {"tracked": True}, "application/json"),
+            "metadata-artwork": ("/media/fixture-series/poster.jpg", {"media_type": "image/jpeg", "sha256": "fixture-artwork"}, {"written": "poster.jpg"}, "application/json"),
+            "metadata-consumer-plex": ("/media/fixture-series/.plexmatch", "title: fixture-series\nyear: 2024\n", {"written": ".plexmatch"}, "text/plain"),
+            "metadata-consumer-roksbox": ("/media/fixture-series/fixture-series.xml", "<?xml version=\"1.0\"?><movie><title>fixture-series</title></movie>", {"written": "roksbox.xml"}, "application/xml"),
+            "metadata-consumer-wdtv": ("/media/fixture-series/fixture-series.xml", "<?xml version=\"1.0\"?><details><title>fixture-series</title></details>", {"written": "wdtv.xml"}, "application/xml"),
+            "metadata-nfo": ("/media/fixture-series/tvshow.nfo", "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>", {"written": "tvshow.nfo"}, "application/xml"),
+        }
+        path, body, response, content_type = files[ident.rsplit(":", 1)[-1]]
+        return "WRITE", path, {}, body, response, content_type
     if protocol.startswith(("watch-folder:", "filesystem:")):
         return "WRITE", "/var/lib/ultrasonic-fixtures/fixture", {}, {"bytes": "fixture-payload"}, {"written": True}, "application/json"
     if family == "import_list":
@@ -650,8 +661,27 @@ def _case(row: dict[str, object]) -> tuple[str, str, dict[str, str], object, obj
         if ident.endswith(":gotify"): return "POST", "/message", {}, {"title":"fixture-series","message":"grabbed","priority":5}, {"id":1}, "application/json"
         if ident.endswith(":pushover"): return "POST", "/1/messages.json", {}, {"token":"fixture-token","user":"fixture-user","message":"fixture-series grabbed"}, {"status":1,"request":"fixture"}, "application/json"
         if ident.endswith(":sendgrid"): return "POST", "/v3/mail/send", {}, {"personalizations":[{"to":[{"email":"recipient@example.test"}]}],"from":{"email":"sender@example.test"},"subject":"fixture-series","content":[{"type":"text/plain","value":"grabbed"}]}, "", "text/plain"
-        vendor_paths = {"apprise":"/notify/fixture", "gotify":"/message", "join":"/sendPush", "mailgun":"/v3/example.test/messages", "mediabrowser":"/Notifications/Admin", "notifiarr":"/api/v1/notification/sonarr", "ntfy":"/fixture-topic", "plexserver":"/:/websockets/notifications", "prowl":"/publicapi/add", "pushbullet":"/v2/pushes", "pushcut":"/api/v1/notifications/fixture", "pushover":"/1/messages.json", "sendgrid":"/v3/mail/send", "signal":"/v2/send", "simplepush":"/send", "slack":"/services/T000/B000/fixture", "synologyindexer":"/webapi/entry.cgi", "trakt":"/sync/history", "twitter":"/2/tweets", "xbmc":"/jsonrpc"}
-        return "POST", vendor_paths[ident.rsplit(":", 1)[-1]], {}, {"title":"fixture-series","message":"grabbed"}, {"accepted":True,"provider":ident.rsplit(":", 1)[-1]}, "application/json"
+        name = ident.rsplit(":", 1)[-1]
+        profiles = {
+            "apprise": ("/notify/fixture", {"title":"fixture-series", "body":"grabbed", "type":"info"}, {"status":"success"}),
+            "join": ("/sendPush", {"deviceNames":["fixture-device"], "text":"fixture-series grabbed"}, {"success":True, "pushes":1}),
+            "mailgun": ("/v3/example.test/messages", {"from":"sender@example.test", "to":"recipient@example.test", "subject":"fixture-series", "text":"grabbed"}, {"id":"<fixture>", "message":"Queued. Thank you."}),
+            "mediabrowser": ("/Notifications/Admin", {"Name":"fixture-series", "Description":"grabbed", "NotificationType":"New"}, {"success":True}),
+            "notifiarr": ("/api/v1/notification/sonarr", {"notification":"grab", "series":"fixture-series"}, {"result":"success"}),
+            "ntfy": ("/fixture-topic", {"topic":"fixture-topic", "title":"fixture-series", "message":"grabbed", "priority":4}, {"id":"fixture", "event":"message"}),
+            "plexserver": ("/:/websockets/notifications", {"event":"activity", "Metadata":{"title":"fixture-series"}}, {"status":"ok"}),
+            "prowl": ("/publicapi/add", {"apikey":"fixture-api-key", "application":"Ultrasonic", "event":"Grab", "description":"fixture-series"}, '<?xml version="1.0"?><prowl><success code="200"/></prowl>'),
+            "pushcut": ("/api/v1/notifications/fixture", {"text":"fixture-series grabbed", "title":"Grab"}, {"id":"fixture"}),
+            "signal": ("/v2/send", {"number":"+15555550100", "recipients":["+15555550101"], "message":"fixture-series grabbed"}, {"timestamp":"fixture"}),
+            "simplepush": ("/send", {"key":"fixture-key", "title":"Grab", "msg":"fixture-series"}, {"status":"ok"}),
+            "synologyindexer": ("/webapi/entry.cgi", {"api":"SYNO.SDS.Notification", "version":"1", "method":"notify", "title":"Grab", "message":"fixture-series"}, {"success":True}),
+            "trakt": ("/sync/history", {"shows":[{"ids":{"trakt":1}}]}, {"added":{"shows":1}}),
+            "twitter": ("/2/tweets", {"text":"fixture-series grabbed"}, {"data":{"id":"fixture", "text":"fixture-series grabbed"}}),
+            "xbmc": ("/jsonrpc", {"jsonrpc":"2.0", "method":"GUI.ShowNotification", "params":{"title":"Grab", "message":"fixture-series"}, "id":1}, {"jsonrpc":"2.0", "result":"OK", "id":1}),
+        }
+        try: path, body, response = profiles[name]
+        except KeyError as error: raise ValueError(f"missing explicit notification profile: {ident}") from error
+        return "POST", path, {}, body, response, "application/xml" if name == "prowl" else "application/json"
     if family == "metadata":
         return "GET", "/v1/series/1", {}, {}, {"id":1,"title":"fixture-series"}, "application/json"
     if "rss" in protocol:
@@ -659,12 +689,12 @@ def _case(row: dict[str, object]) -> tuple[str, str, dict[str, str], object, obj
         rss_paths = {"fanzub":"/rss", "iptorrents":"/t", "nyaa":"/", "torrentrssindexer":"/feed"}
         extensions = {"fanzub": "", "iptorrents": "<torrent:seeds xmlns:torrent=\"http://xmlns.ezrss.it/0.1/\">42</torrent:seeds><torrent:peers xmlns:torrent=\"http://xmlns.ezrss.it/0.1/\">7</torrent:peers>", "nyaa": "<nyaa:seeders xmlns:nyaa=\"https://nyaa.si/xmlns/nyaa\">42</nyaa:seeders><nyaa:leechers xmlns:nyaa=\"https://nyaa.si/xmlns/nyaa\">7</nyaa:leechers>", "torrentrssindexer": "<torrent:seeds xmlns:torrent=\"http://xmlns.ezrss.it/0.1/\">42</torrent:seeds>"}
         response = f'<?xml version="1.0"?><rss version="2.0"><channel><item><title>fixture-series</title><guid isPermaLink="false">fixture-guid</guid><link>https://releases.example.test/details/fixture</link><enclosure url="https://releases.example.test/download/fixture.torrent" length="1048576" type="application/x-bittorrent"/><pubDate>Tue, 14 Nov 2023 22:13:20 +0000</pubDate><category>TV</category>{extensions[name]}</item></channel></rss>'
-        return "GET", rss_paths.get(name, "/rss"), {"q":"fixture-series"}, {}, response, "application/xml"
+        return "GET", rss_paths.get(name, "/rss"), {} if name in {"iptorrents", "torrentrssindexer"} else {"q":"fixture-series"}, {}, response, "application/xml"
     if ident.endswith(":hdbits"):
-        return "POST", "/api/torrents", {}, {"username": "fixture-user", "passkey": "fixture-passkey", "search": "fixture-series", "category": [2], "codec": "x264", "medium": "WEB-DL", "limit": 100}, {"status": 0, "data": [{"id": 1, "name": "fixture-series"}]}, "application/json"
+        return "POST", "/api/torrents", {}, {"username": "fixture-user", "passkey": "fixture-passkey", "search": "fixture-series", "category": [2], "codec": [1], "medium": [5], "limit": 100}, {"status": 0, "data": [{"id": 1, "name": "fixture-series"}]}, "application/json"
     profiles = {
-        "hadouken": ("POST", "/api/torrents/add", {}, {"torrentUrl": "https://releases.example.test/fixture.torrent", "label": "tv"}, {"id": "fixture-hadouken"}, "application/json"),
-        "flood": ("POST", "/api/client/add", {}, {"urls": ["https://releases.example.test/fixture.torrent"], "destination": "/downloads/tv"}, {"id": "fixture-flood"}, "application/json"),
+        "hadouken": ("POST", "/api", {}, {"jsonrpc": "2.0", "method": "webui.addTorrent", "params": ["url", "https://releases.example.test/fixture.torrent", {"label": "tv"}], "id": 1}, {"jsonrpc": "2.0", "result": "fixture-hadouken", "id": 1}, "application/json"),
+        "flood": ("POST", "/torrents/add-urls", {}, {"urls": ["https://releases.example.test/fixture.torrent"], "tags": ["tv"], "destination": "/downloads/tv", "start": True}, {"id": "fixture-flood"}, "application/json"),
         "nzbvortex": ("POST", "/api", {"apikey": "fixture-api-key"}, {"action": "add", "url": "https://releases.example.test/fixture.nzb"}, {"result": "ok", "nzbId": 1}, "application/json"),
         "rqbit": ("POST", "/api/torrents", {}, {"urls": ["https://releases.example.test/fixture.torrent"]}, {"id": "fixture-rqbit"}, "application/json"),
         "torrentdownloadstation": ("POST", "/webapi/entry.cgi", {}, {"api": "SYNO.DownloadStation.Task", "version": "1", "method": "create", "uri": "https://releases.example.test/fixture.torrent"}, {"success": True, "data": {"task_id": "fixture"}}, "application/json"),
@@ -705,6 +735,9 @@ def provider_faults(request: dict[str, object], auth: object, malformed_kind: st
         else:
             copy["query"]["timeout"] = "1"
         return copy
+    if str(request["transport"]).startswith("filesystem:"):
+        malformed = "malformed-xml" if str(request["path"]).endswith((".nfo", ".xml")) else "malformed-file"
+        return [{"name": "permission-denied", "request": altered("auth"), "expected_status": 403}, {"name": "disk-full", "request": altered("network"), "expected_status": 507}, {"name": malformed, "request": altered("malformed"), "expected_status": 422}]
     faults = [{"name": malformed_kind, "request": altered("malformed"), "expected_status": 502}, {"name": "network-timeout", "request": altered("network"), "expected_status": 504}]
     if auth != "none": faults.insert(0, {"name": "authentication-rejected", "request": altered("auth"), "expected_status": 401})
     return faults

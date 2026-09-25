@@ -19,9 +19,10 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "authorization": "invalid",
-          "message": "grabbed",
-          "title": "fixture-series"
+          "Description": "grabbed",
+          "Name": "fixture-series",
+          "NotificationType": "New",
+          "authorization": "invalid"
         },
         "method": "POST",
         "path": "/Notifications/Admin",
@@ -47,8 +48,9 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "Description": "grabbed",
+          "Name": "fixture-series",
+          "NotificationType": "New"
         },
         "method": "POST",
         "path": "/Notifications/Admin",
@@ -63,8 +65,9 @@
   "provider": "provider:notification:mediabrowser",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "Description": "grabbed",
+      "Name": "fixture-series",
+      "NotificationType": "New"
     },
     "method": "POST",
     "path": "/Notifications/Admin",
@@ -73,8 +76,7 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "mediabrowser"
+      "success": true
     },
     "normalization": {
       "content_type": "application/json",

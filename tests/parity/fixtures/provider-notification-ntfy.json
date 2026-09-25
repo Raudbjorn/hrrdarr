@@ -21,7 +21,9 @@
         "body": {
           "authorization": "invalid",
           "message": "grabbed",
-          "title": "fixture-series"
+          "priority": 4,
+          "title": "fixture-series",
+          "topic": "fixture-topic"
         },
         "method": "POST",
         "path": "/fixture-topic",
@@ -48,7 +50,9 @@
       "request": {
         "body": {
           "message": "grabbed",
-          "title": "fixture-series"
+          "priority": 4,
+          "title": "fixture-series",
+          "topic": "fixture-topic"
         },
         "method": "POST",
         "path": "/fixture-topic",
@@ -64,7 +68,9 @@
   "request": {
     "body": {
       "message": "grabbed",
-      "title": "fixture-series"
+      "priority": 4,
+      "title": "fixture-series",
+      "topic": "fixture-topic"
     },
     "method": "POST",
     "path": "/fixture-topic",
@@ -73,8 +79,8 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "ntfy"
+      "event": "message",
+      "id": "fixture"
     },
     "normalization": {
       "content_type": "application/json",

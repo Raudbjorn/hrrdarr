@@ -229,3 +229,6 @@ Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches;
 
 - Fix Round 2 final protocol follow-up: removed the generic provider fallback entirely; generation now fails for an implementation without an explicit public-protocol profile. Added top-level HDBits username/passkey/search/category/codec/medium/limit input, credential-mutating auth-fault proof, JSON-RPC/Browse/DownloadStation/client profiles, and protocol-native import-list result shapes (AniList GraphQL, MAL, Plex, Simkl, Sonarr, and Trakt). Native RSS fixtures use standard feed release fields without a fabricated Fanzub namespace.
 - GREEN final: full Python/Rust/Compose/diff gates passed after regeneration.
+
+- Fix Round 2 contract-audit follow-up: corrected Flood add-URLs payload, Hadouken JSON-RPC, HDBits numeric filter arrays and credential fault, non-search RSS queries, notification vendor profiles, and filesystem metadata paths/content/faults. The generator now fails when a concrete provider or notification lacks an explicit profile; tests ban generic sentinels and assert audit-critical payloads.
+- GREEN audit follow-up: full generator, Python (17), Rust (6), Compose, and diff gates passed.

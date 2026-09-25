@@ -22,9 +22,13 @@
           "category": [
             2
           ],
-          "codec": "x264",
+          "codec": [
+            1
+          ],
           "limit": 100,
-          "medium": "WEB-DL",
+          "medium": [
+            5
+          ],
           "passkey": "invalid-passkey",
           "search": "fixture-series",
           "username": "fixture-user"
@@ -56,9 +60,13 @@
           "category": [
             2
           ],
-          "codec": "x264",
+          "codec": [
+            1
+          ],
           "limit": 100,
-          "medium": "WEB-DL",
+          "medium": [
+            5
+          ],
           "passkey": "fixture-passkey",
           "search": "fixture-series",
           "username": "fixture-user"
@@ -79,9 +87,13 @@
       "category": [
         2
       ],
-      "codec": "x264",
+      "codec": [
+        1
+      ],
       "limit": 100,
-      "medium": "WEB-DL",
+      "medium": [
+        5
+      ],
       "passkey": "fixture-passkey",
       "search": "fixture-series",
       "username": "fixture-user"

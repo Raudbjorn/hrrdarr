@@ -57,6 +57,10 @@ class ProviderFixtureTests(unittest.TestCase):
         self.assertNotIn("fixture-secret", serialized)
         self.assertNotIn('"operation": "submit"', serialized)
         self.assertNotIn('"accepted": true, "id": "fixture-id"', serialized)
+        self.assertNotIn('"accepted": true, "provider":', serialized)
+        self.assertEqual({"text": "fixture-series grabbed"}, fixtures["provider:notification:slack"]["request"]["body"])
+        self.assertEqual("ok", fixtures["provider:notification:slack"]["response"]["body"])
+        self.assertEqual("GUI.ShowNotification", fixtures["provider:notification:xbmc"]["request"]["body"]["method"])
         self.assertNotIn("provider-", " ".join(fixture["request"]["path"] for fixture in fixtures.values()))
         qbit = fixtures["provider:download-client:qbittorrent"]
         self.assertEqual("/api/v2/torrents/add", qbit["request"]["path"])
@@ -69,6 +73,14 @@ class ProviderFixtureTests(unittest.TestCase):
         hdbits = fixtures["provider:indexer:hdbits"]
         self.assertEqual({"username", "passkey", "search", "category", "codec", "medium", "limit"}, set(hdbits["request"]["body"]))
         self.assertEqual("fixture-series", hdbits["request"]["body"]["search"])
+        self.assertTrue(all(isinstance(value, int) for value in hdbits["request"]["body"]["codec"]))
+        self.assertTrue(all(isinstance(value, int) for value in hdbits["request"]["body"]["medium"]))
+        hadouken = fixtures["provider:download-client:hadouken"]
+        self.assertEqual("/api", hadouken["request"]["path"])
+        self.assertEqual("webui.addTorrent", hadouken["request"]["body"]["method"])
+        flood = fixtures["provider:download-client:flood"]
+        self.assertEqual("/torrents/add-urls", flood["request"]["path"])
+        self.assertEqual({"urls", "tags", "destination", "start"}, set(flood["request"]["body"]))
         self.assertIn("data", hdbits["response"]["body"])
         hdbits_auth_fault = next(fault for fault in hdbits["faults"] if fault["name"] == "authentication-rejected")
         self.assertEqual("fixture-passkey", hdbits["request"]["body"]["passkey"])
@@ -90,6 +102,13 @@ class ProviderFixtureTests(unittest.TestCase):
             self.assertIn("<enclosure url=", rss)
             self.assertIn("<pubDate>", rss)
             self.assertIn("<category>TV</category>", rss)
+            if provider in {"provider:indexer:iptorrents", "provider:indexer:torrentrssindexer"}:
+                self.assertEqual({}, fixtures[provider]["request"]["query"])
+        nfo = fixtures["provider:metadata:metadata-nfo"]
+        self.assertEqual("/media/fixture-series/tvshow.nfo", nfo["request"]["path"])
+        self.assertIn("<tvshow>", nfo["request"]["body"])
+        self.assertEqual(["permission-denied", "disk-full", "malformed-xml"], [fault["name"] for fault in nfo["faults"]])
+        self.assertNotEqual(fixtures["provider:metadata:metadata-artwork"]["request"]["path"], fixtures["provider:metadata:extra-tracking"]["request"]["path"])
         for fixture in fixtures.values():
             self.assertIn("parsed", fixture["expected"])
             self.assertIn("state", fixture["expected"])

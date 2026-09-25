@@ -20,8 +20,13 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "message": "grabbed",
-          "title": "fixture-series"
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "GUI.ShowNotification",
+          "params": {
+            "message": "fixture-series",
+            "title": "Grab"
+          }
         },
         "method": "POST",
         "path": "/jsonrpc",
@@ -47,8 +52,13 @@
       "name": "network-timeout",
       "request": {
         "body": {
-          "message": "grabbed",
-          "title": "fixture-series"
+          "id": 1,
+          "jsonrpc": "2.0",
+          "method": "GUI.ShowNotification",
+          "params": {
+            "message": "fixture-series",
+            "title": "Grab"
+          }
         },
         "method": "POST",
         "path": "/jsonrpc",
@@ -63,8 +73,13 @@
   "provider": "provider:notification:xbmc",
   "request": {
     "body": {
-      "message": "grabbed",
-      "title": "fixture-series"
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "GUI.ShowNotification",
+      "params": {
+        "message": "fixture-series",
+        "title": "Grab"
+      }
     },
     "method": "POST",
     "path": "/jsonrpc",
@@ -73,8 +88,9 @@
   },
   "response": {
     "body": {
-      "accepted": true,
-      "provider": "xbmc"
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": "OK"
     },
     "normalization": {
       "content_type": "application/json",
