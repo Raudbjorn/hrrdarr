@@ -5,13 +5,13 @@
       "telegram-notification-delivery"
     ],
     "parsed": {
-      "delivery_id": "fixture-delivery",
       "entity": "notification",
-      "event": "Grab"
+      "event": "Grab",
+      "message_id": 1
     },
     "state": {
-      "delivery_id": "fixture-delivery",
       "delivery_state": "accepted",
+      "message_id": 1,
       "operation": "deliver"
     }
   },

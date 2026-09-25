@@ -5,13 +5,13 @@
       "signal-notification-delivery"
     ],
     "parsed": {
-      "delivery_id": "fixture-delivery",
+      "delivery_timestamp": "fixture",
       "entity": "notification",
       "event": "Grab"
     },
     "state": {
-      "delivery_id": "fixture-delivery",
       "delivery_state": "accepted",
+      "delivery_timestamp": "fixture",
       "operation": "deliver"
     }
   },

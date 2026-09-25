@@ -118,6 +118,8 @@ class ProviderFixtureTests(unittest.TestCase):
         self.assertEqual(1048576, fixtures["provider:indexer:torznab"]["expected"]["parsed"]["size_bytes"])
         self.assertEqual("trakt:1", fixtures["provider:import-list:traktlistimport"]["expected"]["parsed"]["external_id"])
         self.assertEqual("accepted", slack["expected"]["state"]["delivery_state"])
+        self.assertNotIn("delivery_id", slack["expected"]["parsed"])
+        self.assertEqual("fixture-message", fixtures["provider:notification:discord"]["expected"]["parsed"]["delivery_id"])
         self.assertEqual("written", nfo["expected"]["state"]["file_state"])
         for fixture in fixtures.values():
             self.assertIn("parsed", fixture["expected"])

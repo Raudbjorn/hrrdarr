@@ -5,12 +5,12 @@
       "pushbullet-notification-delivery"
     ],
     "parsed": {
-      "delivery_id": "fixture-delivery",
+      "delivery_id": "fixture-push",
       "entity": "notification",
       "event": "Grab"
     },
     "state": {
-      "delivery_id": "fixture-delivery",
+      "delivery_id": "fixture-push",
       "delivery_state": "accepted",
       "operation": "deliver"
     }

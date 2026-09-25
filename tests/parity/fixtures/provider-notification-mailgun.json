@@ -5,12 +5,12 @@
       "mailgun-notification-delivery"
     ],
     "parsed": {
-      "delivery_id": "fixture-delivery",
+      "delivery_id": "<fixture>",
       "entity": "notification",
       "event": "Grab"
     },
     "state": {
-      "delivery_id": "fixture-delivery",
+      "delivery_id": "<fixture>",
       "delivery_state": "accepted",
       "operation": "deliver"
     }

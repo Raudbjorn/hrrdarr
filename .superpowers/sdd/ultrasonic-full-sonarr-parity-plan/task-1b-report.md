@@ -238,3 +238,6 @@ Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches;
 
 - Fix Round 2 extra-tracking follow-up: replaced the invented tracking-file write with an ExistingExtraFileService candidate-path scan, a source filename, and the imported subtitle path returned by the contract. Typed expected state now records scan/import counts and imported paths.
 - GREEN final rerun: complete generator/agent/Python-E2E/Rust-all-targets/Compose/diff gate passed after this change.
+
+- Fix Round 2 notification outcome follow-up: ID-less delivery transports now normalize only accepted/status semantics. Delivery IDs are included solely where raw responses return an ID (for example Discord) and Telegram retains its returned message ID.
+- GREEN final rerun: complete generator/agent/Python-E2E/Rust-all-targets/Compose/diff gate passed after this change.

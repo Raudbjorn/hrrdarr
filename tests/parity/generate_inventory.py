@@ -744,8 +744,18 @@ def expected_outcome(row: dict[str, object], response: object, content_type: str
         external = {"anilistimport": "anilist:1", "myanimelistimport": "mal:1", "pleximport": "plex:1", "plexrssimport": "plex:fixture", "simkluserimport": "simkl:1", "sonarrimport": "sonarr:1", "traktlistimport": "trakt:1", "traktpopularimport": "trakt:1", "traktuserimport": "trakt:1"}.get(ident.rsplit(":", 1)[-1], "custom:1")
         return ({"entity": "series", "external_id": external, "title": "fixture-series"}, {"operation": "import-list-sync", "candidate_count": 1, "external_id": external})
     if family == "notification":
-        delivery = "fixture-message" if ident.endswith(":discord") else "fixture-delivery"
-        return ({"entity": "notification", "delivery_id": delivery, "event": "Grab"}, {"operation": "deliver", "delivery_state": "accepted", "delivery_id": delivery})
+        parsed: dict[str, object] = {"entity": "notification", "event": "Grab"}
+        state: dict[str, object] = {"operation": "deliver", "delivery_state": "accepted"}
+        if isinstance(response, dict):
+            delivery = response.get("id", response.get("iden"))
+            if isinstance(delivery, str):
+                parsed["delivery_id"] = delivery; state["delivery_id"] = delivery
+            result = response.get("result")
+            if isinstance(result, dict) and "message_id" in result:
+                parsed["message_id"] = result["message_id"]; state["message_id"] = result["message_id"]
+            if "timestamp" in response:
+                parsed["delivery_timestamp"] = response["timestamp"]; state["delivery_timestamp"] = response["timestamp"]
+        return parsed, state
     if family == "metadata":
         if ident.endswith(":extra-tracking"):
             imported = "/media/fixture-series/fixture-series.en.srt"
