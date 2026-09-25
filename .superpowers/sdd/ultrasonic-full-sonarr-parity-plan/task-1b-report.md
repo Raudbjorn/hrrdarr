@@ -202,4 +202,8 @@ Exact final commands/output:
 ### Corrections to superseded counts
 
 The historical `69 compatible batches` statement above is superseded: the committed generated `provider-contracts.json` has **72 provider contracts and 72 generated batches**. The final `cargo test --all-targets` output is **8 passed across 5 suites**; the earlier focused three-target transcript is not a total-target count.
+
+### Final regenerated inventory totals
+
+The historical 1,395-row total is superseded. `tests/parity/sonarr-inventory.json` contains **1,398** items: 276 API operations, 191 API routes, 180 schemas, 40 tables, 39 command tasks, 11 scheduled tasks, 575 behavior roots, 12 HTTP routes, one host route, one SignalR route, and 72 providers. `ultrasonic-mapping.json` has 1,398 mappings; `provider-contracts.json` has 72 providers and 72 batches.
 `git diff --check` -> exit 0
