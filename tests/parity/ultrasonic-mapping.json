@@ -12435,7 +12435,7 @@
     {
       "evidence": {
         "source": "src/Sonarr.Api.V3/openapi.json",
-        "symbol": "get"
+        "symbol": "get,put"
       },
       "fixture": "tests/parity/fixtures/surface.json",
       "inventory_id": "route:api:/api/v/qualitydefinition",

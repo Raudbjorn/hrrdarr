@@ -34,3 +34,62 @@ async fn local_sqlite_capabilities_cover_migration_primitives() {
     assert_eq!(scalar(&other, "SELECT count(*) FROM child").await, 1);
     assert!(c.query("SELECT sql FROM sqlite_master WHERE type='table' AND name='child'", ()).await.unwrap().next().await.unwrap().is_some());
 }
+
+
+async fn text_scalar(connection: &libsql::Connection, sql: &str) -> String {
+    connection.query(sql, ()).await.unwrap().next().await.unwrap().unwrap().get(0).unwrap()
+}
+
+fn capability_path(name: &str) -> std::path::PathBuf {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    std::env::temp_dir().join(format!("ultrasonic-{name}-{}-{nonce}", std::process::id()))
+}
+
+async fn insert_task(database_path: std::path::PathBuf, id: i64) {
+    let db = Builder::new_local(database_path).build().await.unwrap();
+    let connection = db.connect().unwrap();
+    connection.execute(&format!("INSERT INTO concurrent_task(id, state) VALUES ({id}, 'queued')"), ()).await.unwrap();
+}
+
+#[tokio::test]
+async fn file_backed_libsql_accepts_concurrent_task_connections() {
+    let database_path = capability_path("concurrent.db");
+    let _ = std::fs::remove_file(&database_path);
+    let db = Builder::new_local(&database_path).build().await.unwrap();
+    let connection = db.connect().unwrap();
+    connection.execute("CREATE TABLE concurrent_task(id INTEGER PRIMARY KEY, state TEXT NOT NULL)", ()).await.unwrap();
+    let workers: Vec<_> = (1..=4).map(|id| tokio::spawn(insert_task(database_path.clone(), id))).collect();
+    for worker in workers { worker.await.unwrap(); }
+    assert_eq!(scalar(&connection, "SELECT COUNT(*) FROM concurrent_task").await, 4);
+    drop(connection); drop(db);
+    let reopened = Builder::new_local(&database_path).build().await.unwrap();
+    assert_eq!(scalar(&reopened.connect().unwrap(), "SELECT COUNT(*) FROM concurrent_task").await, 4);
+    drop(reopened); let _ = std::fs::remove_file(database_path);
+}
+
+#[tokio::test]
+async fn file_backed_libsql_backup_export_and_restore_round_trip() {
+    let database_path = capability_path("backup.db");
+    let backup_path = capability_path("backup.snapshot.db");
+    let export_path = capability_path("backup.export.txt");
+    let _ = std::fs::remove_file(&database_path);
+    let db = Builder::new_local(&database_path).build().await.unwrap();
+    let connection = db.connect().unwrap();
+    connection.execute("CREATE TABLE export_record(id INTEGER PRIMARY KEY, value TEXT NOT NULL)", ()).await.unwrap();
+    connection.execute("INSERT INTO export_record VALUES (1, 'before-backup')", ()).await.unwrap();
+    connection.execute(&format!("VACUUM INTO '{}'", backup_path.display()), ()).await.unwrap();
+    connection.execute("INSERT INTO export_record VALUES (2, 'after-backup')", ()).await.unwrap();
+    drop(connection); drop(db);
+    let restored = Builder::new_local(&backup_path).build().await.unwrap();
+    let restored_connection = restored.connect().unwrap();
+    assert_eq!(scalar(&restored_connection, "SELECT COUNT(*) FROM export_record").await, 1);
+    assert_eq!(text_scalar(&restored_connection, "SELECT id || ':' || value FROM export_record ORDER BY id").await, "1:before-backup");
+    restored_connection.execute(&format!("VACUUM INTO '{}'", export_path.display()), ()).await.unwrap();
+    drop(restored_connection); drop(restored);
+    let exported = Builder::new_local(&export_path).build().await.unwrap();
+    let exported_connection = exported.connect().unwrap();
+    assert_eq!(scalar(&exported_connection, "SELECT COUNT(*) FROM export_record").await, 1);
+    assert_eq!(text_scalar(&exported_connection, "SELECT id || ':' || value FROM export_record").await, "1:before-backup");
+    drop(exported_connection); drop(exported);
+    for path in [database_path, backup_path, export_path] { let _ = std::fs::remove_file(path); }
+}

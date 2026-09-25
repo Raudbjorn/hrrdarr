@@ -7662,7 +7662,7 @@
       "id": "route:api:/api/v/qualitydefinition",
       "kind": "api_route",
       "source": "src/Sonarr.Api.V3/openapi.json",
-      "symbol": "get"
+      "symbol": "get,put"
     },
     {
       "authority_sources": [

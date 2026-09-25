@@ -1,0 +1,1304 @@
+{
+  "contracts": {
+    "provider:download-client:aria2": {
+      "public_protocol": "http-api:Aria2",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:SecretToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2Settings.cs",
+          "symbol": "SecretToken"
+        }
+      ]
+    },
+    "provider:download-client:deluge": {
+      "public_protocol": "deluge-json-rpc",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Deluge/DelugeProxy.cs",
+          "symbol": "JsonRpcRequestBuilder"
+        }
+      ],
+      "auth": "password-session-cookie",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Deluge/DelugeSettings.cs",
+          "symbol": "Password"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Deluge/DelugeProxy.cs",
+          "symbol": "authCookies"
+        }
+      ]
+    },
+    "provider:download-client:flood": {
+      "public_protocol": "http-api:Flood",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Flood/FloodSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Flood/FloodSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:hadouken": {
+      "public_protocol": "http-api:Hadouken",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/HadoukenSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Hadouken/HadoukenSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:nzbget": {
+      "public_protocol": "http-api:Nzbget",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/NzbgetSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Nzbget/NzbgetSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:nzbvortex": {
+      "public_protocol": "http-api:NzbVortex",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortexSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:download-client:pneumatic": {
+      "public_protocol": "watch-folder:Pneumatic",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/PneumaticSettings.cs",
+          "symbol": "NzbFolder"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs",
+          "symbol": "Pneumatic"
+        }
+      ]
+    },
+    "provider:download-client:qbittorrent": {
+      "public_protocol": "qbittorrent-web-api:v1-v2",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs",
+          "symbol": "ProxyApiVersion"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "GetApiVersion"
+        }
+      ],
+      "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentSettings.cs",
+          "symbol": "ApiKey"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentSettings.cs",
+          "symbol": "Password"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs",
+          "symbol": "_authCookieCache"
+        }
+      ]
+    },
+    "provider:download-client:rqbit": {
+      "public_protocol": "http-api:RQBit",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs",
+          "symbol": "RQBit"
+        }
+      ]
+    },
+    "provider:download-client:rtorrent": {
+      "public_protocol": "http-api:RTorrent",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrentSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrentSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:sabnzbd": {
+      "public_protocol": "http-api:Sabnzbd",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/SabnzbdSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:download-client:torrentblackhole": {
+      "public_protocol": "watch-folder:TorrentBlackhole",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackholeSettings.cs",
+          "symbol": "TorrentFolder"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs",
+          "symbol": "TorrentBlackhole"
+        }
+      ]
+    },
+    "provider:download-client:torrentdownloadstation": {
+      "public_protocol": "http-api:TorrentDownloadStation",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/DownloadStationSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/DownloadStationSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:torrentfreeboxdownload": {
+      "public_protocol": "http-api:TorrentFreeboxDownload",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AppToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/FreeboxDownload/FreeboxDownloadSettings.cs",
+          "symbol": "AppToken"
+        }
+      ]
+    },
+    "provider:download-client:transmission": {
+      "public_protocol": "http-api:Transmission",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:triblerdownloadclient": {
+      "public_protocol": "http-api:TriblerDownloadClient",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:download-client:usenetblackhole": {
+      "public_protocol": "watch-folder:UsenetBlackhole",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackholeSettings.cs",
+          "symbol": "NzbFolder"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs",
+          "symbol": "UsenetBlackhole"
+        }
+      ]
+    },
+    "provider:download-client:usenetdownloadstation": {
+      "public_protocol": "http-api:UsenetDownloadStation",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/DownloadStationSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/DownloadStationSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:utorrent": {
+      "public_protocol": "http-api:UTorrent",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrentSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrentSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:download-client:vuze": {
+      "public_protocol": "http-api:Vuze",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Download/Clients/Transmission/TransmissionSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:import-list:anilistimport": {
+      "public_protocol": "http-api:AniListImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken+RefreshToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/AniList/AniListSettingsBase.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/ImportLists/AniList/AniListSettingsBase.cs",
+          "symbol": "RefreshToken"
+        }
+      ]
+    },
+    "provider:import-list:customimport": {
+      "public_protocol": "http-json-get",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImportProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        },
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImportProxy.cs",
+          "symbol": "HttpAccept.Json"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImportProxy.cs",
+          "symbol": "GetSeries"
+        }
+      ]
+    },
+    "provider:import-list:myanimelistimport": {
+      "public_protocol": "http-api:MyAnimeListImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken+RefreshToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListSettings.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListSettings.cs",
+          "symbol": "RefreshToken"
+        }
+      ]
+    },
+    "provider:import-list:pleximport": {
+      "public_protocol": "http-api:PlexImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Plex/PlexListSettings.cs",
+          "symbol": "AccessToken"
+        }
+      ]
+    },
+    "provider:import-list:plexrssimport": {
+      "public_protocol": "http-api:PlexRssImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs",
+          "symbol": "PlexRssImport"
+        }
+      ]
+    },
+    "provider:import-list:simkluserimport": {
+      "public_protocol": "http-api:SimklUserImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken+RefreshToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklSettingsBase.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Simkl/SimklSettingsBase.cs",
+          "symbol": "RefreshToken"
+        }
+      ]
+    },
+    "provider:import-list:sonarrimport": {
+      "public_protocol": "sonarr-v3-http-api:SonarrImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs",
+          "symbol": "ISonarrV3Proxy"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Sonarr/SonarrSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:import-list:traktlistimport": {
+      "public_protocol": "http-api:TraktListImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/List/TraktListImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken+RefreshToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktSettingsBase.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktSettingsBase.cs",
+          "symbol": "RefreshToken"
+        }
+      ]
+    },
+    "provider:import-list:traktpopularimport": {
+      "public_protocol": "http-api:TraktPopularImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken+RefreshToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktSettingsBase.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktSettingsBase.cs",
+          "symbol": "RefreshToken"
+        }
+      ]
+    },
+    "provider:import-list:traktuserimport": {
+      "public_protocol": "http-api:TraktUserImport",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken+RefreshToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktSettingsBase.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/ImportLists/Trakt/TraktSettingsBase.cs",
+          "symbol": "RefreshToken"
+        }
+      ]
+    },
+    "provider:indexer:broadcasthenet": {
+      "public_protocol": "json-rpc-http",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNetRequestGenerator.cs",
+          "symbol": "JsonRpcRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNetSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:indexer:fanzub": {
+      "public_protocol": "fanzub-rss-feed",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Fanzub/FanzubRequestGenerator.cs",
+          "symbol": "HttpAccept.Rss"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs",
+          "symbol": "Fanzub"
+        }
+      ]
+    },
+    "provider:indexer:filelist": {
+      "public_protocol": "filelist-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "http-basic-username-passkey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/FileList/FileListRequestGenerator.cs",
+          "symbol": "BasicNetworkCredential"
+        },
+        {
+          "source": "src/NzbDrone.Core/Indexers/FileList/FileListSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Indexers/FileList/FileListSettings.cs",
+          "symbol": "Passkey"
+        }
+      ]
+    },
+    "provider:indexer:hdbits": {
+      "public_protocol": "hdbits-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBitsRequestGenerator.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/HDBits/HDBitsSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:indexer:iptorrents": {
+      "public_protocol": "iptorrents-rss-feed",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
+          "symbol": "TorrentRssParser"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs",
+          "symbol": "IPTorrents"
+        }
+      ]
+    },
+    "provider:indexer:newznab": {
+      "public_protocol": "newznab-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "api-key",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Newznab/NewznabSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:indexer:nyaa": {
+      "public_protocol": "nyaa-rss-feed",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
+          "symbol": "TorrentRssParser"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs",
+          "symbol": "Nyaa"
+        }
+      ]
+    },
+    "provider:indexer:torrentleech": {
+      "public_protocol": "torrentleech-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Torrentleech/TorrentleechSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:indexer:torrentrssindexer": {
+      "public_protocol": "rss-feed",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
+          "symbol": "TorrentRssIndexer"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs",
+          "symbol": "TorrentRssIndexer"
+        }
+      ]
+    },
+    "provider:indexer:torznab": {
+      "public_protocol": "torznab-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs",
+          "symbol": "Torznab"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Indexers/Newznab/NewznabSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:metadata:extra-tracking": {
+      "public_protocol": "filesystem:ExistingExtraFileService",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
+          "symbol": "Path"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs",
+          "symbol": "ExistingExtraFileService"
+        }
+      ]
+    },
+    "provider:metadata:metadata-artwork": {
+      "public_protocol": "filesystem:MetadataFileService",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Files/ExtraFileService.cs",
+          "symbol": "Path"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs",
+          "symbol": "MetadataFileService"
+        }
+      ]
+    },
+    "provider:metadata:metadata-consumer-plex": {
+      "public_protocol": "filesystem:PlexMetadata",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
+          "symbol": "Path"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs",
+          "symbol": "PlexMetadata"
+        }
+      ]
+    },
+    "provider:metadata:metadata-consumer-roksbox": {
+      "public_protocol": "filesystem:RoksboxMetadata",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
+          "symbol": "Path"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs",
+          "symbol": "RoksboxMetadata"
+        }
+      ]
+    },
+    "provider:metadata:metadata-consumer-wdtv": {
+      "public_protocol": "filesystem:WdtvMetadata",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
+          "symbol": "Path"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs",
+          "symbol": "WdtvMetadata"
+        }
+      ]
+    },
+    "provider:metadata:metadata-nfo": {
+      "public_protocol": "filesystem:XbmcMetadata",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
+          "symbol": "Path"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs",
+          "symbol": "XbmcMetadata"
+        }
+      ]
+    },
+    "provider:metadata:metadata-source": {
+      "public_protocol": "http-api:SkyHookProxy",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs",
+          "symbol": "SkyHookProxy"
+        }
+      ]
+    },
+    "provider:notification:apprise": {
+      "public_protocol": "http-webhook:Apprise",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Apprise/AppriseSettings.cs",
+          "symbol": "ServerUrl"
+        }
+      ],
+      "auth": "optional-basic-auth-username-password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Apprise/AppriseProxy.cs",
+          "symbol": "AuthUsername"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Apprise/AppriseProxy.cs",
+          "symbol": "AuthPassword"
+        }
+      ]
+    },
+    "provider:notification:customscript": {
+      "public_protocol": "process-script",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
+          "symbol": "IProcessProvider"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs",
+          "symbol": "CustomScript"
+        }
+      ]
+    },
+    "provider:notification:discord": {
+      "public_protocol": "http-webhook:Discord",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Discord/DiscordSettings.cs",
+          "symbol": "WebHookUrl"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs",
+          "symbol": "Discord"
+        }
+      ]
+    },
+    "provider:notification:email": {
+      "public_protocol": "smtp:Email",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
+          "symbol": "SmtpClient"
+        }
+      ],
+      "auth": "optional-smtp-username-password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Email/Email.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:notification:gotify": {
+      "public_protocol": "http-json-post",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Gotify/GotifyProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Gotify/GotifyProxy.cs",
+          "symbol": "ToJson"
+        }
+      ],
+      "auth": "query-token-app-token",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Gotify/GotifyProxy.cs",
+          "symbol": "AppToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Gotify/GotifySettings.cs",
+          "symbol": "AppToken"
+        }
+      ]
+    },
+    "provider:notification:join": {
+      "public_protocol": "join-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Join/JoinProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Join/JoinSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:mailgun": {
+      "public_protocol": "mailgun-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Mailgun/MailgunProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Mailgun/MailgunSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:mediabrowser": {
+      "public_protocol": "mediabrowser-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowserProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowserSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:notifiarr": {
+      "public_protocol": "notifiarr-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Notifiarr/NotifiarrProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Notifiarr/NotifiarrSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:ntfy": {
+      "public_protocol": "http-webhook:Ntfy",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfySettings.cs",
+          "symbol": "ServerUrl"
+        }
+      ],
+      "auth": "basic:UserName+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfySettings.cs",
+          "symbol": "UserName"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfySettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:notification:plexserver": {
+      "public_protocol": "plexserver-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServerProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "token:AuthToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Plex/Server/PlexServerSettings.cs",
+          "symbol": "AuthToken"
+        }
+      ]
+    },
+    "provider:notification:prowl": {
+      "public_protocol": "prowl-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Prowl/ProwlProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Prowl/ProwlSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:pushbullet": {
+      "public_protocol": "pushbullet-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBulletProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBulletSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:pushcut": {
+      "public_protocol": "pushcut-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Pushcut/PushcutProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Pushcut/PushcutSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:pushover": {
+      "public_protocol": "pushover-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Pushover/PushoverProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Pushover/PushoverSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:sendgrid": {
+      "public_protocol": "http-webhook:SendGrid",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGridSettings.cs",
+          "symbol": "BaseUrl"
+        }
+      ],
+      "auth": "api-key:ApiKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGridSettings.cs",
+          "symbol": "ApiKey"
+        }
+      ]
+    },
+    "provider:notification:signal": {
+      "public_protocol": "signal-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Signal/SignalProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "optional-basic-auth-username-password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Signal/SignalProxy.cs",
+          "symbol": "BasicNetworkCredential"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Signal/SignalProxy.cs",
+          "symbol": "AuthUsername"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Signal/SignalProxy.cs",
+          "symbol": "AuthPassword"
+        }
+      ]
+    },
+    "provider:notification:simplepush": {
+      "public_protocol": "simplepush-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Simplepush/SimplepushProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "token:Key",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Simplepush/SimplepushSettings.cs",
+          "symbol": "Key"
+        }
+      ]
+    },
+    "provider:notification:slack": {
+      "public_protocol": "http-webhook:Slack",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Slack/SlackSettings.cs",
+          "symbol": "WebHookUrl"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs",
+          "symbol": "Slack"
+        }
+      ]
+    },
+    "provider:notification:synologyindexer": {
+      "public_protocol": "synologyindexer-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
+          "symbol": "SynologyIndexer"
+        }
+      ],
+      "auth": "none",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs",
+          "symbol": "SynologyIndexer"
+        }
+      ]
+    },
+    "provider:notification:telegram": {
+      "public_protocol": "telegram-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Telegram/TelegramProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "token:BotToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Telegram/TelegramSettings.cs",
+          "symbol": "BotToken"
+        }
+      ]
+    },
+    "provider:notification:trakt": {
+      "public_protocol": "trakt-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Trakt/TraktProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        }
+      ],
+      "auth": "token:AccessToken+RefreshToken",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Trakt/TraktSettings.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Trakt/TraktSettings.cs",
+          "symbol": "RefreshToken"
+        }
+      ]
+    },
+    "provider:notification:twitter": {
+      "public_protocol": "twitter-http-api",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Twitter/TwitterProxy.cs",
+          "symbol": "IHttpClient"
+        }
+      ],
+      "auth": "token:AccessToken+AccessTokenSecret+ConsumerKey",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Twitter/TwitterSettings.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Twitter/TwitterSettings.cs",
+          "symbol": "AccessTokenSecret"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Twitter/TwitterSettings.cs",
+          "symbol": "ConsumerKey"
+        }
+      ]
+    },
+    "provider:notification:webhook": {
+      "public_protocol": "http-json-webhook",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Webhook/WebhookProxy.cs",
+          "symbol": "HttpRequestBuilder"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Webhook/WebhookProxy.cs",
+          "symbol": "ToJson"
+        }
+      ],
+      "auth": "optional-basic-username-password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Webhook/WebhookProxy.cs",
+          "symbol": "BasicNetworkCredential"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Webhook/WebhookSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Webhook/WebhookSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    },
+    "provider:notification:xbmc": {
+      "public_protocol": "json-rpc-http",
+      "protocol_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Xbmc/XbmcJsonApiProxy.cs",
+          "symbol": "JsonRpcRequestBuilder"
+        }
+      ],
+      "auth": "basic:Username+Password",
+      "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Xbmc/XbmcSettings.cs",
+          "symbol": "Username"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Xbmc/XbmcSettings.cs",
+          "symbol": "Password"
+        }
+      ]
+    }
+  }
+}

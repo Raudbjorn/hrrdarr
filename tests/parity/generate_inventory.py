@@ -157,77 +157,54 @@ def first_symbol(paths: list[Path], pattern: str) -> tuple[Path, str] | None:
     return None
 
 
-def classify_protocol(family: str, implementation: str, fields: list[dict[str, str]], paths: list[Path]) -> tuple[str, list[dict[str, str]]]:
-    watch_folder = next((field for field in fields if field["name"] in {"WatchFolder", "TorrentFolder", "NzbFolder"}), None)
-    if family == "download_client" and watch_folder:
-        return f"watch-folder:{implementation}", [evidence(SNAPSHOT / watch_folder["source"], watch_folder["name"])]
-    sonarr_proxy = first_symbol(paths, r"ISonarrV3Proxy")
-    if family == "import_list" and sonarr_proxy:
-        source, symbol = sonarr_proxy
-        return f"sonarr-v3-http-api:{implementation}", [evidence(source, symbol)]
-    protocol = first_symbol(paths, r"DownloadProtocol\.(?:Torrent|Usenet)")
-    if protocol:
-        source, symbol = protocol
-        return f"download-protocol:{symbol.rsplit('.', 1)[1]}", [evidence(source, symbol)]
-    for label, pattern in (("smtp", r"SmtpClient"), ("process-script", r"ProcessStartInfo"), ("websocket", r"WebSocket"), ("http-api", r"(?:I)?HttpClient"), ("http-api", r"HttpRequest"), ("filesystem", r"(?:Path|Folder|Directory)")):
-        located = first_symbol(paths, pattern)
-        if located:
-            source, symbol = located
-            return f"{label}:{implementation}", [evidence(source, symbol)]
-    return f"in-process:{implementation}", [evidence(paths[0], implementation)]
+def semantic_contracts() -> dict[str, dict[str, object]]:
+    """Load the reviewed, exhaustive per-provider protocol/auth contract table."""
+    table = json.loads((OUT / "provider-semantic-contracts.json").read_text())
+    contracts = table.get("contracts")
+    if not isinstance(contracts, dict):
+        raise SystemExit("provider semantic contracts must contain a contracts object")
+    return contracts
 
 
-def classify_auth(fields: list[dict[str, str]], implementation: Path) -> tuple[str, list[dict[str, str]]]:
-    names = {field["name"] for field in fields}
-    source_by_name = {field["name"]: SNAPSHOT / field["source"] for field in fields}
-    key_fields = sorted(name for name in names if re.search(r"(ApiKey|ApiToken|Passkey|AccessKey)", name, re.I))
-    user_fields = sorted(name for name in names if re.search(r"(UserName|Username|User)", name, re.I))
-    password_fields = sorted(name for name in names if re.search(r"(Password|Pass|Secret)", name, re.I))
-    token_fields = sorted(name for name in names if re.search(r"(Token|OAuth|AuthKey|Key)", name, re.I) and name not in key_fields)
-    if key_fields:
-        return "api-key:" + "+".join(key_fields), [evidence(source_by_name[name], name) for name in key_fields]
-    if user_fields and password_fields:
-        used = user_fields + password_fields
-        return "basic:" + "+".join(used), [evidence(source_by_name[name], name) for name in used]
-    if token_fields:
-        return "token:" + "+".join(token_fields), [evidence(source_by_name[name], name) for name in token_fields]
-    return "none", [evidence(implementation, implementation.stem)]
+def validate_evidence(row: dict[str, object], label: str) -> str | None:
+    source, symbol = str(row.get("source", "")), str(row.get("symbol", ""))
+    path = SNAPSHOT / source
+    if not source or not symbol or not path.is_file():
+        return f"{label} has missing or stale evidence {source}#{symbol}"
+    if symbol not in text(path):
+        return f"{label} has unproven evidence {source}#{symbol}"
+    return None
 
 
 def capabilities(implementation: str, paths: list[Path]) -> tuple[list[str], list[dict[str, str]]]:
-    # Capability evidence is limited to overridden provider contract members.
-    pattern = r"\b(?:public|protected)\s+override\s+(?:bool|Task(?:<[^>]+>)?|object|\w+)\s+(Supports\w+|Get(?:Items|Status|Capabilities|RequestGenerator)|Test\w+|On\w+|RequestAction|Fetch\w+|Download\w+)\s*(?:\(|=>|\{)"
-    values: dict[str, tuple[str, Path]] = {}
-    for path in paths:
-        for match in re.finditer(r"\b(?:public|protected)\s+override\s+bool\s+(Supports\w+)\s*=>\s*(true|false)", text(path), re.I):
-            values.setdefault(match.group(1), (match.group(2).lower(), path))
-    found: dict[str, Path] = {}
-    for path in paths:
-        for symbol in re.findall(pattern, text(path)):
-            found.setdefault(symbol, path)
-    if found:
-        names = sorted(found)
-        rendered = [f"override:{symbol}:{values[symbol][0]}" if symbol in values else f"override:{symbol}" for symbol in names]
-        evidence_rows = [evidence(values[symbol][1] if symbol in values else found[symbol], symbol) for symbol in names]
-        return rendered, evidence_rows
-    contracts: dict[str, Path] = {}
-    for path in paths:
-        for declaration in CLASS.finditer(text(path)):
-            for symbol in re.findall(r"\b(I[A-Z]\w+)\b", declaration.group("bases") or ""):
-                contracts.setdefault(symbol, path)
-    if not contracts:
-        raise SystemExit(f"no source-declared capability contract for {implementation}")
-    names = sorted(contracts)
-    return [f"contract:{symbol}" for symbol in names], [evidence(contracts[symbol], symbol) for symbol in names]
+    """Capture each source-declared override signature, without capability-name inference."""
+    pattern = re.compile(r"\b(?:public|protected)\s+override\s+(?P<return>[^\s(]+(?:<[^>]+>)?)\s+(?P<name>[A-Z]\w*)\s*(?:\(|=>)")
+    values: dict[str, Path] = {}
+    provider_paths = [path for path in paths if not path.name.endswith("Settings.cs") and "Configuration" not in relative(path)]
+    for path in provider_paths:
+        for match in pattern.finditer(text(path)):
+            name = match.group("name")
+            if name in {"Equals", "GetHashCode", "ToString", "Validate"}:
+                continue
+            values.setdefault(f"{name}:{match.group('return')}", path)
+    if not values:
+        return [f"declaration:{implementation}"], [evidence(paths[0], implementation)]
+    names = sorted(values)
+    return [f"override:{signature}" for signature in names], [evidence(values[signature], signature.split(":", 1)[0]) for signature in names]
 
 
-def provider_row(family: str, implementation: str, path: Path, inheritance: str, root: Path) -> dict[str, object]:
+def provider_row(family: str, implementation: str, path: Path, inheritance: str, root: Path, semantic_id: str | None = None) -> dict[str, object]:
     fields = setting_fields(root, implementation, inheritance)
     context = provider_context(root, implementation, path, inheritance, fields)
-    protocol, protocol_evidence = classify_protocol(family, implementation, fields, context)
-    auth, auth_evidence = classify_auth(fields, path)
+    identifier = semantic_id or f"provider:{family.replace('_', '-')}:{stable(implementation)}"
+    contract = semantic_contracts().get(identifier)
+    if not isinstance(contract, dict):
+        raise SystemExit(f"missing semantic provider contract for {identifier}")
+    protocol = str(contract["public_protocol"])
+    protocol_evidence = list(contract["protocol_evidence"])
+    auth = str(contract["auth"])
+    auth_evidence = list(contract["auth_evidence"])
     caps, capability_evidence = capabilities(implementation, context)
-    identifier = f"provider:{family.replace('_', '-')}:{stable(implementation)}"
     return {
         "id": identifier,
         "family": family,
@@ -285,7 +262,7 @@ def provider_rows() -> list[dict[str, object]]:
         if len(candidates) != 1:
             raise SystemExit(f"required concrete metadata contract missing or ambiguous: {path}")
         implementation, inheritance = candidates[0]
-        row = provider_row("metadata", implementation, path, inheritance, core)
+        row = provider_row("metadata", implementation, path, inheritance, core, f"provider:metadata:{label}")
         identifier = f"provider:metadata:{label}"
         row.update({"id": identifier, "fixture": f"tests/parity/fixtures/{stable(identifier)}.json"})
         rows.append(row)
@@ -325,7 +302,8 @@ def route_items() -> list[dict[str, object]]:
             canonical = canonical_api_path(route)
             verbs = sorted(method.lower() for method in methods if method.lower() in {"get", "put", "post", "delete", "patch"})
             if verbs:
-                item = routes.setdefault(canonical, {"id": f"route:api:{canonical}", "kind": "api_route", "source": relative(authority), "symbol": ",".join(verbs), "authority_sources": []})
+                item = routes.setdefault(canonical, {"id": f"route:api:{canonical}", "kind": "api_route", "source": relative(authority), "symbol": "", "authority_sources": []})
+                item["symbol"] = ",".join(sorted(set(filter(None, item["symbol"].split(","))) | set(verbs)))
                 item["authority_sources"].append(relative(authority))
     items = list(routes.values())
     # HTTP attributes cover login, logout, static content, and SPA fallback routes absent from OpenAPI.
@@ -436,6 +414,57 @@ def batches(providers: list[dict[str, object]]) -> list[dict[str, object]]:
     return result
 
 
+def validate_generated(providers: list[dict[str, object]], batches_: list[dict[str, object]], items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
+    """Reject missing, duplicate, stale, alias, fixture, and batch contract records."""
+    errors: list[str] = []
+    inventory_ids = [str(item["id"]) for item in items]
+    mapping_ids = [str(row.get("inventory_id", "")) for row in mappings_]
+    if len(inventory_ids) != len(set(inventory_ids)): errors.append("duplicate inventory id")
+    if len(mapping_ids) != len(set(mapping_ids)): errors.append("duplicate mapping")
+    if set(inventory_ids) != set(mapping_ids): errors.append("missing or stale mapping")
+    indexed = {str(item["id"]): item for item in items}
+    for mapping in mappings_:
+        item = indexed.get(str(mapping.get("inventory_id", "")))
+        if set(mapping) != {"inventory_id", "ultrasonic_symbol", "owner", "status", "fixture", "test", "evidence"}: errors.append("alias mapping")
+        if item is None or mapping.get("evidence") != {"source": item.get("source"), "symbol": item.get("symbol")}: errors.append("unproven mapping")
+        if not (ROOT / str(mapping.get("fixture", ""))).is_file(): errors.append("missing mapping fixture")
+    contracts = semantic_contracts(); provider_ids = [str(row["id"]) for row in providers]
+    if len(provider_ids) != len(set(provider_ids)): errors.append("duplicate provider")
+    if set(provider_ids) != set(contracts): errors.append("missing or stale semantic contract")
+    by_id = {str(row["id"]): row for row in providers}
+    for provider in providers:
+        identifier, contract = str(provider["id"]), contracts.get(str(provider["id"]), {})
+        for key in ("public_protocol", "protocol_evidence", "auth", "auth_evidence"):
+            if provider.get(key) != contract.get(key): errors.append(f"unproven {key}")
+        source = SNAPSHOT / str(provider.get("source", ""))
+        if not source.is_file() or str(provider.get("implementation", "")) not in text(source): errors.append("stale provider source")
+        try: fixture = json.loads((ROOT / str(provider.get("fixture", ""))).read_text())
+        except (OSError, json.JSONDecodeError): errors.append("missing provider fixture")
+        else:
+            if fixture.get("provider") != identifier or fixture.get("source") != provider.get("source"): errors.append("unproven provider fixture")
+        fields = provider.get("config_fields", [])
+        if len(fields) != len({field.get("name") for field in fields}): errors.append("duplicate config field")
+        for field in fields:
+            evidence_error = validate_evidence({"source": field.get("source"), "symbol": field.get("name")}, "config")
+            if evidence_error: errors.append(evidence_error)
+        for key in ("protocol_evidence", "auth_evidence", "capability_evidence"):
+            values = provider.get(key, [])
+            if not values: errors.append(f"missing {key}")
+            for value in values:
+                evidence_error = validate_evidence(value, key)
+                if evidence_error: errors.append(evidence_error)
+    members = [member for batch in batches_ for member in batch.get("members", [])]
+    if len(members) != len(set(members)) or set(members) != set(provider_ids): errors.append("missing or duplicate batch member")
+    if len(batches_) != len({str(batch.get("id")) for batch in batches_}): errors.append("duplicate batch")
+    for batch in batches_:
+        rows = [by_id.get(member) for member in batch.get("members", [])]
+        if not 1 <= len(rows) <= 5: errors.append("invalid batch size")
+        if any(row is None for row in rows): errors.append("stale batch member"); continue
+        if any(row.get("family") != batch.get("family") or row.get("public_protocol") != batch.get("protocol") or row.get("auth") != batch.get("auth") for row in rows): errors.append("unproven batch")
+        if batch.get("module_globs") != [row.get("source") for row in rows] or batch.get("fixture_globs") != [row.get("fixture") for row in rows]: errors.append("stale batch fixture")
+    return errors
+
+
 def build() -> dict[Path, bytes]:
     if not SNAPSHOT.is_dir():
         raise SystemExit(f"vendored Sonarr snapshot not found: {SNAPSHOT}")
@@ -450,10 +479,15 @@ def build() -> dict[Path, bytes]:
     if len(indexed) != len(items):
         raise SystemExit("duplicate inventory IDs discovered")
     ordered = [indexed[key] for key in sorted(indexed)]
+    provider_batches = batches(providers)
+    mapping_rows = mappings(ordered)
+    errors = validate_generated(providers, provider_batches, ordered, mapping_rows)
+    if errors:
+        raise SystemExit("invalid generated parity contracts: " + "; ".join(sorted(set(errors))))
     result = {
         OUT / "sonarr-inventory.json": dump({"snapshot": "Sonarr", "source_inputs": ["src/Sonarr.Api.V3/openapi.json", "src/Sonarr.Api.V5/openapi.json", "src/Sonarr.Api.V3", "src/Sonarr.Http", "src/NzbDrone.Core/Datastore/TableMapping.cs", "src/NzbDrone.Core/Jobs/TaskManager.cs", "src/NzbDrone.Core"], "items": ordered}),
-        OUT / "ultrasonic-mapping.json": dump({"mappings": mappings(ordered)}),
-        OUT / "provider-contracts.json": dump({"providers": providers, "batches": batches(providers)}),
+        OUT / "ultrasonic-mapping.json": dump({"mappings": mapping_rows}),
+        OUT / "provider-contracts.json": dump({"providers": providers, "batches": provider_batches}),
     }
     for row in providers:
         result[ROOT / str(row["fixture"])] = dump({"provider": row["id"], "source": row["source"], "synthetic": True})
