@@ -3,7 +3,15 @@
     "auth": "token:Key",
     "capabilities": [
       "simplepush-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:simplepush"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "message": "grabbed",
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-simplepush/deliver",
+        "path": "/send",
         "query": {},
         "transport": "simplepush-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-simplepush/deliver",
+        "path": "/send",
         "query": {},
+        "transport": "simplepush-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "title": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/send",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "simplepush-http-api"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:notification:simplepush",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-simplepush/deliver",
+    "path": "/send",
     "query": {},
     "transport": "simplepush-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:simplepush",
-      "transport": "simplepush-http-api"
+      "accepted": true,
+      "provider": "simplepush"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,8 +83,8 @@
     "status": 200
   },
   "settings": {
-    "Event": "fixture-secret",
-    "Key": "fixture-secret"
+    "Event": "configured-value",
+    "Key": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs"
 }

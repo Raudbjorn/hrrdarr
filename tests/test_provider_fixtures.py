@@ -32,7 +32,56 @@ class ProviderFixtureTests(unittest.TestCase):
                 self.assertTrue(fixture["faults"])
                 self.assertTrue(all({"name", "request", "expected_status"} <= set(fault) for fault in fixture["faults"]))
                 self.assertNotIn("fixture-value", json.dumps(fixture))
-        self.assertEqual(len(providers) - 2, len(paths))
+        self.assertGreaterEqual(len(paths), 50)
+
+    def test_contracts_keep_source_requirements_separate_from_rust_targets(self):
+        contracts = json.loads((ROOT / "tests/parity/provider-contracts.json").read_text())
+        providers = contracts["providers"]
+        modules = [provider["module"] for provider in providers]
+        self.assertEqual(len(modules), len(set(modules)))
+        roles = {"indexer": "indexers", "download_client": "download_clients", "notification": "notifications", "import_list": "import_lists", "metadata": "metadata"}
+        for provider in providers:
+            self.assertTrue(provider["source"].startswith("src/") and provider["source"].endswith(".cs"))
+            self.assertTrue(provider["module"].startswith(f"src/providers/{roles[provider['family']]}/"))
+            self.assertTrue(provider["module"].endswith(".rs"))
+        for batch in contracts["batches"]:
+            self.assertLessEqual(len(batch["members"]), 5)
+            self.assertEqual(len(batch["module_globs"]), len(set(batch["module_globs"])))
+            self.assertTrue(all(path.startswith("src/providers/") for path in batch["module_globs"]))
+
+    def test_public_protocol_fixtures_are_specific_not_placeholder_shapes(self):
+        fixtures = {item["provider"]: item for item in (json.loads(path.read_text()) for path in (ROOT / "tests/parity/fixtures").glob("provider-*.json"))}
+        self.assertEqual(72, len(fixtures))
+        serialized = json.dumps(fixtures, sort_keys=True)
+        self.assertNotIn("fixture.operation", serialized)
+        self.assertNotIn("fixture-secret", serialized)
+        self.assertNotIn("provider-", " ".join(fixture["request"]["path"] for fixture in fixtures.values()))
+        qbit = fixtures["provider:download-client:qbittorrent"]
+        self.assertEqual("/api/v2/torrents/add", qbit["request"]["path"])
+        self.assertEqual("urls", qbit["request"]["body"]["form"])
+        self.assertEqual("Ok.", qbit["response"]["body"])
+        sab = fixtures["provider:download-client:sabnzbd"]
+        self.assertEqual("/api", sab["request"]["path"])
+        self.assertEqual("addurl", sab["request"]["query"]["mode"])
+        self.assertTrue(sab["response"]["body"]["status"])
+        hdbits = fixtures["provider:indexer:hdbits"]
+        self.assertEqual("search", hdbits["request"]["body"]["method"])
+        self.assertIn("data", hdbits["response"]["body"])
+        slack = fixtures["provider:notification:slack"]
+        self.assertEqual({"text": "fixture-series grabbed"}, slack["request"]["body"])
+        self.assertEqual("ok", slack["response"]["body"])
+        for provider in ("provider:indexer:torznab", "provider:indexer:newznab"):
+            fixture = fixtures[provider]
+            self.assertEqual({"t": "tvsearch", "q": "fixture-series", "apikey": "fixture-api-key"}, fixture["request"]["query"])
+            self.assertIn("<rss", fixture["response"]["body"])
+        for fixture in fixtures.values():
+            self.assertIn("parsed", fixture["expected"])
+            self.assertIn("state", fixture["expected"])
+            self.assertGreaterEqual(len(fixture["faults"]), 2)
+            self.assertGreaterEqual(len({fault["name"] for fault in fixture["faults"]}), 2)
+            self.assertEqual(len(fixture["faults"]), len({json.dumps(fault["request"], sort_keys=True) for fault in fixture["faults"]}))
+            if fixture["expected"]["auth"] == "none":
+                self.assertNotIn("authentication-rejected", {fault["name"] for fault in fixture["faults"]})
 
 
 if __name__ == "__main__":

@@ -3,7 +3,15 @@
     "auth": "api-key",
     "capabilities": [
       "newznab-release-search"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/xml"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:indexer:newznab"
+    }
   },
   "faults": [
     {
@@ -12,26 +20,44 @@
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-indexer-newznab/api",
+        "path": "/newznab/api",
         "query": {
-          "apikey": "fixture-api-key",
+          "apikey": "invalid-api-key",
           "q": "fixture-series",
-          "t": "search"
+          "t": "tvsearch"
         },
         "transport": "newznab-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-xml",
       "request": {
-        "body": {},
+        "body": {
+          "malformed": true
+        },
         "method": "GET",
-        "path": "/provider-indexer-newznab/api",
+        "path": "/newznab/api",
         "query": {
           "apikey": "fixture-api-key",
           "q": "fixture-series",
-          "t": "search"
+          "t": "tvsearch"
+        },
+        "transport": "newznab-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/newznab/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "q": "fixture-series",
+          "t": "tvsearch",
+          "timeout": "1"
         },
         "transport": "newznab-http-api"
       }
@@ -42,16 +68,16 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-indexer-newznab/api",
+    "path": "/newznab/api",
     "query": {
       "apikey": "fixture-api-key",
       "q": "fixture-series",
-      "t": "search"
+      "t": "tvsearch"
     },
     "transport": "newznab-http-api"
   },
   "response": {
-    "body": "<?xml version=\"1.0\"?><rss/>",
+    "body": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>fixture-series</title><guid>fixture-guid</guid></item></channel></rss>",
     "normalization": {
       "content_type": "application/xml",
       "provider_id": "provider:indexer:newznab"
@@ -59,27 +85,15 @@
     "status": 200
   },
   "settings": {
-    "AdditionalParameters": "fixture-secret",
-    "AnimeCategories": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "AdditionalParameters": "configured-value",
+    "AnimeCategories": "configured-value",
     "AnimeStandardFormatSearch": true,
-    "ApiKey": "fixture-secret",
-    "ApiPath": "fixture-secret",
-    "BaseUrl": "fixture-secret",
-    "Categories": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "FailDownloads": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "MultiLanguages": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    }
+    "ApiKey": "fixture-api-key",
+    "ApiPath": "configured-value",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "Categories": "configured-value",
+    "FailDownloads": "configured-value",
+    "MultiLanguages": "configured-value"
   },
   "source": "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs"
 }

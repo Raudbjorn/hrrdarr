@@ -3,7 +3,15 @@
     "auth": "http-basic-username-passkey",
     "capabilities": [
       "filelist-release-search"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:indexer:filelist"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "operation": "submit",
+          "resource": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-indexer-filelist/deliver",
+        "path": "/browse.php",
         "query": {},
         "transport": "filelist-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-indexer-filelist/deliver",
+        "path": "/browse.php",
         "query": {},
+        "transport": "filelist-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "operation": "submit",
+          "resource": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/browse.php",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "filelist-http-api"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:indexer:filelist",
   "request": {
     "body": {
-      "event": "grab"
+      "operation": "submit",
+      "resource": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-indexer-filelist/deliver",
+    "path": "/browse.php",
     "query": {},
     "transport": "filelist-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:indexer:filelist",
-      "transport": "filelist-http-api"
+      "accepted": true,
+      "id": "fixture-id"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,32 +83,17 @@
     "status": 200
   },
   "settings": {
-    "AnimeCategories": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "BaseUrl": "fixture-secret",
-    "Categories": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "FailDownloads": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "AnimeCategories": "configured-value",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "Categories": "configured-value",
+    "FailDownloads": "configured-value",
     "MinimumSeeders": 8080,
-    "MultiLanguages": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "Passkey": "fixture-secret",
+    "MultiLanguages": "configured-value",
+    "Passkey": "configured-value",
     "RejectBlocklistedTorrentHashesWhileGrabbing": true,
     "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
-    "SeedCriteria": {
-      "kind": "SeedCriteriaSettings",
-      "value": "fixture"
-    },
-    "Username": "fixture-secret"
+    "SeedCriteria": "configured-value",
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Indexers/FileList/FileList.cs"
 }

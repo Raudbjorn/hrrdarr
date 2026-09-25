@@ -3,7 +3,15 @@
     "auth": "password-session-cookie",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:deluge"
+    }
   },
   "faults": [
     {
@@ -11,28 +19,50 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
+          "authorization": "invalid",
           "id": 1,
-          "jsonrpc": "2.0",
-          "method": "fixture.operation"
+          "method": "core.add_torrent_url",
+          "params": [
+            "https://releases.example.test/fixture.torrent",
+            {}
+          ]
         },
         "method": "POST",
-        "path": "/provider-download-client-deluge/jsonrpc",
+        "path": "/json",
         "query": {},
         "transport": "deluge-json-rpc"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "malformed": true
+        },
+        "method": "POST",
+        "path": "/json",
+        "query": {},
+        "transport": "deluge-json-rpc"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
           "id": 1,
-          "jsonrpc": "2.0",
-          "method": "fixture.operation"
+          "method": "core.add_torrent_url",
+          "params": [
+            "https://releases.example.test/fixture.torrent",
+            {}
+          ]
         },
         "method": "POST",
-        "path": "/provider-download-client-deluge/jsonrpc",
-        "query": {},
+        "path": "/json",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "deluge-json-rpc"
       }
     }
@@ -42,18 +72,22 @@
   "request": {
     "body": {
       "id": 1,
-      "jsonrpc": "2.0",
-      "method": "fixture.operation"
+      "method": "core.add_torrent_url",
+      "params": [
+        "https://releases.example.test/fixture.torrent",
+        {}
+      ]
     },
     "method": "POST",
-    "path": "/provider-download-client-deluge/jsonrpc",
+    "path": "/json",
     "query": {},
     "transport": "deluge-json-rpc"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:deluge",
-      "transport": "deluge-json-rpc"
+      "error": null,
+      "id": 1,
+      "result": "abc123"
     },
     "normalization": {
       "content_type": "application/json",
@@ -63,16 +97,16 @@
   },
   "settings": {
     "AddPaused": true,
-    "CompletedDirectory": "fixture-secret",
-    "DownloadDirectory": "fixture-secret",
-    "Host": "fixture-secret",
+    "CompletedDirectory": "/var/lib/ultrasonic-fixtures",
+    "DownloadDirectory": "/var/lib/ultrasonic-fixtures",
+    "Host": "http://127.0.0.1:19003",
     "OlderTvPriority": 8080,
-    "Password": "fixture-secret",
+    "Password": "test-password",
     "Port": 8080,
     "RecentTvPriority": 8080,
-    "TvCategory": "fixture-secret",
-    "TvImportedCategory": "fixture-secret",
-    "UrlBase": "fixture-secret",
+    "TvCategory": "configured-value",
+    "TvImportedCategory": "configured-value",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true
   },
   "source": "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs"

@@ -3,7 +3,15 @@
     "auth": "optional-basic-auth-username-password",
     "capabilities": [
       "apprise-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:apprise"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "message": "grabbed",
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-apprise/deliver",
+        "path": "/notify/fixture",
         "query": {},
         "transport": "http-webhook:Apprise"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-apprise/deliver",
+        "path": "/notify/fixture",
         "query": {},
+        "transport": "http-webhook:Apprise"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "title": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/notify/fixture",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-webhook:Apprise"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:notification:apprise",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-apprise/deliver",
+    "path": "/notify/fixture",
     "query": {},
     "transport": "http-webhook:Apprise"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:apprise",
-      "transport": "http-webhook:Apprise"
+      "accepted": true,
+      "provider": "apprise"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,17 +83,14 @@
     "status": 200
   },
   "settings": {
-    "AuthPassword": "fixture-secret",
-    "AuthUsername": "fixture-secret",
-    "ConfigurationKey": "fixture-secret",
+    "AuthPassword": "test-password",
+    "AuthUsername": "fixture-user",
+    "ConfigurationKey": "configured-value",
     "IncludePoster": true,
     "NotificationType": 8080,
-    "ServerUrl": "fixture-secret",
-    "StatelessUrls": "fixture-secret",
-    "Tags": {
-      "kind": "IEnumerable<string>",
-      "value": "fixture"
-    }
+    "ServerUrl": "http://127.0.0.1:19003",
+    "StatelessUrls": "configured-value",
+    "Tags": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs"
 }

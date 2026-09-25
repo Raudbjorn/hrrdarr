@@ -3,28 +3,33 @@
     "auth": "none",
     "capabilities": [
       "customscript-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:customscript"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "argv": [
-            "--event",
-            "grab"
-          ]
+          "malformed": true
         },
         "method": "EXEC",
-        "path": "/fixtures/provider-notification-customscript.sh",
+        "path": "/usr/local/lib/ultrasonic/notify-fixture",
         "query": {},
         "transport": "process-script"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
           "argv": [
@@ -33,8 +38,10 @@
           ]
         },
         "method": "EXEC",
-        "path": "/fixtures/provider-notification-customscript.sh",
-        "query": {},
+        "path": "/usr/local/lib/ultrasonic/notify-fixture",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "process-script"
       }
     }
@@ -49,24 +56,23 @@
       ]
     },
     "method": "EXEC",
-    "path": "/fixtures/provider-notification-customscript.sh",
+    "path": "/usr/local/lib/ultrasonic/notify-fixture",
     "query": {},
     "transport": "process-script"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:customscript",
-      "transport": "process-script"
+      "exit_code": 0
     },
     "normalization": {
-      "content_type": "text/plain",
+      "content_type": "application/json",
       "provider_id": "provider:notification:customscript"
     },
     "status": 200
   },
   "settings": {
-    "Arguments": "fixture-secret",
-    "Path": "fixture-secret"
+    "Arguments": "configured-value",
+    "Path": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs"
 }

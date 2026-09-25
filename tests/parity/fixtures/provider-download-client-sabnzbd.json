@@ -3,32 +3,65 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "nzb-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:sabnzbd"
+    }
   },
   "faults": [
     {
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "url": "https://fixture.invalid/release"
+        "body": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "invalid-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
         },
-        "method": "POST",
-        "path": "/provider-download-client-sabnzbd/enqueue",
-        "query": {},
         "transport": "http-api:Sabnzbd"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
-        "method": "POST",
-        "path": "/provider-download-client-sabnzbd/enqueue",
-        "query": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json"
+        },
+        "transport": "http-api:Sabnzbd"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/api",
+        "query": {
+          "apikey": "fixture-api-key",
+          "mode": "addurl",
+          "name": "https://releases.example.test/fixture.nzb",
+          "output": "json",
+          "timeout": "1"
+        },
         "transport": "http-api:Sabnzbd"
       }
     }
@@ -36,18 +69,23 @@
   "protocol": "http-api:Sabnzbd",
   "provider": "provider:download-client:sabnzbd",
   "request": {
-    "body": {
-      "url": "https://fixture.invalid/release"
+    "body": {},
+    "method": "GET",
+    "path": "/api",
+    "query": {
+      "apikey": "fixture-api-key",
+      "mode": "addurl",
+      "name": "https://releases.example.test/fixture.nzb",
+      "output": "json"
     },
-    "method": "POST",
-    "path": "/provider-download-client-sabnzbd/enqueue",
-    "query": {},
     "transport": "http-api:Sabnzbd"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:sabnzbd",
-      "transport": "http-api:Sabnzbd"
+      "nzo_ids": [
+        "SABnzbd_nzo_fixture"
+      ],
+      "status": true
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,16 +94,16 @@
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
-    "Host": "fixture-secret",
+    "ApiKey": "fixture-api-key",
+    "Host": "http://127.0.0.1:19003",
     "OlderTvPriority": 8080,
-    "Password": "fixture-secret",
+    "Password": "test-password",
     "Port": 8080,
     "RecentTvPriority": 8080,
-    "TvCategory": "fixture-secret",
-    "UrlBase": "fixture-secret",
+    "TvCategory": "configured-value",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true,
-    "Username": "fixture-secret"
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs"
 }

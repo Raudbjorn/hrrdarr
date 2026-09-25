@@ -3,31 +3,52 @@
     "auth": "token:AccessToken",
     "capabilities": [
       "pleximport-catalog-fetch"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:import-list:pleximport"
+    }
   },
   "faults": [
     {
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {},
-        "method": "GET",
-        "path": "/provider-import-list-pleximport/list",
-        "query": {
-          "page": "1"
+        "body": {
+          "authorization": "invalid"
         },
+        "method": "GET",
+        "path": "/library/sections/1/all",
+        "query": {},
         "transport": "http-api:PlexImport"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "malformed": true
+        },
+        "method": "GET",
+        "path": "/library/sections/1/all",
+        "query": {},
+        "transport": "http-api:PlexImport"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-import-list-pleximport/list",
+        "path": "/library/sections/1/all",
         "query": {
-          "page": "1"
+          "timeout": "1"
         },
         "transport": "http-api:PlexImport"
       }
@@ -38,16 +59,18 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-import-list-pleximport/list",
-    "query": {
-      "page": "1"
-    },
+    "path": "/library/sections/1/all",
+    "query": {},
     "transport": "http-api:PlexImport"
   },
   "response": {
     "body": {
-      "provider": "provider:import-list:pleximport",
-      "transport": "http-api:PlexImport"
+      "items": [
+        {
+          "id": 1,
+          "title": "fixture-series"
+        }
+      ]
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,9 +79,9 @@
     "status": 200
   },
   "settings": {
-    "AccessToken": "fixture-secret",
-    "BaseUrl": "fixture-secret",
-    "SignIn": "fixture-secret"
+    "AccessToken": "fixture-api-key",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "SignIn": "configured-value"
   },
   "source": "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs"
 }

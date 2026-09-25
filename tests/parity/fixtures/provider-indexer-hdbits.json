@@ -3,7 +3,15 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "hdbits-release-search"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:indexer:hdbits"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,52 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "method": "search",
+          "params": {
+            "category": [
+              2
+            ],
+            "search": "fixture-series"
+          }
         },
         "method": "POST",
-        "path": "/provider-indexer-hdbits/deliver",
+        "path": "/api/torrents",
         "query": {},
         "transport": "hdbits-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-indexer-hdbits/deliver",
+        "path": "/api/torrents",
         "query": {},
+        "transport": "hdbits-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "method": "search",
+          "params": {
+            "category": [
+              2
+            ],
+            "search": "fixture-series"
+          }
+        },
+        "method": "POST",
+        "path": "/api/torrents",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "hdbits-http-api"
       }
     }
@@ -37,17 +73,28 @@
   "provider": "provider:indexer:hdbits",
   "request": {
     "body": {
-      "event": "grab"
+      "method": "search",
+      "params": {
+        "category": [
+          2
+        ],
+        "search": "fixture-series"
+      }
     },
     "method": "POST",
-    "path": "/provider-indexer-hdbits/deliver",
+    "path": "/api/torrents",
     "query": {},
     "transport": "hdbits-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:indexer:hdbits",
-      "transport": "hdbits-http-api"
+      "data": [
+        {
+          "id": 1,
+          "name": "fixture-series"
+        }
+      ],
+      "status": 0
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,36 +103,18 @@
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
-    "BaseUrl": "fixture-secret",
-    "Categories": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "Codecs": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "FailDownloads": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "Mediums": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "ApiKey": "fixture-api-key",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "Categories": "configured-value",
+    "Codecs": "configured-value",
+    "FailDownloads": "configured-value",
+    "Mediums": "configured-value",
     "MinimumSeeders": 8080,
-    "MultiLanguages": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "MultiLanguages": "configured-value",
     "RejectBlocklistedTorrentHashesWhileGrabbing": true,
     "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
-    "SeedCriteria": {
-      "kind": "SeedCriteriaSettings",
-      "value": "fixture"
-    },
-    "Username": "fixture-secret"
+    "SeedCriteria": "configured-value",
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs"
 }

@@ -3,7 +3,15 @@
     "auth": "token:AppToken",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:torrentfreeboxdownload"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "authorization": "invalid",
+          "operation": "submit",
+          "resource": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-download-client-torrentfreeboxdownload/enqueue",
+        "path": "/api/v8/downloads/add",
         "query": {},
         "transport": "http-api:TorrentFreeboxDownload"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-torrentfreeboxdownload/enqueue",
+        "path": "/api/v8/downloads/add",
         "query": {},
+        "transport": "http-api:TorrentFreeboxDownload"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "operation": "submit",
+          "resource": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/api/v8/downloads/add",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-api:TorrentFreeboxDownload"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:download-client:torrentfreeboxdownload",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "operation": "submit",
+      "resource": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-download-client-torrentfreeboxdownload/enqueue",
+    "path": "/api/v8/downloads/add",
     "query": {},
     "transport": "http-api:TorrentFreeboxDownload"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:torrentfreeboxdownload",
-      "transport": "http-api:TorrentFreeboxDownload"
+      "accepted": true,
+      "id": "fixture-id"
     },
     "normalization": {
       "content_type": "application/json",
@@ -57,12 +84,12 @@
   },
   "settings": {
     "AddPaused": true,
-    "ApiUrl": "fixture-secret",
-    "AppId": "fixture-secret",
-    "AppToken": "fixture-secret",
-    "Category": "fixture-secret",
-    "DestinationDirectory": "fixture-secret",
-    "Host": "fixture-secret",
+    "ApiUrl": "http://127.0.0.1:19003",
+    "AppId": "configured-value",
+    "AppToken": "fixture-api-key",
+    "Category": "configured-value",
+    "DestinationDirectory": "/var/lib/ultrasonic-fixtures",
+    "Host": "http://127.0.0.1:19003",
     "OlderPriority": 8080,
     "Port": 8080,
     "RecentPriority": 8080,

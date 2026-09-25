@@ -44,8 +44,10 @@ fn validate(inventory: &Value, mappings: &Value, contracts: &Value) -> Vec<Strin
             let id = member.as_str().unwrap_or_default();
             if !provider_ids.contains(id) || !members.insert(id) { errors.push("stale or duplicate batch member".into()); }
         }
-        let expected_modules: Vec<_> = rows.iter().filter_map(|id| providers.iter().find(|p| p["id"] == *id).map(|p| p["source"].clone())).collect();
+        let expected_modules: Vec<_> = rows.iter().filter_map(|id| providers.iter().find(|p| p["id"] == *id).map(|p| p["module"].clone())).collect();
         let expected_fixtures: Vec<_> = rows.iter().filter_map(|id| providers.iter().find(|p| p["id"] == *id).map(|p| p["fixture"].clone())).collect();
+        let expected_role = match batch["family"].as_str().unwrap_or_default() { "indexer" => "indexers", "download_client" => "download_clients", "notification" => "notifications", "import_list" => "import_lists", "metadata" => "metadata", _ => "" };
+        if expected_modules.iter().any(|module| !module.as_str().unwrap_or_default().starts_with(&format!("src/providers/{expected_role}/"))) { errors.push("invalid canonical module owner".into()); }
         if batch["module_globs"].as_array().unwrap() != expected_modules.as_slice() || batch["fixture_globs"].as_array().unwrap() != expected_fixtures.as_slice() { errors.push("stale batch fixture".into()); }
     }
     if members != provider_ids { errors.push("missing batch member".into()); }

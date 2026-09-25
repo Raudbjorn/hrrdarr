@@ -3,16 +3,26 @@
     "auth": "none",
     "capabilities": [
       "iptorrents-release-search"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/xml"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:indexer:iptorrents"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-xml",
       "request": {
-        "body": {},
+        "body": {
+          "malformed": true
+        },
         "method": "GET",
-        "path": "/provider-indexer-iptorrents/rss",
+        "path": "/t",
         "query": {
           "q": "fixture-series"
         },
@@ -20,14 +30,15 @@
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-indexer-iptorrents/rss",
+        "path": "/t",
         "query": {
-          "q": "fixture-series"
+          "q": "fixture-series",
+          "timeout": "1"
         },
         "transport": "iptorrents-rss-feed"
       }
@@ -38,14 +49,14 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-indexer-iptorrents/rss",
+    "path": "/t",
     "query": {
       "q": "fixture-series"
     },
     "transport": "iptorrents-rss-feed"
   },
   "response": {
-    "body": "<?xml version=\"1.0\"?><rss/>",
+    "body": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>fixture-series</title><guid>fixture-guid</guid></item></channel></rss>",
     "normalization": {
       "content_type": "application/xml",
       "provider_id": "provider:indexer:iptorrents"
@@ -53,22 +64,13 @@
     "status": 200
   },
   "settings": {
-    "BaseUrl": "fixture-secret",
-    "FailDownloads": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "BaseUrl": "http://127.0.0.1:19003",
+    "FailDownloads": "configured-value",
     "MinimumSeeders": 8080,
-    "MultiLanguages": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "MultiLanguages": "configured-value",
     "RejectBlocklistedTorrentHashesWhileGrabbing": true,
     "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
-    "SeedCriteria": {
-      "kind": "SeedCriteriaSettings",
-      "value": "fixture"
-    }
+    "SeedCriteria": "configured-value"
   },
   "source": "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs"
 }

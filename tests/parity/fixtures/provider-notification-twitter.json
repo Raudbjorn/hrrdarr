@@ -3,7 +3,15 @@
     "auth": "token:AccessToken+AccessTokenSecret+ConsumerKey",
     "capabilities": [
       "twitter-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:twitter"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "message": "grabbed",
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-twitter/deliver",
+        "path": "/2/tweets",
         "query": {},
         "transport": "twitter-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-twitter/deliver",
+        "path": "/2/tweets",
         "query": {},
+        "transport": "twitter-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "title": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/2/tweets",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "twitter-http-api"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:notification:twitter",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-twitter/deliver",
+    "path": "/2/tweets",
     "query": {},
     "transport": "twitter-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:twitter",
-      "transport": "twitter-http-api"
+      "accepted": true,
+      "provider": "twitter"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,13 +83,13 @@
     "status": 200
   },
   "settings": {
-    "AccessToken": "fixture-secret",
-    "AccessTokenSecret": "fixture-secret",
-    "AuthorizeNotification": "fixture-secret",
-    "ConsumerKey": "fixture-secret",
-    "ConsumerSecret": "fixture-secret",
+    "AccessToken": "fixture-api-key",
+    "AccessTokenSecret": "fixture-api-key",
+    "AuthorizeNotification": "configured-value",
+    "ConsumerKey": "configured-value",
+    "ConsumerSecret": "fixture-api-key",
     "DirectMessage": true,
-    "Mention": "fixture-secret"
+    "Mention": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs"
 }

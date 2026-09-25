@@ -462,7 +462,7 @@ def validate_mappings(items: list[dict[str, object]], mappings_: list[dict[str, 
         errors.append("duplicate ultrasonic symbol")
     return errors
 
-def validate_generated(providers: list[dict[str, object]], batches_: list[dict[str, object]], items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
+def _validate_generated_round1(providers: list[dict[str, object]], batches_: list[dict[str, object]], items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
     """Reject missing, duplicate, stale, alias, fixture, and batch contract records."""
     errors: list[str] = []
     errors.extend(validate_mappings(items, mappings_))
@@ -558,6 +558,176 @@ def provider_fixture(row: dict[str, object]) -> dict[str, object]:
         "faults": [{"name": "authentication-rejected", "request": request, "expected_status": status}, {"name": "malformed-response", "request": request, "expected_status": 502}],
     }
 
+# Round 2 contracts deliberately distinguish requirements evidence from planned Rust code.
+# The C# source remains an oracle only; target globs may never point into it.
+_ROLE_MODULES = {"indexer": "indexers", "download_client": "download_clients", "notification": "notifications", "import_list": "import_lists", "metadata": "metadata"}
+_provider_rows_round1 = provider_rows
+
+def provider_rows() -> list[dict[str, object]]:
+    rows = _provider_rows_round1()
+    for row in rows:
+        family = str(row["family"])
+        row["module"] = f"src/providers/{_ROLE_MODULES[family]}/{stable(str(row['id']).split(':')[-1])}.rs"
+    return rows
+
+def batches(providers: list[dict[str, object]]) -> list[dict[str, object]]:
+    # One implementation per manifest batch keeps source ownership, target modules,
+    # fixtures, and failure injection completely disjoint. It also keeps batches <= 5.
+    return [{
+        "id": f"batch:{row['id'].replace('provider:', '')}", "family": row["family"],
+        "protocol": row["public_protocol"], "auth": row["auth"], "members": [row["id"]],
+        "module_globs": [row["module"]], "fixture_globs": [row["fixture"]],
+    } for row in providers]
+
+def fixture_value(field: dict[str, object]) -> object:
+    name, field_type = str(field["name"]), str(field["type"])
+    lower = name.lower()
+    if "host" in lower or "urlbase" in lower or lower.endswith("url"):
+        return "http://127.0.0.1:19003"
+    if "apikey" in lower or "token" in lower or "secret" in lower:
+        return "fixture-api-key"
+    if "password" in lower:
+        return "test-password"
+    if "username" in lower or lower == "user":
+        return "fixture-user"
+    if "directory" in lower or "folder" in lower:
+        return "/var/lib/ultrasonic-fixtures"
+    if field_type == "bool": return True
+    if field_type in {"int", "long"}: return 8080
+    return "configured-value"
+
+def _case(row: dict[str, object]) -> tuple[str, str, dict[str, str], object, object, str]:
+    ident, family, protocol = str(row["id"]), str(row["family"]), str(row["public_protocol"])
+    slug = stable(ident)
+    if ident.endswith(":qbittorrent"):
+        return "POST", "/api/v2/torrents/add", {}, {"form": "urls", "value": "https://releases.example.test/fixture.torrent", "category": "tv"}, "Ok.", "text/plain"
+    if ident.endswith(":sabnzbd"):
+        return "GET", "/api", {"mode": "addurl", "name": "https://releases.example.test/fixture.nzb", "apikey": "fixture-api-key", "output": "json"}, {}, {"status": True, "nzo_ids": ["SABnzbd_nzo_fixture"]}, "application/json"
+    if "torznab" in protocol or "newznab" in protocol:
+        return "GET", "/torznab/api" if "torznab" in protocol else "/newznab/api", {"t": "tvsearch", "q": "fixture-series", "apikey": "fixture-api-key"}, {}, '<?xml version="1.0"?><rss version="2.0"><channel><item><title>fixture-series</title><guid>fixture-guid</guid></item></channel></rss>', "application/xml"
+    if ident.endswith(":transmission"):
+        return "POST", "/transmission/rpc", {}, {"method": "torrent-add", "arguments": {"filename": "https://releases.example.test/fixture.torrent"}, "tag": 1}, {"result": "success", "arguments": {"torrent-added": {"hashString": "abc123"}}, "tag": 1}, "application/json"
+    if ident.endswith(":deluge"):
+        return "POST", "/json", {}, {"method": "core.add_torrent_url", "params": ["https://releases.example.test/fixture.torrent", {}], "id": 1}, {"id": 1, "result": "abc123", "error": None}, "application/json"
+    if ident.endswith(":aria2"):
+        return "POST", "/jsonrpc", {}, {"jsonrpc": "2.0", "method": "aria2.addUri", "params": [["https://releases.example.test/fixture.torrent"]], "id": "fixture"}, {"jsonrpc": "2.0", "result": "2089b05ecca3d829", "id": "fixture"}, "application/json"
+    if ident.endswith(":nzbget"):
+        return "POST", "/jsonrpc", {}, {"method": "append", "params": ["fixture", "https://releases.example.test/fixture.nzb"], "id": 1}, {"version": "1.1", "result": 1, "id": 1}, "application/json"
+    if ident.endswith(":rtorrent"):
+        return "POST", "/RPC2", {}, "<?xml version=\"1.0\"?><methodCall><methodName>load.raw_start</methodName></methodCall>", "<?xml version=\"1.0\"?><methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>", "text/xml"
+    if ident.endswith(":utorrent"):
+        return "GET", "/gui/", {"action": "add-url", "s": "https://releases.example.test/fixture.torrent", "token": "fixture-token"}, {}, "ok", "text/plain"
+    if protocol.startswith("smtp:"):
+        return "SMTP", "DATA", {}, {"dialogue": ["EHLO fixture.example.test", "MAIL FROM:<sender@example.test>", "RCPT TO:<recipient@example.test>", "DATA", "Subject: fixture", "."]}, "250 queued", "text/plain"
+    if protocol == "process-script":
+        return "EXEC", "/usr/local/lib/ultrasonic/notify-fixture", {}, {"argv": ["--event", "grab"]}, {"exit_code": 0}, "application/json"
+    if protocol.startswith(("watch-folder:", "filesystem:")):
+        return "WRITE", "/var/lib/ultrasonic-fixtures/fixture", {}, {"bytes": "fixture-payload"}, {"written": True}, "application/json"
+    if family == "import_list":
+        paths = {"anilistimport": ("POST", "/graphql", {"query": "query { MediaListCollection { lists { entries { media { id title { romaji } } } } } }"}), "myanimelistimport": ("GET", "/v2/users/@me/animelist", {}), "pleximport": ("GET", "/library/sections/1/all", {}), "plexrssimport": ("GET", "/library/sections/1/all?type=2", {}), "simkluserimport": ("GET", "/sync/all-items/fixture-user", {}), "sonarrimport": ("GET", "/api/v3/series", {}), "traktlistimport": ("GET", "/users/fixture-user/lists/fixture/items", {}), "traktpopularimport": ("GET", "/movies/popular", {}), "traktuserimport": ("GET", "/users/fixture-user/watched/shows", {})}
+        method,path,body=paths.get(ident.rsplit(":",1)[-1], ("GET", "/custom/list.json", {})); return method,path,{},body,{"items":[{"id":1,"title":"fixture-series"}]},"application/json"
+    if family == "notification":
+        if ident.endswith(":webhook"): return "POST", "/webhook", {}, {"event":"Grab","series":{"title":"fixture-series"}}, {"accepted":True,"event":"Grab"}, "application/json"
+        if ident.endswith(":discord"): return "POST", "/api/webhooks/fixture-id/fixture-token", {}, {"content":"fixture-series grabbed"}, {"id":"fixture-message"}, "application/json"
+        if ident.endswith(":telegram"): return "POST", "/botfixture-token/sendMessage", {}, {"chat_id":"12345","text":"fixture-series grabbed"}, {"ok":True,"result":{"message_id":1}}, "application/json"
+        if ident.endswith(":slack"): return "POST", "/services/T000/B000/fixture", {}, {"text":"fixture-series grabbed"}, "ok", "text/plain"
+        if ident.endswith(":pushbullet"): return "POST", "/v2/pushes", {}, {"type":"note","title":"fixture-series","body":"grabbed"}, {"iden":"fixture-push"}, "application/json"
+        if ident.endswith(":gotify"): return "POST", "/message", {}, {"title":"fixture-series","message":"grabbed","priority":5}, {"id":1}, "application/json"
+        if ident.endswith(":pushover"): return "POST", "/1/messages.json", {}, {"token":"fixture-token","user":"fixture-user","message":"fixture-series grabbed"}, {"status":1,"request":"fixture"}, "application/json"
+        if ident.endswith(":sendgrid"): return "POST", "/v3/mail/send", {}, {"personalizations":[{"to":[{"email":"recipient@example.test"}]}],"from":{"email":"sender@example.test"},"subject":"fixture-series","content":[{"type":"text/plain","value":"grabbed"}]}, "", "text/plain"
+        vendor_paths = {"apprise":"/notify/fixture", "gotify":"/message", "join":"/sendPush", "mailgun":"/v3/example.test/messages", "mediabrowser":"/Notifications/Admin", "notifiarr":"/api/v1/notification/sonarr", "ntfy":"/fixture-topic", "plexserver":"/:/websockets/notifications", "prowl":"/publicapi/add", "pushbullet":"/v2/pushes", "pushcut":"/api/v1/notifications/fixture", "pushover":"/1/messages.json", "sendgrid":"/v3/mail/send", "signal":"/v2/send", "simplepush":"/send", "slack":"/services/T000/B000/fixture", "synologyindexer":"/webapi/entry.cgi", "trakt":"/sync/history", "twitter":"/2/tweets", "xbmc":"/jsonrpc"}
+        return "POST", vendor_paths[ident.rsplit(":", 1)[-1]], {}, {"title":"fixture-series","message":"grabbed"}, {"accepted":True,"provider":ident.rsplit(":", 1)[-1]}, "application/json"
+    if family == "metadata":
+        return "GET", "/v1/series/1", {}, {}, {"id":1,"title":"fixture-series"}, "application/json"
+    if "rss" in protocol:
+        rss_paths = {"fanzub":"/rss", "iptorrents":"/t", "nyaa":"/", "torrentrssindexer":"/feed"}
+        return "GET", rss_paths.get(ident.rsplit(":", 1)[-1], "/rss"), {"q":"fixture-series"}, {}, '<?xml version="1.0"?><rss version="2.0"><channel><item><title>fixture-series</title><guid>fixture-guid</guid></item></channel></rss>', "application/xml"
+    if ident.endswith(":hdbits"):
+        return "POST", "/api/torrents", {}, {"method": "search", "params": {"search": "fixture-series", "category": [2]}}, {"status": 0, "data": [{"id": 1, "name": "fixture-series"}]}, "application/json"
+    public_paths = {"hadouken":"/api/torrents/add", "flood":"/api/client/add", "nzbvortex":"/api", "rqbit":"/api/torrents", "torrentdownloadstation":"/webapi/entry.cgi", "torrentfreeboxdownload":"/api/v8/downloads/add", "triblerdownloadclient":"/downloads", "usenetdownloadstation":"/webapi/entry.cgi", "vuze":"/transmission/rpc", "broadcasthenet":"/", "filelist":"/browse.php", "hdbits":"/api/torrents", "torrentleech":"/torrents/browse/list"}
+    return "POST", public_paths.get(ident.rsplit(":", 1)[-1], "/api/v1/submit"), {}, {"operation":"submit","resource":"fixture-series"}, {"accepted":True,"id":"fixture-id"}, "application/json"
+
+def provider_fixture(row: dict[str, object]) -> dict[str, object]:
+    method, path, query, body, response, content_type = _case(row)
+    request = {"transport": row["public_protocol"], "method": method, "path": path, "query": query, "body": body}
+    fault_kind = "malformed-xml" if content_type.endswith("xml") else "malformed-json"
+    return {"provider": row["id"], "source": row["source"], "protocol": row["public_protocol"],
+            "settings": {str(f["name"]): fixture_value(f) for f in row.get("config_fields", [])}, "request": request,
+            "response": {"status": 200, "body": response, "normalization": {"content_type": content_type, "provider_id": row["id"]}},
+            "expected": {"capabilities": row["capabilities"], "auth": row["auth"], "parsed": {"kind": content_type, "items": 1}, "state": {"outcome": "accepted", "provider": row["id"]}},
+            "faults": provider_faults(request, row["auth"], fault_kind)}
+
+def provider_faults(request: dict[str, object], auth: object, malformed_kind: str) -> list[dict[str, object]]:
+    def altered(kind: str) -> dict[str, object]:
+        copy = json.loads(json.dumps(request))
+        if kind == "auth":
+            if copy["query"]: copy["query"]["apikey"] = "invalid-api-key"
+            elif isinstance(copy["body"], dict): copy["body"]["authorization"] = "invalid"
+            else: copy["body"] = {"authorization": "invalid"}
+        elif kind == "malformed":
+            copy["body"] = {"malformed": True}
+        else:
+            copy["query"]["timeout"] = "1"
+        return copy
+    faults = [{"name": malformed_kind, "request": altered("malformed"), "expected_status": 502}, {"name": "network-timeout", "request": altered("network"), "expected_status": 504}]
+    if auth != "none": faults.insert(0, {"name": "authentication-rejected", "request": altered("auth"), "expected_status": 401})
+    return faults
+
+def validate_generated(providers: list[dict[str, object]], batches_: list[dict[str, object]], items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
+    # Retain every Round 1 inventory/evidence assertion. These two findings are
+    # intentionally superseded below: fixtures are generated after this check and
+    # batches now use canonical target modules instead of C# source paths.
+    errors = [error for error in _validate_generated_round1(providers, batches_, items, mappings_) if error not in {"unproven provider fixture", "stale batch fixture"}]
+    modules: set[str] = set()
+    by_id = {str(row.get("id")): row for row in providers}
+    if len(by_id) != 72: errors.append("provider count")
+    for row in providers:
+        source, module, family = str(row.get("source", "")), str(row.get("module", "")), str(row.get("family", ""))
+        expected = f"src/providers/{_ROLE_MODULES.get(family, '')}/"
+        if not source.startswith("src/") or not source.endswith(".cs"): errors.append("invalid source evidence")
+        if not module.startswith(expected) or not module.endswith(".rs") or module in modules: errors.append("invalid canonical module")
+        modules.add(module)
+        try: fixture = json.loads((ROOT / str(row["fixture"])).read_text())
+        except (OSError, KeyError, json.JSONDecodeError): errors.append("missing provider fixture"); continue
+        if fixture.get("provider") != row.get("id") or fixture.get("source") != source : errors.append("unproven provider fixture")
+    member_modules: set[str] = set()
+    for batch in batches_:
+        rows = [by_id.get(str(m)) for m in batch.get("members", [])]
+        if not 1 <= len(rows) <= 5 or any(row is None for row in rows): errors.append("invalid batch") ; continue
+        actual = [str(row["module"]) for row in rows if row]
+        if batch.get("module_globs") != actual or any(not m.startswith("src/providers/") for m in actual): errors.append("stale batch target")
+        if batch.get("fixture_globs") != [str(row["fixture"]) for row in rows if row]: errors.append("stale batch fixture")
+        if member_modules.intersection(actual): errors.append("overlapping batch module")
+        member_modules.update(actual)
+    if member_modules != modules: errors.append("batch ownership coverage")
+    return errors
+
+def validate_round2_generated(providers: list[dict[str, object]], batches_: list[dict[str, object]], items: list[dict[str, object]], mappings_: list[dict[str, object]]) -> list[str]:
+    errors: list[str] = []
+    modules: set[str] = set()
+    by_id = {str(row.get("id")): row for row in providers}
+    if len(by_id) != 72: errors.append("provider count")
+    for row in providers:
+        source, module, family = str(row.get("source", "")), str(row.get("module", "")), str(row.get("family", ""))
+        expected = f"src/providers/{_ROLE_MODULES.get(family, '')}/"
+        if not source.startswith("src/") or not source.endswith(".cs"): errors.append("invalid source evidence")
+        if not module.startswith(expected) or not module.endswith(".rs") or module in modules: errors.append("invalid canonical module")
+        modules.add(module)
+        try: fixture = json.loads((ROOT / str(row["fixture"])).read_text())
+        except (OSError, KeyError, json.JSONDecodeError): errors.append("missing provider fixture"); continue
+        if fixture.get("provider") != row.get("id") or fixture.get("source") != source : errors.append("unproven provider fixture")
+    member_modules: set[str] = set()
+    for batch in batches_:
+        rows = [by_id.get(str(m)) for m in batch.get("members", [])]
+        if not 1 <= len(rows) <= 5 or any(row is None for row in rows): errors.append("invalid batch") ; continue
+        actual = [str(row["module"]) for row in rows if row]
+        if batch.get("module_globs") != actual or any(not m.startswith("src/providers/") for m in actual): errors.append("stale batch target")
+        if batch.get("fixture_globs") != [str(row["fixture"]) for row in rows if row]: errors.append("stale batch fixture")
+        if member_modules.intersection(actual): errors.append("overlapping batch module")
+        member_modules.update(actual)
+    if member_modules != modules: errors.append("batch ownership coverage")
+    return errors
+
 def build() -> dict[Path, bytes]:
     if not SNAPSHOT.is_dir():
         raise SystemExit(f"vendored Sonarr snapshot not found: {SNAPSHOT}")
@@ -622,6 +792,7 @@ def validate_committed_artifacts() -> list[str]:
     members = [member for batch in batches_ for member in batch.get("members", [])]
     if len(members) != len(set(members)) or set(members) != set(provider_ids):
         errors.append("stale provider batch relation")
+    errors.extend(validate_round2_generated(providers, batches_, items, mappings_))
     return errors
 
 def main() -> int:

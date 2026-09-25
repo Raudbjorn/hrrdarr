@@ -3,32 +3,42 @@
     "auth": "none",
     "capabilities": [
       "metadata-nfo-export"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:metadata:metadata-nfo"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "bytes": "fixture-payload"
+          "malformed": true
         },
         "method": "WRITE",
-        "path": "/downloads/provider-metadata-metadata-nfo.fixture",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
         "query": {},
         "transport": "filesystem:XbmcMetadata"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
           "bytes": "fixture-payload"
         },
         "method": "WRITE",
-        "path": "/downloads/provider-metadata-metadata-nfo.fixture",
-        "query": {},
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "filesystem:XbmcMetadata"
       }
     }
@@ -40,17 +50,16 @@
       "bytes": "fixture-payload"
     },
     "method": "WRITE",
-    "path": "/downloads/provider-metadata-metadata-nfo.fixture",
+    "path": "/var/lib/ultrasonic-fixtures/fixture",
     "query": {},
     "transport": "filesystem:XbmcMetadata"
   },
   "response": {
     "body": {
-      "provider": "provider:metadata:metadata-nfo",
-      "transport": "filesystem:XbmcMetadata"
+      "written": true
     },
     "normalization": {
-      "content_type": "application/octet-stream",
+      "content_type": "application/json",
       "provider_id": "provider:metadata:metadata-nfo"
     },
     "status": 200
@@ -63,7 +72,7 @@
     "SeriesImages": true,
     "SeriesMetadata": true,
     "SeriesMetadataEpisodeGuide": true,
-    "SeriesMetadataUrl": true
+    "SeriesMetadataUrl": "http://127.0.0.1:19003"
   },
   "source": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs"
 }

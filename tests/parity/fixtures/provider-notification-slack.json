@@ -3,32 +3,42 @@
     "auth": "none",
     "capabilities": [
       "slack-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "text/plain"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:slack"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-slack/deliver",
+        "path": "/services/T000/B000/fixture",
         "query": {},
         "transport": "http-webhook:Slack"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
-          "event": "grab"
+          "text": "fixture-series grabbed"
         },
         "method": "POST",
-        "path": "/provider-notification-slack/deliver",
-        "query": {},
+        "path": "/services/T000/B000/fixture",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-webhook:Slack"
       }
     }
@@ -37,29 +47,26 @@
   "provider": "provider:notification:slack",
   "request": {
     "body": {
-      "event": "grab"
+      "text": "fixture-series grabbed"
     },
     "method": "POST",
-    "path": "/provider-notification-slack/deliver",
+    "path": "/services/T000/B000/fixture",
     "query": {},
     "transport": "http-webhook:Slack"
   },
   "response": {
-    "body": {
-      "provider": "provider:notification:slack",
-      "transport": "http-webhook:Slack"
-    },
+    "body": "ok",
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "text/plain",
       "provider_id": "provider:notification:slack"
     },
     "status": 200
   },
   "settings": {
-    "Channel": "fixture-secret",
-    "Icon": "fixture-secret",
-    "Username": "fixture-secret",
-    "WebHookUrl": "fixture-secret"
+    "Channel": "configured-value",
+    "Icon": "configured-value",
+    "Username": "fixture-user",
+    "WebHookUrl": "http://127.0.0.1:19003"
   },
   "source": "src/NzbDrone.Core/Notifications/Slack/Slack.cs"
 }

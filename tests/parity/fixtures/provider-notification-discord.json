@@ -3,32 +3,42 @@
     "auth": "none",
     "capabilities": [
       "discord-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:discord"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-discord/deliver",
+        "path": "/api/webhooks/fixture-id/fixture-token",
         "query": {},
         "transport": "http-webhook:Discord"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
-          "event": "grab"
+          "content": "fixture-series grabbed"
         },
         "method": "POST",
-        "path": "/provider-notification-discord/deliver",
-        "query": {},
+        "path": "/api/webhooks/fixture-id/fixture-token",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-webhook:Discord"
       }
     }
@@ -37,17 +47,16 @@
   "provider": "provider:notification:discord",
   "request": {
     "body": {
-      "event": "grab"
+      "content": "fixture-series grabbed"
     },
     "method": "POST",
-    "path": "/provider-notification-discord/deliver",
+    "path": "/api/webhooks/fixture-id/fixture-token",
     "query": {},
     "transport": "http-webhook:Discord"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:discord",
-      "transport": "http-webhook:Discord"
+      "id": "fixture-message"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,22 +65,13 @@
     "status": 200
   },
   "settings": {
-    "Author": "fixture-secret",
-    "Avatar": "fixture-secret",
-    "GrabFields": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "ImportFields": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "ManualInteractionFields": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "Username": "fixture-secret",
-    "WebHookUrl": "fixture-secret"
+    "Author": "configured-value",
+    "Avatar": "configured-value",
+    "GrabFields": "configured-value",
+    "ImportFields": "configured-value",
+    "ManualInteractionFields": "configured-value",
+    "Username": "fixture-user",
+    "WebHookUrl": "http://127.0.0.1:19003"
   },
   "source": "src/NzbDrone.Core/Notifications/Discord/Discord.cs"
 }

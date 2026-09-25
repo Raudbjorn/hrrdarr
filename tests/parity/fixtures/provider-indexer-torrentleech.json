@@ -3,7 +3,15 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "torrentleech-release-search"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:indexer:torrentleech"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "operation": "submit",
+          "resource": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-indexer-torrentleech/deliver",
+        "path": "/torrents/browse/list",
         "query": {},
         "transport": "torrentleech-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-indexer-torrentleech/deliver",
+        "path": "/torrents/browse/list",
         "query": {},
+        "transport": "torrentleech-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "operation": "submit",
+          "resource": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/torrents/browse/list",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "torrentleech-http-api"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:indexer:torrentleech",
   "request": {
     "body": {
-      "event": "grab"
+      "operation": "submit",
+      "resource": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-indexer-torrentleech/deliver",
+    "path": "/torrents/browse/list",
     "query": {},
     "transport": "torrentleech-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:indexer:torrentleech",
-      "transport": "torrentleech-http-api"
+      "accepted": true,
+      "id": "fixture-id"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,23 +83,14 @@
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
-    "BaseUrl": "fixture-secret",
-    "FailDownloads": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "ApiKey": "fixture-api-key",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "FailDownloads": "configured-value",
     "MinimumSeeders": 8080,
-    "MultiLanguages": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "MultiLanguages": "configured-value",
     "RejectBlocklistedTorrentHashesWhileGrabbing": true,
     "RejectTorrentFilesWithBlockedExtensionsWhileGrabbing": true,
-    "SeedCriteria": {
-      "kind": "SeedCriteriaSettings",
-      "value": "fixture"
-    }
+    "SeedCriteria": "configured-value"
   },
   "source": "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs"
 }

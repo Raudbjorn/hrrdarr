@@ -3,31 +3,52 @@
     "auth": "token:AccessToken+RefreshToken",
     "capabilities": [
       "simkluserimport-catalog-fetch"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:import-list:simkluserimport"
+    }
   },
   "faults": [
     {
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {},
-        "method": "GET",
-        "path": "/provider-import-list-simkluserimport/list",
-        "query": {
-          "page": "1"
+        "body": {
+          "authorization": "invalid"
         },
+        "method": "GET",
+        "path": "/sync/all-items/fixture-user",
+        "query": {},
         "transport": "http-api:SimklUserImport"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "malformed": true
+        },
+        "method": "GET",
+        "path": "/sync/all-items/fixture-user",
+        "query": {},
+        "transport": "http-api:SimklUserImport"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-import-list-simkluserimport/list",
+        "path": "/sync/all-items/fixture-user",
         "query": {
-          "page": "1"
+          "timeout": "1"
         },
         "transport": "http-api:SimklUserImport"
       }
@@ -38,16 +59,18 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-import-list-simkluserimport/list",
-    "query": {
-      "page": "1"
-    },
+    "path": "/sync/all-items/fixture-user",
+    "query": {},
     "transport": "http-api:SimklUserImport"
   },
   "response": {
     "body": {
-      "provider": "provider:import-list:simkluserimport",
-      "transport": "http-api:SimklUserImport"
+      "items": [
+        {
+          "id": 1,
+          "title": "fixture-series"
+        }
+      ]
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,17 +79,14 @@
     "status": 200
   },
   "settings": {
-    "AccessToken": "fixture-secret",
-    "AuthUser": "fixture-secret",
-    "BaseUrl": "fixture-secret",
-    "Expires": {
-      "kind": "DateTime",
-      "value": "fixture"
-    },
+    "AccessToken": "fixture-api-key",
+    "AuthUser": "configured-value",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "Expires": "configured-value",
     "ListType": 8080,
-    "RefreshToken": "fixture-secret",
+    "RefreshToken": "fixture-api-key",
     "ShowType": 8080,
-    "SignIn": "fixture-secret"
+    "SignIn": "configured-value"
   },
   "source": "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs"
 }

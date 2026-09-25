@@ -3,7 +3,15 @@
     "auth": "optional-smtp-username-password",
     "capabilities": [
       "email-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "text/plain"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:email"
+    }
   },
   "faults": [
     {
@@ -11,11 +19,13 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
+          "authorization": "invalid",
           "dialogue": [
-            "EHLO fixture",
-            "MAIL FROM:<fixture@example.test>",
-            "RCPT TO:<user@example.test>",
+            "EHLO fixture.example.test",
+            "MAIL FROM:<sender@example.test>",
+            "RCPT TO:<recipient@example.test>",
             "DATA",
+            "Subject: fixture",
             "."
           ]
         },
@@ -27,20 +37,36 @@
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "malformed": true
+        },
+        "method": "SMTP",
+        "path": "DATA",
+        "query": {},
+        "transport": "smtp:Email"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
           "dialogue": [
-            "EHLO fixture",
-            "MAIL FROM:<fixture@example.test>",
-            "RCPT TO:<user@example.test>",
+            "EHLO fixture.example.test",
+            "MAIL FROM:<sender@example.test>",
+            "RCPT TO:<recipient@example.test>",
             "DATA",
+            "Subject: fixture",
             "."
           ]
         },
         "method": "SMTP",
         "path": "DATA",
-        "query": {},
+        "query": {
+          "timeout": "1"
+        },
         "transport": "smtp:Email"
       }
     }
@@ -50,10 +76,11 @@
   "request": {
     "body": {
       "dialogue": [
-        "EHLO fixture",
-        "MAIL FROM:<fixture@example.test>",
-        "RCPT TO:<user@example.test>",
+        "EHLO fixture.example.test",
+        "MAIL FROM:<sender@example.test>",
+        "RCPT TO:<recipient@example.test>",
         "DATA",
+        "Subject: fixture",
         "."
       ]
     },
@@ -63,10 +90,7 @@
     "transport": "smtp:Email"
   },
   "response": {
-    "body": {
-      "provider": "provider:notification:email",
-      "transport": "smtp:Email"
-    },
+    "body": "250 queued",
     "normalization": {
       "content_type": "text/plain",
       "provider_id": "provider:notification:email"
@@ -74,24 +98,15 @@
     "status": 200
   },
   "settings": {
-    "Bcc": {
-      "kind": "IEnumerable<string>",
-      "value": "fixture"
-    },
-    "Cc": {
-      "kind": "IEnumerable<string>",
-      "value": "fixture"
-    },
-    "From": "fixture-secret",
-    "Password": "fixture-secret",
+    "Bcc": "configured-value",
+    "Cc": "configured-value",
+    "From": "configured-value",
+    "Password": "test-password",
     "Port": 8080,
-    "Server": "fixture-secret",
-    "To": {
-      "kind": "IEnumerable<string>",
-      "value": "fixture"
-    },
+    "Server": "configured-value",
+    "To": "configured-value",
     "UseEncryption": 8080,
-    "Username": "fixture-secret"
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Notifications/Email/Email.cs"
 }

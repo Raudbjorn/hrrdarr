@@ -3,32 +3,43 @@
     "auth": "none",
     "capabilities": [
       "synologyindexer-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:synologyindexer"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-synologyindexer/deliver",
+        "path": "/webapi/entry.cgi",
         "query": {},
         "transport": "synologyindexer-http-api"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
-          "event": "grab"
+          "message": "grabbed",
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-synologyindexer/deliver",
-        "query": {},
+        "path": "/webapi/entry.cgi",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "synologyindexer-http-api"
       }
     }
@@ -37,17 +48,18 @@
   "provider": "provider:notification:synologyindexer",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-synologyindexer/deliver",
+    "path": "/webapi/entry.cgi",
     "query": {},
     "transport": "synologyindexer-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:synologyindexer",
-      "transport": "synologyindexer-http-api"
+      "accepted": true,
+      "provider": "synologyindexer"
     },
     "normalization": {
       "content_type": "application/json",

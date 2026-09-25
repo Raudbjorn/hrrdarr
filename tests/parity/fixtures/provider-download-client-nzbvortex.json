@@ -3,7 +3,15 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "nzb-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:nzbvortex"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "authorization": "invalid",
+          "operation": "submit",
+          "resource": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-download-client-nzbvortex/enqueue",
+        "path": "/api",
         "query": {},
         "transport": "http-api:NzbVortex"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-nzbvortex/enqueue",
+        "path": "/api",
         "query": {},
+        "transport": "http-api:NzbVortex"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "operation": "submit",
+          "resource": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/api",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-api:NzbVortex"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:download-client:nzbvortex",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "operation": "submit",
+      "resource": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-download-client-nzbvortex/enqueue",
+    "path": "/api",
     "query": {},
     "transport": "http-api:NzbVortex"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:nzbvortex",
-      "transport": "http-api:NzbVortex"
+      "accepted": true,
+      "id": "fixture-id"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,13 +83,13 @@
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
-    "Host": "fixture-secret",
+    "ApiKey": "fixture-api-key",
+    "Host": "http://127.0.0.1:19003",
     "OlderTvPriority": 8080,
     "Port": 8080,
     "RecentTvPriority": 8080,
-    "TvCategory": "fixture-secret",
-    "UrlBase": "fixture-secret"
+    "TvCategory": "configured-value",
+    "UrlBase": "http://127.0.0.1:19003"
   },
   "source": "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs"
 }

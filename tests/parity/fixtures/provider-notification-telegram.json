@@ -3,7 +3,15 @@
     "auth": "token:BotToken",
     "capabilities": [
       "telegram-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:telegram"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "chat_id": "12345",
+          "text": "fixture-series grabbed"
         },
         "method": "POST",
-        "path": "/provider-notification-telegram/deliver",
+        "path": "/botfixture-token/sendMessage",
         "query": {},
         "transport": "telegram-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-telegram/deliver",
+        "path": "/botfixture-token/sendMessage",
         "query": {},
+        "transport": "telegram-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "chat_id": "12345",
+          "text": "fixture-series grabbed"
+        },
+        "method": "POST",
+        "path": "/botfixture-token/sendMessage",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "telegram-http-api"
       }
     }
@@ -37,17 +63,20 @@
   "provider": "provider:notification:telegram",
   "request": {
     "body": {
-      "event": "grab"
+      "chat_id": "12345",
+      "text": "fixture-series grabbed"
     },
     "method": "POST",
-    "path": "/provider-notification-telegram/deliver",
+    "path": "/botfixture-token/sendMessage",
     "query": {},
     "transport": "telegram-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:telegram",
-      "transport": "telegram-http-api"
+      "ok": true,
+      "result": {
+        "message_id": 1
+      }
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,20 +85,14 @@
     "status": 200
   },
   "settings": {
-    "BotToken": "fixture-secret",
-    "ChatId": "fixture-secret",
+    "BotToken": "fixture-api-key",
+    "ChatId": "configured-value",
     "IncludeAppNameInTitle": true,
     "IncludeInstanceNameInTitle": true,
     "LinkPreview": 8080,
-    "MetadataLinks": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "MetadataLinks": "configured-value",
     "SendSilently": true,
-    "TopicId": {
-      "kind": "int?",
-      "value": "fixture"
-    }
+    "TopicId": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs"
 }

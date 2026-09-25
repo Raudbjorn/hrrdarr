@@ -3,32 +3,42 @@
     "auth": "none",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:torrentblackhole"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "bytes": "fixture-payload"
+          "malformed": true
         },
         "method": "WRITE",
-        "path": "/downloads/provider-download-client-torrentblackhole.fixture",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
         "query": {},
         "transport": "watch-folder:TorrentBlackhole"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
           "bytes": "fixture-payload"
         },
         "method": "WRITE",
-        "path": "/downloads/provider-download-client-torrentblackhole.fixture",
-        "query": {},
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "watch-folder:TorrentBlackhole"
       }
     }
@@ -40,27 +50,26 @@
       "bytes": "fixture-payload"
     },
     "method": "WRITE",
-    "path": "/downloads/provider-download-client-torrentblackhole.fixture",
+    "path": "/var/lib/ultrasonic-fixtures/fixture",
     "query": {},
     "transport": "watch-folder:TorrentBlackhole"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:torrentblackhole",
-      "transport": "watch-folder:TorrentBlackhole"
+      "written": true
     },
     "normalization": {
-      "content_type": "application/octet-stream",
+      "content_type": "application/json",
       "provider_id": "provider:download-client:torrentblackhole"
     },
     "status": 200
   },
   "settings": {
-    "MagnetFileExtension": "fixture-secret",
+    "MagnetFileExtension": "configured-value",
     "ReadOnly": true,
     "SaveMagnetFiles": true,
-    "TorrentFolder": "fixture-secret",
-    "WatchFolder": "fixture-secret"
+    "TorrentFolder": "/var/lib/ultrasonic-fixtures",
+    "WatchFolder": "/var/lib/ultrasonic-fixtures"
   },
   "source": "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs"
 }

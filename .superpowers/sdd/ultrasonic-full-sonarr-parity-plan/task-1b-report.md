@@ -207,3 +207,19 @@ The historical `69 compatible batches` statement above is superseded: the commit
 
 The historical 1,395-row total is superseded. `tests/parity/sonarr-inventory.json` contains **1,398** items: 276 API operations, 191 API routes, 180 schemas, 40 tables, 39 command tasks, 11 scheduled tasks, 575 behavior roots, 12 HTTP routes, one host route, one SignalR route, and 72 providers. `ultrasonic-mapping.json` has 1,398 mappings; `provider-contracts.json` has 72 providers and 72 batches.
 `git diff --check` -> exit 0
+
+
+### Fix Round 2
+
+- RED: new protocol regressions failed against the prior mock discovery (missing OIDC subject/signing/grant metadata and a 1024-bit modulus), generated contracts still targeted vendored C# module globs, and provider fixtures contained generic request/response placeholders.
+- GREEN: OIDC discovery now declares public subjects, RS256 ID-token signing, authorization-code grants and code responses. Its fixed fixture key is 2048-bit RS256; tests verify the JWKS modulus and PKCS#1 v1.5 token signature.
+- GREEN: all 72 provider contracts retain their C# requirements source while declaring 72 unique planned Rust targets under role-owned `src/providers/{indexers,download_clients,notifications,import_lists,metadata}`; all 72 one-member batches use disjoint canonical module globs and satisfy the <=5 limit. Python and Rust validators reject target/source aliases, target-owner mismatches, overlap, stale fixture globs, and invalid batch sizes.
+- GREEN: regenerated 72 independently-authored public-protocol fixtures include concrete qBittorrent WebAPI v2 form submission, SABnzbd `mode=addurl`, Torznab/Newznab `tvsearch` XML, JSON-RPC/XML-RPC/RSS/import-list/vendor notification shapes, parsed/state expectations, and distinct auth/malformed/network faults. Static mock handlers execute the representative qBittorrent, SABnzbd, Torznab, and Newznab fixtures without fixture-driven routing.
+
+Exact verification:
+- `python tests/parity/generate_inventory.py --check` — exit 0.
+- `python -m unittest tests.test_provider_fixtures tests.e2e.test_mock_services tests.test_parity_manifests tests.test_inventory_regressions` — 17 tests, OK.
+- `cargo test --test parity_surface --test libsql_capabilities --test libsql_remote` — 6 tests passed; remote test explicitly skipped without Turso credentials.
+- `docker compose -f tests/e2e/docker-compose.yml config` and `git diff --check` — exit 0.
+
+Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches; family totals are 20 download clients, 10 indexers, 25 notifications, 10 import lists, and 7 metadata/extra contracts. Scope remained confined to Task 1B-owned parity, E2E, and report artifacts.

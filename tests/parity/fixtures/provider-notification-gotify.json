@@ -3,7 +3,15 @@
     "auth": "query-token-app-token",
     "capabilities": [
       "gotify-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:gotify"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,44 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "message": "grabbed",
+          "priority": 5,
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-gotify/deliver",
+        "path": "/message",
         "query": {},
         "transport": "http-json-post"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-gotify/deliver",
+        "path": "/message",
         "query": {},
+        "transport": "http-json-post"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "priority": 5,
+          "title": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/message",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-json-post"
       }
     }
@@ -37,17 +65,18 @@
   "provider": "provider:notification:gotify",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "priority": 5,
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-gotify/deliver",
+    "path": "/message",
     "query": {},
     "transport": "http-json-post"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:gotify",
-      "transport": "http-json-post"
+      "id": 1
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,15 +85,12 @@
     "status": 200
   },
   "settings": {
-    "AppToken": "fixture-secret",
+    "AppToken": "fixture-api-key",
     "IncludeSeriesPoster": true,
-    "MetadataLinks": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
+    "MetadataLinks": "configured-value",
     "PreferredMetadataLink": 8080,
     "Priority": 8080,
-    "Server": "fixture-secret"
+    "Server": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs"
 }

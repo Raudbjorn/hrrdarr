@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,6 +70,22 @@ class MockServicesProtocolTests(unittest.TestCase):
         except HTTPError as error:
             return error.code, error.headers, error.read()
 
+    def test_representative_provider_fixtures_use_registered_public_protocol_routes(self):
+        fixtures = {json.loads(path.read_text())["provider"]: json.loads(path.read_text()) for path in (ROOT / "tests/parity/fixtures").glob("provider-*.json")}
+        qbit = fixtures["provider:download-client:qbittorrent"]
+        request = qbit["request"]
+        status, _, body = self.request(request["path"], {request["body"]["form"]: request["body"]["value"], "category": request["body"]["category"]})
+        self.assertEqual((request["method"], qbit["response"]["status"], qbit["response"]["body"]), ("POST", status, body.decode()))
+        sab = fixtures["provider:download-client:sabnzbd"]
+        status, _, body = self.request(sab["request"]["path"] + "?" + urlencode(sab["request"]["query"]))
+        self.assertEqual(sab["response"]["status"], status)
+        self.assertEqual(sab["response"]["body"], json.loads(body))
+        for provider in ("provider:indexer:torznab", "provider:indexer:newznab"):
+            fixture = fixtures[provider]
+            status, _, body = self.request(fixture["request"]["path"] + "?" + urlencode(fixture["request"]["query"]))
+            self.assertEqual(fixture["response"]["status"], status)
+            self.assertIn(b"<rss", body)
+
     def test_torznab_and_newznab_validate_operation_and_api_key(self):
         for endpoint in ("/torznab/api", "/newznab/api"):
             status, _, body = self.request(f"{endpoint}?t=caps&apikey=fixture-api-key")
@@ -106,6 +122,10 @@ class MockServicesProtocolTests(unittest.TestCase):
         self.assertEqual(f"{issuer}/oidc/authorize", discovery["authorization_endpoint"])
         self.assertEqual(f"{issuer}/oidc/token", discovery["token_endpoint"])
         self.assertEqual(f"{issuer}/oidc/jwks", discovery["jwks_uri"])
+        self.assertEqual(["public"], discovery["subject_types_supported"])
+        self.assertEqual(["RS256"], discovery["id_token_signing_alg_values_supported"])
+        self.assertEqual(["authorization_code"], discovery["grant_types_supported"])
+        self.assertEqual(["code"], discovery["response_types_supported"])
 
         status, _, body = self.request("/oidc/jwks")
         self.assertEqual(200, status)
@@ -115,6 +135,7 @@ class MockServicesProtocolTests(unittest.TestCase):
         self.assertTrue(key["kid"])
         self.assertTrue(key["n"])
         self.assertTrue(key["e"])
+        self.assertGreaterEqual(int.from_bytes(b64decode(key["n"]), "big").bit_length(), 2048)
 
         status, _, body = self.request("/oidc/token", {"grant_type": "authorization_code", "code": "fixture-code"})
         self.assertEqual(200, status)

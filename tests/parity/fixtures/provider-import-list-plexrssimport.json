@@ -3,31 +3,39 @@
     "auth": "none",
     "capabilities": [
       "plexrssimport-catalog-fetch"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:import-list:plexrssimport"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
-        "body": {},
-        "method": "GET",
-        "path": "/provider-import-list-plexrssimport/list",
-        "query": {
-          "page": "1"
+        "body": {
+          "malformed": true
         },
+        "method": "GET",
+        "path": "/library/sections/1/all?type=2",
+        "query": {},
         "transport": "http-api:PlexRssImport"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-import-list-plexrssimport/list",
+        "path": "/library/sections/1/all?type=2",
         "query": {
-          "page": "1"
+          "timeout": "1"
         },
         "transport": "http-api:PlexRssImport"
       }
@@ -38,16 +46,18 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-import-list-plexrssimport/list",
-    "query": {
-      "page": "1"
-    },
+    "path": "/library/sections/1/all?type=2",
+    "query": {},
     "transport": "http-api:PlexRssImport"
   },
   "response": {
     "body": {
-      "provider": "provider:import-list:plexrssimport",
-      "transport": "http-api:PlexRssImport"
+      "items": [
+        {
+          "id": 1,
+          "title": "fixture-series"
+        }
+      ]
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,8 +66,8 @@
     "status": 200
   },
   "settings": {
-    "BaseUrl": "fixture-secret",
-    "Url": "fixture-secret"
+    "BaseUrl": "http://127.0.0.1:19003",
+    "Url": "http://127.0.0.1:19003"
   },
   "source": "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs"
 }

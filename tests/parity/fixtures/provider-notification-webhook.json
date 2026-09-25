@@ -3,7 +3,15 @@
     "auth": "optional-basic-username-password",
     "capabilities": [
       "webhook-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:webhook"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,46 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "event": "Grab",
+          "series": {
+            "title": "fixture-series"
+          }
         },
         "method": "POST",
-        "path": "/provider-notification-webhook/deliver",
+        "path": "/webhook",
         "query": {},
         "transport": "http-json-webhook"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-webhook/deliver",
+        "path": "/webhook",
         "query": {},
+        "transport": "http-json-webhook"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "event": "Grab",
+          "series": {
+            "title": "fixture-series"
+          }
+        },
+        "method": "POST",
+        "path": "/webhook",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-json-webhook"
       }
     }
@@ -37,17 +67,20 @@
   "provider": "provider:notification:webhook",
   "request": {
     "body": {
-      "event": "grab"
+      "event": "Grab",
+      "series": {
+        "title": "fixture-series"
+      }
     },
     "method": "POST",
-    "path": "/provider-notification-webhook/deliver",
+    "path": "/webhook",
     "query": {},
     "transport": "http-json-webhook"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:webhook",
-      "transport": "http-json-webhook"
+      "accepted": true,
+      "event": "Grab"
     },
     "normalization": {
       "content_type": "application/json",
@@ -57,9 +90,9 @@
   },
   "settings": {
     "Method": 8080,
-    "Password": "fixture-secret",
-    "Url": "fixture-secret",
-    "Username": "fixture-secret"
+    "Password": "test-password",
+    "Url": "http://127.0.0.1:19003",
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs"
 }

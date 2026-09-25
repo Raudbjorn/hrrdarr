@@ -3,7 +3,15 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "mediabrowser-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:mediabrowser"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "message": "grabbed",
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-mediabrowser/deliver",
+        "path": "/Notifications/Admin",
         "query": {},
         "transport": "mediabrowser-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-mediabrowser/deliver",
+        "path": "/Notifications/Admin",
         "query": {},
+        "transport": "mediabrowser-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "title": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/Notifications/Admin",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "mediabrowser-http-api"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:notification:mediabrowser",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-mediabrowser/deliver",
+    "path": "/Notifications/Admin",
     "query": {},
     "transport": "mediabrowser-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:mediabrowser",
-      "transport": "mediabrowser-http-api"
+      "accepted": true,
+      "provider": "mediabrowser"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,14 +83,14 @@
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
-    "Host": "fixture-secret",
-    "MapFrom": "fixture-secret",
-    "MapTo": "fixture-secret",
+    "ApiKey": "fixture-api-key",
+    "Host": "http://127.0.0.1:19003",
+    "MapFrom": "configured-value",
+    "MapTo": "configured-value",
     "Notify": true,
     "Port": 8080,
     "UpdateLibrary": true,
-    "UrlBase": "fixture-secret",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true
   },
   "source": "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs"

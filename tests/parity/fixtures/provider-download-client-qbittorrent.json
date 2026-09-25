@@ -3,7 +3,15 @@
     "auth": "alternatives:bearer-api-key|username-password-session-cookie",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "text/plain"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:qbittorrent"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,44 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "authorization": "invalid",
+          "category": "tv",
+          "form": "urls",
+          "value": "https://releases.example.test/fixture.torrent"
         },
         "method": "POST",
-        "path": "/provider-download-client-qbittorrent/enqueue",
+        "path": "/api/v2/torrents/add",
         "query": {},
         "transport": "qbittorrent-web-api:v1-v2"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-qbittorrent/enqueue",
+        "path": "/api/v2/torrents/add",
         "query": {},
+        "transport": "qbittorrent-web-api:v1-v2"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "category": "tv",
+          "form": "urls",
+          "value": "https://releases.example.test/fixture.torrent"
+        },
+        "method": "POST",
+        "path": "/api/v2/torrents/add",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "qbittorrent-web-api:v1-v2"
       }
     }
@@ -37,41 +65,40 @@
   "provider": "provider:download-client:qbittorrent",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "category": "tv",
+      "form": "urls",
+      "value": "https://releases.example.test/fixture.torrent"
     },
     "method": "POST",
-    "path": "/provider-download-client-qbittorrent/enqueue",
+    "path": "/api/v2/torrents/add",
     "query": {},
     "transport": "qbittorrent-web-api:v1-v2"
   },
   "response": {
-    "body": {
-      "provider": "provider:download-client:qbittorrent",
-      "transport": "qbittorrent-web-api:v1-v2"
-    },
+    "body": "Ok.",
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "text/plain",
       "provider_id": "provider:download-client:qbittorrent"
     },
     "status": 200
   },
   "settings": {
     "AddSeriesTags": true,
-    "ApiKey": "fixture-secret",
+    "ApiKey": "fixture-api-key",
     "ContentLayout": 8080,
     "FirstAndLast": true,
-    "Host": "fixture-secret",
+    "Host": "http://127.0.0.1:19003",
     "InitialState": 8080,
     "OlderTvPriority": 8080,
-    "Password": "fixture-secret",
+    "Password": "test-password",
     "Port": 8080,
     "RecentTvPriority": 8080,
     "SequentialOrder": true,
-    "TvCategory": "fixture-secret",
-    "TvImportedCategory": "fixture-secret",
-    "UrlBase": "fixture-secret",
+    "TvCategory": "configured-value",
+    "TvImportedCategory": "configured-value",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true,
-    "Username": "fixture-secret"
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs"
 }

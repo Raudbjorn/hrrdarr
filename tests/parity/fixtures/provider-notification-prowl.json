@@ -3,7 +3,15 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "prowl-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:prowl"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "message": "grabbed",
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-prowl/deliver",
+        "path": "/publicapi/add",
         "query": {},
         "transport": "prowl-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-prowl/deliver",
+        "path": "/publicapi/add",
         "query": {},
+        "transport": "prowl-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "title": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/publicapi/add",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "prowl-http-api"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:notification:prowl",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-prowl/deliver",
+    "path": "/publicapi/add",
     "query": {},
     "transport": "prowl-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:prowl",
-      "transport": "prowl-http-api"
+      "accepted": true,
+      "provider": "prowl"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,7 +83,7 @@
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
+    "ApiKey": "fixture-api-key",
     "Priority": 8080
   },
   "source": "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs"

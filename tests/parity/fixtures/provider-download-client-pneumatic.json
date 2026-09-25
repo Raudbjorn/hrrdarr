@@ -3,32 +3,42 @@
     "auth": "none",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:pneumatic"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "bytes": "fixture-payload"
+          "malformed": true
         },
         "method": "WRITE",
-        "path": "/downloads/provider-download-client-pneumatic.fixture",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
         "query": {},
         "transport": "watch-folder:Pneumatic"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
           "bytes": "fixture-payload"
         },
         "method": "WRITE",
-        "path": "/downloads/provider-download-client-pneumatic.fixture",
-        "query": {},
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "watch-folder:Pneumatic"
       }
     }
@@ -40,24 +50,23 @@
       "bytes": "fixture-payload"
     },
     "method": "WRITE",
-    "path": "/downloads/provider-download-client-pneumatic.fixture",
+    "path": "/var/lib/ultrasonic-fixtures/fixture",
     "query": {},
     "transport": "watch-folder:Pneumatic"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:pneumatic",
-      "transport": "watch-folder:Pneumatic"
+      "written": true
     },
     "normalization": {
-      "content_type": "application/octet-stream",
+      "content_type": "application/json",
       "provider_id": "provider:download-client:pneumatic"
     },
     "status": 200
   },
   "settings": {
-    "NzbFolder": "fixture-secret",
-    "StrmFolder": "fixture-secret"
+    "NzbFolder": "/var/lib/ultrasonic-fixtures",
+    "StrmFolder": "/var/lib/ultrasonic-fixtures"
   },
   "source": "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs"
 }

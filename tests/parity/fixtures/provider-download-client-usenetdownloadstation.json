@@ -3,7 +3,15 @@
     "auth": "basic:Username+Password",
     "capabilities": [
       "nzb-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:usenetdownloadstation"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "authorization": "invalid",
+          "operation": "submit",
+          "resource": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-download-client-usenetdownloadstation/enqueue",
+        "path": "/webapi/entry.cgi",
         "query": {},
         "transport": "http-api:UsenetDownloadStation"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-usenetdownloadstation/enqueue",
+        "path": "/webapi/entry.cgi",
         "query": {},
+        "transport": "http-api:UsenetDownloadStation"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "operation": "submit",
+          "resource": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/webapi/entry.cgi",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-api:UsenetDownloadStation"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:download-client:usenetdownloadstation",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "operation": "submit",
+      "resource": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-download-client-usenetdownloadstation/enqueue",
+    "path": "/webapi/entry.cgi",
     "query": {},
     "transport": "http-api:UsenetDownloadStation"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:usenetdownloadstation",
-      "transport": "http-api:UsenetDownloadStation"
+      "accepted": true,
+      "id": "fixture-id"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,13 +83,13 @@
     "status": 200
   },
   "settings": {
-    "Host": "fixture-secret",
-    "Password": "fixture-secret",
+    "Host": "http://127.0.0.1:19003",
+    "Password": "test-password",
     "Port": 8080,
-    "TvCategory": "fixture-secret",
-    "TvDirectory": "fixture-secret",
+    "TvCategory": "configured-value",
+    "TvDirectory": "/var/lib/ultrasonic-fixtures",
     "UseSsl": true,
-    "Username": "fixture-secret"
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs"
 }

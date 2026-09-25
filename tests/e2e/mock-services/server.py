@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import ThreadingTCPServer, StreamRequestHandler
 from threading import Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
+from pathlib import Path
 
 API_KEY = os.environ.get("MOCK_API_KEY", "fixture-api-key")
 HTTP_PORT = int(os.environ.get("MOCK_HTTP_PORT", "9003"))
@@ -23,19 +24,27 @@ KEY_ID = "fixture-rsa-1"
 # A fixture-only PKCS#1 RSA key.  It is intentionally public, deterministic,
 # and is used solely to make local OIDC protocol tests independently verifiable.
 PRIVATE_KEY_DER = base64.b64decode(
-    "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"
+    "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"
 )
 
 
@@ -185,6 +194,12 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, {"id": identifier, "title": "fixture-series", "artwork": ["poster"]})
         elif path == "/health":
             self.json(200, {"status": "ok"})
+        elif path == "/api":
+            query = self.query()
+            if query.get("mode", [""])[0] != "addurl" or query.get("apikey", [""])[0] != API_KEY or not query.get("name", [""])[0] or query.get("output", [""])[0] != "json":
+                self.json(400, {"status": False, "error": "invalid SABnzbd addurl request"})
+            else:
+                self.json(200, {"status": True, "nzo_ids": ["SABnzbd_nzo_fixture"]})
         elif path == "/torznab/api":
             self.nzbx("torznab")
         elif path == "/newznab/api":
@@ -194,6 +209,9 @@ class Handler(BaseHTTPRequestHandler):
                 "authorization_endpoint": f"{ISSUER}/oidc/authorize",
                 "issuer": ISSUER,
                 "jwks_uri": f"{ISSUER}/oidc/jwks",
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": ["RS256"],
+                "grant_types_supported": ["authorization_code"],
                 "response_types_supported": ["code"],
                 "token_endpoint": f"{ISSUER}/oidc/token",
             })
@@ -219,6 +237,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         size = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(size)
+        if path == "/api/v2/torrents/add":
+            form = parse_qs(body.decode(), keep_blank_values=True)
+            if not form.get("urls", [""])[0] or form.get("category", [""])[0] != "tv":
+                self.respond(400, b"Fails.", "text/plain")
+            else:
+                self.respond(200, b"Ok.", "text/plain")
+            return
         if path == "/webhook":
             try:
                 event = json.loads(body or b"{}")

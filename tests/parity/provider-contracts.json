@@ -1,34 +1,34 @@
 {
   "batches": [
     {
-      "auth": "password-session-cookie",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-deluge.json"
-      ],
-      "id": "download_client-deluge-json-rpc-password-session-cookie-1",
-      "members": [
-        "provider:download-client:deluge"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Deluge/Deluge.cs"
-      ],
-      "protocol": "deluge-json-rpc"
-    },
-    {
       "auth": "token:SecretToken",
       "family": "download_client",
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-aria2.json"
       ],
-      "id": "download_client-http-api-aria2-token-secrettoken-1",
+      "id": "batch:download-client:aria2",
       "members": [
         "provider:download-client:aria2"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs"
+        "src/providers/download_clients/aria2.rs"
       ],
       "protocol": "http-api:Aria2"
+    },
+    {
+      "auth": "password-session-cookie",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-deluge.json"
+      ],
+      "id": "batch:download-client:deluge",
+      "members": [
+        "provider:download-client:deluge"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/deluge.rs"
+      ],
+      "protocol": "deluge-json-rpc"
     },
     {
       "auth": "basic:Username+Password",
@@ -36,12 +36,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-flood.json"
       ],
-      "id": "download_client-http-api-flood-basic-username-password-1",
+      "id": "batch:download-client:flood",
       "members": [
         "provider:download-client:flood"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Flood/Flood.cs"
+        "src/providers/download_clients/flood.rs"
       ],
       "protocol": "http-api:Flood"
     },
@@ -51,29 +51,14 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-hadouken.json"
       ],
-      "id": "download_client-http-api-hadouken-basic-username-password-1",
+      "id": "batch:download-client:hadouken",
       "members": [
         "provider:download-client:hadouken"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Hadouken/Hadouken.cs"
+        "src/providers/download_clients/hadouken.rs"
       ],
       "protocol": "http-api:Hadouken"
-    },
-    {
-      "auth": "api-key:ApiKey",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-nzbvortex.json"
-      ],
-      "id": "download_client-http-api-nzbvortex-api-key-apikey-1",
-      "members": [
-        "provider:download-client:nzbvortex"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/NzbVortex/NzbVortex.cs"
-      ],
-      "protocol": "http-api:NzbVortex"
     },
     {
       "auth": "basic:Username+Password",
@@ -81,14 +66,59 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-nzbget.json"
       ],
-      "id": "download_client-http-api-nzbget-basic-username-password-1",
+      "id": "batch:download-client:nzbget",
       "members": [
         "provider:download-client:nzbget"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs"
+        "src/providers/download_clients/nzbget.rs"
       ],
       "protocol": "http-api:Nzbget"
+    },
+    {
+      "auth": "api-key:ApiKey",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-nzbvortex.json"
+      ],
+      "id": "batch:download-client:nzbvortex",
+      "members": [
+        "provider:download-client:nzbvortex"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/nzbvortex.rs"
+      ],
+      "protocol": "http-api:NzbVortex"
+    },
+    {
+      "auth": "none",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-pneumatic.json"
+      ],
+      "id": "batch:download-client:pneumatic",
+      "members": [
+        "provider:download-client:pneumatic"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/pneumatic.rs"
+      ],
+      "protocol": "watch-folder:Pneumatic"
+    },
+    {
+      "auth": "alternatives:bearer-api-key|username-password-session-cookie",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-qbittorrent.json"
+      ],
+      "id": "batch:download-client:qbittorrent",
+      "members": [
+        "provider:download-client:qbittorrent"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/qbittorrent.rs"
+      ],
+      "protocol": "qbittorrent-web-api:v1-v2"
     },
     {
       "auth": "none",
@@ -96,12 +126,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-rqbit.json"
       ],
-      "id": "download_client-http-api-rqbit-none-1",
+      "id": "batch:download-client:rqbit",
       "members": [
         "provider:download-client:rqbit"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs"
+        "src/providers/download_clients/rqbit.rs"
       ],
       "protocol": "http-api:RQBit"
     },
@@ -111,12 +141,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-rtorrent.json"
       ],
-      "id": "download_client-http-api-rtorrent-basic-username-password-1",
+      "id": "batch:download-client:rtorrent",
       "members": [
         "provider:download-client:rtorrent"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/rTorrent/RTorrent.cs"
+        "src/providers/download_clients/rtorrent.rs"
       ],
       "protocol": "http-api:RTorrent"
     },
@@ -126,14 +156,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-sabnzbd.json"
       ],
-      "id": "download_client-http-api-sabnzbd-api-key-apikey-1",
+      "id": "batch:download-client:sabnzbd",
       "members": [
         "provider:download-client:sabnzbd"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Sabnzbd/Sabnzbd.cs"
+        "src/providers/download_clients/sabnzbd.rs"
       ],
       "protocol": "http-api:Sabnzbd"
+    },
+    {
+      "auth": "none",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-torrentblackhole.json"
+      ],
+      "id": "batch:download-client:torrentblackhole",
+      "members": [
+        "provider:download-client:torrentblackhole"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/torrentblackhole.rs"
+      ],
+      "protocol": "watch-folder:TorrentBlackhole"
     },
     {
       "auth": "basic:Username+Password",
@@ -141,12 +186,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-torrentdownloadstation.json"
       ],
-      "id": "download_client-http-api-torrentdownloadstation-basic-username-password-1",
+      "id": "batch:download-client:torrentdownloadstation",
       "members": [
         "provider:download-client:torrentdownloadstation"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/DownloadStation/TorrentDownloadStation.cs"
+        "src/providers/download_clients/torrentdownloadstation.rs"
       ],
       "protocol": "http-api:TorrentDownloadStation"
     },
@@ -156,12 +201,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-torrentfreeboxdownload.json"
       ],
-      "id": "download_client-http-api-torrentfreeboxdownload-token-apptoken-1",
+      "id": "batch:download-client:torrentfreeboxdownload",
       "members": [
         "provider:download-client:torrentfreeboxdownload"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/FreeboxDownload/TorrentFreeboxDownload.cs"
+        "src/providers/download_clients/torrentfreeboxdownload.rs"
       ],
       "protocol": "http-api:TorrentFreeboxDownload"
     },
@@ -171,12 +216,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-transmission.json"
       ],
-      "id": "download_client-http-api-transmission-basic-username-password-1",
+      "id": "batch:download-client:transmission",
       "members": [
         "provider:download-client:transmission"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Transmission/Transmission.cs"
+        "src/providers/download_clients/transmission.rs"
       ],
       "protocol": "http-api:Transmission"
     },
@@ -186,104 +231,14 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-triblerdownloadclient.json"
       ],
-      "id": "download_client-http-api-triblerdownloadclient-api-key-apikey-1",
+      "id": "batch:download-client:triblerdownloadclient",
       "members": [
         "provider:download-client:triblerdownloadclient"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Tribler/TriblerDownloadClient.cs"
+        "src/providers/download_clients/triblerdownloadclient.rs"
       ],
       "protocol": "http-api:TriblerDownloadClient"
-    },
-    {
-      "auth": "basic:Username+Password",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-utorrent.json"
-      ],
-      "id": "download_client-http-api-utorrent-basic-username-password-1",
-      "members": [
-        "provider:download-client:utorrent"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs"
-      ],
-      "protocol": "http-api:UTorrent"
-    },
-    {
-      "auth": "basic:Username+Password",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-usenetdownloadstation.json"
-      ],
-      "id": "download_client-http-api-usenetdownloadstation-basic-username-password-1",
-      "members": [
-        "provider:download-client:usenetdownloadstation"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/DownloadStation/UsenetDownloadStation.cs"
-      ],
-      "protocol": "http-api:UsenetDownloadStation"
-    },
-    {
-      "auth": "basic:Username+Password",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-vuze.json"
-      ],
-      "id": "download_client-http-api-vuze-basic-username-password-1",
-      "members": [
-        "provider:download-client:vuze"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs"
-      ],
-      "protocol": "http-api:Vuze"
-    },
-    {
-      "auth": "alternatives:bearer-api-key|username-password-session-cookie",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-qbittorrent.json"
-      ],
-      "id": "download_client-qbittorrent-web-api-v1-v2-alternatives-bearer-api-key-username-password-session-cookie-1",
-      "members": [
-        "provider:download-client:qbittorrent"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs"
-      ],
-      "protocol": "qbittorrent-web-api:v1-v2"
-    },
-    {
-      "auth": "none",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-pneumatic.json"
-      ],
-      "id": "download_client-watch-folder-pneumatic-none-1",
-      "members": [
-        "provider:download-client:pneumatic"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Pneumatic/Pneumatic.cs"
-      ],
-      "protocol": "watch-folder:Pneumatic"
-    },
-    {
-      "auth": "none",
-      "family": "download_client",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-download-client-torrentblackhole.json"
-      ],
-      "id": "download_client-watch-folder-torrentblackhole-none-1",
-      "members": [
-        "provider:download-client:torrentblackhole"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs"
-      ],
-      "protocol": "watch-folder:TorrentBlackhole"
     },
     {
       "auth": "none",
@@ -291,14 +246,59 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-download-client-usenetblackhole.json"
       ],
-      "id": "download_client-watch-folder-usenetblackhole-none-1",
+      "id": "batch:download-client:usenetblackhole",
       "members": [
         "provider:download-client:usenetblackhole"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs"
+        "src/providers/download_clients/usenetblackhole.rs"
       ],
       "protocol": "watch-folder:UsenetBlackhole"
+    },
+    {
+      "auth": "basic:Username+Password",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-usenetdownloadstation.json"
+      ],
+      "id": "batch:download-client:usenetdownloadstation",
+      "members": [
+        "provider:download-client:usenetdownloadstation"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/usenetdownloadstation.rs"
+      ],
+      "protocol": "http-api:UsenetDownloadStation"
+    },
+    {
+      "auth": "basic:Username+Password",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-utorrent.json"
+      ],
+      "id": "batch:download-client:utorrent",
+      "members": [
+        "provider:download-client:utorrent"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/utorrent.rs"
+      ],
+      "protocol": "http-api:UTorrent"
+    },
+    {
+      "auth": "basic:Username+Password",
+      "family": "download_client",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-download-client-vuze.json"
+      ],
+      "id": "batch:download-client:vuze",
+      "members": [
+        "provider:download-client:vuze"
+      ],
+      "module_globs": [
+        "src/providers/download_clients/vuze.rs"
+      ],
+      "protocol": "http-api:Vuze"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -306,14 +306,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-anilistimport.json"
       ],
-      "id": "import_list-http-api-anilistimport-token-accesstoken-refreshtoken-1",
+      "id": "batch:import-list:anilistimport",
       "members": [
         "provider:import-list:anilistimport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/AniList/List/AniListImport.cs"
+        "src/providers/import_lists/anilistimport.rs"
       ],
       "protocol": "http-api:AniListImport"
+    },
+    {
+      "auth": "none",
+      "family": "import_list",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-import-list-customimport.json"
+      ],
+      "id": "batch:import-list:customimport",
+      "members": [
+        "provider:import-list:customimport"
+      ],
+      "module_globs": [
+        "src/providers/import_lists/customimport.rs"
+      ],
+      "protocol": "http-json-get"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -321,12 +336,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-myanimelistimport.json"
       ],
-      "id": "import_list-http-api-myanimelistimport-token-accesstoken-refreshtoken-1",
+      "id": "batch:import-list:myanimelistimport",
       "members": [
         "provider:import-list:myanimelistimport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/MyAnimeList/MyAnimeListImport.cs"
+        "src/providers/import_lists/myanimelistimport.rs"
       ],
       "protocol": "http-api:MyAnimeListImport"
     },
@@ -336,12 +351,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-pleximport.json"
       ],
-      "id": "import_list-http-api-pleximport-token-accesstoken-1",
+      "id": "batch:import-list:pleximport",
       "members": [
         "provider:import-list:pleximport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Plex/PlexImport.cs"
+        "src/providers/import_lists/pleximport.rs"
       ],
       "protocol": "http-api:PlexImport"
     },
@@ -351,12 +366,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-plexrssimport.json"
       ],
-      "id": "import_list-http-api-plexrssimport-none-1",
+      "id": "batch:import-list:plexrssimport",
       "members": [
         "provider:import-list:plexrssimport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Rss/Plex/PlexRssImport.cs"
+        "src/providers/import_lists/plexrssimport.rs"
       ],
       "protocol": "http-api:PlexRssImport"
     },
@@ -366,14 +381,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-simkluserimport.json"
       ],
-      "id": "import_list-http-api-simkluserimport-token-accesstoken-refreshtoken-1",
+      "id": "batch:import-list:simkluserimport",
       "members": [
         "provider:import-list:simkluserimport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Simkl/User/SimklUserImport.cs"
+        "src/providers/import_lists/simkluserimport.rs"
       ],
       "protocol": "http-api:SimklUserImport"
+    },
+    {
+      "auth": "api-key:ApiKey",
+      "family": "import_list",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-import-list-sonarrimport.json"
+      ],
+      "id": "batch:import-list:sonarrimport",
+      "members": [
+        "provider:import-list:sonarrimport"
+      ],
+      "module_globs": [
+        "src/providers/import_lists/sonarrimport.rs"
+      ],
+      "protocol": "sonarr-v3-http-api:SonarrImport"
     },
     {
       "auth": "token:AccessToken+RefreshToken",
@@ -381,12 +411,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-traktlistimport.json"
       ],
-      "id": "import_list-http-api-traktlistimport-token-accesstoken-refreshtoken-1",
+      "id": "batch:import-list:traktlistimport",
       "members": [
         "provider:import-list:traktlistimport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Trakt/List/TraktListImport.cs"
+        "src/providers/import_lists/traktlistimport.rs"
       ],
       "protocol": "http-api:TraktListImport"
     },
@@ -396,12 +426,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-traktpopularimport.json"
       ],
-      "id": "import_list-http-api-traktpopularimport-token-accesstoken-refreshtoken-1",
+      "id": "batch:import-list:traktpopularimport",
       "members": [
         "provider:import-list:traktpopularimport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs"
+        "src/providers/import_lists/traktpopularimport.rs"
       ],
       "protocol": "http-api:TraktPopularImport"
     },
@@ -411,44 +441,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-import-list-traktuserimport.json"
       ],
-      "id": "import_list-http-api-traktuserimport-token-accesstoken-refreshtoken-1",
+      "id": "batch:import-list:traktuserimport",
       "members": [
         "provider:import-list:traktuserimport"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Trakt/User/TraktUserImport.cs"
+        "src/providers/import_lists/traktuserimport.rs"
       ],
       "protocol": "http-api:TraktUserImport"
     },
     {
-      "auth": "none",
-      "family": "import_list",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-import-list-customimport.json"
-      ],
-      "id": "import_list-http-json-get-none-1",
-      "members": [
-        "provider:import-list:customimport"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs"
-      ],
-      "protocol": "http-json-get"
-    },
-    {
       "auth": "api-key:ApiKey",
-      "family": "import_list",
+      "family": "indexer",
       "fixture_globs": [
-        "tests/parity/fixtures/provider-import-list-sonarrimport.json"
+        "tests/parity/fixtures/provider-indexer-broadcasthenet.json"
       ],
-      "id": "import_list-sonarr-v3-http-api-sonarrimport-api-key-apikey-1",
+      "id": "batch:indexer:broadcasthenet",
       "members": [
-        "provider:import-list:sonarrimport"
+        "provider:indexer:broadcasthenet"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/ImportLists/Sonarr/SonarrImport.cs"
+        "src/providers/indexers/broadcasthenet.rs"
       ],
-      "protocol": "sonarr-v3-http-api:SonarrImport"
+      "protocol": "json-rpc-http"
     },
     {
       "auth": "none",
@@ -456,12 +471,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-fanzub.json"
       ],
-      "id": "indexer-fanzub-rss-feed-none-1",
+      "id": "batch:indexer:fanzub",
       "members": [
         "provider:indexer:fanzub"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs"
+        "src/providers/indexers/fanzub.rs"
       ],
       "protocol": "fanzub-rss-feed"
     },
@@ -471,12 +486,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-filelist.json"
       ],
-      "id": "indexer-filelist-http-api-http-basic-username-passkey-1",
+      "id": "batch:indexer:filelist",
       "members": [
         "provider:indexer:filelist"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/FileList/FileList.cs"
+        "src/providers/indexers/filelist.rs"
       ],
       "protocol": "filelist-http-api"
     },
@@ -486,12 +501,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-hdbits.json"
       ],
-      "id": "indexer-hdbits-http-api-api-key-apikey-1",
+      "id": "batch:indexer:hdbits",
       "members": [
         "provider:indexer:hdbits"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/HDBits/HDBits.cs"
+        "src/providers/indexers/hdbits.rs"
       ],
       "protocol": "hdbits-http-api"
     },
@@ -501,29 +516,14 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-iptorrents.json"
       ],
-      "id": "indexer-iptorrents-rss-feed-none-1",
+      "id": "batch:indexer:iptorrents",
       "members": [
         "provider:indexer:iptorrents"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/IPTorrents/IPTorrents.cs"
+        "src/providers/indexers/iptorrents.rs"
       ],
       "protocol": "iptorrents-rss-feed"
-    },
-    {
-      "auth": "api-key:ApiKey",
-      "family": "indexer",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-indexer-broadcasthenet.json"
-      ],
-      "id": "indexer-json-rpc-http-api-key-apikey-1",
-      "members": [
-        "provider:indexer:broadcasthenet"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Indexers/BroadcastheNet/BroadcastheNet.cs"
-      ],
-      "protocol": "json-rpc-http"
     },
     {
       "auth": "api-key",
@@ -531,12 +531,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-newznab.json"
       ],
-      "id": "indexer-newznab-http-api-api-key-1",
+      "id": "batch:indexer:newznab",
       "members": [
         "provider:indexer:newznab"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/Newznab/Newznab.cs"
+        "src/providers/indexers/newznab.rs"
       ],
       "protocol": "newznab-http-api"
     },
@@ -546,29 +546,14 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-nyaa.json"
       ],
-      "id": "indexer-nyaa-rss-feed-none-1",
+      "id": "batch:indexer:nyaa",
       "members": [
         "provider:indexer:nyaa"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/Nyaa/Nyaa.cs"
+        "src/providers/indexers/nyaa.rs"
       ],
       "protocol": "nyaa-rss-feed"
-    },
-    {
-      "auth": "none",
-      "family": "indexer",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-indexer-torrentrssindexer.json"
-      ],
-      "id": "indexer-rss-feed-none-1",
-      "members": [
-        "provider:indexer:torrentrssindexer"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Indexers/TorrentRss/TorrentRssIndexer.cs"
-      ],
-      "protocol": "rss-feed"
     },
     {
       "auth": "api-key:ApiKey",
@@ -576,14 +561,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-torrentleech.json"
       ],
-      "id": "indexer-torrentleech-http-api-api-key-apikey-1",
+      "id": "batch:indexer:torrentleech",
       "members": [
         "provider:indexer:torrentleech"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/Torrentleech/Torrentleech.cs"
+        "src/providers/indexers/torrentleech.rs"
       ],
       "protocol": "torrentleech-http-api"
+    },
+    {
+      "auth": "none",
+      "family": "indexer",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-indexer-torrentrssindexer.json"
+      ],
+      "id": "batch:indexer:torrentrssindexer",
+      "members": [
+        "provider:indexer:torrentrssindexer"
+      ],
+      "module_globs": [
+        "src/providers/indexers/torrentrssindexer.rs"
+      ],
+      "protocol": "rss-feed"
     },
     {
       "auth": "api-key:ApiKey",
@@ -591,12 +591,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-indexer-torznab.json"
       ],
-      "id": "indexer-torznab-api-api-key-apikey-1",
+      "id": "batch:indexer:torznab",
       "members": [
         "provider:indexer:torznab"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Indexers/Torznab/Torznab.cs"
+        "src/providers/indexers/torznab.rs"
       ],
       "protocol": "torznab-api"
     },
@@ -606,12 +606,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-metadata-extra-tracking.json"
       ],
-      "id": "metadata-filesystem-existingextrafileservice-none-1",
+      "id": "batch:metadata:extra-tracking",
       "members": [
         "provider:metadata:extra-tracking"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Extras/ExistingExtraFileService.cs"
+        "src/providers/metadata/extra-tracking.rs"
       ],
       "protocol": "filesystem:ExistingExtraFileService"
     },
@@ -621,12 +621,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-metadata-metadata-artwork.json"
       ],
-      "id": "metadata-filesystem-metadatafileservice-none-1",
+      "id": "batch:metadata:metadata-artwork",
       "members": [
         "provider:metadata:metadata-artwork"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Extras/Metadata/Files/MetadataFileService.cs"
+        "src/providers/metadata/metadata-artwork.rs"
       ],
       "protocol": "filesystem:MetadataFileService"
     },
@@ -636,12 +636,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-metadata-metadata-consumer-plex.json"
       ],
-      "id": "metadata-filesystem-plexmetadata-none-1",
+      "id": "batch:metadata:metadata-consumer-plex",
       "members": [
         "provider:metadata:metadata-consumer-plex"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/PlexMetadata.cs"
+        "src/providers/metadata/metadata-consumer-plex.rs"
       ],
       "protocol": "filesystem:PlexMetadata"
     },
@@ -651,12 +651,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-metadata-metadata-consumer-roksbox.json"
       ],
-      "id": "metadata-filesystem-roksboxmetadata-none-1",
+      "id": "batch:metadata:metadata-consumer-roksbox",
       "members": [
         "provider:metadata:metadata-consumer-roksbox"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/RoksboxMetadata.cs"
+        "src/providers/metadata/metadata-consumer-roksbox.rs"
       ],
       "protocol": "filesystem:RoksboxMetadata"
     },
@@ -666,12 +666,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-metadata-metadata-consumer-wdtv.json"
       ],
-      "id": "metadata-filesystem-wdtvmetadata-none-1",
+      "id": "batch:metadata:metadata-consumer-wdtv",
       "members": [
         "provider:metadata:metadata-consumer-wdtv"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/WdtvMetadata.cs"
+        "src/providers/metadata/metadata-consumer-wdtv.rs"
       ],
       "protocol": "filesystem:WdtvMetadata"
     },
@@ -681,12 +681,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-metadata-metadata-nfo.json"
       ],
-      "id": "metadata-filesystem-xbmcmetadata-none-1",
+      "id": "batch:metadata:metadata-nfo",
       "members": [
         "provider:metadata:metadata-nfo"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/XbmcMetadata.cs"
+        "src/providers/metadata/metadata-nfo.rs"
       ],
       "protocol": "filesystem:XbmcMetadata"
     },
@@ -696,44 +696,14 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-metadata-metadata-source.json"
       ],
-      "id": "metadata-http-api-skyhookproxy-none-1",
+      "id": "batch:metadata:metadata-source",
       "members": [
         "provider:metadata:metadata-source"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/MetadataSource/SkyHook/SkyHookProxy.cs"
+        "src/providers/metadata/metadata-source.rs"
       ],
       "protocol": "http-api:SkyHookProxy"
-    },
-    {
-      "auth": "query-token-app-token",
-      "family": "notification",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-gotify.json"
-      ],
-      "id": "notification-http-json-post-query-token-app-token-1",
-      "members": [
-        "provider:notification:gotify"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Notifications/Gotify/Gotify.cs"
-      ],
-      "protocol": "http-json-post"
-    },
-    {
-      "auth": "optional-basic-username-password",
-      "family": "notification",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-webhook.json"
-      ],
-      "id": "notification-http-json-webhook-optional-basic-username-password-1",
-      "members": [
-        "provider:notification:webhook"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Notifications/Webhook/Webhook.cs"
-      ],
-      "protocol": "http-json-webhook"
     },
     {
       "auth": "optional-basic-auth-username-password",
@@ -741,12 +711,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-apprise.json"
       ],
-      "id": "notification-http-webhook-apprise-optional-basic-auth-username-password-1",
+      "id": "batch:notification:apprise",
       "members": [
         "provider:notification:apprise"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Apprise/Apprise.cs"
+        "src/providers/notifications/apprise.rs"
       ],
       "protocol": "http-webhook:Apprise"
     },
@@ -754,61 +724,61 @@
       "auth": "none",
       "family": "notification",
       "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-discord.json"
+        "tests/parity/fixtures/provider-notification-customscript.json"
       ],
-      "id": "notification-http-webhook-discord-none-1",
+      "id": "batch:notification:customscript",
       "members": [
-        "provider:notification:discord"
+        "provider:notification:customscript"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Discord/Discord.cs"
+        "src/providers/notifications/customscript.rs"
       ],
-      "protocol": "http-webhook:Discord"
-    },
-    {
-      "auth": "alternatives:bearer-access-token|basic-username-password|none",
-      "family": "notification",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-ntfy.json"
-      ],
-      "id": "notification-http-webhook-ntfy-alternatives-bearer-access-token-basic-username-password-none-1",
-      "members": [
-        "provider:notification:ntfy"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Notifications/Ntfy/Ntfy.cs"
-      ],
-      "protocol": "http-webhook:Ntfy"
-    },
-    {
-      "auth": "api-key:ApiKey",
-      "family": "notification",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-sendgrid.json"
-      ],
-      "id": "notification-http-webhook-sendgrid-api-key-apikey-1",
-      "members": [
-        "provider:notification:sendgrid"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs"
-      ],
-      "protocol": "http-webhook:SendGrid"
+      "protocol": "process-script"
     },
     {
       "auth": "none",
       "family": "notification",
       "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-slack.json"
+        "tests/parity/fixtures/provider-notification-discord.json"
       ],
-      "id": "notification-http-webhook-slack-none-1",
+      "id": "batch:notification:discord",
       "members": [
-        "provider:notification:slack"
+        "provider:notification:discord"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Slack/Slack.cs"
+        "src/providers/notifications/discord.rs"
       ],
-      "protocol": "http-webhook:Slack"
+      "protocol": "http-webhook:Discord"
+    },
+    {
+      "auth": "optional-smtp-username-password",
+      "family": "notification",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-notification-email.json"
+      ],
+      "id": "batch:notification:email",
+      "members": [
+        "provider:notification:email"
+      ],
+      "module_globs": [
+        "src/providers/notifications/email.rs"
+      ],
+      "protocol": "smtp:Email"
+    },
+    {
+      "auth": "query-token-app-token",
+      "family": "notification",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-notification-gotify.json"
+      ],
+      "id": "batch:notification:gotify",
+      "members": [
+        "provider:notification:gotify"
+      ],
+      "module_globs": [
+        "src/providers/notifications/gotify.rs"
+      ],
+      "protocol": "http-json-post"
     },
     {
       "auth": "api-key:ApiKey",
@@ -816,29 +786,14 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-join.json"
       ],
-      "id": "notification-join-http-api-api-key-apikey-1",
+      "id": "batch:notification:join",
       "members": [
         "provider:notification:join"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Join/Join.cs"
+        "src/providers/notifications/join.rs"
       ],
       "protocol": "join-http-api"
-    },
-    {
-      "auth": "optional-basic-username-password",
-      "family": "notification",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-xbmc.json"
-      ],
-      "id": "notification-json-rpc-http-optional-basic-username-password-1",
-      "members": [
-        "provider:notification:xbmc"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Notifications/Xbmc/Xbmc.cs"
-      ],
-      "protocol": "json-rpc-http"
     },
     {
       "auth": "api-key:ApiKey",
@@ -846,12 +801,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-mailgun.json"
       ],
-      "id": "notification-mailgun-http-api-api-key-apikey-1",
+      "id": "batch:notification:mailgun",
       "members": [
         "provider:notification:mailgun"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Mailgun/Mailgun.cs"
+        "src/providers/notifications/mailgun.rs"
       ],
       "protocol": "mailgun-http-api"
     },
@@ -861,12 +816,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-mediabrowser.json"
       ],
-      "id": "notification-mediabrowser-http-api-api-key-apikey-1",
+      "id": "batch:notification:mediabrowser",
       "members": [
         "provider:notification:mediabrowser"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowser.cs"
+        "src/providers/notifications/mediabrowser.rs"
       ],
       "protocol": "mediabrowser-http-api"
     },
@@ -876,14 +831,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-notifiarr.json"
       ],
-      "id": "notification-notifiarr-http-api-api-key-apikey-1",
+      "id": "batch:notification:notifiarr",
       "members": [
         "provider:notification:notifiarr"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Notifiarr/Notifiarr.cs"
+        "src/providers/notifications/notifiarr.rs"
       ],
       "protocol": "notifiarr-http-api"
+    },
+    {
+      "auth": "alternatives:bearer-access-token|basic-username-password|none",
+      "family": "notification",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-notification-ntfy.json"
+      ],
+      "id": "batch:notification:ntfy",
+      "members": [
+        "provider:notification:ntfy"
+      ],
+      "module_globs": [
+        "src/providers/notifications/ntfy.rs"
+      ],
+      "protocol": "http-webhook:Ntfy"
     },
     {
       "auth": "token:AuthToken",
@@ -891,29 +861,14 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-plexserver.json"
       ],
-      "id": "notification-plexserver-http-api-token-authtoken-1",
+      "id": "batch:notification:plexserver",
       "members": [
         "provider:notification:plexserver"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Plex/Server/PlexServer.cs"
+        "src/providers/notifications/plexserver.rs"
       ],
       "protocol": "plexserver-http-api"
-    },
-    {
-      "auth": "none",
-      "family": "notification",
-      "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-customscript.json"
-      ],
-      "id": "notification-process-script-none-1",
-      "members": [
-        "provider:notification:customscript"
-      ],
-      "module_globs": [
-        "src/NzbDrone.Core/Notifications/CustomScript/CustomScript.cs"
-      ],
-      "protocol": "process-script"
     },
     {
       "auth": "api-key:ApiKey",
@@ -921,12 +876,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-prowl.json"
       ],
-      "id": "notification-prowl-http-api-api-key-apikey-1",
+      "id": "batch:notification:prowl",
       "members": [
         "provider:notification:prowl"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Prowl/Prowl.cs"
+        "src/providers/notifications/prowl.rs"
       ],
       "protocol": "prowl-http-api"
     },
@@ -936,12 +891,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-pushbullet.json"
       ],
-      "id": "notification-pushbullet-http-api-api-key-apikey-1",
+      "id": "batch:notification:pushbullet",
       "members": [
         "provider:notification:pushbullet"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs"
+        "src/providers/notifications/pushbullet.rs"
       ],
       "protocol": "pushbullet-http-api"
     },
@@ -951,12 +906,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-pushcut.json"
       ],
-      "id": "notification-pushcut-http-api-api-key-apikey-1",
+      "id": "batch:notification:pushcut",
       "members": [
         "provider:notification:pushcut"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Pushcut/Pushcut.cs"
+        "src/providers/notifications/pushcut.rs"
       ],
       "protocol": "pushcut-http-api"
     },
@@ -966,14 +921,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-pushover.json"
       ],
-      "id": "notification-pushover-http-api-api-key-apikey-1",
+      "id": "batch:notification:pushover",
       "members": [
         "provider:notification:pushover"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Pushover/Pushover.cs"
+        "src/providers/notifications/pushover.rs"
       ],
       "protocol": "pushover-http-api"
+    },
+    {
+      "auth": "api-key:ApiKey",
+      "family": "notification",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-notification-sendgrid.json"
+      ],
+      "id": "batch:notification:sendgrid",
+      "members": [
+        "provider:notification:sendgrid"
+      ],
+      "module_globs": [
+        "src/providers/notifications/sendgrid.rs"
+      ],
+      "protocol": "http-webhook:SendGrid"
     },
     {
       "auth": "optional-basic-auth-username-password",
@@ -981,12 +951,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-signal.json"
       ],
-      "id": "notification-signal-http-api-optional-basic-auth-username-password-1",
+      "id": "batch:notification:signal",
       "members": [
         "provider:notification:signal"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Signal/Signal.cs"
+        "src/providers/notifications/signal.rs"
       ],
       "protocol": "signal-http-api"
     },
@@ -996,29 +966,29 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-simplepush.json"
       ],
-      "id": "notification-simplepush-http-api-token-key-1",
+      "id": "batch:notification:simplepush",
       "members": [
         "provider:notification:simplepush"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Simplepush/Simplepush.cs"
+        "src/providers/notifications/simplepush.rs"
       ],
       "protocol": "simplepush-http-api"
     },
     {
-      "auth": "optional-smtp-username-password",
+      "auth": "none",
       "family": "notification",
       "fixture_globs": [
-        "tests/parity/fixtures/provider-notification-email.json"
+        "tests/parity/fixtures/provider-notification-slack.json"
       ],
-      "id": "notification-smtp-email-optional-smtp-username-password-1",
+      "id": "batch:notification:slack",
       "members": [
-        "provider:notification:email"
+        "provider:notification:slack"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Email/Email.cs"
+        "src/providers/notifications/slack.rs"
       ],
-      "protocol": "smtp:Email"
+      "protocol": "http-webhook:Slack"
     },
     {
       "auth": "none",
@@ -1026,12 +996,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-synologyindexer.json"
       ],
-      "id": "notification-synologyindexer-http-api-none-1",
+      "id": "batch:notification:synologyindexer",
       "members": [
         "provider:notification:synologyindexer"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Synology/SynologyIndexer.cs"
+        "src/providers/notifications/synologyindexer.rs"
       ],
       "protocol": "synologyindexer-http-api"
     },
@@ -1041,12 +1011,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-telegram.json"
       ],
-      "id": "notification-telegram-http-api-token-bottoken-1",
+      "id": "batch:notification:telegram",
       "members": [
         "provider:notification:telegram"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Telegram/Telegram.cs"
+        "src/providers/notifications/telegram.rs"
       ],
       "protocol": "telegram-http-api"
     },
@@ -1056,12 +1026,12 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-trakt.json"
       ],
-      "id": "notification-trakt-http-api-token-accesstoken-refreshtoken-1",
+      "id": "batch:notification:trakt",
       "members": [
         "provider:notification:trakt"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Trakt/Trakt.cs"
+        "src/providers/notifications/trakt.rs"
       ],
       "protocol": "trakt-http-api"
     },
@@ -1071,14 +1041,44 @@
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-twitter.json"
       ],
-      "id": "notification-twitter-http-api-token-accesstoken-accesstokensecret-consumerkey-1",
+      "id": "batch:notification:twitter",
       "members": [
         "provider:notification:twitter"
       ],
       "module_globs": [
-        "src/NzbDrone.Core/Notifications/Twitter/Twitter.cs"
+        "src/providers/notifications/twitter.rs"
       ],
       "protocol": "twitter-http-api"
+    },
+    {
+      "auth": "optional-basic-username-password",
+      "family": "notification",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-notification-webhook.json"
+      ],
+      "id": "batch:notification:webhook",
+      "members": [
+        "provider:notification:webhook"
+      ],
+      "module_globs": [
+        "src/providers/notifications/webhook.rs"
+      ],
+      "protocol": "http-json-webhook"
+    },
+    {
+      "auth": "optional-basic-username-password",
+      "family": "notification",
+      "fixture_globs": [
+        "tests/parity/fixtures/provider-notification-xbmc.json"
+      ],
+      "id": "batch:notification:xbmc",
+      "members": [
+        "provider:notification:xbmc"
+      ],
+      "module_globs": [
+        "src/providers/notifications/xbmc.rs"
+      ],
+      "protocol": "json-rpc-http"
     }
   ],
   "providers": [
@@ -1135,7 +1135,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-aria2.json",
       "id": "provider:download-client:aria2",
       "implementation": "Aria2",
-      "module": "src/NzbDrone.Core/Download/Clients/Aria2",
+      "module": "src/providers/download_clients/aria2.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1234,7 +1234,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-deluge.json",
       "id": "provider:download-client:deluge",
       "implementation": "Deluge",
-      "module": "src/NzbDrone.Core/Download/Clients/Deluge",
+      "module": "src/providers/download_clients/deluge.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1328,7 +1328,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-flood.json",
       "id": "provider:download-client:flood",
       "implementation": "Flood",
-      "module": "src/NzbDrone.Core/Download/Clients/Flood",
+      "module": "src/providers/download_clients/flood.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1402,7 +1402,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-hadouken.json",
       "id": "provider:download-client:hadouken",
       "implementation": "Hadouken",
-      "module": "src/NzbDrone.Core/Download/Clients/Hadouken",
+      "module": "src/providers/download_clients/hadouken.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1491,7 +1491,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-nzbget.json",
       "id": "provider:download-client:nzbget",
       "implementation": "Nzbget",
-      "module": "src/NzbDrone.Core/Download/Clients/Nzbget",
+      "module": "src/providers/download_clients/nzbget.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1561,7 +1561,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-nzbvortex.json",
       "id": "provider:download-client:nzbvortex",
       "implementation": "NzbVortex",
-      "module": "src/NzbDrone.Core/Download/Clients/NzbVortex",
+      "module": "src/providers/download_clients/nzbvortex.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1606,7 +1606,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-pneumatic.json",
       "id": "provider:download-client:pneumatic",
       "implementation": "Pneumatic",
-      "module": "src/NzbDrone.Core/Download/Clients/Pneumatic",
+      "module": "src/providers/download_clients/pneumatic.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1733,7 +1733,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-qbittorrent.json",
       "id": "provider:download-client:qbittorrent",
       "implementation": "QBittorrent",
-      "module": "src/NzbDrone.Core/Download/Clients/QBittorrent",
+      "module": "src/providers/download_clients/qbittorrent.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1792,7 +1792,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-rqbit.json",
       "id": "provider:download-client:rqbit",
       "implementation": "RQBit",
-      "module": "src/NzbDrone.Core/Download/Clients/RQBit",
+      "module": "src/providers/download_clients/rqbit.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1891,7 +1891,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-rtorrent.json",
       "id": "provider:download-client:rtorrent",
       "implementation": "RTorrent",
-      "module": "src/NzbDrone.Core/Download/Clients/rTorrent",
+      "module": "src/providers/download_clients/rtorrent.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -1976,7 +1976,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-sabnzbd.json",
       "id": "provider:download-client:sabnzbd",
       "implementation": "Sabnzbd",
-      "module": "src/NzbDrone.Core/Download/Clients/Sabnzbd",
+      "module": "src/providers/download_clients/sabnzbd.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2036,7 +2036,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-torrentblackhole.json",
       "id": "provider:download-client:torrentblackhole",
       "implementation": "TorrentBlackhole",
-      "module": "src/NzbDrone.Core/Download/Clients/Blackhole",
+      "module": "src/providers/download_clients/torrentblackhole.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2110,7 +2110,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-torrentdownloadstation.json",
       "id": "provider:download-client:torrentdownloadstation",
       "implementation": "TorrentDownloadStation",
-      "module": "src/NzbDrone.Core/Download/Clients/DownloadStation",
+      "module": "src/providers/download_clients/torrentdownloadstation.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2200,7 +2200,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-torrentfreeboxdownload.json",
       "id": "provider:download-client:torrentfreeboxdownload",
       "implementation": "TorrentFreeboxDownload",
-      "module": "src/NzbDrone.Core/Download/Clients/FreeboxDownload",
+      "module": "src/providers/download_clients/torrentfreeboxdownload.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2299,7 +2299,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-transmission.json",
       "id": "provider:download-client:transmission",
       "implementation": "Transmission",
-      "module": "src/NzbDrone.Core/Download/Clients/Transmission",
+      "module": "src/providers/download_clients/transmission.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2379,7 +2379,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-triblerdownloadclient.json",
       "id": "provider:download-client:triblerdownloadclient",
       "implementation": "TriblerDownloadClient",
-      "module": "src/NzbDrone.Core/Download/Clients/Tribler",
+      "module": "src/providers/download_clients/triblerdownloadclient.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2424,7 +2424,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-usenetblackhole.json",
       "id": "provider:download-client:usenetblackhole",
       "implementation": "UsenetBlackhole",
-      "module": "src/NzbDrone.Core/Download/Clients/Blackhole",
+      "module": "src/providers/download_clients/usenetblackhole.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2498,7 +2498,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-usenetdownloadstation.json",
       "id": "provider:download-client:usenetdownloadstation",
       "implementation": "UsenetDownloadStation",
-      "module": "src/NzbDrone.Core/Download/Clients/DownloadStation",
+      "module": "src/providers/download_clients/usenetdownloadstation.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2592,7 +2592,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-utorrent.json",
       "id": "provider:download-client:utorrent",
       "implementation": "UTorrent",
-      "module": "src/NzbDrone.Core/Download/Clients/uTorrent",
+      "module": "src/providers/download_clients/utorrent.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2691,7 +2691,7 @@
       "fixture": "tests/parity/fixtures/provider-download-client-vuze.json",
       "id": "provider:download-client:vuze",
       "implementation": "Vuze",
-      "module": "src/NzbDrone.Core/Download/Clients/Vuze",
+      "module": "src/providers/download_clients/vuze.rs",
       "owner": "download-client-providers",
       "protocol_evidence": [
         {
@@ -2815,7 +2815,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-anilistimport.json",
       "id": "provider:import-list:anilistimport",
       "implementation": "AniListImport",
-      "module": "src/NzbDrone.Core/ImportLists/AniList/List",
+      "module": "src/providers/import_lists/anilistimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -2855,7 +2855,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-customimport.json",
       "id": "provider:import-list:customimport",
       "implementation": "CustomImport",
-      "module": "src/NzbDrone.Core/ImportLists/Custom",
+      "module": "src/providers/import_lists/customimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -2933,7 +2933,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-myanimelistimport.json",
       "id": "provider:import-list:myanimelistimport",
       "implementation": "MyAnimeListImport",
-      "module": "src/NzbDrone.Core/ImportLists/MyAnimeList",
+      "module": "src/providers/import_lists/myanimelistimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -2983,7 +2983,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-pleximport.json",
       "id": "provider:import-list:pleximport",
       "implementation": "PlexImport",
-      "module": "src/NzbDrone.Core/ImportLists/Plex",
+      "module": "src/providers/import_lists/pleximport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -3028,7 +3028,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-plexrssimport.json",
       "id": "provider:import-list:plexrssimport",
       "implementation": "PlexRssImport",
-      "module": "src/NzbDrone.Core/ImportLists/Rss/Plex",
+      "module": "src/providers/import_lists/plexrssimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -3107,7 +3107,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-simkluserimport.json",
       "id": "provider:import-list:simkluserimport",
       "implementation": "SimklUserImport",
-      "module": "src/NzbDrone.Core/ImportLists/Simkl/User",
+      "module": "src/providers/import_lists/simkluserimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -3177,7 +3177,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-sonarrimport.json",
       "id": "provider:import-list:sonarrimport",
       "implementation": "SonarrImport",
-      "module": "src/NzbDrone.Core/ImportLists/Sonarr",
+      "module": "src/providers/import_lists/sonarrimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -3281,7 +3281,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-traktlistimport.json",
       "id": "provider:import-list:traktlistimport",
       "implementation": "TraktListImport",
-      "module": "src/NzbDrone.Core/ImportLists/Trakt/List",
+      "module": "src/providers/import_lists/traktlistimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -3380,7 +3380,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-traktpopularimport.json",
       "id": "provider:import-list:traktpopularimport",
       "implementation": "TraktPopularImport",
-      "module": "src/NzbDrone.Core/ImportLists/Trakt/Popular",
+      "module": "src/providers/import_lists/traktpopularimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -3494,7 +3494,7 @@
       "fixture": "tests/parity/fixtures/provider-import-list-traktuserimport.json",
       "id": "provider:import-list:traktuserimport",
       "implementation": "TraktUserImport",
-      "module": "src/NzbDrone.Core/ImportLists/Trakt/User",
+      "module": "src/providers/import_lists/traktuserimport.rs",
       "owner": "import-list-providers",
       "protocol_evidence": [
         {
@@ -3569,7 +3569,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-broadcasthenet.json",
       "id": "provider:indexer:broadcasthenet",
       "implementation": "BroadcastheNet",
-      "module": "src/NzbDrone.Core/Indexers/BroadcastheNet",
+      "module": "src/providers/indexers/broadcasthenet.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -3624,7 +3624,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-fanzub.json",
       "id": "provider:indexer:fanzub",
       "implementation": "Fanzub",
-      "module": "src/NzbDrone.Core/Indexers/Fanzub",
+      "module": "src/providers/indexers/fanzub.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -3722,7 +3722,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-filelist.json",
       "id": "provider:indexer:filelist",
       "implementation": "FileList",
-      "module": "src/NzbDrone.Core/Indexers/FileList",
+      "module": "src/providers/indexers/filelist.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -3817,7 +3817,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-hdbits.json",
       "id": "provider:indexer:hdbits",
       "implementation": "HDBits",
-      "module": "src/NzbDrone.Core/Indexers/HDBits",
+      "module": "src/providers/indexers/hdbits.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -3887,7 +3887,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-iptorrents.json",
       "id": "provider:indexer:iptorrents",
       "implementation": "IPTorrents",
-      "module": "src/NzbDrone.Core/Indexers/IPTorrents",
+      "module": "src/providers/indexers/iptorrents.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -3967,7 +3967,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-newznab.json",
       "id": "provider:indexer:newznab",
       "implementation": "Newznab",
-      "module": "src/NzbDrone.Core/Indexers/Newznab",
+      "module": "src/providers/indexers/newznab.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -4047,7 +4047,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-nyaa.json",
       "id": "provider:indexer:nyaa",
       "implementation": "Nyaa",
-      "module": "src/NzbDrone.Core/Indexers/Nyaa",
+      "module": "src/providers/indexers/nyaa.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -4122,7 +4122,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-torrentleech.json",
       "id": "provider:indexer:torrentleech",
       "implementation": "Torrentleech",
-      "module": "src/NzbDrone.Core/Indexers/Torrentleech",
+      "module": "src/providers/indexers/torrentleech.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -4202,7 +4202,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-torrentrssindexer.json",
       "id": "provider:indexer:torrentrssindexer",
       "implementation": "TorrentRssIndexer",
-      "module": "src/NzbDrone.Core/Indexers/TorrentRss",
+      "module": "src/providers/indexers/torrentrssindexer.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -4302,7 +4302,7 @@
       "fixture": "tests/parity/fixtures/provider-indexer-torznab.json",
       "id": "provider:indexer:torznab",
       "implementation": "Torznab",
-      "module": "src/NzbDrone.Core/Indexers/Torznab",
+      "module": "src/providers/indexers/torznab.rs",
       "owner": "indexer-providers",
       "protocol_evidence": [
         {
@@ -4336,7 +4336,7 @@
       "fixture": "tests/parity/fixtures/provider-metadata-extra-tracking.json",
       "id": "provider:metadata:extra-tracking",
       "implementation": "ExistingExtraFileService",
-      "module": "src/NzbDrone.Core/Extras",
+      "module": "src/providers/metadata/extra-tracking.rs",
       "owner": "metadata-providers",
       "protocol_evidence": [
         {
@@ -4370,7 +4370,7 @@
       "fixture": "tests/parity/fixtures/provider-metadata-metadata-artwork.json",
       "id": "provider:metadata:metadata-artwork",
       "implementation": "MetadataFileService",
-      "module": "src/NzbDrone.Core/Extras/Metadata/Files",
+      "module": "src/providers/metadata/metadata-artwork.rs",
       "owner": "metadata-providers",
       "protocol_evidence": [
         {
@@ -4415,7 +4415,7 @@
       "fixture": "tests/parity/fixtures/provider-metadata-metadata-consumer-plex.json",
       "id": "provider:metadata:metadata-consumer-plex",
       "implementation": "PlexMetadata",
-      "module": "src/NzbDrone.Core/Extras/Metadata/Consumers/Plex",
+      "module": "src/providers/metadata/metadata-consumer-plex.rs",
       "owner": "metadata-providers",
       "protocol_evidence": [
         {
@@ -4470,7 +4470,7 @@
       "fixture": "tests/parity/fixtures/provider-metadata-metadata-consumer-roksbox.json",
       "id": "provider:metadata:metadata-consumer-roksbox",
       "implementation": "RoksboxMetadata",
-      "module": "src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox",
+      "module": "src/providers/metadata/metadata-consumer-roksbox.rs",
       "owner": "metadata-providers",
       "protocol_evidence": [
         {
@@ -4525,7 +4525,7 @@
       "fixture": "tests/parity/fixtures/provider-metadata-metadata-consumer-wdtv.json",
       "id": "provider:metadata:metadata-consumer-wdtv",
       "implementation": "WdtvMetadata",
-      "module": "src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv",
+      "module": "src/providers/metadata/metadata-consumer-wdtv.rs",
       "owner": "metadata-providers",
       "protocol_evidence": [
         {
@@ -4600,7 +4600,7 @@
       "fixture": "tests/parity/fixtures/provider-metadata-metadata-nfo.json",
       "id": "provider:metadata:metadata-nfo",
       "implementation": "XbmcMetadata",
-      "module": "src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc",
+      "module": "src/providers/metadata/metadata-nfo.rs",
       "owner": "metadata-providers",
       "protocol_evidence": [
         {
@@ -4644,7 +4644,7 @@
       "fixture": "tests/parity/fixtures/provider-metadata-metadata-source.json",
       "id": "provider:metadata:metadata-source",
       "implementation": "SkyHookProxy",
-      "module": "src/NzbDrone.Core/MetadataSource/SkyHook",
+      "module": "src/providers/metadata/metadata-source.rs",
       "owner": "metadata-providers",
       "protocol_evidence": [
         {
@@ -4723,7 +4723,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-apprise.json",
       "id": "provider:notification:apprise",
       "implementation": "Apprise",
-      "module": "src/NzbDrone.Core/Notifications/Apprise",
+      "module": "src/providers/notifications/apprise.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -4768,7 +4768,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-customscript.json",
       "id": "provider:notification:customscript",
       "implementation": "CustomScript",
-      "module": "src/NzbDrone.Core/Notifications/CustomScript",
+      "module": "src/providers/notifications/customscript.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -4838,7 +4838,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-discord.json",
       "id": "provider:notification:discord",
       "implementation": "Discord",
-      "module": "src/NzbDrone.Core/Notifications/Discord",
+      "module": "src/providers/notifications/discord.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -4922,7 +4922,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-email.json",
       "id": "provider:notification:email",
       "implementation": "Email",
-      "module": "src/NzbDrone.Core/Notifications/Email",
+      "module": "src/providers/notifications/email.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -4991,7 +4991,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-gotify.json",
       "id": "provider:notification:gotify",
       "implementation": "Gotify",
-      "module": "src/NzbDrone.Core/Notifications/Gotify",
+      "module": "src/providers/notifications/gotify.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5050,7 +5050,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-join.json",
       "id": "provider:notification:join",
       "implementation": "Join",
-      "module": "src/NzbDrone.Core/Notifications/Join",
+      "module": "src/providers/notifications/join.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5110,7 +5110,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-mailgun.json",
       "id": "provider:notification:mailgun",
       "implementation": "MailGun",
-      "module": "src/NzbDrone.Core/Notifications/Mailgun",
+      "module": "src/providers/notifications/mailgun.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5190,7 +5190,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-mediabrowser.json",
       "id": "provider:notification:mediabrowser",
       "implementation": "MediaBrowser",
-      "module": "src/NzbDrone.Core/Notifications/MediaBrowser",
+      "module": "src/providers/notifications/mediabrowser.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5230,7 +5230,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-notifiarr.json",
       "id": "provider:notification:notifiarr",
       "implementation": "Notifiarr",
-      "module": "src/NzbDrone.Core/Notifications/Notifiarr",
+      "module": "src/providers/notifications/notifiarr.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5317,7 +5317,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-ntfy.json",
       "id": "provider:notification:ntfy",
       "implementation": "Ntfy",
-      "module": "src/NzbDrone.Core/Notifications/Ntfy",
+      "module": "src/providers/notifications/ntfy.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5402,7 +5402,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-plexserver.json",
       "id": "provider:notification:plexserver",
       "implementation": "PlexServer",
-      "module": "src/NzbDrone.Core/Notifications/Plex/Server",
+      "module": "src/providers/notifications/plexserver.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5447,7 +5447,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-prowl.json",
       "id": "provider:notification:prowl",
       "implementation": "Prowl",
-      "module": "src/NzbDrone.Core/Notifications/Prowl",
+      "module": "src/providers/notifications/prowl.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5502,7 +5502,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-pushbullet.json",
       "id": "provider:notification:pushbullet",
       "implementation": "PushBullet",
-      "module": "src/NzbDrone.Core/Notifications/PushBullet",
+      "module": "src/providers/notifications/pushbullet.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5562,7 +5562,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-pushcut.json",
       "id": "provider:notification:pushcut",
       "implementation": "Pushcut",
-      "module": "src/NzbDrone.Core/Notifications/Pushcut",
+      "module": "src/providers/notifications/pushcut.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5642,7 +5642,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-pushover.json",
       "id": "provider:notification:pushover",
       "implementation": "Pushover",
-      "module": "src/NzbDrone.Core/Notifications/Pushover",
+      "module": "src/providers/notifications/pushover.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5697,7 +5697,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-sendgrid.json",
       "id": "provider:notification:sendgrid",
       "implementation": "SendGrid",
-      "module": "src/NzbDrone.Core/Notifications/SendGrid",
+      "module": "src/providers/notifications/sendgrid.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5775,7 +5775,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-signal.json",
       "id": "provider:notification:signal",
       "implementation": "Signal",
-      "module": "src/NzbDrone.Core/Notifications/Signal",
+      "module": "src/providers/notifications/signal.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5820,7 +5820,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-simplepush.json",
       "id": "provider:notification:simplepush",
       "implementation": "Simplepush",
-      "module": "src/NzbDrone.Core/Notifications/Simplepush",
+      "module": "src/providers/notifications/simplepush.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5875,7 +5875,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-slack.json",
       "id": "provider:notification:slack",
       "implementation": "Slack",
-      "module": "src/NzbDrone.Core/Notifications/Slack",
+      "module": "src/providers/notifications/slack.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5915,7 +5915,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-synologyindexer.json",
       "id": "provider:notification:synologyindexer",
       "implementation": "SynologyIndexer",
-      "module": "src/NzbDrone.Core/Notifications/Synology",
+      "module": "src/providers/notifications/synologyindexer.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -5990,7 +5990,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-telegram.json",
       "id": "provider:notification:telegram",
       "implementation": "Telegram",
-      "module": "src/NzbDrone.Core/Notifications/Telegram",
+      "module": "src/providers/notifications/telegram.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -6054,7 +6054,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-trakt.json",
       "id": "provider:notification:trakt",
       "implementation": "Trakt",
-      "module": "src/NzbDrone.Core/Notifications/Trakt",
+      "module": "src/providers/notifications/trakt.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -6132,7 +6132,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-twitter.json",
       "id": "provider:notification:twitter",
       "implementation": "Twitter",
-      "module": "src/NzbDrone.Core/Notifications/Twitter",
+      "module": "src/providers/notifications/twitter.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -6195,7 +6195,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-webhook.json",
       "id": "provider:notification:webhook",
       "implementation": "Webhook",
-      "module": "src/NzbDrone.Core/Notifications/Webhook",
+      "module": "src/providers/notifications/webhook.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {
@@ -6297,7 +6297,7 @@
       "fixture": "tests/parity/fixtures/provider-notification-xbmc.json",
       "id": "provider:notification:xbmc",
       "implementation": "Xbmc",
-      "module": "src/NzbDrone.Core/Notifications/Xbmc",
+      "module": "src/providers/notifications/xbmc.rs",
       "owner": "notification-providers",
       "protocol_evidence": [
         {

@@ -5,31 +5,39 @@
       "series-lookup",
       "series-search",
       "artwork-mapping"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:metadata:metadata-source"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
-        "body": {},
-        "method": "GET",
-        "path": "/provider-metadata-metadata-source/lookup",
-        "query": {
-          "series_id": "1"
+        "body": {
+          "malformed": true
         },
+        "method": "GET",
+        "path": "/v1/series/1",
+        "query": {},
         "transport": "http-api:SkyHookProxy"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-metadata-metadata-source/lookup",
+        "path": "/v1/series/1",
         "query": {
-          "series_id": "1"
+          "timeout": "1"
         },
         "transport": "http-api:SkyHookProxy"
       }
@@ -40,16 +48,14 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-metadata-metadata-source/lookup",
-    "query": {
-      "series_id": "1"
-    },
+    "path": "/v1/series/1",
+    "query": {},
     "transport": "http-api:SkyHookProxy"
   },
   "response": {
     "body": {
-      "provider": "provider:metadata:metadata-source",
-      "transport": "http-api:SkyHookProxy"
+      "id": 1,
+      "title": "fixture-series"
     },
     "normalization": {
       "content_type": "application/json",

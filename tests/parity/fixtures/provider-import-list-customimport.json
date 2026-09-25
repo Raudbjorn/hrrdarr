@@ -3,31 +3,39 @@
     "auth": "none",
     "capabilities": [
       "customimport-catalog-fetch"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:import-list:customimport"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
-        "body": {},
-        "method": "GET",
-        "path": "/provider-import-list-customimport/list",
-        "query": {
-          "page": "1"
+        "body": {
+          "malformed": true
         },
+        "method": "GET",
+        "path": "/custom/list.json",
+        "query": {},
         "transport": "http-json-get"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-import-list-customimport/list",
+        "path": "/custom/list.json",
         "query": {
-          "page": "1"
+          "timeout": "1"
         },
         "transport": "http-json-get"
       }
@@ -38,16 +46,18 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-import-list-customimport/list",
-    "query": {
-      "page": "1"
-    },
+    "path": "/custom/list.json",
+    "query": {},
     "transport": "http-json-get"
   },
   "response": {
     "body": {
-      "provider": "provider:import-list:customimport",
-      "transport": "http-json-get"
+      "items": [
+        {
+          "id": 1,
+          "title": "fixture-series"
+        }
+      ]
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,7 +66,7 @@
     "status": 200
   },
   "settings": {
-    "BaseUrl": "fixture-secret"
+    "BaseUrl": "http://127.0.0.1:19003"
   },
   "source": "src/NzbDrone.Core/ImportLists/Custom/CustomImport.cs"
 }

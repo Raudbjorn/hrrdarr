@@ -3,7 +3,15 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "pushbullet-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:pushbullet"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,44 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "body": "grabbed",
+          "title": "fixture-series",
+          "type": "note"
         },
         "method": "POST",
-        "path": "/provider-notification-pushbullet/deliver",
+        "path": "/v2/pushes",
         "query": {},
         "transport": "pushbullet-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-pushbullet/deliver",
+        "path": "/v2/pushes",
         "query": {},
+        "transport": "pushbullet-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "body": "grabbed",
+          "title": "fixture-series",
+          "type": "note"
+        },
+        "method": "POST",
+        "path": "/v2/pushes",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "pushbullet-http-api"
       }
     }
@@ -37,17 +65,18 @@
   "provider": "provider:notification:pushbullet",
   "request": {
     "body": {
-      "event": "grab"
+      "body": "grabbed",
+      "title": "fixture-series",
+      "type": "note"
     },
     "method": "POST",
-    "path": "/provider-notification-pushbullet/deliver",
+    "path": "/v2/pushes",
     "query": {},
     "transport": "pushbullet-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:pushbullet",
-      "transport": "pushbullet-http-api"
+      "iden": "fixture-push"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,16 +85,10 @@
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
-    "ChannelTags": {
-      "kind": "IEnumerable<string>",
-      "value": "fixture"
-    },
-    "DeviceIds": {
-      "kind": "IEnumerable<string>",
-      "value": "fixture"
-    },
-    "SenderId": "fixture-secret"
+    "ApiKey": "fixture-api-key",
+    "ChannelTags": "configured-value",
+    "DeviceIds": "configured-value",
+    "SenderId": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/PushBullet/PushBullet.cs"
 }

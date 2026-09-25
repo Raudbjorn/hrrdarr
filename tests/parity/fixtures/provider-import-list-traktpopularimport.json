@@ -3,31 +3,52 @@
     "auth": "token:AccessToken+RefreshToken",
     "capabilities": [
       "traktpopularimport-catalog-fetch"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:import-list:traktpopularimport"
+    }
   },
   "faults": [
     {
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {},
-        "method": "GET",
-        "path": "/provider-import-list-traktpopularimport/list",
-        "query": {
-          "page": "1"
+        "body": {
+          "authorization": "invalid"
         },
+        "method": "GET",
+        "path": "/movies/popular",
+        "query": {},
         "transport": "http-api:TraktPopularImport"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
+      "request": {
+        "body": {
+          "malformed": true
+        },
+        "method": "GET",
+        "path": "/movies/popular",
+        "query": {},
+        "transport": "http-api:TraktPopularImport"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-import-list-traktpopularimport/list",
+        "path": "/movies/popular",
         "query": {
-          "page": "1"
+          "timeout": "1"
         },
         "transport": "http-api:TraktPopularImport"
       }
@@ -38,16 +59,18 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-import-list-traktpopularimport/list",
-    "query": {
-      "page": "1"
-    },
+    "path": "/movies/popular",
+    "query": {},
     "transport": "http-api:TraktPopularImport"
   },
   "response": {
     "body": {
-      "provider": "provider:import-list:traktpopularimport",
-      "transport": "http-api:TraktPopularImport"
+      "items": [
+        {
+          "id": 1,
+          "title": "fixture-series"
+        }
+      ]
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,21 +79,18 @@
     "status": 200
   },
   "settings": {
-    "AccessToken": "fixture-secret",
-    "AuthUser": "fixture-secret",
-    "BaseUrl": "fixture-secret",
-    "Expires": {
-      "kind": "DateTime",
-      "value": "fixture"
-    },
-    "Genres": "fixture-secret",
+    "AccessToken": "fixture-api-key",
+    "AuthUser": "configured-value",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "Expires": "configured-value",
+    "Genres": "configured-value",
     "Limit": 8080,
-    "Rating": "fixture-secret",
-    "RefreshToken": "fixture-secret",
-    "SignIn": "fixture-secret",
-    "TraktAdditionalParameters": "fixture-secret",
+    "Rating": "configured-value",
+    "RefreshToken": "fixture-api-key",
+    "SignIn": "configured-value",
+    "TraktAdditionalParameters": "configured-value",
     "TraktListType": 8080,
-    "Years": "fixture-secret"
+    "Years": "configured-value"
   },
   "source": "src/NzbDrone.Core/ImportLists/Trakt/Popular/TraktPopularImport.cs"
 }

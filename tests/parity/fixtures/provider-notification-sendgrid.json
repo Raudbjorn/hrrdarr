@@ -3,7 +3,15 @@
     "auth": "api-key:ApiKey",
     "capabilities": [
       "sendgrid-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "text/plain"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:sendgrid"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,76 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "content": [
+            {
+              "type": "text/plain",
+              "value": "grabbed"
+            }
+          ],
+          "from": {
+            "email": "sender@example.test"
+          },
+          "personalizations": [
+            {
+              "to": [
+                {
+                  "email": "recipient@example.test"
+                }
+              ]
+            }
+          ],
+          "subject": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-sendgrid/deliver",
+        "path": "/v3/mail/send",
         "query": {},
         "transport": "http-webhook:SendGrid"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-sendgrid/deliver",
+        "path": "/v3/mail/send",
         "query": {},
+        "transport": "http-webhook:SendGrid"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "content": [
+            {
+              "type": "text/plain",
+              "value": "grabbed"
+            }
+          ],
+          "from": {
+            "email": "sender@example.test"
+          },
+          "personalizations": [
+            {
+              "to": [
+                {
+                  "email": "recipient@example.test"
+                }
+              ]
+            }
+          ],
+          "subject": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/v3/mail/send",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-webhook:SendGrid"
       }
     }
@@ -37,32 +97,44 @@
   "provider": "provider:notification:sendgrid",
   "request": {
     "body": {
-      "event": "grab"
+      "content": [
+        {
+          "type": "text/plain",
+          "value": "grabbed"
+        }
+      ],
+      "from": {
+        "email": "sender@example.test"
+      },
+      "personalizations": [
+        {
+          "to": [
+            {
+              "email": "recipient@example.test"
+            }
+          ]
+        }
+      ],
+      "subject": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-sendgrid/deliver",
+    "path": "/v3/mail/send",
     "query": {},
     "transport": "http-webhook:SendGrid"
   },
   "response": {
-    "body": {
-      "provider": "provider:notification:sendgrid",
-      "transport": "http-webhook:SendGrid"
-    },
+    "body": "",
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "text/plain",
       "provider_id": "provider:notification:sendgrid"
     },
     "status": 200
   },
   "settings": {
-    "ApiKey": "fixture-secret",
-    "BaseUrl": "fixture-secret",
-    "From": "fixture-secret",
-    "Recipients": {
-      "kind": "IEnumerable<string>",
-      "value": "fixture"
-    }
+    "ApiKey": "fixture-api-key",
+    "BaseUrl": "http://127.0.0.1:19003",
+    "From": "configured-value",
+    "Recipients": "configured-value"
   },
   "source": "src/NzbDrone.Core/Notifications/SendGrid/SendGrid.cs"
 }

@@ -3,32 +3,42 @@
     "auth": "none",
     "capabilities": [
       "nzb-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:usenetblackhole"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "bytes": "fixture-payload"
+          "malformed": true
         },
         "method": "WRITE",
-        "path": "/downloads/provider-download-client-usenetblackhole.fixture",
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
         "query": {},
         "transport": "watch-folder:UsenetBlackhole"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
           "bytes": "fixture-payload"
         },
         "method": "WRITE",
-        "path": "/downloads/provider-download-client-usenetblackhole.fixture",
-        "query": {},
+        "path": "/var/lib/ultrasonic-fixtures/fixture",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "watch-folder:UsenetBlackhole"
       }
     }
@@ -40,24 +50,23 @@
       "bytes": "fixture-payload"
     },
     "method": "WRITE",
-    "path": "/downloads/provider-download-client-usenetblackhole.fixture",
+    "path": "/var/lib/ultrasonic-fixtures/fixture",
     "query": {},
     "transport": "watch-folder:UsenetBlackhole"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:usenetblackhole",
-      "transport": "watch-folder:UsenetBlackhole"
+      "written": true
     },
     "normalization": {
-      "content_type": "application/octet-stream",
+      "content_type": "application/json",
       "provider_id": "provider:download-client:usenetblackhole"
     },
     "status": 200
   },
   "settings": {
-    "NzbFolder": "fixture-secret",
-    "WatchFolder": "fixture-secret"
+    "NzbFolder": "/var/lib/ultrasonic-fixtures",
+    "WatchFolder": "/var/lib/ultrasonic-fixtures"
   },
   "source": "src/NzbDrone.Core/Download/Clients/Blackhole/UsenetBlackhole.cs"
 }

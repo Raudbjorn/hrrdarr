@@ -3,16 +3,26 @@
     "auth": "none",
     "capabilities": [
       "fanzub-release-search"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/xml"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:indexer:fanzub"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-xml",
       "request": {
-        "body": {},
+        "body": {
+          "malformed": true
+        },
         "method": "GET",
-        "path": "/provider-indexer-fanzub/rss",
+        "path": "/rss",
         "query": {
           "q": "fixture-series"
         },
@@ -20,14 +30,15 @@
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {},
         "method": "GET",
-        "path": "/provider-indexer-fanzub/rss",
+        "path": "/rss",
         "query": {
-          "q": "fixture-series"
+          "q": "fixture-series",
+          "timeout": "1"
         },
         "transport": "fanzub-rss-feed"
       }
@@ -38,14 +49,14 @@
   "request": {
     "body": {},
     "method": "GET",
-    "path": "/provider-indexer-fanzub/rss",
+    "path": "/rss",
     "query": {
       "q": "fixture-series"
     },
     "transport": "fanzub-rss-feed"
   },
   "response": {
-    "body": "<?xml version=\"1.0\"?><rss/>",
+    "body": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>fixture-series</title><guid>fixture-guid</guid></item></channel></rss>",
     "normalization": {
       "content_type": "application/xml",
       "provider_id": "provider:indexer:fanzub"
@@ -54,15 +65,9 @@
   },
   "settings": {
     "AnimeStandardFormatSearch": true,
-    "BaseUrl": "fixture-secret",
-    "FailDownloads": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    },
-    "MultiLanguages": {
-      "kind": "IEnumerable<int>",
-      "value": "fixture"
-    }
+    "BaseUrl": "http://127.0.0.1:19003",
+    "FailDownloads": "configured-value",
+    "MultiLanguages": "configured-value"
   },
   "source": "src/NzbDrone.Core/Indexers/Fanzub/Fanzub.cs"
 }

@@ -3,32 +3,63 @@
     "auth": "basic:Username+Password",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "text/plain"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:utorrent"
+    }
   },
   "faults": [
     {
       "expected_status": 401,
       "name": "authentication-rejected",
       "request": {
-        "body": {
-          "url": "https://fixture.invalid/release"
+        "body": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "apikey": "invalid-api-key",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
         },
-        "method": "POST",
-        "path": "/provider-download-client-utorrent/enqueue",
-        "query": {},
         "transport": "http-api:UTorrent"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
-        "method": "POST",
-        "path": "/provider-download-client-utorrent/enqueue",
-        "query": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "token": "fixture-token"
+        },
+        "transport": "http-api:UTorrent"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {},
+        "method": "GET",
+        "path": "/gui/",
+        "query": {
+          "action": "add-url",
+          "s": "https://releases.example.test/fixture.torrent",
+          "timeout": "1",
+          "token": "fixture-token"
+        },
         "transport": "http-api:UTorrent"
       }
     }
@@ -36,37 +67,36 @@
   "protocol": "http-api:UTorrent",
   "provider": "provider:download-client:utorrent",
   "request": {
-    "body": {
-      "url": "https://fixture.invalid/release"
+    "body": {},
+    "method": "GET",
+    "path": "/gui/",
+    "query": {
+      "action": "add-url",
+      "s": "https://releases.example.test/fixture.torrent",
+      "token": "fixture-token"
     },
-    "method": "POST",
-    "path": "/provider-download-client-utorrent/enqueue",
-    "query": {},
     "transport": "http-api:UTorrent"
   },
   "response": {
-    "body": {
-      "provider": "provider:download-client:utorrent",
-      "transport": "http-api:UTorrent"
-    },
+    "body": "ok",
     "normalization": {
-      "content_type": "application/json",
+      "content_type": "text/plain",
       "provider_id": "provider:download-client:utorrent"
     },
     "status": 200
   },
   "settings": {
-    "Host": "fixture-secret",
+    "Host": "http://127.0.0.1:19003",
     "IntialState": 8080,
     "OlderTvPriority": 8080,
-    "Password": "fixture-secret",
+    "Password": "test-password",
     "Port": 8080,
     "RecentTvPriority": 8080,
-    "TvCategory": "fixture-secret",
-    "TvImportedCategory": "fixture-secret",
-    "UrlBase": "fixture-secret",
+    "TvCategory": "configured-value",
+    "TvImportedCategory": "configured-value",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true,
-    "Username": "fixture-secret"
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Download/Clients/uTorrent/UTorrent.cs"
 }

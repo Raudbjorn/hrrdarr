@@ -3,32 +3,43 @@
     "auth": "none",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:rqbit"
+    }
   },
   "faults": [
     {
-      "expected_status": 400,
-      "name": "authentication-rejected",
+      "expected_status": 502,
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-rqbit/enqueue",
+        "path": "/api/torrents",
         "query": {},
         "transport": "http-api:RQBit"
       }
     },
     {
-      "expected_status": 502,
-      "name": "malformed-response",
+      "expected_status": 504,
+      "name": "network-timeout",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "operation": "submit",
+          "resource": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-download-client-rqbit/enqueue",
-        "query": {},
+        "path": "/api/torrents",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-api:RQBit"
       }
     }
@@ -37,17 +48,18 @@
   "provider": "provider:download-client:rqbit",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "operation": "submit",
+      "resource": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-download-client-rqbit/enqueue",
+    "path": "/api/torrents",
     "query": {},
     "transport": "http-api:RQBit"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:rqbit",
-      "transport": "http-api:RQBit"
+      "accepted": true,
+      "id": "fixture-id"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,9 +68,9 @@
     "status": 200
   },
   "settings": {
-    "Host": "fixture-secret",
+    "Host": "http://127.0.0.1:19003",
     "Port": 8080,
-    "UrlBase": "fixture-secret",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true
   },
   "source": "src/NzbDrone.Core/Download/Clients/RQBit/RQBit.cs"

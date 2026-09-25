@@ -3,7 +3,15 @@
     "auth": "optional-basic-auth-username-password",
     "capabilities": [
       "signal-notification-delivery"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:notification:signal"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "event": "grab"
+          "authorization": "invalid",
+          "message": "grabbed",
+          "title": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-notification-signal/deliver",
+        "path": "/v2/send",
         "query": {},
         "transport": "signal-http-api"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "event": "grab"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-notification-signal/deliver",
+        "path": "/v2/send",
         "query": {},
+        "transport": "signal-http-api"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "message": "grabbed",
+          "title": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/v2/send",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "signal-http-api"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:notification:signal",
   "request": {
     "body": {
-      "event": "grab"
+      "message": "grabbed",
+      "title": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-notification-signal/deliver",
+    "path": "/v2/send",
     "query": {},
     "transport": "signal-http-api"
   },
   "response": {
     "body": {
-      "provider": "provider:notification:signal",
-      "transport": "signal-http-api"
+      "accepted": true,
+      "provider": "signal"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,12 +83,12 @@
     "status": 200
   },
   "settings": {
-    "AuthPassword": "fixture-secret",
-    "AuthUsername": "fixture-secret",
-    "Host": "fixture-secret",
+    "AuthPassword": "test-password",
+    "AuthUsername": "fixture-user",
+    "Host": "http://127.0.0.1:19003",
     "Port": 8080,
-    "ReceiverId": "fixture-secret",
-    "SenderNumber": "fixture-secret",
+    "ReceiverId": "configured-value",
+    "SenderNumber": "configured-value",
     "UseSsl": true
   },
   "source": "src/NzbDrone.Core/Notifications/Signal/Signal.cs"

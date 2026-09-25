@@ -3,7 +3,15 @@
     "auth": "basic:Username+Password",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:vuze"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,42 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "authorization": "invalid",
+          "operation": "submit",
+          "resource": "fixture-series"
         },
         "method": "POST",
-        "path": "/provider-download-client-vuze/enqueue",
+        "path": "/transmission/rpc",
         "query": {},
         "transport": "http-api:Vuze"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-vuze/enqueue",
+        "path": "/transmission/rpc",
         "query": {},
+        "transport": "http-api:Vuze"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "operation": "submit",
+          "resource": "fixture-series"
+        },
+        "method": "POST",
+        "path": "/transmission/rpc",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-api:Vuze"
       }
     }
@@ -37,17 +63,18 @@
   "provider": "provider:download-client:vuze",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "operation": "submit",
+      "resource": "fixture-series"
     },
     "method": "POST",
-    "path": "/provider-download-client-vuze/enqueue",
+    "path": "/transmission/rpc",
     "query": {},
     "transport": "http-api:Vuze"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:vuze",
-      "transport": "http-api:Vuze"
+      "accepted": true,
+      "id": "fixture-id"
     },
     "normalization": {
       "content_type": "application/json",
@@ -57,17 +84,17 @@
   },
   "settings": {
     "AddPaused": true,
-    "Host": "fixture-secret",
+    "Host": "http://127.0.0.1:19003",
     "OlderTvPriority": 8080,
-    "Password": "fixture-secret",
+    "Password": "test-password",
     "Port": 8080,
     "RecentTvPriority": 8080,
-    "TvCategory": "fixture-secret",
-    "TvDirectory": "fixture-secret",
-    "TvImportedCategory": "fixture-secret",
-    "UrlBase": "fixture-secret",
+    "TvCategory": "configured-value",
+    "TvDirectory": "/var/lib/ultrasonic-fixtures",
+    "TvImportedCategory": "configured-value",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true,
-    "Username": "fixture-secret"
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Download/Clients/Vuze/Vuze.cs"
 }

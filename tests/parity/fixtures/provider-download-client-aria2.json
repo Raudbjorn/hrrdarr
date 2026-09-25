@@ -3,7 +3,15 @@
     "auth": "token:SecretToken",
     "capabilities": [
       "torrent-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:aria2"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,54 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "authorization": "invalid",
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
         },
         "method": "POST",
-        "path": "/provider-download-client-aria2/enqueue",
+        "path": "/jsonrpc",
         "query": {},
         "transport": "http-api:Aria2"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-aria2/enqueue",
+        "path": "/jsonrpc",
         "query": {},
+        "transport": "http-api:Aria2"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "id": "fixture",
+          "jsonrpc": "2.0",
+          "method": "aria2.addUri",
+          "params": [
+            [
+              "https://releases.example.test/fixture.torrent"
+            ]
+          ]
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-api:Aria2"
       }
     }
@@ -37,17 +75,25 @@
   "provider": "provider:download-client:aria2",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "id": "fixture",
+      "jsonrpc": "2.0",
+      "method": "aria2.addUri",
+      "params": [
+        [
+          "https://releases.example.test/fixture.torrent"
+        ]
+      ]
     },
     "method": "POST",
-    "path": "/provider-download-client-aria2/enqueue",
+    "path": "/jsonrpc",
     "query": {},
     "transport": "http-api:Aria2"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:aria2",
-      "transport": "http-api:Aria2"
+      "id": "fixture",
+      "jsonrpc": "2.0",
+      "result": "2089b05ecca3d829"
     },
     "normalization": {
       "content_type": "application/json",
@@ -56,11 +102,11 @@
     "status": 200
   },
   "settings": {
-    "Directory": "fixture-secret",
-    "Host": "fixture-secret",
+    "Directory": "/var/lib/ultrasonic-fixtures",
+    "Host": "http://127.0.0.1:19003",
     "Port": 8080,
-    "RpcPath": "fixture-secret",
-    "SecretToken": "fixture-secret",
+    "RpcPath": "configured-value",
+    "SecretToken": "fixture-api-key",
     "UseSsl": true
   },
   "source": "src/NzbDrone.Core/Download/Clients/Aria2/Aria2.cs"

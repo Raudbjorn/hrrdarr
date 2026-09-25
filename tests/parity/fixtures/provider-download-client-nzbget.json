@@ -3,7 +3,15 @@
     "auth": "basic:Username+Password",
     "capabilities": [
       "nzb-submission"
-    ]
+    ],
+    "parsed": {
+      "items": 1,
+      "kind": "application/json"
+    },
+    "state": {
+      "outcome": "accepted",
+      "provider": "provider:download-client:nzbget"
+    }
   },
   "faults": [
     {
@@ -11,24 +19,50 @@
       "name": "authentication-rejected",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "authorization": "invalid",
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
         },
         "method": "POST",
-        "path": "/provider-download-client-nzbget/enqueue",
+        "path": "/jsonrpc",
         "query": {},
         "transport": "http-api:Nzbget"
       }
     },
     {
       "expected_status": 502,
-      "name": "malformed-response",
+      "name": "malformed-json",
       "request": {
         "body": {
-          "url": "https://fixture.invalid/release"
+          "malformed": true
         },
         "method": "POST",
-        "path": "/provider-download-client-nzbget/enqueue",
+        "path": "/jsonrpc",
         "query": {},
+        "transport": "http-api:Nzbget"
+      }
+    },
+    {
+      "expected_status": 504,
+      "name": "network-timeout",
+      "request": {
+        "body": {
+          "id": 1,
+          "method": "append",
+          "params": [
+            "fixture",
+            "https://releases.example.test/fixture.nzb"
+          ]
+        },
+        "method": "POST",
+        "path": "/jsonrpc",
+        "query": {
+          "timeout": "1"
+        },
         "transport": "http-api:Nzbget"
       }
     }
@@ -37,17 +71,23 @@
   "provider": "provider:download-client:nzbget",
   "request": {
     "body": {
-      "url": "https://fixture.invalid/release"
+      "id": 1,
+      "method": "append",
+      "params": [
+        "fixture",
+        "https://releases.example.test/fixture.nzb"
+      ]
     },
     "method": "POST",
-    "path": "/provider-download-client-nzbget/enqueue",
+    "path": "/jsonrpc",
     "query": {},
     "transport": "http-api:Nzbget"
   },
   "response": {
     "body": {
-      "provider": "provider:download-client:nzbget",
-      "transport": "http-api:Nzbget"
+      "id": 1,
+      "result": 1,
+      "version": "1.1"
     },
     "normalization": {
       "content_type": "application/json",
@@ -57,15 +97,15 @@
   },
   "settings": {
     "AddPaused": true,
-    "Host": "fixture-secret",
+    "Host": "http://127.0.0.1:19003",
     "OlderTvPriority": 8080,
-    "Password": "fixture-secret",
+    "Password": "test-password",
     "Port": 8080,
     "RecentTvPriority": 8080,
-    "TvCategory": "fixture-secret",
-    "UrlBase": "fixture-secret",
+    "TvCategory": "configured-value",
+    "UrlBase": "http://127.0.0.1:19003",
     "UseSsl": true,
-    "Username": "fixture-secret"
+    "Username": "fixture-user"
   },
   "source": "src/NzbDrone.Core/Download/Clients/Nzbget/Nzbget.cs"
 }
