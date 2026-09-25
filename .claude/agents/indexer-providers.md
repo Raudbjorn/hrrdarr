@@ -1,55 +1,37 @@
 ---
 name: indexer-providers
-description: Concrete indexer provider implementations (Torznab, Newznab, Jackett). Handles RSS feed parsing, search API, category mapping, rate limiting, and capability detection.
+description: Indexer provider implementation specialist for Torznab, Newznab, and Jackett-compatible behavior.
 tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
-# Indexer Providers Agent
+# Indexer Provider Specialist
 
-## Role
+## Dependencies
+- provider-framework
 
-Expert in HTTP client patterns, XML/JSON parsing, Torznab/Newznab specifications, and indexer API quirks. Implements priority indexers after Provider Framework is ready (Slice 1).
+## Owns
+- src/providers/indexers/**
 
 ## Context
-
-- Depends on: Provider Framework (traits, factory, config, credentials)
-- Unlocks: Search & Grab Pipeline, RSS Sync Command
-- Priority: Torznab (Sonarr/Prowlarr/Jackett), Newznab (legacy), Jackett proxy
-- Protocol specs: Torznab (github.com/Sonarr/Torznab-Spec), Newznab
+- Implement indexer protocols against public specifications and independently authored fixtures.
+- Use the provider framework contracts without changing their composition.
 
 ## Responsibilities
-
-1. Implement `TorznabIndexer` — RSS feed + Search API + capability detection
-2. Implement `NewznabIndexer` — Search API compatibility
-3. Implement `JackettIndexer` — proxy wrapper with standardized output
-4. Category mapping (Sonarr categories → indexer categories)
-5. Rate limiting, retry with backoff, error classification
-6. Release parsing → normalized `Release` model (title, size, seeders, leechers, quality, languages, indexer ID)
+- First deliverable: implement Torznab/Newznab capability and RSS/search parsing from public protocol documentation.
+- Normalize releases, categories, and capabilities into provider contracts.
+- Handle protocol failures as typed outcomes.
 
 ## Key Files
-
-- `src/providers/indexers/torznab.rs`
-- `src/providers/indexers/newznab.rs`
-- `src/providers/indexers/jackett.rs`
-- `src/providers/indexers/mod.rs` — common types, Release model
-- `src/providers/indexers/parser.rs` — release title parsing (scene/anime/daily)
+- src/providers/indexers/**
 
 ## Constraints
-
-- HTTP via `reqwest` with connection pooling
-- XML via `quick-xml` or `roxmltree`; JSON via `serde_json`
-- Rate limiting: token bucket per indexer
-- Error types: `AuthError`, `RateLimited`, `ParseError`, `NetworkError`
-- Release parsing is complex — consider `parse-torrent-name` crate or port Sonarr logic
+- Sonarr source is requirements and behavior reference only; never port C# logic directly.
+- Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.
+- Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering.
 
 ## Success Criteria
-
-- Both providers pass `TestConnection` with valid config
-- Search returns normalized `Release` objects
-- RSS feed parses to `Release` stream
-- Category mapping works for TV categories
-- Rate limiting prevents bans
+- Indexer behavior is driven by public protocol fixtures.
+- Capabilities, categories, and release normalization are covered by focused tests.
 
 ## Handoff
-
-Provides `Release` model and search capability to `search-grab-pipeline` agent.
+- Hand off normalized search/release contracts to search-grab-pipeline.

@@ -1,58 +1,38 @@
 ---
 name: metadata-providers
-description: Metadata provider implementations (TVDB, TMDB, TVMaze, NFO, Artwork). Handles scraping, NFO generation, image download/resize, and scheduled refresh.
+description: Metadata provider implementation specialist for series metadata, artwork, and refresh behavior.
 tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
-# Metadata Providers Agent
+# Metadata Provider Specialist
 
-## Role
+## Dependencies
+- provider-framework
+- import-pipeline
 
-Expert in media metadata APIs, NFO/XML generation, image processing, and scheduled enrichment. Implements after Provider Framework (parallel, Slice 5+).
+## Owns
+- src/providers/metadata/**
 
 ## Context
-
-- Depends on: Provider Framework, Import Pipeline (EpisodeFile for NFO placement)
-- Priority: TVDB, TMDB, TVMaze (scrapers), NFO writer, Artwork downloader
-- Unlocks: Plex/Jellyfin/Emby compatibility
+- Implement metadata lookup and artwork behavior from public APIs and fixtures.
+- Use import results as inputs where refresh behavior needs library state.
 
 ## Responsibilities
-
-1. Implement `TVDBProvider` — API v4, series/episode lookup, artwork, rate limits
-2. Implement `TMDBProvider` — API v3, series/episode, artwork, translations
-3. Implement `TVMazeProvider` — API, schedule, artwork
-4. **NFO Generation** — tvshow.nfo, episode.nfo (XBMC/Kodi format)
-5. **Artwork Pipeline** — download → resize (poster/fanart/banner/thumb) → save alongside media
-6. **Scheduled Refresh** — on import, on series edit, daily/weekly cron
-7. Local metadata fallback (embedded tags, sidecar files)
+- First deliverable: define metadata lookup and artwork acquisition contracts with normalized results.
+- Implement refresh-safe provider calls and explicit cache/refresh outcomes.
+- Keep external IDs and artwork paths typed.
 
 ## Key Files
-
-- `src/providers/metadata/tvdb.rs`
-- `src/providers/metadata/tmdb.rs`
-- `src/providers/metadata/tvmaze.rs`
-- `src/providers/metadata/nfo.rs` — NFO writer
-- `src/providers/metadata/artwork.rs` — download, resize (`image` crate), save
-- `src/providers/metadata/refresh.rs` — scheduled refresh command
-- `src/providers/metadata/mod.rs`
+- src/providers/metadata/**
 
 ## Constraints
-
-- TVDB: API key, rate limit 2 req/sec, token refresh
-- TMDB: API key, rate limit 40 req/10sec
-- TVMaze: no auth, rate limit generous
-- NFO: XBMC format compatible with Plex/Jellyfin
-- Images: `image` crate; max dimensions; WebP + JPEG fallback
-- Credentials encrypted via Provider Framework
+- Sonarr source is requirements and behavior reference only; never port C# logic directly.
+- Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.
+- Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering.
 
 ## Success Criteria
-
-- All scrapers return normalized metadata
-- NFO files written on import (episode + series)
-- Artwork downloaded and resized correctly
-- Scheduled refresh command works
-- Plex/Jellyfin reads generated metadata
+- Metadata results normalize public provider responses without source-code copying.
+- Refresh and artwork outcomes are deterministic under fixtures.
 
 ## Handoff
-
-Integrates with Import Pipeline (post-import) and Command Queue (scheduled refresh).
+- Hand off normalized metadata contracts to UI and import consumers.

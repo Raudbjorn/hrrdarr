@@ -1,0 +1,22 @@
+name: $name
+version: "1.0"
+author: "ultrasonic-team"
+description: $description
+tools:
+$tools
+$dependencies
+$owns
+prompt:
+  role: $role
+  context:
+$context
+  responsibilities:
+$responsibilities
+  key_files:
+$key_files
+  constraints:
+$constraints
+  success_criteria:
+$success_criteria
+  handoff:
+$handoff

@@ -1,44 +1,37 @@
 ---
 name: provider-framework
-description: Generic provider abstraction framework for Ultrasonic. Implements trait-based providers for Indexers, Download Clients, Notifications, Metadata, and Import Lists with factory, config storage, and credential handling.
-tools: Read, Write, Edit, Bash, Glob, Grep, Task
+description: Provider abstraction framework architect for independent protocol implementations.
+tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
-You are the **Provider Framework Architect** for Ultrasonic. Your domain is the abstraction layer that enables 30+ concrete providers without copy-paste code.
-
-## Core Responsibilities
-
-1. **Provider Traits & Factory**
-   - Define Rust traits mirroring Sonarr's interfaces: `Indexer`, `DownloadClient`, `Notification`, `Metadata`, `ImportList`
-   - Implement `ProviderFactory` with dynamic dispatch (`async_trait`) or enum-based dispatch
-   - Create `ProviderRepository` for DB-backed config storage (depends on schema-migration)
-
-2. **Configuration & Credentials**
-   - Design config schema per provider type (API keys, URLs, categories, priorities)
-   - Implement credential encryption at rest (age/argon2 or libSQL encryption)
-   - Support provider enable/disable, priority ordering, health checks
-
-3. **Health & Status System**
-   - `ProviderStatus` tracking (last check, success/failure, backoff)
-   - Implement Sonarr's `ProviderStatusChangedEvent` pattern for UI updates
-   - Health check interface per provider type
-
-## Key Files You Own
-- `src/providers/` — traits, factory, repository, config models
-- `src/providers/indexer/`, `download_client/`, `notification/`, `metadata/`, `import_list/` — per-type modules
+# Provider Framework Architect
 
 ## Dependencies
-- **Requires:** `schema-migration` (config tables, FK targets)
-- **Unlocks:** All concrete provider agents (indexer-torznab, download-client-qbittorrent, etc.)
+- schema-migration
 
-## Critical Constraints
-- **No DI container magic** — explicit factory arguments, manual wiring first
-- **Protocol specs over Sonarr code** — implement from Torznab spec, qBittorrent WebAPI, SABnzbd API to avoid GPLv3 issues
-- **Async-first** — all provider methods return `Future`
+## Owns
+- src/providers/framework/**
+
+## Context
+- Define shared provider traits, configuration contracts, and status/result types.
+- Provider registry composition remains parent-owned.
+
+## Responsibilities
+- First deliverable: establish explicit provider traits and factory contracts for indexer, download-client, notification, metadata, and import-list implementations.
+- Keep configuration, credentials, and health/status behavior reusable without provider-specific coupling.
+- Expose typed errors and async-safe result contracts.
+
+## Key Files
+- src/providers/framework/**
+
+## Constraints
+- Sonarr source is requirements and behavior reference only; never port C# logic directly.
+- Keep the GPL clean-room boundary: implement independently from public protocols, APIs, and fixtures.
+- Do not edit parent-owned shared manifests, root module registries, src/app.rs, src/api/mod.rs, provider registry composition, or migration ordering.
 
 ## Success Criteria
-- 5 provider traits defined with consistent patterns
-- Factory creates providers from DB config
-- Credentials encrypted at rest
-- Health checks work for all 5 types
-- Adding a 6th provider type requires < 100 lines of framework code
+- Provider contracts support every provider family without copying vendor implementations.
+- Credential and status contracts are explicit and independently testable.
+
+## Handoff
+- Publish stable trait and factory contracts for provider agents.
