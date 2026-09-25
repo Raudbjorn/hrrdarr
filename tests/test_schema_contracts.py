@@ -157,6 +157,90 @@ AUDITED_SOURCE_FIELDS["Series"] = AUDITED_SOURCE_FIELDS["Series"] | frozenset(["
 AUDITED_MAPPING_EXCEPTIONS["Series"]["migration_only_physical_columns"] = ["LastDiskSync", "NextAiring"]
 AUDITED_MAPPING_EXCEPTIONS["Series"]["non_mappable_properties"].remove("AddOptions")
 
+AUDITED_SOURCE_TO_TARGET = {
+    'Config': {'Id': 'id', 'Key': 'key', 'Value': 'value'},
+    'RootFolders': {'Id': 'id', 'Path': 'path'},
+    'ScheduledTasks': {'Id': 'id', 'TypeName': 'type_name', 'Interval': 'interval', 'LastExecution': 'last_execution', 'LastStartTime': 'last_start_time'},
+    'Indexers': {'Id': 'id', 'Name': 'name', 'Implementation': 'implementation', 'ConfigContract': 'config_contract', 'Settings': 'settings', 'Tags': 'tags', 'EnableRss': 'enable_rss', 'EnableAutomaticSearch': 'enable_automatic_search', 'EnableInteractiveSearch': 'enable_interactive_search', 'DownloadClientId': 'download_client_id', 'Priority': 'priority', 'SeasonSearchMaximumSingleEpisodeAge': 'season_search_maximum_single_episode_age'},
+    'ImportLists': {'Id': 'id', 'Name': 'name', 'Implementation': 'implementation', 'ConfigContract': 'config_contract', 'Settings': 'settings', 'Tags': 'tags', 'EnableAutomaticAdd': 'enable_automatic_add', 'SearchForMissingEpisodes': 'search_for_missing_episodes', 'ShouldMonitor': 'should_monitor', 'MonitorNewItems': 'monitor_new_items', 'QualityProfileId': 'quality_profile_id', 'SeriesType': 'series_type', 'SeasonFolder': 'season_folder', 'RootFolderPath': 'root_folder_path', 'TagExisting': 'tag_existing'},
+    'ImportListItems': {'Id': 'id', 'ImportListId': 'import_list_id', 'Title': 'title', 'Year': 'year', 'TvdbId': 'tvdb_id', 'TmdbId': 'tmdb_id', 'ImdbId': 'imdb_id', 'MalId': 'mal_id', 'AniListId': 'ani_list_id', 'ReleaseDate': 'release_date'},
+    'Notifications': {'Id': 'id', 'Name': 'name', 'Implementation': 'implementation', 'ConfigContract': 'config_contract', 'Settings': 'settings', 'Tags': 'tags', 'OnGrab': 'on_grab', 'OnDownload': 'on_download', 'OnUpgrade': 'on_upgrade', 'OnImportComplete': 'on_import_complete', 'OnRename': 'on_rename', 'OnSeriesAdd': 'on_series_add', 'OnSeriesDelete': 'on_series_delete', 'OnEpisodeFileDelete': 'on_episode_file_delete', 'OnEpisodeFileDeleteForUpgrade': 'on_episode_file_delete_for_upgrade', 'OnHealthIssue': 'on_health_issue', 'IncludeHealthWarnings': 'include_health_warnings', 'OnHealthRestored': 'on_health_restored', 'OnApplicationUpdate': 'on_application_update', 'OnManualInteractionRequired': 'on_manual_interaction_required'},
+    'Metadata': {'Id': 'id', 'Name': 'name', 'Implementation': 'implementation', 'ConfigContract': 'config_contract', 'Enable': 'enable', 'Settings': 'settings'},
+    'DownloadClients': {'Id': 'id', 'Name': 'name', 'Implementation': 'implementation', 'ConfigContract': 'config_contract', 'Enable': 'enable', 'Settings': 'settings', 'Tags': 'tags', 'Priority': 'priority', 'RemoveCompletedDownloads': 'remove_completed_downloads', 'RemoveFailedDownloads': 'remove_failed_downloads'},
+    'SceneMappings': {'Id': 'id', 'MappingId': 'mapping_id', 'Title': 'title', 'ParseTerm': 'parse_term', 'SearchTerm': 'search_term', 'TvdbId': 'tvdb_id', 'SeasonNumber': 'season_number', 'SceneSeasonNumber': 'scene_season_number', 'SceneOrigin': 'scene_origin', 'SearchMode': 'search_mode', 'Comment': 'comment', 'FilterRegex': 'filter_regex', 'Type': 'type'},
+    'History': {'Id': 'id', 'EpisodeId': 'episode_id', 'SeriesId': 'series_id', 'SourceTitle': 'source_title', 'Quality': 'quality', 'Date': 'date', 'EventType': 'event_type', 'Data': 'data', 'Languages': 'languages', 'DownloadId': 'download_id'},
+    'Series': {'Id': 'id', 'TvdbId': 'tvdb_id', 'TvRageId': 'tv_rage_id', 'TvMazeId': 'tv_maze_id', 'ImdbId': 'imdb_id', 'TmdbId': 'tmdb_id', 'MalIds': 'mal_ids', 'AniListIds': 'ani_list_ids', 'Title': 'title', 'CleanTitle': 'clean_title', 'SortTitle': 'sort_title', 'Status': 'status', 'Overview': 'overview', 'AirTime': 'air_time', 'Monitored': 'monitored', 'MonitorNewItems': 'monitor_new_items', 'QualityProfileId': 'quality_profile_id', 'SeasonFolder': 'season_folder', 'LastInfoSync': 'last_info_sync', 'Runtime': 'runtime', 'Images': 'images', 'SeriesType': 'series_type', 'Network': 'network', 'UseSceneNumbering': 'use_scene_numbering', 'TitleSlug': 'title_slug', 'Path': 'path', 'Year': 'year', 'Ratings': 'ratings', 'Genres': 'genres', 'Actors': 'actors', 'Certification': 'certification', 'Added': 'added', 'FirstAired': 'first_aired', 'LastAired': 'last_aired', 'OriginalLanguage': 'original_language', 'OriginalCountry': 'original_country', 'Seasons': 'seasons', 'Tags': 'tags', 'AddOptions': 'add_options', 'LastDiskSync': 'last_disk_sync', 'NextAiring': 'next_airing'},
+    'EpisodeFiles': {'Id': 'id', 'SeriesId': 'series_id', 'SeasonNumber': 'season_number', 'RelativePath': 'relative_path', 'Size': 'size_bytes', 'DateAdded': 'date_added', 'OriginalFilePath': 'original_file_path', 'SceneName': 'scene_name', 'ReleaseGroup': 'release_group', 'ReleaseHash': 'release_hash', 'Quality': 'quality', 'IndexerFlags': 'indexer_flags', 'MediaInfo': 'media_info', 'Languages': 'languages', 'ReleaseType': 'release_type'},
+    'Episodes': {'Id': 'id', 'SeriesId': 'series_id', 'TvdbId': 'tvdb_id', 'EpisodeFileId': 'episode_file_id', 'SeasonNumber': 'season_number', 'EpisodeNumber': 'episode_number', 'Title': 'title', 'AirDate': 'air_date', 'AirDateUtc': 'air_date_utc', 'Overview': 'overview', 'Monitored': 'monitored', 'AbsoluteEpisodeNumber': 'absolute_episode_number', 'SceneAbsoluteEpisodeNumber': 'scene_absolute_episode_number', 'SceneSeasonNumber': 'scene_season_number', 'SceneEpisodeNumber': 'scene_episode_number', 'AiredAfterSeasonNumber': 'aired_after_season_number', 'AiredBeforeSeasonNumber': 'aired_before_season_number', 'AiredBeforeEpisodeNumber': 'aired_before_episode_number', 'UnverifiedSceneNumbering': 'unverified_scene_numbering', 'Ratings': 'ratings', 'Images': 'images', 'LastSearchTime': 'last_search_time', 'Runtime': 'runtime', 'FinaleType': 'finale_type'},
+    'QualityDefinitions': {'Id': 'id', 'Quality': 'quality', 'Title': 'title'},
+    'CustomFormats': {'Id': 'id', 'Name': 'name', 'IncludeCustomFormatWhenRenaming': 'include_custom_format_when_renaming', 'Specifications': 'specifications'},
+    'QualityProfiles': {'Id': 'id', 'Name': 'name', 'UpgradeAllowed': 'upgrade_allowed', 'Cutoff': 'cutoff', 'MinFormatScore': 'min_format_score', 'CutoffFormatScore': 'cutoff_format_score', 'MinUpgradeFormatScore': 'min_upgrade_format_score', 'FormatItems': 'format_items', 'Items': 'items'},
+    'QualityProfileQualityRanks': {'Id': 'id', 'ProfileId': 'profile_id', 'QualityId': 'quality_id', 'Score': 'score'},
+    'Logs': {'Id': 'id', 'Message': 'message', 'Time': 'time', 'Logger': 'logger', 'Exception': 'exception', 'ExceptionType': 'exception_type', 'Level': 'level'},
+    'NamingConfig': {'Id': 'id', 'RenameEpisodes': 'rename_episodes', 'ReplaceIllegalCharacters': 'replace_illegal_characters', 'ColonReplacementFormat': 'colon_replacement_format', 'CustomColonReplacementFormat': 'custom_colon_replacement_format', 'MultiEpisodeStyle': 'multi_episode_style', 'StandardEpisodeFormat': 'standard_episode_format', 'DailyEpisodeFormat': 'daily_episode_format', 'AnimeEpisodeFormat': 'anime_episode_format', 'SeriesFolderFormat': 'series_folder_format', 'SeasonFolderFormat': 'season_folder_format', 'SpecialsFolderFormat': 'specials_folder_format'},
+    'Blocklist': {'Id': 'id', 'SeriesId': 'series_id', 'EpisodeIds': 'episode_ids', 'SourceTitle': 'source_title', 'Quality': 'quality', 'Date': 'date', 'PublishedDate': 'published_date', 'Size': 'size', 'Protocol': 'protocol', 'Indexer': 'indexer', 'IndexerFlags': 'indexer_flags', 'ReleaseType': 'release_type', 'Message': 'message', 'Source': 'source', 'TorrentInfoHash': 'torrent_info_hash', 'Languages': 'languages'},
+    'MetadataFiles': {'Id': 'id', 'SeriesId': 'series_id', 'EpisodeFileId': 'episode_file_id', 'SeasonNumber': 'season_number', 'RelativePath': 'relative_path', 'Added': 'added', 'LastUpdated': 'last_updated', 'Extension': 'extension', 'Hash': 'hash', 'Consumer': 'consumer', 'Type': 'type'},
+    'SubtitleFiles': {'Id': 'id', 'SeriesId': 'series_id', 'EpisodeFileId': 'episode_file_id', 'SeasonNumber': 'season_number', 'RelativePath': 'relative_path', 'Added': 'added', 'LastUpdated': 'last_updated', 'Extension': 'extension', 'Language': 'language', 'Copy': 'copy', 'LanguageTags': 'language_tags', 'Title': 'title'},
+    'ExtraFiles': {'Id': 'id', 'SeriesId': 'series_id', 'EpisodeFileId': 'episode_file_id', 'SeasonNumber': 'season_number', 'RelativePath': 'relative_path', 'Added': 'added', 'LastUpdated': 'last_updated', 'Extension': 'extension'},
+    'PendingReleases': {'Id': 'id', 'SeriesId': 'series_id', 'Title': 'title', 'Added': 'added', 'ParsedEpisodeInfo': 'parsed_episode_info', 'Release': 'release', 'Reason': 'reason', 'AdditionalInfo': 'additional_info'},
+    'RemotePathMappings': {'Id': 'id', 'Host': 'host', 'RemotePath': 'remote_path', 'LocalPath': 'local_path'},
+    'Tags': {'Id': 'id', 'Label': 'label'},
+    'ReleaseProfiles': {'Id': 'id', 'Name': 'name', 'Enabled': 'enabled', 'Required': 'required', 'Ignored': 'ignored', 'AirDateRestriction': 'air_date_restriction', 'AirDateGracePeriod': 'air_date_grace_period', 'AllowSeasonPackWithoutAllEpisodesAired': 'allow_season_pack_without_all_episodes_aired', 'IndexerIds': 'indexer_ids', 'Tags': 'tags', 'ExcludedTags': 'excluded_tags'},
+    'DelayProfiles': {'Id': 'id', 'EnableUsenet': 'enable_usenet', 'EnableTorrent': 'enable_torrent', 'PreferredProtocol': 'preferred_protocol', 'UsenetDelay': 'usenet_delay', 'TorrentDelay': 'torrent_delay', 'Order': 'order', 'BypassIfHighestQuality': 'bypass_if_highest_quality', 'BypassIfAboveCustomFormatScore': 'bypass_if_above_custom_format_score', 'MinimumCustomFormatScore': 'minimum_custom_format_score', 'Tags': 'tags'},
+    'Users': {'Id': 'id', 'Identifier': 'identifier', 'Username': 'username', 'Password': 'password', 'Salt': 'salt', 'Iterations': 'iterations'},
+    'Commands': {'Id': 'id', 'Name': 'name', 'Body': 'body', 'Priority': 'priority', 'Status': 'status', 'Result': 'result', 'QueuedAt': 'queued_at', 'StartedAt': 'started_at', 'EndedAt': 'ended_at', 'Duration': 'duration', 'Exception': 'exception', 'Trigger': 'trigger'},
+    'IndexerStatus': {'Id': 'id', 'ProviderId': 'provider_id', 'InitialFailure': 'initial_failure', 'MostRecentFailure': 'most_recent_failure', 'EscalationLevel': 'escalation_level', 'DisabledTill': 'disabled_till', 'LastRssSyncReleaseInfo': 'last_rss_sync_release_info'},
+    'DownloadClientStatus': {'Id': 'id', 'ProviderId': 'provider_id', 'InitialFailure': 'initial_failure', 'MostRecentFailure': 'most_recent_failure', 'EscalationLevel': 'escalation_level', 'DisabledTill': 'disabled_till'},
+    'ImportListStatus': {'Id': 'id', 'ProviderId': 'provider_id', 'InitialFailure': 'initial_failure', 'MostRecentFailure': 'most_recent_failure', 'EscalationLevel': 'escalation_level', 'DisabledTill': 'disabled_till', 'LastInfoSync': 'last_info_sync', 'HasRemovedItemSinceLastClean': 'has_removed_item_since_last_clean'},
+    'NotificationStatus': {'Id': 'id', 'ProviderId': 'provider_id', 'InitialFailure': 'initial_failure', 'MostRecentFailure': 'most_recent_failure', 'EscalationLevel': 'escalation_level', 'DisabledTill': 'disabled_till'},
+    'CustomFilters': {'Id': 'id', 'Type': 'type', 'Label': 'label', 'Filters': 'filters'},
+    'DownloadHistory': {'Id': 'id', 'EventType': 'event_type', 'SeriesId': 'series_id', 'DownloadId': 'download_id', 'SourceTitle': 'source_title', 'Date': 'date', 'Protocol': 'protocol', 'IndexerId': 'indexer_id', 'DownloadClientId': 'download_client_id', 'Release': 'release', 'Data': 'data'},
+    'UpdateHistory': {'Id': 'id', 'Date': 'date', 'Version': 'version', 'EventType': 'event_type'},
+    'ImportListExclusions': {'Id': 'id', 'TvdbId': 'tvdb_id', 'Title': 'title'},
+    'AutoTagging': {'Id': 'id', 'Name': 'name', 'Specifications': 'specifications', 'RemoveTagsAutomatically': 'remove_tags_automatically', 'Tags': 'tags'},
+}
+AUDITED_TARGET_COLUMNS = {
+    'Config': ['id', 'key', 'value'],
+    'RootFolders': ['id', 'path'],
+    'ScheduledTasks': ['id', 'interval', 'last_execution', 'last_start_time', 'type_name'],
+    'Indexers': ['config_contract', 'download_client_id', 'enable_automatic_search', 'enable_interactive_search', 'enable_rss', 'id', 'implementation', 'name', 'priority', 'season_search_maximum_single_episode_age', 'settings', 'tags'],
+    'ImportLists': ['config_contract', 'enable_automatic_add', 'id', 'implementation', 'monitor_new_items', 'name', 'quality_profile_id', 'root_folder_path', 'search_for_missing_episodes', 'season_folder', 'series_type', 'settings', 'should_monitor', 'tag_existing', 'tags'],
+    'ImportListItems': ['ani_list_id', 'id', 'imdb_id', 'import_list_id', 'mal_id', 'release_date', 'title', 'tmdb_id', 'tvdb_id', 'year'],
+    'Notifications': ['config_contract', 'id', 'implementation', 'include_health_warnings', 'name', 'on_application_update', 'on_download', 'on_episode_file_delete', 'on_episode_file_delete_for_upgrade', 'on_grab', 'on_health_issue', 'on_health_restored', 'on_import_complete', 'on_manual_interaction_required', 'on_rename', 'on_series_add', 'on_series_delete', 'on_upgrade', 'settings', 'tags'],
+    'Metadata': ['config_contract', 'enable', 'id', 'implementation', 'name', 'settings'],
+    'DownloadClients': ['config_contract', 'enable', 'id', 'implementation', 'name', 'priority', 'remove_completed_downloads', 'remove_failed_downloads', 'settings', 'tags'],
+    'SceneMappings': ['comment', 'filter_regex', 'id', 'mapping_id', 'parse_term', 'scene_origin', 'scene_season_number', 'search_mode', 'search_term', 'season_number', 'title', 'tvdb_id', 'type'],
+    'History': ['data', 'date', 'download_id', 'episode_id', 'event_type', 'id', 'languages', 'quality', 'series_id', 'source_title'],
+    'Series': ['actors', 'add_options', 'added', 'air_time', 'ani_list_ids', 'certification', 'clean_title', 'first_aired', 'genres', 'id', 'images', 'imdb_id', 'last_aired', 'last_disk_sync', 'last_info_sync', 'mal_ids', 'monitor_new_items', 'monitored', 'network', 'next_airing', 'original_country', 'original_language', 'overview', 'path', 'quality_profile_id', 'ratings', 'root_folder_id', 'runtime', 'season_folder', 'seasons', 'series_type', 'sort_title', 'status', 'tags', 'title', 'title_slug', 'tmdb_id', 'tv_maze_id', 'tv_rage_id', 'tvdb_id', 'use_scene_numbering', 'year'],
+    'EpisodeFiles': ['date_added', 'id', 'indexer_flags', 'languages', 'media_info', 'original_file_path', 'quality', 'relative_path', 'release_group', 'release_hash', 'release_type', 'scene_name', 'season_number', 'series_id', 'size_bytes'],
+    'Episodes': ['absolute_episode_number', 'air_date', 'air_date_utc', 'aired_after_season_number', 'aired_before_episode_number', 'aired_before_season_number', 'episode_file_id', 'episode_number', 'finale_type', 'id', 'images', 'last_search_time', 'monitored', 'overview', 'ratings', 'runtime', 'scene_absolute_episode_number', 'scene_episode_number', 'scene_season_number', 'season_number', 'series_id', 'title', 'tvdb_id', 'unverified_scene_numbering'],
+    'QualityDefinitions': ['id', 'quality', 'title'],
+    'CustomFormats': ['id', 'include_custom_format_when_renaming', 'name', 'specifications'],
+    'QualityProfiles': ['cutoff', 'cutoff_format_score', 'format_items', 'id', 'items', 'min_format_score', 'min_upgrade_format_score', 'name', 'upgrade_allowed'],
+    'QualityProfileQualityRanks': ['id', 'profile_id', 'quality_id', 'score'],
+    'Logs': ['exception', 'exception_type', 'id', 'level', 'logger', 'message', 'time'],
+    'NamingConfig': ['anime_episode_format', 'colon_replacement_format', 'custom_colon_replacement_format', 'daily_episode_format', 'id', 'multi_episode_style', 'rename_episodes', 'replace_illegal_characters', 'season_folder_format', 'series_folder_format', 'specials_folder_format', 'standard_episode_format'],
+    'Blocklist': ['date', 'episode_ids', 'id', 'indexer', 'indexer_flags', 'languages', 'message', 'protocol', 'published_date', 'quality', 'release_type', 'series_id', 'size', 'source', 'source_title', 'torrent_info_hash'],
+    'MetadataFiles': ['added', 'consumer', 'episode_file_id', 'extension', 'hash', 'id', 'last_updated', 'relative_path', 'season_number', 'series_id', 'type'],
+    'SubtitleFiles': ['added', 'copy', 'episode_file_id', 'extension', 'id', 'language', 'language_tags', 'last_updated', 'relative_path', 'season_number', 'series_id', 'title'],
+    'ExtraFiles': ['added', 'episode_file_id', 'extension', 'id', 'last_updated', 'relative_path', 'season_number', 'series_id'],
+    'PendingReleases': ['added', 'additional_info', 'id', 'parsed_episode_info', 'reason', 'release', 'series_id', 'title'],
+    'RemotePathMappings': ['host', 'id', 'local_path', 'remote_path'],
+    'Tags': ['id', 'label'],
+    'ReleaseProfiles': ['air_date_grace_period', 'air_date_restriction', 'allow_season_pack_without_all_episodes_aired', 'enabled', 'excluded_tags', 'id', 'ignored', 'indexer_ids', 'name', 'required', 'tags'],
+    'DelayProfiles': ['bypass_if_above_custom_format_score', 'bypass_if_highest_quality', 'enable_torrent', 'enable_usenet', 'id', 'minimum_custom_format_score', 'order', 'preferred_protocol', 'tags', 'torrent_delay', 'usenet_delay'],
+    'Users': ['id', 'identifier', 'iterations', 'password', 'salt', 'username'],
+    'Commands': ['body', 'duration', 'ended_at', 'exception', 'id', 'name', 'priority', 'queued_at', 'result', 'started_at', 'status', 'trigger'],
+    'IndexerStatus': ['disabled_till', 'escalation_level', 'id', 'initial_failure', 'last_rss_sync_release_info', 'most_recent_failure', 'provider_id'],
+    'DownloadClientStatus': ['disabled_till', 'escalation_level', 'id', 'initial_failure', 'most_recent_failure', 'provider_id'],
+    'ImportListStatus': ['disabled_till', 'escalation_level', 'has_removed_item_since_last_clean', 'id', 'initial_failure', 'last_info_sync', 'most_recent_failure', 'provider_id'],
+    'NotificationStatus': ['disabled_till', 'escalation_level', 'id', 'initial_failure', 'most_recent_failure', 'provider_id'],
+    'CustomFilters': ['filters', 'id', 'label', 'type'],
+    'DownloadHistory': ['data', 'date', 'download_client_id', 'download_id', 'event_type', 'id', 'indexer_id', 'protocol', 'release', 'series_id', 'source_title'],
+    'UpdateHistory': ['date', 'event_type', 'id', 'version'],
+    'ImportListExclusions': ['id', 'title', 'tvdb_id'],
+    'AutoTagging': ['id', 'name', 'remove_tags_automatically', 'specifications', 'tags'],
+}
 ANY_PROFILE_ALLOWED_QUALITY_IDS = [1, 12, 8, 2, 13, 22, 4, 9, 14, 5, 15, 3, 6, 7]
 QUALITY_SEEDS = {
     0: "Unknown", 1: "SDTV", 2: "DVD", 3: "WEBDL-1080p", 4: "HDTV-720p",
@@ -307,6 +391,23 @@ class SchemaContractTests(unittest.TestCase):
             source_types = {field["source"]: field["source_type"] for field in mapping["source_fields"]}
             self.assertTrue(set(mapping["embedded_json_conversion"]).issubset(source_types))
             self.assertTrue(all(source_types[field] in serialized_types for field in mapping["embedded_json_conversion"]))
+        # Migration 139, not C# non-nullable value types, is the physical nullability authority.
+        download_history = self.by_name["download_history"]
+        nullable = {column["name"]: column["nullable"] for column in download_history["columns"]}
+        for name in ("protocol", "indexer_id", "download_client_id", "release", "data"):
+            self.assertTrue(nullable[name], name)
+        expected_ddl_overrides = {
+            "Protocol": 21, "IndexerId": 22, "DownloadClientId": 23, "Release": 24, "Data": 25,
+        }
+        self.assertEqual(set(mappings["DownloadHistory"]["physical_column_overrides"]), set(expected_ddl_overrides))
+        for source, line in expected_ddl_overrides.items():
+            override = mappings["DownloadHistory"]["physical_column_overrides"][source]
+            self.assertEqual(override, {
+                "nullable": True,
+                "ddl_location": f".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/139_add_download_history.cs:{line}",
+            })
+            ddl_file, ddl_line = override["ddl_location"].rsplit(":", 1)
+            self.assertIn(f'WithColumn("{source}")', (PROJECT_ROOT / ddl_file).read_text(encoding="utf-8").splitlines()[int(ddl_line) - 1])
 
     def test_migration_map_has_complete_referential_coverage(self):
         self.assertEqual(self.migration_map["contract_version"], 1)
@@ -325,6 +426,8 @@ class SchemaContractTests(unittest.TestCase):
             self.assertTrue(MAPPING_KEYS.issubset(mapping), mapping["source_table"])
             self.assertIn(mapping["target_table"], self.by_name)
             expected_fields = AUDITED_SOURCE_FIELDS[mapping["source_table"]]
+            self.assertEqual({field["source"]: field["target"] for field in mapping["source_fields"]}, AUDITED_SOURCE_TO_TARGET[mapping["source_table"]])
+            self.assertEqual(sorted(column["name"] for column in self.by_name[mapping["target_table"]]["columns"]), AUDITED_TARGET_COLUMNS[mapping["source_table"]])
             self.assertEqual(mapping["source_model"]["class"], AUDITED_SOURCE_MODELS[mapping["source_table"]])
             self.assertRegex(mapping["source_model"]["declaration"], r"^\.do-no-commit/Sonarr/src/NzbDrone\.Core/.+\.cs:\d+$")
             declaration_file, declaration_line = mapping["source_model"]["declaration"].rsplit(":", 1)

@@ -4992,7 +4992,7 @@
         {
           "name": "protocol",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -5013,14 +5013,14 @@
         {
           "name": "release",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "data",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }

@@ -6353,7 +6353,29 @@
           ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/188_postgres_update_timestamp_columns_to_with_timezone.cs"
         ]
       },
-      "target_derivations": {}
+      "target_derivations": {},
+      "physical_column_overrides": {
+        "Protocol": {
+          "nullable": true,
+          "ddl_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/139_add_download_history.cs:21"
+        },
+        "IndexerId": {
+          "nullable": true,
+          "ddl_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/139_add_download_history.cs:22"
+        },
+        "DownloadClientId": {
+          "nullable": true,
+          "ddl_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/139_add_download_history.cs:23"
+        },
+        "Release": {
+          "nullable": true,
+          "ddl_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/139_add_download_history.cs:24"
+        },
+        "Data": {
+          "nullable": true,
+          "ddl_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/139_add_download_history.cs:25"
+        }
+      }
     },
     {
       "source_table": "UpdateHistory",
