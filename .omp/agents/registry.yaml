@@ -2,6 +2,7 @@ version: "1.0"
 description: "Generated canonical registry for Ultrasonic harness agents."
 agents:
   - name: "schema-migration"
+    description: "Database schema design and migration specialist for Ultrasonic's normalized relational model."
     file: "schema-migration.yaml"
     dependencies:
       []
@@ -9,6 +10,13 @@ agents:
       - "src/db/models/**"
       - "src/db/repositories/**"
       - "src/db/schema/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Database Schema Migration Specialist"
       context:
@@ -32,11 +40,19 @@ agents:
       handoff:
         - "Provide stable repository contracts and model notes to provider-framework and command-queue."
   - name: "provider-framework"
+    description: "Provider abstraction framework architect for independent protocol implementations."
     file: "provider-framework.yaml"
     dependencies:
       - "schema-migration"
     owns:
       - "src/providers/framework/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Provider Framework Architect"
       context:
@@ -58,11 +74,19 @@ agents:
       handoff:
         - "Publish stable trait and factory contracts for provider agents."
   - name: "indexer-providers"
+    description: "Indexer provider implementation specialist for Torznab, Newznab, and Jackett-compatible behavior."
     file: "indexer-providers.yaml"
     dependencies:
       - "provider-framework"
     owns:
       - "src/providers/indexers/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Indexer Provider Specialist"
       context:
@@ -84,11 +108,19 @@ agents:
       handoff:
         - "Hand off normalized search/release contracts to search-grab-pipeline."
   - name: "download-client-providers"
+    description: "Download-client provider implementation specialist for qBittorrent, SABnzbd, and Transmission-compatible behavior."
     file: "download-client-providers.yaml"
     dependencies:
       - "provider-framework"
     owns:
       - "src/providers/download_clients/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Download Client Provider Specialist"
       context:
@@ -110,12 +142,20 @@ agents:
       handoff:
         - "Hand off tracked download contracts to command-queue and search-grab-pipeline."
   - name: "command-queue"
+    description: "Persistent command queue and scheduler engineer for bounded background work."
     file: "command-queue.yaml"
     dependencies:
       - "schema-migration"
       - "provider-framework"
     owns:
       - "src/commands/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Command Queue and Scheduler Engineer"
       context:
@@ -137,6 +177,7 @@ agents:
       handoff:
         - "Publish command submission and progress contracts to API/UI and domain agents."
   - name: "search-grab-pipeline"
+    description: "Search and grab pipeline engineer for the release-to-download decision flow."
     file: "search-grab-pipeline.yaml"
     dependencies:
       - "schema-migration"
@@ -146,6 +187,13 @@ agents:
     owns:
       - "src/domain/search/**"
       - "src/domain/decisions/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Search and Grab Pipeline Engineer"
       context:
@@ -168,6 +216,7 @@ agents:
       handoff:
         - "Hand off completed download decisions to import-pipeline and UI contracts."
   - name: "import-pipeline"
+    description: "Import pipeline engineer for verified download-to-library transitions."
     file: "import-pipeline.yaml"
     dependencies:
       - "schema-migration"
@@ -176,6 +225,13 @@ agents:
     owns:
       - "src/domain/imports/**"
       - "src/domain/files/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Import Pipeline Engineer"
       context:
@@ -198,6 +254,7 @@ agents:
       handoff:
         - "Hand off import results to UI, metadata, and notification consumers."
   - name: "ui-features"
+    description: "Svelte feature engineer for accessible, real-time Ultrasonic pages."
     file: "ui-features.yaml"
     dependencies:
       - "search-grab-pipeline"
@@ -206,6 +263,13 @@ agents:
     owns:
       - "frontend/src/routes/**"
       - "frontend/src/lib/features/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "UI Feature Engineer"
       context:
@@ -228,11 +292,19 @@ agents:
       handoff:
         - "Hand off UI contract gaps to the parent; do not edit generated API or root route composition."
   - name: "notification-providers"
+    description: "Notification provider implementation specialist for webhook, chat, and email transports."
     file: "notification-providers.yaml"
     dependencies:
       - "provider-framework"
     owns:
       - "src/providers/notifications/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Notification Provider Specialist"
       context:
@@ -254,12 +326,20 @@ agents:
       handoff:
         - "Hand off delivery contracts and event requirements to command-queue."
   - name: "metadata-providers"
+    description: "Metadata provider implementation specialist for series metadata, artwork, and refresh behavior."
     file: "metadata-providers.yaml"
     dependencies:
       - "provider-framework"
       - "import-pipeline"
     owns:
       - "src/providers/metadata/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Metadata Provider Specialist"
       context:
@@ -281,12 +361,20 @@ agents:
       handoff:
         - "Hand off normalized metadata contracts to UI and import consumers."
   - name: "import-list-providers"
+    description: "Import-list provider implementation specialist for external series-list synchronization."
     file: "import-list-providers.yaml"
     dependencies:
       - "provider-framework"
       - "schema-migration"
     owns:
       - "src/providers/import_lists/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Import List Provider Specialist"
       context:
@@ -308,6 +396,7 @@ agents:
       handoff:
         - "Hand off list synchronization decisions to command-queue and UI consumers."
   - name: "testing-verification"
+    description: "Testing and verification specialist for contract, fixture, and end-to-end evidence."
     file: "testing-verification.yaml"
     dependencies:
       []
@@ -318,6 +407,13 @@ agents:
       - "tests/fixtures/domain/**"
       - "tests/*.rs"
       - "tests/e2e/**"
+    tools:
+      - "Read"
+      - "Write"
+      - "Edit"
+      - "Bash"
+      - "Grep"
+      - "Glob"
     prompt:
       role: "Testing and Verification Specialist"
       context:

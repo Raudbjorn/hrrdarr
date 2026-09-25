@@ -91,6 +91,12 @@ def _require_strings(value: Any, field: str, role: str, *, nonempty: bool = True
     for item in value:
         _require_string(item, field, role)
 
+def _supported_ownership_pattern(pattern: str) -> bool:
+    return "*" not in pattern or pattern == "tests/*.rs" or (
+        pattern.endswith("/**") and pattern.count("*") == 2
+    )
+
+
 def _glob_matches(pattern: str, path: str) -> bool:
     pattern_parts = pattern.split("/")
     path_parts = path.split("/")
@@ -189,6 +195,8 @@ def validate_registry(data: dict[str, Any]) -> list[dict[str, Any]]:
     claimed: list[tuple[str, str]] = []
     for role in CANONICAL_ROLES:
         for pattern in by_name[role]["owns"]:
+            if not _supported_ownership_pattern(pattern):
+                raise RegistryError(f"{role}: unsupported owns glob: {pattern}")
             for parent_path in PARENT_OWNED_PATHS:
                 if _globs_overlap(pattern, parent_path):
                     raise RegistryError(
@@ -275,9 +283,11 @@ def _render_omp_registry(agents: list[dict[str, Any]]) -> str:
     for entry in agents:
         lines.extend((
             f"  - name: {_yaml_scalar(entry['name'])}",
+            f"    description: {_yaml_scalar(entry['description'])}",
             f"    file: {_yaml_scalar(entry['name'] + '.yaml')}",
             "    dependencies:", _yaml_list(entry["dependencies"], 6),
             "    owns:", _yaml_list(entry["owns"], 6),
+            "    tools:", _yaml_list(entry["tools"], 6),
             "    prompt:",
             f"      role: {_yaml_scalar(entry['role'])}",
         ))

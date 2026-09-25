@@ -85,7 +85,7 @@ None known. The frontend has no configured test script, and this registry-only t
 
 - Replaced obsolete reserved paths with the actual parent-owned shared manifests at tests/parity/** and migration ordering file at src/db/migrations.rs; retained the other concrete generated, registry, root-module, and test-harness paths.
 - Assigned testing-verification the plan-owned tests/*.rs and tests/e2e/** paths alongside its contract and fixture directories. The ownership matcher now distinguishes top-level file globs from recursive directories, preserving disjoint ownership.
-- Strengthened renderer coverage to assert canonical name, description, dependencies, owns, tools, role, and every structured prompt list in its rendered section across root AGENTS, Claude AGENTS and role definitions, OMP role definitions, and the applicable OMP registry fields.
+- Strengthened renderer coverage to assert canonical name, description, dependencies, owns, tools, role, and every structured prompt list in its rendered section across root AGENTS, Claude AGENTS and role definitions, OMP role definitions, and the OMP registry.
 - Regenerated all derived AGENTS, Claude, OMP, and golden-fixture surfaces from agents/registry.json.
 
 ### TDD evidence
@@ -115,3 +115,20 @@ None known. The frontend has no configured test script, and this registry-only t
 - Confirmed tests/parity/** and src/db/migrations.rs are explicitly reserved, while testing-verification owns only disjoint test targets and cannot claim the parent paths.
 - Confirmed the new assertions parse and compare each list within its own section rather than searching the whole role block, so duplicated key-file text cannot mask a missing or misplaced field.
 - No concerns known; implementation remains deterministic and uses only the Python standard library.
+
+### Fix Round 2 completion follow-up
+
+- Added each canonical description and tool list to its OMP registry entry, then regenerated .omp/agents/registry.yaml.
+- RED: python -m unittest tests/test_sync_agents.py exited 1 with StopIteration for the missing OMP-registry description assertion.
+- GREEN: python tools/sync_agents.py --write && python -m unittest tests/test_sync_agents.py && python tools/sync_agents.py --check passed; output was wrote 28 generated registry outputs, Ran 4 tests ... OK, and agent registry and generated outputs are current.
+- Files: tools/sync_agents.py, tests/test_sync_agents.py, .omp/agents/registry.yaml, and this report.
+- Self-review: OMP registry entries now render and independently assert all canonical identity, ownership, tool, and prompt fields in their exact sections; no concerns known.
+
+### Fix Round 2 ownership-validation follow-up
+
+- RED: python -m unittest tests/test_sync_agents.py exited 1 with AssertionError: RegistryError not raised for scratch/bar* and scratch/*baz.
+- Implemented a deterministic supported-ownership grammar: exact paths, trailing /** recursive globs, and tests/*.rs; ambiguous partial wildcards now fail closed before overlap checks.
+- GREEN: python -m unittest tests/test_sync_agents.py && python tools/sync_agents.py --check passed; output was Ran 4 tests ... OK and agent registry and generated outputs are current.
+- Verification: python -m py_compile tools/sync_agents.py tests/test_sync_agents.py && cargo test passed; cargo output reported 1 passed, 0 failed.
+- Files: tools/sync_agents.py, tests/test_sync_agents.py, and this report.
+- Self-review: supported ownership forms make the overlap validator complete for all accepted patterns and reject the previously accepted ambiguous overlap; no concerns known.

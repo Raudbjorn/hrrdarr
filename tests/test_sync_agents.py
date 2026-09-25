@@ -163,6 +163,7 @@ class SyncAgentsTests(unittest.TestCase):
             self.assertEqual(yaml_scalar(omp_definition, "name"), role)
             self.assertEqual(yaml_scalar(omp_definition, "description"), entry["description"])
             self.assertEqual(yaml_scalar(omp_registry_block, "name", 2), role)
+            self.assertEqual(yaml_scalar(omp_registry_block, "description", 4), entry["description"])
 
             expected_dependencies = entry["dependencies"]
             expected_owns = entry["owns"]
@@ -179,6 +180,7 @@ class SyncAgentsTests(unittest.TestCase):
             self.assertEqual(yaml_list_section(omp_definition, "tools", 0), expected_tools)
             self.assertEqual(yaml_list_section(omp_registry_block, "dependencies", 4), expected_dependencies)
             self.assertEqual(yaml_list_section(omp_registry_block, "owns", 4), expected_owns)
+            self.assertEqual(yaml_list_section(omp_registry_block, "tools", 4), expected_tools)
 
             for heading, field in PROMPT_SECTIONS:
                 expected = entry[field]
@@ -235,6 +237,12 @@ class SyncAgentsTests(unittest.TestCase):
         overlapping_ownership["agents"][1]["owns"] = ["src/db/models/**"]
         with self.assertRaisesRegex(sync_agents.RegistryError, "ownership overlap"):
             sync_agents.validate_registry(overlapping_ownership)
+        wildcard_overlap = json.loads(json.dumps(registry))
+        wildcard_overlap["agents"][0]["owns"] = ["scratch/bar*"]
+        wildcard_overlap["agents"][1]["owns"] = ["scratch/*baz"]
+        with self.assertRaisesRegex(sync_agents.RegistryError, "unsupported owns glob"):
+            sync_agents.validate_registry(wildcard_overlap)
+
         for parent_path in (
             "AGENTS.md",
             "agents/registry.json",
