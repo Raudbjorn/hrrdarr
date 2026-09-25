@@ -72,3 +72,16 @@ Pinned a literal source-to-target mapping and complete target-column-name set fo
 - Prototype detection now fingerprints the pre-Step-1 Ultrasonic schema from `src/main.rs:98-100`: no `schema_migrations`, exact `series`/`episodes.file_path`/`operations` shape, rejecting partial or ambiguous databases before writes.
 - Source evidence: `TableMapping.cs`, `Migration/001_initial_setup.cs`, `Migration/188_postgres_update_timestamp_columns_to_with_timezone.cs`, `Migration/193_add_import_list_items.cs`, `Migration/233_quality_profile_quality_ranks.cs`, and `QualityProfileService.cs` (Any profile score 1).
 - The manifest now specifies staging/backfill/join validation, operations disposition, local retained-original recovery, remote no-live-switch publication, outbox idempotency, quality-profile dependent-FK remap, and an all-mapped-field conversion oracle with nullable-source preservation checks.
+## Superseding report — physical DDL correction
+
+This section retracts earlier claims that model-property locations, broad table history, or label-only scenarios established a fully executable physical DDL or migration fixture oracle. Those claims were overstated.
+
+The active canonical oracle is semantic_execution_contract.ddl_field_oracle. It covers every mapped field with final type, nullability, default, lossless conversion, target conversion, and a table-scoped source migration location. The old model-derived source_ddl_oracle was removed, leaving one authority. Direct field definitions use the latest matching table-scoped FluentMigrator declaration; Create.TableForModel records retain their creation statement as the physical authority. Historical source table names Blacklist and Restrictions are explicitly recognized.
+
+Corrected facts include Series AddOptions (077, nullable), TvMazeId (094, INTEGER/default 0), TmdbId (206, INTEGER/default 0), MalIds/AniListIds (217, TEXT/default []), PendingReleases.Reason (097, INTEGER/default 0), Episodes.UnverifiedSceneNumbering (092, INTEGER/default false), Indexers.Priority (143, INTEGER/not-null/default 25), and the non-strict SQLite DATETIME/NUMERIC affinities. Every nullable source field now has a nullable target; the focused test rejects nullable-to-non-null loss.
+
+The 225 version records now include source-file SHA-256 evidence, the actual preceding discovered version, staged inputs, and staged outputs. The focused test verifies each source hash and executes the catalog transition record without assuming missing numeric source versions exist.
+
+RED evidence: missing semantic_execution_contract, wrong Series source DDL/defaults, missing source hashes, placeholder version inputs, and lossy nullable target mappings each failed the focused unittest during this correction. GREEN evidence: python -m unittest tests/test_schema_contracts.py passes 11 tests after the canonical oracle, table-scoped provenance, gap-aware records, and nullable preservation changes.
+
+Remaining concern: these are clean-room schema-contract fixtures only. No vendor implementation code was copied or executed.

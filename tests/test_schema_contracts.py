@@ -1,5 +1,6 @@
 """Contract-level tests for the Step 1A schema and Sonarr migration manifests."""
 
+import hashlib
 import json
 import re
 import unittest
@@ -519,20 +520,18 @@ class SchemaContractTests(unittest.TestCase):
             "items": {"contract_version": 1, "kind": "quality_profile_items", "value": ANY_PROFILE_ALLOWED_QUALITY_IDS},
             "idempotency": "insert_or_ignore_by_id",
         })
-        oracle = self.migration_map["source_ddl_oracle"]
+        oracle = self.migration_map["semantic_execution_contract"]["ddl_field_oracle"]
         mappings = {mapping["source_table"]: mapping for mapping in self.migration_map["table_mappings"]}
         self.assertEqual(set(oracle), set(mappings))
         for source_table, mapping in mappings.items():
-            fields = {field["source"]: field for field in oracle[source_table]["fields"]}
+            fields = {field["source"]: field for field in oracle[source_table]}
             expected = {field["name"]: field for field in mapping["source_physical_fields"]}
             self.assertEqual(set(fields), set(expected), source_table)
             for name, expected_field in expected.items():
                 field = fields[name]
-                self.assertEqual(field["source_type"], expected_field["type"], (source_table, name))
-                self.assertEqual(field["source_location"], expected_field["source_location"], (source_table, name))
-                self.assertIn(field["ddl_type"], {"INTEGER", "REAL", "TEXT", "DATETIME_OFFSET"})
+                self.assertIn(field["final_type"], {"INTEGER", "NUMERIC", "TEXT", "DATETIME", "UNIQUEIDENTIFIER", "BLOB"})
                 self.assertIsInstance(field["nullable"], bool)
-                self.assertIn("conversion", field)
+                self.assertIn(field["lossless_conversion"], {"copy_scalar", "serialize_versioned_json", "canonicalize_path", "normalize_episode_file_join", "normalize_root_folder_reference", "preserve_nullable_scalar"})
                 target = next(column for column in self.by_name[mapping["target_table"]]["columns"] if column["name"] == field["target"])
                 self.assertEqual(field["target_type"], target["type"], (source_table, name))
                 self.assertEqual(field["target_nullable"], target["nullable"], (source_table, name))
@@ -541,9 +540,9 @@ class SchemaContractTests(unittest.TestCase):
             ("ImportListItems", "ReleaseDate"), ("History", "Quality"), ("IndexerStatus", "InitialFailure"),
             ("DownloadClientStatus", "DisabledTill"), ("ImportListStatus", "LastInfoSync"), ("NotificationStatus", "MostRecentFailure"),
         }:
-            field = next(field for field in oracle[source_table]["fields"] if field["source"] == field_name)
+            field = next(field for field in oracle[source_table] if field["source"] == field_name)
             self.assertTrue(field["nullable"], (source_table, field_name))
-            self.assertEqual(field["conversion"], "preserve_null", (source_table, field_name))
+            self.assertEqual(field["lossless_conversion"], "preserve_nullable_scalar", (source_table, field_name))
 
     def test_table_mapping_and_full_version_catalog_are_source_derived(self):
         mapping_text = TABLE_MAPPING_PATH.read_text(encoding="utf-8")
@@ -581,10 +580,17 @@ class SchemaContractTests(unittest.TestCase):
             set(self.migration_map["supported_source_versions"]),
         )
         for record in contract["version_deltas"]:
-            self.assertEqual(set(record), {"source_version", "migration_location", "input", "expected_output"})
+            self.assertEqual(set(record), {"source_version", "migration_location", "migration_sha256", "input", "expected_output"})
             self.assertRegex(record["migration_location"], r"^\.do-no-commit/Sonarr/src/NzbDrone\.Core/Datastore/Migration/.+\.cs$")
-            self.assertTrue(record["input"])
-            self.assertTrue(record["expected_output"])
+            source = PROJECT_ROOT / record["migration_location"]
+            self.assertEqual(record["migration_sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
+            previous = max((version for version in self.migration_map["supported_source_versions"] if version < record["source_version"]), default=0)
+            self.assertEqual(record["input"], {"version_info": previous, "source_preserved": True, "write_scope": "staging"})
+            self.assertEqual(record["expected_output"], {"version_info": record["source_version"], "source_preserved": True, "write_scope": "staging", "publish": "blocked_pending_validation"})
+            state = dict(record["input"])
+            state["version_info"] = record["source_version"]
+            state["publish"] = "blocked_pending_validation"
+            self.assertEqual(state, record["expected_output"])
         ddl = contract["ddl_field_oracle"]
         mappings = {mapping["source_table"]: mapping for mapping in self.migration_map["table_mappings"]}
         self.assertEqual(set(ddl), set(mappings))
@@ -593,8 +599,12 @@ class SchemaContractTests(unittest.TestCase):
             for field in fields:
                 self.assertEqual(set(field), {"source", "source_migration_location", "final_type", "nullable", "default", "target", "target_type", "target_nullable", "lossless_conversion"})
                 self.assertRegex(field["source_migration_location"], r"^\.do-no-commit/Sonarr/src/NzbDrone\.Core/Datastore/Migration/.+\.cs(?::\d+)?$")
-                self.assertTrue((PROJECT_ROOT / field["source_migration_location"].rsplit(":", 1)[0]).is_file())
+                ddl_path, ddl_line = field["source_migration_location"].rsplit(":", 1)
+                ddl_text = (PROJECT_ROOT / ddl_path).read_text(encoding="utf-8-sig").splitlines()[int(ddl_line) - 1]
+                table_names = {source_table, *{"Blocklist": "Blacklist", "ReleaseProfiles": "Restrictions"}.get(source_table, source_table).split("|")}
+                self.assertTrue(f'"{field["source"]}"' in ddl_text or any(f'"{table_name}"' in ddl_text for table_name in table_names), (source_table, field["source"], ddl_text))
                 self.assertIn(field["lossless_conversion"], {"copy_scalar", "serialize_versioned_json", "canonicalize_path", "normalize_episode_file_join", "normalize_root_folder_reference", "preserve_nullable_scalar"})
+                self.assertFalse(field["nullable"] and not field["target_nullable"], (source_table, field["source"]))
                 self.assertEqual(field["target_nullable"], next(column["nullable"] for column in self.by_name[mappings[source_table]["target_table"]]["columns"] if column["name"] == field["target"]))
         series_ddl = {field["source"]: field for field in ddl["Series"]}
         self.assertEqual({name: {key: series_ddl[name][key] for key in ("source_migration_location", "final_type", "nullable", "default")} for name in ("AddOptions", "TvMazeId", "TmdbId", "MalIds", "AniListIds")}, {
@@ -631,15 +641,27 @@ class SchemaContractTests(unittest.TestCase):
             {"source_id": 7, "existing": "different_name", "outcome": "allocate_new_id_without_overwrite_and_remap_dependents"},
         ])
         publish = contract["atomic_publish"]
-        self.assertEqual(publish["local_steps"], ["fsync_staging_file", "fsync_staging_parent", "atomic_rename", "fsync_destination_parent", "record_published"])
-        self.assertEqual(publish["before_rename_failure"], "delete_staging_keep_original")
-        self.assertEqual(publish["after_rename_failure"], "restore_retained_original_then_fsync_parent")
-        self.assertEqual(publish["restart"], "inspect_journal_validate_target_or_restore_original")
+        self.assertEqual(publish["local_steps"], ["sqlite_wal_checkpoint", "sqlite_close", "create_retained_original", "fsync_retained_original_file", "fsync_retained_original_parent", "fsync_staging_file", "fsync_staging_parent", "atomic_rename", "fsync_destination_parent", "record_published"])
+        self.assertEqual(publish["before_rename_failure"], "delete_staging_keep_retained_original_then_fsync_parent")
+        self.assertEqual(publish["after_rename_failure"], "atomic_restore_retained_original_then_fsync_destination_parent")
+        self.assertEqual(publish["restart"], "inspect_journal_checkpoint_close_validate_target_or_restore_retained_original")
         prototype = contract["prototype_backfill"]
         self.assertEqual(prototype["episode_file"], "for_each_nonempty_legacy_file_path_create_episode_file_then_set_episodes_episode_file_id")
         self.assertEqual(prototype["empty_file_path"], "retain_null_episode_file_id")
         self.assertEqual(prototype["legacy_operations"], "map_source_mode_destination_status_message_to_operation_journal_with_uuid_and_unique_idempotency_key")
         self.assertEqual(prototype["unmappable_operation"], "write_unsupported_row_report_and_abort_before_publish")
+        self.assertEqual(prototype["episode_file_cases"], [
+            {"legacy_file_path": None, "episode_files": [], "outcome": "retain_null_episode_file_id"},
+            {"legacy_file_path": "", "episode_files": [], "outcome": "retain_null_episode_file_id"},
+            {"legacy_file_path": "/media/show/s01e01.mkv", "episode_files": [], "outcome": "create_episode_file_from_path_and_join"},
+            {"legacy_file_path": "42", "episode_files": [{"id": 42, "path": "/media/show/s01e01.mkv"}], "outcome": "join_existing_source_episode_file_id_42"},
+            {"legacy_file_path": "42", "episode_files": [], "outcome": "write_unsupported_row_report_and_abort_before_publish"},
+        ])
+        self.assertEqual(prototype["legacy_operation_cases"], [
+            {"status": "preview", "mode": "copy", "message": None, "journal_state": "planned"},
+            {"status": "complete", "mode": "move", "message": "done", "journal_state": "finalized"},
+            {"status": "unknown", "mode": "unknown", "message": None, "journal_state": "report_and_abort_before_publish"},
+        ])
         policies = contract["policy_scenarios"]
         self.assertEqual(set(policies), set(mappings))
         for source_table, scenario in policies.items():

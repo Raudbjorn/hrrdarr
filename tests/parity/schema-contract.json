@@ -182,7 +182,7 @@
         {
           "name": "last_start_time",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -253,28 +253,28 @@
         {
           "name": "config_contract",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "settings",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "tags",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "enable_rss",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -288,7 +288,7 @@
         {
           "name": "enable_interactive_search",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -416,28 +416,28 @@
         {
           "name": "config_contract",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "settings",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "tags",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "enable_automatic_add",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -600,7 +600,7 @@
         {
           "name": "year",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -614,35 +614,35 @@
         {
           "name": "tmdb_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "imdb_id",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "mal_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "ani_list_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "release_date",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -721,7 +721,7 @@
         {
           "name": "config_contract",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -735,7 +735,7 @@
         {
           "name": "tags",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -756,7 +756,7 @@
         {
           "name": "on_upgrade",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -770,7 +770,7 @@
         {
           "name": "on_rename",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1026,7 +1026,7 @@
         {
           "name": "tags",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1117,14 +1117,14 @@
         {
           "name": "mapping_id",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "title",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1166,7 +1166,7 @@
         {
           "name": "scene_origin",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1180,21 +1180,21 @@
         {
           "name": "comment",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "filter_regex",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "type",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -1277,7 +1277,7 @@
         {
           "name": "quality",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1445,7 +1445,7 @@
         {
           "name": "imdb_id",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1487,7 +1487,7 @@
         {
           "name": "sort_title",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1501,14 +1501,14 @@
         {
           "name": "overview",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "air_time",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1571,7 +1571,7 @@
         {
           "name": "network",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1585,7 +1585,7 @@
         {
           "name": "title_slug",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1599,42 +1599,42 @@
         {
           "name": "year",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "ratings",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "genres",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "actors",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "certification",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "added",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1662,21 +1662,21 @@
         {
           "name": "original_country",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "seasons",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "tags",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1892,7 +1892,7 @@
         {
           "name": "relative_path",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1913,28 +1913,28 @@
         {
           "name": "original_file_path",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "scene_name",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "release_group",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "release_hash",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -1955,7 +1955,7 @@
         {
           "name": "media_info",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2078,7 +2078,7 @@
         {
           "name": "tvdb_id",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2106,14 +2106,14 @@
         {
           "name": "title",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "air_date",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2127,14 +2127,14 @@
         {
           "name": "overview",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "monitored",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2197,14 +2197,14 @@
         {
           "name": "ratings",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "images",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2225,7 +2225,7 @@
         {
           "name": "finale_type",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -2620,7 +2620,7 @@
         {
           "name": "upgrade_allowed",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2888,14 +2888,14 @@
         {
           "name": "exception",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "exception_type",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -2994,42 +2994,42 @@
         {
           "name": "standard_episode_format",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "daily_episode_format",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "anime_episode_format",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "series_folder_format",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "season_folder_format",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "specials_folder_format",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -3127,14 +3127,14 @@
         {
           "name": "protocol",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "indexer",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -3155,21 +3155,21 @@
         {
           "name": "message",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "source",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "torrent_info_hash",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -3301,7 +3301,7 @@
         {
           "name": "added",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -3315,14 +3315,14 @@
         {
           "name": "extension",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "hash",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -3437,7 +3437,7 @@
         {
           "name": "added",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -3472,14 +3472,14 @@
         {
           "name": "language_tags",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "title",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -3718,7 +3718,7 @@
         {
           "name": "additional_info",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -3952,7 +3952,7 @@
         {
           "name": "name",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -3966,14 +3966,14 @@
         {
           "name": "required",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "ignored",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -4179,7 +4179,7 @@
         {
           "name": "minimum_custom_format_score",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -4267,14 +4267,14 @@
         {
           "name": "salt",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
         {
           "name": "iterations",
           "type": "INTEGER",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
@@ -4398,7 +4398,7 @@
         {
           "name": "exception",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },
@@ -4509,7 +4509,7 @@
         {
           "name": "last_rss_sync_release_info",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         }
