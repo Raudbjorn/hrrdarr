@@ -1,4 +1,5 @@
 .do-no-commit
 .worktrees/
+.superpowers/
 __pycache__/
 *.pyc
