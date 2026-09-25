@@ -100,3 +100,4 @@ RED evidence: the preserved focused test failed with KeyError: comparison_projec
 No production or vendor implementation files changed; this remains a clean-room, proposal/test-only contract update.
 
 Focused pre-commit gate: python -m unittest tests/test_schema_contracts.py && python -m json.tool tests/parity/schema-contract.json >/dev/null && python -m json.tool tests/parity/sonarr-migration-map.json >/dev/null && git diff --check — 12 tests, OK; both JSON manifests parse; no whitespace errors.
+Focused post-commit gate for 1ca7b8e: python -m unittest tests/test_schema_contracts.py && python -m json.tool tests/parity/schema-contract.json >/dev/null && python -m json.tool tests/parity/sonarr-migration-map.json >/dev/null && git diff --check && git diff --cached --check — 12 tests, OK; both JSON manifests parse; no whitespace errors.
