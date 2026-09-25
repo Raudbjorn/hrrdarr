@@ -1439,7 +1439,7 @@
           "name": "tv_maze_id",
           "type": "INTEGER",
           "nullable": false,
-          "default": null,
+          "default": 0,
           "identity": false
         },
         {
@@ -1453,21 +1453,21 @@
           "name": "tmdb_id",
           "type": "INTEGER",
           "nullable": false,
-          "default": null,
+          "default": 0,
           "identity": false
         },
         {
           "name": "mal_ids",
           "type": "TEXT",
           "nullable": false,
-          "default": null,
+          "default": "[]",
           "identity": false
         },
         {
           "name": "ani_list_ids",
           "type": "TEXT",
           "nullable": false,
-          "default": null,
+          "default": "[]",
           "identity": false
         },
         {
@@ -1690,7 +1690,7 @@
         {
           "name": "add_options",
           "type": "TEXT",
-          "nullable": false,
+          "nullable": true,
           "default": null,
           "identity": false
         },

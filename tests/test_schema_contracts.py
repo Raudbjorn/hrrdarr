@@ -569,6 +569,91 @@ class SchemaContractTests(unittest.TestCase):
         for scenario in scenarios.values():
             self.assertTrue(scenario["assertions"])
 
+    def test_semantic_execution_records_are_complete_and_non_lossy(self):
+        """Every declared migration behavior must have executable inputs and outcomes."""
+        contract = self.migration_map["semantic_execution_contract"]
+        self.assertEqual(set(contract), {
+            "ddl_field_oracle", "version_deltas", "event_outbox", "quality_seed_remap",
+            "atomic_publish", "prototype_backfill", "policy_scenarios",
+        })
+        self.assertEqual(
+            {record["source_version"] for record in contract["version_deltas"]},
+            set(self.migration_map["supported_source_versions"]),
+        )
+        for record in contract["version_deltas"]:
+            self.assertEqual(set(record), {"source_version", "migration_location", "input", "expected_output"})
+            self.assertRegex(record["migration_location"], r"^\.do-no-commit/Sonarr/src/NzbDrone\.Core/Datastore/Migration/.+\.cs$")
+            self.assertTrue(record["input"])
+            self.assertTrue(record["expected_output"])
+        ddl = contract["ddl_field_oracle"]
+        mappings = {mapping["source_table"]: mapping for mapping in self.migration_map["table_mappings"]}
+        self.assertEqual(set(ddl), set(mappings))
+        for source_table, fields in ddl.items():
+            self.assertEqual({field["source"] for field in fields}, {field["source"] for field in mappings[source_table]["source_fields"]})
+            for field in fields:
+                self.assertEqual(set(field), {"source", "source_migration_location", "final_type", "nullable", "default", "target", "target_type", "target_nullable", "lossless_conversion"})
+                self.assertRegex(field["source_migration_location"], r"^\.do-no-commit/Sonarr/src/NzbDrone\.Core/Datastore/Migration/.+\.cs(?::\d+)?$")
+                self.assertTrue((PROJECT_ROOT / field["source_migration_location"].rsplit(":", 1)[0]).is_file())
+                self.assertIn(field["lossless_conversion"], {"copy_scalar", "serialize_versioned_json", "canonicalize_path", "normalize_episode_file_join", "normalize_root_folder_reference", "preserve_nullable_scalar"})
+                self.assertEqual(field["target_nullable"], next(column["nullable"] for column in self.by_name[mappings[source_table]["target_table"]]["columns"] if column["name"] == field["target"]))
+        series_ddl = {field["source"]: field for field in ddl["Series"]}
+        self.assertEqual({name: {key: series_ddl[name][key] for key in ("source_migration_location", "final_type", "nullable", "default")} for name in ("AddOptions", "TvMazeId", "TmdbId", "MalIds", "AniListIds")}, {
+            "AddOptions": {"source_migration_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/077_add_add_options_to_series.cs:11", "final_type": "TEXT", "nullable": True, "default": None},
+            "TvMazeId": {"source_migration_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/094_add_tvmazeid.cs:11", "final_type": "INTEGER", "nullable": False, "default": 0},
+            "TmdbId": {"source_migration_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/206_add_tmdbid.cs:11", "final_type": "INTEGER", "nullable": False, "default": 0},
+            "MalIds": {"source_migration_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/217_add_mal_and_anilist_ids.cs:11", "final_type": "TEXT", "nullable": False, "default": "[]"},
+            "AniListIds": {"source_migration_location": ".do-no-commit/Sonarr/src/NzbDrone.Core/Datastore/Migration/217_add_mal_and_anilist_ids.cs:12", "final_type": "TEXT", "nullable": False, "default": "[]"},
+        })
+        outbox = contract["event_outbox"]
+        self.assertEqual(outbox["conflict_key"], ["idempotency_key"])
+        self.assertEqual(outbox["duplicate_same_payload"], "return_existing_event_without_new_delivery")
+        self.assertEqual(outbox["duplicate_conflicting_payload"], "reject_conflict_without_mutation")
+        self.assertEqual(outbox["delivery_duplicate"], "return_existing_delivery_without_incrementing_attempts")
+        self.assertEqual(outbox["retry"], "increment_attempts_only_after_delivery_attempt")
+        self.assertEqual(outbox["cases"], [
+            {"existing": None, "incoming": "payload-a", "outcome": "insert_pending_event_and_delivery"},
+            {"existing": "payload-a", "incoming": "payload-a", "outcome": "return_existing_event_without_new_delivery"},
+            {"existing": "payload-a", "incoming": "payload-b", "outcome": "reject_conflict_without_mutation"},
+        ])
+        quality = contract["quality_seed_remap"]
+        self.assertEqual(quality["collision"], "allocate_new_id_preserve_source_scalars_and_record_remap")
+        self.assertEqual(quality["same_name_seed"], "compare_all_scalar_fields_then_reuse_only_exact_match")
+        self.assertEqual(quality["different_name_seed"], "allocate_new_id_without_overwrite")
+        self.assertEqual(quality["all_scalar_fields"], ["id", "name", "upgrade_allowed", "cutoff", "min_format_score", "cutoff_format_score", "min_upgrade_format_score", "format_items", "items"])
+        definitions = self.by_name["quality_definitions"]["seed_rows"]
+        self.assertEqual(
+            [{key: seed[key] for key in ("id", "quality", "title")} for seed in definitions],
+            [{"id": quality_id, "quality": quality_id, "title": title} for quality_id, title in QUALITY_SEEDS.items()],
+        )
+        self.assertEqual(quality["cases"], [
+            {"source_id": 1, "existing": "exact_any", "outcome": "reuse_seed_id_and_remap_dependents"},
+            {"source_id": 1, "existing": "different_any_scalars", "outcome": "allocate_new_id_preserve_source_scalars_and_remap_dependents"},
+            {"source_id": 7, "existing": "different_name", "outcome": "allocate_new_id_without_overwrite_and_remap_dependents"},
+        ])
+        publish = contract["atomic_publish"]
+        self.assertEqual(publish["local_steps"], ["fsync_staging_file", "fsync_staging_parent", "atomic_rename", "fsync_destination_parent", "record_published"])
+        self.assertEqual(publish["before_rename_failure"], "delete_staging_keep_original")
+        self.assertEqual(publish["after_rename_failure"], "restore_retained_original_then_fsync_parent")
+        self.assertEqual(publish["restart"], "inspect_journal_validate_target_or_restore_original")
+        prototype = contract["prototype_backfill"]
+        self.assertEqual(prototype["episode_file"], "for_each_nonempty_legacy_file_path_create_episode_file_then_set_episodes_episode_file_id")
+        self.assertEqual(prototype["empty_file_path"], "retain_null_episode_file_id")
+        self.assertEqual(prototype["legacy_operations"], "map_source_mode_destination_status_message_to_operation_journal_with_uuid_and_unique_idempotency_key")
+        self.assertEqual(prototype["unmappable_operation"], "write_unsupported_row_report_and_abort_before_publish")
+        policies = contract["policy_scenarios"]
+        self.assertEqual(set(policies), set(mappings))
+        for source_table, scenario in policies.items():
+            self.assertEqual(set(scenario), {"converter", "id_remap", "path_remap", "episode_file_join", "root_remap", "orphan", "staging", "restart", "rollback", "expected_outcome"})
+            self.assertEqual(scenario["converter"], mappings[source_table]["converter_id"])
+            self.assertEqual(scenario["id_remap"], mappings[source_table]["id_remap"])
+            self.assertEqual(scenario["path_remap"], mappings[source_table]["path_remap"])
+            self.assertEqual(scenario["episode_file_join"], mappings[source_table]["episode_file_join"])
+            self.assertEqual(scenario["root_remap"], mappings[source_table]["root_remap"])
+            self.assertEqual(scenario["orphan"], mappings[source_table]["orphan_policy"])
+            self.assertEqual(scenario["staging"], mappings[source_table]["staging_validations"])
+            self.assertEqual(scenario["restart"], mappings[source_table]["restart_semantics"])
+            self.assertEqual(scenario["rollback"], mappings[source_table]["rollback"])
+            self.assertTrue(scenario["expected_outcome"])
 
 if __name__ == "__main__":
     unittest.main()
