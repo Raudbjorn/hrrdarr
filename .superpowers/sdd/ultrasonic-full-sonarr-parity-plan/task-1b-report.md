@@ -20,3 +20,13 @@
 
 ## Scope/self-review
 All changes are confined to owned tests/parity, E2E, libSQL tests, and this report. No schema/migration contract, runtime, registry, or frontend file was changed. Remaining concern is solely unavailable external Compose executable.
+
+## Final completion
+
+RED: before regeneration, the inventory check reported stale generated sonarr-inventory.json and ultrasonic-mapping.json; the focused Python and Rust surface tests consequently failed.
+
+GREEN: Python inventory generation check passed. Python manifest suite: Ran 5 tests, OK. Rust suite cargo test --test parity_surface --test libsql_capabilities --test libsql_remote: 6 passed across 3 suites; remote mode emitted its explicit credential-less skip. Docker Compose v5.5.1 ran docker compose -f tests/e2e/docker-compose.yml config successfully. git diff --check passed.
+
+Generated counts: 1395 inventory items, 1395 mappings, 72 provider contracts, 69 compatible batches. Source evidence covers OpenAPI, routes, tables, tasks, concrete providers, settings, proxies, and request generators.
+
+Self-review: exact source-evidenced provider contracts include audited HTTP, JSON-RPC, RSS, process, optional/auth-alternative flows; Python/Rust/E2E rejection validators cover missing, duplicate, stale, alias, fixture, batch, pin, healthcheck, port, volume, and service cases. File-backed libSQL concurrent worker plus VACUUM INTO backup/export/restore tests pass. Changes remain within the owned verification scope; no concerns remain.
