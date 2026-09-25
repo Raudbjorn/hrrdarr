@@ -766,12 +766,12 @@
       "protocol": "http-webhook:Discord"
     },
     {
-      "auth": "basic:UserName+Password",
+      "auth": "alternatives:bearer-access-token|basic-username-password|none",
       "family": "notification",
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-ntfy.json"
       ],
-      "id": "notification-http-webhook-ntfy-basic-username-password-1",
+      "id": "notification-http-webhook-ntfy-alternatives-bearer-access-token-basic-username-password-none-1",
       "members": [
         "provider:notification:ntfy"
       ],
@@ -826,12 +826,12 @@
       "protocol": "join-http-api"
     },
     {
-      "auth": "basic:Username+Password",
+      "auth": "optional-basic-username-password",
       "family": "notification",
       "fixture_globs": [
         "tests/parity/fixtures/provider-notification-xbmc.json"
       ],
-      "id": "notification-json-rpc-http-basic-username-password-1",
+      "id": "notification-json-rpc-http-optional-basic-username-password-1",
       "members": [
         "provider:notification:xbmc"
       ],
@@ -7448,11 +7448,19 @@
       "test": "parity_surface::provider_contracts_are_sound"
     },
     {
-      "auth": "basic:UserName+Password",
+      "auth": "alternatives:bearer-access-token|basic-username-password|none",
       "auth_evidence": [
         {
+          "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfyProxy.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfyProxy.cs",
+          "symbol": "BasicNetworkCredential"
+        },
+        {
           "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfySettings.cs",
-          "symbol": "UserName"
+          "symbol": "Username"
         },
         {
           "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfySettings.cs",
@@ -9279,8 +9287,12 @@
       "test": "parity_surface::provider_contracts_are_sound"
     },
     {
-      "auth": "basic:Username+Password",
+      "auth": "optional-basic-username-password",
       "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Xbmc/XbmcJsonApiProxy.cs",
+          "symbol": "BasicNetworkCredential"
+        },
         {
           "source": "src/NzbDrone.Core/Notifications/Xbmc/XbmcSettings.cs",
           "symbol": "Username"

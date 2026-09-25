@@ -1012,11 +1012,19 @@
           "symbol": "ServerUrl"
         }
       ],
-      "auth": "basic:UserName+Password",
+      "auth": "alternatives:bearer-access-token|basic-username-password|none",
       "auth_evidence": [
         {
+          "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfyProxy.cs",
+          "symbol": "AccessToken"
+        },
+        {
+          "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfyProxy.cs",
+          "symbol": "BasicNetworkCredential"
+        },
+        {
           "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfySettings.cs",
-          "symbol": "UserName"
+          "symbol": "Username"
         },
         {
           "source": "src/NzbDrone.Core/Notifications/Ntfy/NtfySettings.cs",
@@ -1288,8 +1296,12 @@
           "symbol": "JsonRpcRequestBuilder"
         }
       ],
-      "auth": "basic:Username+Password",
+      "auth": "optional-basic-username-password",
       "auth_evidence": [
+        {
+          "source": "src/NzbDrone.Core/Notifications/Xbmc/XbmcJsonApiProxy.cs",
+          "symbol": "BasicNetworkCredential"
+        },
         {
           "source": "src/NzbDrone.Core/Notifications/Xbmc/XbmcSettings.cs",
           "symbol": "Username"
