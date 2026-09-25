@@ -5,14 +5,18 @@
       "extra-file-tracking"
     ],
     "parsed": {
-      "content_type": "application/json",
-      "entity": "metadata-file",
-      "path": "/media/fixture-series/tracking.json"
+      "candidate_count": 2,
+      "entity": "extra-file-import",
+      "imported_paths": [
+        "/media/fixture-series/fixture-series.en.srt"
+      ]
     },
     "state": {
-      "file_state": "written",
-      "operation": "write",
-      "path": "/media/fixture-series/tracking.json"
+      "imported_count": 1,
+      "imported_paths": [
+        "/media/fixture-series/fixture-series.en.srt"
+      ],
+      "operation": "scan-import-extras"
     }
   },
   "faults": [
@@ -22,11 +26,14 @@
       "request": {
         "body": {
           "authorization": "invalid",
-          "position": 120,
-          "watched": true
+          "candidate_paths": [
+            "/media/fixture-series/fixture-series.en.srt",
+            "/media/fixture-series/fixture-series-thumb.jpg"
+          ],
+          "file_name_before_rename": "fixture-series.mkv"
         },
-        "method": "WRITE",
-        "path": "/media/fixture-series/tracking.json",
+        "method": "SCAN",
+        "path": "/media/fixture-series",
         "query": {},
         "transport": "filesystem:ExistingExtraFileService"
       }
@@ -36,11 +43,14 @@
       "name": "disk-full",
       "request": {
         "body": {
-          "position": 120,
-          "watched": true
+          "candidate_paths": [
+            "/media/fixture-series/fixture-series.en.srt",
+            "/media/fixture-series/fixture-series-thumb.jpg"
+          ],
+          "file_name_before_rename": "fixture-series.mkv"
         },
-        "method": "WRITE",
-        "path": "/media/fixture-series/tracking.json",
+        "method": "SCAN",
+        "path": "/media/fixture-series",
         "query": {
           "timeout": "1"
         },
@@ -54,8 +64,8 @@
         "body": {
           "malformed": true
         },
-        "method": "WRITE",
-        "path": "/media/fixture-series/tracking.json",
+        "method": "SCAN",
+        "path": "/media/fixture-series",
         "query": {},
         "transport": "filesystem:ExistingExtraFileService"
       }
@@ -65,17 +75,22 @@
   "provider": "provider:metadata:extra-tracking",
   "request": {
     "body": {
-      "position": 120,
-      "watched": true
+      "candidate_paths": [
+        "/media/fixture-series/fixture-series.en.srt",
+        "/media/fixture-series/fixture-series-thumb.jpg"
+      ],
+      "file_name_before_rename": "fixture-series.mkv"
     },
-    "method": "WRITE",
-    "path": "/media/fixture-series/tracking.json",
+    "method": "SCAN",
+    "path": "/media/fixture-series",
     "query": {},
     "transport": "filesystem:ExistingExtraFileService"
   },
   "response": {
     "body": {
-      "tracked": true
+      "imported_paths": [
+        "/media/fixture-series/fixture-series.en.srt"
+      ]
     },
     "normalization": {
       "content_type": "application/json",

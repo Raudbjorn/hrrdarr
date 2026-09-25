@@ -623,15 +623,16 @@ def _case(row: dict[str, object]) -> tuple[str, str, dict[str, str], object, obj
         return "EXEC", "/usr/local/lib/ultrasonic/notify-fixture", {}, {"argv": ["--event", "grab"]}, {"exit_code": 0}, "application/json"
     if family == "metadata" and protocol.startswith("filesystem:"):
         files = {
-            "extra-tracking": ("/media/fixture-series/tracking.json", {"watched": True, "position": 120}, {"tracked": True}, "application/json"),
+            "extra-tracking": ("/media/fixture-series", {"candidate_paths": ["/media/fixture-series/fixture-series.en.srt", "/media/fixture-series/fixture-series-thumb.jpg"], "file_name_before_rename": "fixture-series.mkv"}, {"imported_paths": ["/media/fixture-series/fixture-series.en.srt"]}, "application/json"),
             "metadata-artwork": ("/media/fixture-series/poster.jpg", {"media_type": "image/jpeg", "sha256": "fixture-artwork"}, {"written": "poster.jpg"}, "application/json"),
             "metadata-consumer-plex": ("/media/fixture-series/.plexmatch", "title: fixture-series\nyear: 2024\n", {"written": ".plexmatch"}, "text/plain"),
             "metadata-consumer-roksbox": ("/media/fixture-series/fixture-series.xml", "<?xml version=\"1.0\"?><movie><title>fixture-series</title></movie>", {"written": "roksbox.xml"}, "application/xml"),
             "metadata-consumer-wdtv": ("/media/fixture-series/fixture-series.xml", "<?xml version=\"1.0\"?><details><title>fixture-series</title></details>", {"written": "wdtv.xml"}, "application/xml"),
             "metadata-nfo": ("/media/fixture-series/tvshow.nfo", "<?xml version=\"1.0\"?><tvshow><title>fixture-series</title><tvdbid>1</tvdbid></tvshow>", {"written": "tvshow.nfo"}, "application/xml"),
         }
-        path, body, response, content_type = files[ident.rsplit(":", 1)[-1]]
-        return "WRITE", path, {}, body, response, content_type
+        name = ident.rsplit(":", 1)[-1]
+        path, body, response, content_type = files[name]
+        return "SCAN" if name == "extra-tracking" else "WRITE", path, {}, body, response, content_type
     if protocol.startswith(("watch-folder:", "filesystem:")):
         return "WRITE", "/var/lib/ultrasonic-fixtures/fixture", {}, {"bytes": "fixture-payload"}, {"written": True}, "application/json"
     if family == "import_list":
@@ -746,6 +747,9 @@ def expected_outcome(row: dict[str, object], response: object, content_type: str
         delivery = "fixture-message" if ident.endswith(":discord") else "fixture-delivery"
         return ({"entity": "notification", "delivery_id": delivery, "event": "Grab"}, {"operation": "deliver", "delivery_state": "accepted", "delivery_id": delivery})
     if family == "metadata":
+        if ident.endswith(":extra-tracking"):
+            imported = "/media/fixture-series/fixture-series.en.srt"
+            return ({"entity": "extra-file-import", "candidate_count": 2, "imported_paths": [imported]}, {"operation": "scan-import-extras", "imported_count": 1, "imported_paths": [imported]})
         if str(row["public_protocol"]).startswith("filesystem:"):
             return ({"entity": "metadata-file", "path": path, "content_type": content_type}, {"operation": "write", "file_state": "written", "path": path})
         return ({"entity": "series", "external_id": "skyhook:1", "title": "fixture-series"}, {"operation": "metadata-lookup", "record_state": "resolved"})

@@ -109,6 +109,10 @@ class ProviderFixtureTests(unittest.TestCase):
         self.assertIn("<tvshow>", nfo["request"]["body"])
         self.assertEqual(["permission-denied", "disk-full", "malformed-xml"], [fault["name"] for fault in nfo["faults"]])
         self.assertNotEqual(fixtures["provider:metadata:metadata-artwork"]["request"]["path"], fixtures["provider:metadata:extra-tracking"]["request"]["path"])
+        extras = fixtures["provider:metadata:extra-tracking"]
+        self.assertEqual("SCAN", extras["request"]["method"])
+        self.assertEqual(2, len(extras["request"]["body"]["candidate_paths"]))
+        self.assertEqual(["/media/fixture-series/fixture-series.en.srt"], extras["expected"]["state"]["imported_paths"])
         self.assertEqual("accepted", qbit["expected"]["state"]["queue_state"])
         self.assertNotIn("remote_id", qbit["expected"]["parsed"])
         self.assertEqual(1048576, fixtures["provider:indexer:torznab"]["expected"]["parsed"]["size_bytes"])

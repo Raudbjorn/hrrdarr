@@ -235,3 +235,6 @@ Counts: 72 providers/fixtures, 72 canonical target modules, 72 disjoint batches;
 
 - Fix Round 2 outcome follow-up: replaced family-wide placeholder parsed/state records with response-traceable typed release, submission, queue, import, delivery, and filesystem outcomes. qBittorrent and watch-folder cases no longer claim invented remote IDs; only SAB’s returned Nzo ID is normalized as remote state. Rich release fields are confined to XML feeds that return them.
 - GREEN final full gate: inventory and agent generation checks passed; 23 Python/E2E tests and 8 Rust all-target tests passed; Compose config and diff check passed.
+
+- Fix Round 2 extra-tracking follow-up: replaced the invented tracking-file write with an ExistingExtraFileService candidate-path scan, a source filename, and the imported subtitle path returned by the contract. Typed expected state now records scan/import counts and imported paths.
+- GREEN final rerun: complete generator/agent/Python-E2E/Rust-all-targets/Compose/diff gate passed after this change.
