@@ -1,0 +1,5 @@
+# personal fixtures and snapshots; see docs/superpowers/specs (RR process spec, sections 4 and 9.6)
+private/
+source/
+overlays/*/source/
+node_modules/
