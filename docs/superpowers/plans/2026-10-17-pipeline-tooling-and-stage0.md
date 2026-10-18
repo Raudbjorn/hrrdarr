@@ -232,6 +232,7 @@ def test_fails_when_export_ignore_drops_files(tmp_path: Path) -> None:
 
     assert done.returncode == 1
     assert "file count mismatch" in done.stderr
+```
 
 - [ ] **Step 6: Run the snapshot tests to verify they fail**
 
