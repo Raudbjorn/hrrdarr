@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# verify-citations <rules.jsonl> --source DIR --slice NAME [...]   (see: rrtools verify-citations --help)
+exec uv run --project "$(dirname "$(readlink -f "$0")")" rrtools verify-citations "$@"
