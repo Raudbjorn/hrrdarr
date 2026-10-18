@@ -1,0 +1,8 @@
+# source snapshots and throwaway tool copies (Reversa and Understand-Anything write into their project root)
+source/
+bakeoff/*/*/
+private/
+.venv/
+__pycache__/
+.pytest_cache/
+extract/inventory/packs/

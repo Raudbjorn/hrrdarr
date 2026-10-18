@@ -1,0 +1,9 @@
+{
+  "tools": {
+    "rr_reimpl": {
+      "repo": "/home/svnbjrn/dev/rr-reimpl",
+      "rev": "199d7890036716304214aeddd6f9bb58111722c3",
+      "note": "branch feat/pipeline-tooling when pinned; if that branch is squash-merged, update this rev and tools/pyproject.toml together"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Run configuration. Spend is bounded by call counts per tier per run; no dollar metering exists or is read.
+[tiers.file]
+runner = "codex"
+model = "gpt-6-luna"
+
+[tiers.directory]
+runner = "codex"
+model = "gpt-6-astra"
+
+[tiers.refute_file]
+runner = "claude"
+model = "haiku"
+
+[tiers.refute_directory]
+runner = "claude"
+model = "opus"
+
+[caps.pilot]
+file_calls = 300
+directory_calls = 30
+max_input_tokens_per_call = 60000
+max_repair_rounds = 3
+request_timeout_s = 600

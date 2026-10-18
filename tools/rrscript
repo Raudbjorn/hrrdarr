@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# rrscript <script.sh> [args...]
+# Run tools/<script.sh> from the rrtools commit pinned in pins.json (.tools.rr_reimpl.repo and .rev), not the working tree.
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+pins=${ARR_PINS:-$here/../pins.json}
+script=${1:?script name}
+shift
+
+repo=$(jq -er '.tools.rr_reimpl.repo' "$pins")
+rev=$(jq -er '.tools.rr_reimpl.rev' "$pins")
+git -C "$repo" show "$rev:tools/$script" | bash -s -- "$@"
