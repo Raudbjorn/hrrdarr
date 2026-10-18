@@ -1,6 +1,8 @@
 """Headless model runners. The prompt goes on stdin; output is schema-constrained JSON; failures are Issues."""
 
 import json
+import os
+import signal
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -16,6 +18,7 @@ from arrtools.config import TierConfig
 
 STDERR_TAIL_CHARS = 300  # characters of stderr kept in an issue message; the rest is dropped
 MAX_SCHEMA_ISSUES = 5  # schema violations reported per result
+KILL_REAP_TIMEOUT_S = 5  # seconds to wait for a SIGKILLed CLI to be reaped
 
 
 @dataclass(frozen=True)
@@ -39,17 +42,47 @@ def _fail(*issues: Issue) -> RunResult:
     return RunResult(None, issues)
 
 
-def _execute(argv: Sequence[str], request: RunRequest) -> tuple[subprocess.CompletedProcess[str] | None, Issue | None]:
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    """SIGKILL the CLI's process group (the CLI leads its own session), then reap the direct child."""
     try:
-        done = subprocess.run(
-            list(argv), input=request.prompt, capture_output=True, text=True, timeout=request.timeout_s, check=False
-        )
-    except FileNotFoundError:
-        return None, Issue("runner.missing-exe", f"executable not found: {argv[0]}")
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # the group is already empty
+    try:
+        proc.wait(timeout=KILL_REAP_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        return None, Issue("runner.timeout", f"{argv[0]} exceeded {request.timeout_s}s")
-    except OSError as exc:
-        return None, Issue("runner.missing-exe", f"cannot start {argv[0]}: {exc}")
+        pass  # not reapable in time; the caller still reports the outcome
+
+
+def _execute(argv: Sequence[str], request: RunRequest) -> tuple[subprocess.CompletedProcess[str] | None, Issue | None]:
+    prompt = request.prompt.encode("utf-8")
+    # Temporary files, not pipes: a grandchild holding inherited descriptors cannot delay the wait for the CLI.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            proc = subprocess.Popen(
+                list(argv), stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, start_new_session=True
+            )
+        except FileNotFoundError:
+            return None, Issue("runner.missing-exe", f"executable not found: {argv[0]}")
+        except OSError as exc:
+            return None, Issue("runner.missing-exe", f"cannot start {argv[0]}: {exc}")
+        timed_out = False
+        try:
+            proc.communicate(input=prompt, timeout=request.timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            _stop_group(proc)  # also after a normal exit, so no grandchild outlives the call
+        if timed_out:
+            return None, Issue("runner.timeout", f"{argv[0]} exceeded {request.timeout_s}s")
+        stdout.seek(0)
+        stderr.seek(0)
+        done = subprocess.CompletedProcess(
+            list(argv),
+            proc.returncode,
+            stdout.read().decode("utf-8", errors="replace"),
+            stderr.read().decode("utf-8", errors="replace"),
+        )
     if done.returncode != 0:
         tail = done.stderr[-STDERR_TAIL_CHARS:].strip()
         return None, Issue("runner.exit", f"{argv[0]} exited {done.returncode}: {tail}")
@@ -99,13 +132,13 @@ class CodexRunner:
             if issue:
                 return _fail(issue)
             try:
-                text = out_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+                text = out_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
                 return _fail(Issue("runner.output", "codex exited 0 but wrote no last-message file"))
         try:
             value = json.loads(text)
-        except json.JSONDecodeError as exc:
-            return _fail(Issue("runner.output", f"codex output is not JSON: {exc.msg}"))
+        except (ValueError, RecursionError) as exc:  # huge ints raise ValueError; deep nesting, RecursionError
+            return _fail(Issue("runner.output", f"codex output is not JSON: {exc}"))
         return _check_output(value, request.schema)
 
 
@@ -129,8 +162,8 @@ class ClaudeRunner:
             return _fail(issue or Issue("runner.exit", "claude produced no result"))
         try:
             envelope = json.loads(done.stdout)
-        except json.JSONDecodeError as exc:
-            return _fail(Issue("runner.output", f"claude stdout is not JSON: {exc.msg}"))
+        except (ValueError, RecursionError) as exc:  # huge ints raise ValueError; deep nesting, RecursionError
+            return _fail(Issue("runner.output", f"claude stdout is not JSON: {exc}"))
         if not isinstance(envelope, dict) or envelope.get("is_error") is not False:
             return _fail(Issue("runner.output", "claude reported an error or returned an unexpected envelope"))
         return _check_output(envelope.get("structured_output"), request.schema)
