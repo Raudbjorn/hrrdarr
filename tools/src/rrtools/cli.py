@@ -5,12 +5,13 @@ import json
 import logging
 import sys
 import uuid
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from rrtools import citations, consistency, coverage, domain_lint, records, render, schema
+from rrtools import citations, consistency, coverage, domain_lint, records, render, schema, slices
 from rrtools.issues import Issue, Severity
 
 EXIT_OK = 0
@@ -96,6 +97,34 @@ def _render(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _check_slices(args: argparse.Namespace) -> int:
+    run_id = uuid.uuid4().hex[:8]
+    _log(run_id, "slices.start", source=args.source, slices=args.slices)
+    slice_map, issues = slices.load_slice_map(args.slices)
+    files: list[str] = []
+    counts: Counter[str] = Counter()
+    edges: dict[tuple[str, str], int] = {}
+    if slice_map is not None:
+        files = slices.list_files(args.source)
+        found, counts = slices.check_partition(files, slice_map)
+        issues += found
+        if args.graph:
+            graph, problems = slices.load_graph(args.graph)
+            issues += problems
+            if graph is not None:
+                edges = slices.cross_slice_edges(graph, slice_map, args.source.resolve())
+    code = _emit(run_id, "slices", args.format, len(files), "files", issues, args.limit)
+    if args.format == "text":
+        print("slice counts:")
+        for name, number in sorted(counts.items()):
+            print(f"  {name:14} {number}")
+        if edges:
+            print("cross-slice edges (source -> target: count):")
+            for (source, target), number in sorted(edges.items(), key=lambda item: -item[1]):
+                print(f"  {source} -> {target}: {number}")
+    return code
+
+
 def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--limit", type=int, default=DEFAULT_TEXT_LIMIT, help="max issues in text mode; 0 = all")
@@ -121,6 +150,13 @@ def build_parser() -> argparse.ArgumentParser:
     render_cmd.add_argument("--output", type=Path, required=True)
     _common(render_cmd)
     render_cmd.set_defaults(handler=_render)
+
+    check = sub.add_parser("check-slices", help="check every snapshot file is in exactly one slice or ignored")
+    check.add_argument("--source", type=Path, required=True, help="snapshot root")
+    check.add_argument("--slices", type=Path, required=True, help="slice map, e.g. extract/slices.json")
+    check.add_argument("--graph", type=Path, help="Understand-Anything knowledge-graph.json (cross-slice edge counts)")
+    _common(check)
+    check.set_defaults(handler=_check_slices)
 
     return parser
 

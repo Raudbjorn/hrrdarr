@@ -1,0 +1,129 @@
+{
+  "slices": {
+    "S1a": {
+      "include": [
+        "packages/schema/src/resume/**",
+        "packages/schema/src/icons.ts",
+        "packages/resume/src/*.ts",
+        "packages/api/src/features/resume/**",
+        "packages/db/src/schema/resume.ts"
+      ],
+      "exclude": ["packages/resume/src/cover-letter*"]
+    },
+    "S1b": {"include": ["packages/resume/src/stylesheet/**"]},
+    "S1c": {"include": ["packages/resume/src/ats/**", "packages/resume/src/ats-pdf/**"]},
+    "S2": {
+      "include": [
+        "packages/pdf/**",
+        "packages/fonts/**",
+        "packages/schema/src/templates.ts",
+        "tests/e2e/specs/pdf-text.spec.ts"
+      ]
+    },
+    "S3": {
+      "include": [
+        "packages/import/**",
+        "packages/docx/**",
+        "packages/odt/**",
+        "tests/e2e/specs/json-export-import.spec.ts"
+      ]
+    },
+    "S4": {
+      "include": [
+        "packages/schema/src/cover-letter/**",
+        "packages/schema/src/applications/**",
+        "packages/schema/src/career.ts",
+        "packages/resume/src/cover-letter*",
+        "packages/api/src/features/cover-letters/**",
+        "packages/api/src/features/career/**",
+        "packages/api/src/features/applications/**",
+        "packages/api/src/features/statistics/**",
+        "packages/db/src/schema/career.ts",
+        "packages/db/src/schema/cover-letter.ts",
+        "packages/db/src/schema/applications.ts",
+        "tests/e2e/specs/career.spec.ts",
+        "tests/e2e/specs/job-saving.spec.ts"
+      ]
+    },
+    "S5": {
+      "include": [
+        "packages/ai/**",
+        "packages/mcp/**",
+        "packages/dsh-plugin/**",
+        "packages/api/src/features/agent/**",
+        "packages/api/src/features/ai/**",
+        "packages/api/src/features/ai-providers/**",
+        "packages/api/src/features/web-access/**",
+        "packages/api/src/features/mcp/**",
+        "packages/db/src/schema/agent.ts",
+        "packages/db/src/schema/web-access.ts",
+        "tests/e2e/specs/assistant.spec.ts",
+        "tests/e2e/specs/web-access.spec.ts"
+      ]
+    },
+    "S6": {
+      "include": [
+        "apps/web/src/**",
+        "apps/web/DESIGN.md",
+        "apps/web/PRODUCT.md",
+        "packages/ui/**",
+        "tests/e2e/specs/builder-save-navigation.spec.ts",
+        "tests/e2e/specs/section-editing.spec.ts"
+      ]
+    },
+    "S7": {
+      "include": [
+        "apps/server/**",
+        "packages/auth/**",
+        "packages/env/**",
+        "packages/email/**",
+        "packages/db/**",
+        "packages/api/**",
+        "packages/utils/**",
+        "packages/config/**",
+        "tests/e2e/fixtures/**",
+        "tests/e2e/specs/auth.spec.ts",
+        "tests/e2e/specs/guest.spec.ts",
+        "tests/e2e/specs/oauth-consent.spec.ts",
+        "tests/e2e/specs/public-sharing.spec.ts",
+        "tests/e2e/specs/share-history.spec.ts",
+        "tests/e2e/specs/sharing-password.spec.ts"
+      ],
+      "exclude": [
+        "packages/api/src/features/resume/**",
+        "packages/api/src/features/cover-letters/**",
+        "packages/api/src/features/career/**",
+        "packages/api/src/features/applications/**",
+        "packages/api/src/features/statistics/**",
+        "packages/api/src/features/agent/**",
+        "packages/api/src/features/ai/**",
+        "packages/api/src/features/ai-providers/**",
+        "packages/api/src/features/web-access/**",
+        "packages/api/src/features/mcp/**",
+        "packages/db/src/schema/resume.ts",
+        "packages/db/src/schema/career.ts",
+        "packages/db/src/schema/cover-letter.ts",
+        "packages/db/src/schema/applications.ts",
+        "packages/db/src/schema/agent.ts",
+        "packages/db/src/schema/web-access.ts"
+      ]
+    }
+  },
+  "ignored": {
+    "*": "root-level config and docs (package.json, Dockerfile, README, lockfile, ...)",
+    "packages/*/*": "package-level config in packages split across slices (package.json, tsconfig.json, turbo.json)",
+    "apps/*/*": "app-level config (package.json, tsconfig.json, vite and vitest config, index.html)",
+    "apps/web/locales/**": "translation catalogs: data, not behavior (stage 1 uses one source locale)",
+    "apps/web/public/**": "static assets and template previews",
+    "docs/**": "documentation; cited as origin:docs, not extracted as source",
+    "migrations/**": "SQL history; summarized by pg_dump in stage 1",
+    "cloudron/**": "deployment packaging",
+    "plugins/**": "agent plugin packaging; not reviewed at draft time, confirm at the gate",
+    "tooling/**": "dev-only scripts, not runtime (RR CLAUDE.md ownership map)",
+    "tests/e2e/*.md": "e2e documentation",
+    ".claude-plugin/**": "agent marketplace packaging; not product behavior",
+    "apps/web/.impeccable/**": "design-tool configuration for the web app; not product behavior",
+    ".github/**": "CI workflows",
+    ".vscode/**": "editor configuration"
+  }
+}
