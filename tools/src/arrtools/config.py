@@ -14,6 +14,8 @@ from rrtools.issues import Issue
 RUNNERS = frozenset({"codex", "claude"})
 REQUIRED_TIERS = ("file", "directory", "refute_file", "refute_directory")
 CAP_FIELDS = ("file_calls", "directory_calls", "max_input_tokens_per_call", "max_repair_rounds", "request_timeout_s")
+TOP_LEVEL_KEYS = ("tiers", "caps")
+TIER_FIELDS = ("runner", "model")
 
 
 @dataclass(frozen=True)
@@ -50,9 +52,15 @@ def _parse_tiers(raw: object, bad: Any) -> dict[str, TierConfig]:
         if name not in raw:
             bad(f"tier {name!r} is required")
     for name, body in raw.items():
+        if name not in REQUIRED_TIERS:
+            bad(f"tier {name!r} is not a known tier; allowed: {list(REQUIRED_TIERS)}")
+            continue
+        if isinstance(body, Mapping):
+            for field in sorted(set(body) - set(TIER_FIELDS)):
+                bad(f"tier {name}: unknown field {field!r}; allowed: {list(TIER_FIELDS)}")
         runner = body.get("runner") if isinstance(body, Mapping) else None
         model = body.get("model") if isinstance(body, Mapping) else None
-        if runner not in RUNNERS:
+        if not isinstance(runner, str) or runner not in RUNNERS:
             bad(f"tier {name}: runner must be one of {sorted(RUNNERS)}")
         elif not isinstance(model, str) or not model.strip():
             bad(f"tier {name}: model must be a non-empty string")
@@ -88,6 +96,8 @@ def parse_config(raw: Mapping[str, Any]) -> tuple[RunConfig | None, list[Issue]]
     def bad(message: str) -> None:
         issues.append(Issue("config.invalid", message))
 
+    for key in sorted(set(raw) - set(TOP_LEVEL_KEYS)):
+        bad(f"unknown top-level key {key!r}; allowed: {list(TOP_LEVEL_KEYS)}")
     tiers = _parse_tiers(raw.get("tiers"), bad)
     caps = _parse_caps(raw.get("caps"), bad)
     if issues:
