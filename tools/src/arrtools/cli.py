@@ -5,9 +5,9 @@ import logging
 import sys
 from collections.abc import Sequence
 
-from arrtools import config, inventory, pairing
+from arrtools import config, inventory, pairing, plan
 
-COMMANDS = (config, inventory, pairing)
+COMMANDS = (config, inventory, pairing, plan)
 
 
 def build_parser() -> argparse.ArgumentParser:
