@@ -75,3 +75,20 @@ def test_snapshot_inside_a_repo_that_gitignores_it_is_still_packed(tmp_path: Pat
     rows = (repo / "out" / "token-counts.tsv").read_text().splitlines()
     assert done.returncode == 0, done.stderr
     assert rows[1].split("\t")[:2] == ["packages/a", "1"]
+
+
+def _run_plain(src: Path, out: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(SCRIPT), str(src), str(out)], capture_output=True, text=True)
+
+
+def test_missing_source_directory_is_an_error(tmp_path: Path) -> None:
+    done = _run_plain(tmp_path / "nope", tmp_path / "out")
+    assert done.returncode == 1
+    assert "no such directory" in done.stderr
+
+
+def test_source_without_apps_or_packages_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "src" / "docs").mkdir(parents=True)
+    done = _run_plain(tmp_path / "src", tmp_path / "out")
+    assert done.returncode == 1
+    assert "no packages" in done.stderr

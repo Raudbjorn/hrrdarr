@@ -90,3 +90,16 @@ def test_fails_when_export_ignore_drops_files(tmp_path: Path) -> None:
 
     assert done.returncode == 1
     assert "file count mismatch" in done.stderr
+
+
+def test_refuses_a_malformed_pins_file_and_exports_nothing(tmp_path: Path) -> None:
+    repo, _ = _make_repo(tmp_path)
+    pins = tmp_path / "pins.json"
+    pins.write_text("{", encoding="utf-8")
+
+    done = _run("donor", repo, "HEAD", tmp_path / "source", pins)
+
+    assert done.returncode == 1
+    assert "not valid JSON" in done.stderr
+    assert not (tmp_path / "source").exists()
+    assert pins.read_text(encoding="utf-8") == "{"

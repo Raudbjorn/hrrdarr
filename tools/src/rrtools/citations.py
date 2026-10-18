@@ -54,7 +54,11 @@ def _check_one(rule_id: str | None, index: int, cite: Mapping[str, Any], root: P
         return fail("cite.path-invalid", "path cannot be resolved")
     if not target.is_relative_to(root):
         return fail("cite.path-escape", "path resolves outside the source snapshot")
-    if not target.is_file():
+    try:
+        is_file = target.is_file()
+    except OSError:  # e.g. a path component longer than the filesystem allows
+        return fail("cite.path-invalid", "path cannot be inspected")
+    if not is_file:
         return fail("cite.missing-file", "file not found in snapshot")
 
     try:

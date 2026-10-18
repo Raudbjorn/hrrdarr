@@ -3,7 +3,8 @@
 # Per-package repomix token counts (full and --compress) -> <out_dir>/token-counts.tsv; packs in <out_dir>/packs/.
 set -uo pipefail
 
-src=$(cd "${1:?source_dir}" && pwd -P)
+[ -d "${1:?source_dir}" ] || { echo "inventory: no such directory: $1" >&2; exit 1; }
+src=$(cd "$1" && pwd -P)
 out=${2:?out_dir}
 mkdir -p "$out/packs"
 packs=$(cd "$out/packs" && pwd -P)
@@ -39,4 +40,8 @@ for dir in "$src"/apps/* "$src"/packages/*; do
     fail=1
   fi
 done
+if [ "$(wc -l < "$tsv")" -le 1 ]; then
+  echo "inventory: no packages found under $src/apps or $src/packages" >&2
+  fail=1
+fi
 exit "$fail"

@@ -115,3 +115,7 @@ def test_message_names_the_failing_cite_index(source: Path) -> None:
     issues = check_cites(make_rule(cites=[cite(), cite(path="nope.ts")]), source)
     assert [i.message.startswith("cite[1]") for i in issues] == [True]
     assert issues[0].rule_id == "RES-001"
+
+
+def test_over_long_path_component_is_invalid_not_a_crash(source: Path) -> None:
+    assert codes(source, cite(path="a" * 300 + ".ts")) == ["cite.path-invalid"]

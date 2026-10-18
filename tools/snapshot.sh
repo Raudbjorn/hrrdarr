@@ -5,6 +5,10 @@ set -euo pipefail
 
 name=${1:?name} repo=${2:?repo} rev=${3:?rev} dest=${4:?dest} pins=${5:?pins.json}
 
+if [ -f "$pins" ] && ! jq -e 'type == "object"' "$pins" >/dev/null 2>&1; then
+  echo "snapshot: $pins is not valid JSON (an object is required); fix or remove it first" >&2
+  exit 1
+fi
 if [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
   echo "snapshot: refusing to overwrite non-empty $dest" >&2
   exit 1
@@ -30,5 +34,10 @@ fi
 entry=$(jq -n --arg repo "$(cd "$repo" && pwd -P)" --arg sha "$sha" --argjson dirty "$dirty" \
   --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{repo: $repo, sha: $sha, dirty: $dirty, archived_at: $at}')
 tmp=$(mktemp)
-jq --arg n "$name" --argjson e "$entry" '.[$n] = $e' "$pins" > "$tmp" && mv "$tmp" "$pins"
+if ! jq --arg n "$name" --argjson e "$entry" '.[$n] = $e' "$pins" > "$tmp"; then
+  rm -f "$tmp"
+  echo "snapshot: could not record the pin in $pins" >&2
+  exit 1
+fi
+mv "$tmp" "$pins"
 echo "snapshot: $name = $sha -> $dest ($got files)"

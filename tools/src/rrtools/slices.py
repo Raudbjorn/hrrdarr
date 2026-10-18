@@ -107,6 +107,9 @@ def list_files(root: Path) -> list[str]:
 def check_partition(files: Sequence[str], slice_map: SliceMap) -> tuple[list[Issue], Counter[str]]:
     issues: list[Issue] = []
     counts: Counter[str] = Counter()
+    if not files:  # a wrong --source must not pass as a clean partition
+        issues.append(Issue("slices.no-files", "no files to partition; check that --source is the snapshot root"))
+        return issues, counts
     unclaimed: list[str] = []
     for path in files:
         if not slice_map.claimers(path):

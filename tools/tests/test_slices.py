@@ -167,3 +167,14 @@ def test_cli_prints_cross_slice_edges_from_a_graph(snapshot: Path, capsys: pytes
     (snapshot / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
     assert check(snapshot, "--graph", str(snapshot / "graph.json")) == 0
     assert "A -> B: 1" in capsys.readouterr().out
+
+
+def test_an_empty_file_list_is_an_error() -> None:
+    issues, _ = check_partition([], make_map())
+    assert "slices.no-files" in [i.code for i in issues if i.severity is Severity.ERROR]
+
+
+def test_cli_missing_source_directory_fails(snapshot: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["check-slices", "--source", str(snapshot / "nope"), "--slices", str(snapshot / "slices.json")]
+    assert main(args) == 1
+    assert "slices.no-files" in capsys.readouterr().out
