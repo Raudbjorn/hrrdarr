@@ -3,3 +3,4 @@ private/
 source/
 overlays/*/source/
 node_modules/
+.worktrees/
