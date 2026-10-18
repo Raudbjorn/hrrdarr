@@ -11,7 +11,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from rrtools import citations, consistency, coverage, domain_lint, records, render, schema, slices
+from rrtools import citations, consistency, coverage, domain_lint, records, render, schema, seams, slices
 from rrtools.issues import Issue, Severity
 
 EXIT_OK = 0
@@ -125,6 +125,23 @@ def _check_slices(args: argparse.Namespace) -> int:
     return code
 
 
+def _check_seams(args: argparse.Namespace) -> int:
+    run_id = uuid.uuid4().hex[:8]
+    _log(run_id, "seams.start", seams=args.seams, slices=args.slices)
+    slice_map, issues = slices.load_slice_map(args.slices)
+    found: list[seams.Seam] = []
+    try:
+        text = args.seams.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        issues.append(Issue("io.read", f"cannot read {args.seams}: {exc}"))
+    else:
+        found, problems = seams.parse_seams(text)
+        issues += problems
+        if slice_map is not None:
+            issues += seams.check_seam_slices(found, slice_map)
+    return _emit(run_id, "seams", args.format, len(found), "seams", issues, args.limit)
+
+
 def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--limit", type=int, default=DEFAULT_TEXT_LIMIT, help="max issues in text mode; 0 = all")
@@ -157,6 +174,12 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--graph", type=Path, help="Understand-Anything knowledge-graph.json (cross-slice edge counts)")
     _common(check)
     check.set_defaults(handler=_check_slices)
+
+    check_seams = sub.add_parser("check-seams", help="check the seam registry against the slice map")
+    check_seams.add_argument("--seams", type=Path, required=True, help="registry, e.g. target/seams.md")
+    check_seams.add_argument("--slices", type=Path, required=True, help="slice map, e.g. extract/slices.json")
+    _common(check_seams)
+    check_seams.set_defaults(handler=_check_seams)
 
     return parser
 
