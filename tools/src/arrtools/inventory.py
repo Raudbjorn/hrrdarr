@@ -47,17 +47,25 @@ def dir_stats(root: Path, depth: int) -> tuple[list[DirStat], list[Issue]]:
         entry = totals.setdefault(group_of(rel, depth), [0, 0])
         entry[0] += 1
         entry[1] += size
+    if not totals:  # every listed file failed stat(); an empty result must not pass as clean
+        message = f"all {len(files)} listed files under {root} were unreadable; check the snapshot path"
+        return [], [*issues, Issue("inventory.no-files", message)]
     stats = [DirStat(name, count, size, math.ceil(size / CHARS_PER_TOKEN)) for name, (count, size) in sorted(totals.items())]
     return stats, issues
 
 
 def write_dirs_tsv(stats: Sequence[DirStat], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
-        writer.writerow(TSV_HEADER)
-        for s in stats:
-            writer.writerow([s.directory, s.files, s.bytes, s.est_tokens])
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")  # same directory, so the rename is atomic
+    try:
+        with temp.open("x", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+            writer.writerow(TSV_HEADER)
+            for s in stats:
+                writer.writerow([s.directory, s.files, s.bytes, s.est_tokens])
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)  # already renamed on success; removes the partial file on failure
 
 
 def _inventory(args: argparse.Namespace) -> int:
@@ -67,7 +75,7 @@ def _inventory(args: argparse.Namespace) -> int:
     if stats:
         try:
             write_dirs_tsv(stats, args.out)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # ValueError: a name that cannot be encoded as UTF-8
             issues.append(Issue("io.write", f"cannot write {args.out}: {exc}"))
     return _emit(run_id, "inventory", args.format, len(stats), "dirs", issues, args.limit)
 

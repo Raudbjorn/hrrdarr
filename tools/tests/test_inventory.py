@@ -73,3 +73,38 @@ def test_cli_fails_on_a_missing_source_and_writes_nothing(tmp_path: Path, capsys
     assert main(["inventory", "--source", str(tmp_path / "nope"), "--depth", "1", "--out", str(out)]) == 1
     assert "inventory.no-files" in capsys.readouterr().out
     assert not out.exists()
+
+
+def test_a_tree_whose_files_are_all_unreadable_is_an_error(tmp_path: Path) -> None:
+    root = tmp_path / "src"
+    root.mkdir()
+    os.symlink(tmp_path / "missing", root / "dangling")
+    stats, issues = dir_stats(root, 1)
+    assert stats == []
+    assert [(i.code, i.severity) for i in issues] == [
+        ("inventory.unreadable", Severity.REPORT),
+        ("inventory.no-files", Severity.ERROR),
+    ]
+
+
+def test_cli_fails_when_every_file_is_unreadable_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "src"
+    root.mkdir()
+    os.symlink(tmp_path / "missing", root / "dangling")
+    out = tmp_path / "out" / "dirs.tsv"
+    assert main(["inventory", "--source", str(root), "--depth", "1", "--out", str(out)]) == 1
+    assert "inventory.no-files" in capsys.readouterr().out
+    assert not out.exists()
+
+
+def test_a_directory_name_that_is_not_utf8_is_an_io_write_error_and_leaves_no_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tree(tmp_path / "src", {os.fsdecode(b"bad\xff") + "/x.cs": "12345678"})
+    out = tmp_path / "out" / "dirs.tsv"
+    assert main(["inventory", "--source", str(root), "--depth", "1", "--out", str(out)]) == 1
+    assert "io.write" in capsys.readouterr().out
+    assert not out.exists()
+    assert list(out.parent.iterdir()) == []
