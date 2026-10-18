@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -15,6 +16,7 @@ from arrtools.pairing import (
     read_pairs_tsv,
     write_pairs_tsv,
 )
+from rrtools.issues import Severity
 
 BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
 
@@ -172,3 +174,81 @@ def test_cli_fails_on_a_missing_source_and_writes_nothing(tmp_path: Path, capsys
     assert main(["pair", "--radarr", str(tmp_path / "nope"), "--sonarr", str(sonarr), "--out", str(out)]) == 1
     assert "pair.no-files" in capsys.readouterr().out
     assert not out.exists()
+
+
+def test_a_key_collision_is_reported_as_info_not_an_error(tmp_path: Path) -> None:
+    radarr = tree(tmp_path / "r", {"Radarr.cs": "1\n", "Sonarr.cs": "2\n"})
+    sonarr = tree(tmp_path / "s", {"z.cs": "3\n"})
+    _, issues = pair_trees(radarr, sonarr)
+    assert [i.severity for i in issues] == [Severity.REPORT]
+
+
+def test_a_key_collision_alone_keeps_the_cli_green_and_writes_every_pair(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    radarr = tree(tmp_path / "r", {"Radarr.cs": "1\n", "Sonarr.cs": "2\n"})
+    sonarr = tree(tmp_path / "s", {"z.cs": "3\n"})
+    out = tmp_path / "pairs.tsv"
+    assert main(["pair", "--radarr", str(radarr), "--sonarr", str(sonarr), "--out", str(out)]) == 0
+    assert "0 errors, 1 reports" in capsys.readouterr().out
+    back, _ = read_pairs_tsv(out)
+    assert [p.key for p in back] == ["X.cs", "X.cs#2", "z.cs"]
+
+
+def test_tsv_round_trip_keeps_line_breaks_and_separators_inside_paths(tmp_path: Path) -> None:
+    pairs = [
+        Pair("k\nx", "a\nb.cs", "", PairClass.RADARR_ONLY, 0, 0),
+        Pair("k\x0bx", "c\rd.cs", "", PairClass.RADARR_ONLY, 0, 0),
+        Pair("k\u2028x", "e\x85f.cs", "g\u2029h.cs", PairClass.FAR, 12, 40),
+    ]
+    path = tmp_path / "pairs.tsv"
+    write_pairs_tsv(pairs, path)
+    back, issues = read_pairs_tsv(path)
+    assert issues == []
+    assert back == pairs
+
+
+def test_a_name_that_is_not_utf8_fails_the_write_without_a_traceback_or_partial_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    radarr = tree(tmp_path / "r", {"a.cs": "x\n"})
+    (radarr / os.fsdecode(b"bad\xff.cs")).write_bytes(b"y\n")
+    sonarr = tree(tmp_path / "s", {"a.cs": "x\n"})
+    out = tmp_path / "out" / "pairs.tsv"
+    assert main(["pair", "--radarr", str(radarr), "--sonarr", str(sonarr), "--out", str(out)]) == 1
+    assert "io.write" in capsys.readouterr().out
+    assert list(out.parent.iterdir()) == []
+
+
+def test_an_over_cap_file_is_hashed_in_bounded_chunks_and_never_read_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    radarr = tree(tmp_path / "r", {"big.bin": "a" * 10, "same.bin": "c" * 10})
+    sonarr = tree(tmp_path / "s", {"big.bin": "a" * 9 + "b", "same.bin": "c" * 10})
+    monkeypatch.setattr(pairing, "MAX_PAIR_BYTES", 4)
+    reads: list[int] = []
+    real_open = Path.open
+
+    class RecordingFile:
+        def __init__(self, handle: IO[bytes]) -> None:
+            self.handle = handle
+
+        def __enter__(self) -> "RecordingFile":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.handle.close()
+
+        def read(self, size: int = -1) -> bytes:
+            reads.append(size)
+            return self.handle.read(size)
+
+    def forbidden_read_bytes(self: Path) -> bytes:
+        raise AssertionError(f"{self} was read whole")
+
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: RecordingFile(real_open(self, *args, **kwargs)))
+    monkeypatch.setattr(Path, "read_bytes", forbidden_read_bytes)
+    pairs, issues = pair_trees(radarr, sonarr)
+    assert issues == []
+    assert {p.key: p.cls for p in pairs} == {"big.bin": PairClass.FAR, "same.bin": PairClass.SAME}
+    assert reads and all(0 < size <= pairing.HASH_CHUNK_BYTES for size in reads)

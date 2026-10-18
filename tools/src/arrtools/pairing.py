@@ -4,6 +4,7 @@ import argparse
 import csv
 import difflib
 import hashlib
+import io
 import uuid
 from collections import Counter
 from collections.abc import Sequence
@@ -13,12 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from rrtools.cli import _common, _emit, _log
-from rrtools.issues import Issue
+from rrtools.issues import Issue, Severity
 from rrtools.slices import list_files
 
 BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
 PRODUCT_NAMES = (("Radarr", "X"), ("radarr", "x"), ("RADARR", "X"), ("Sonarr", "X"), ("sonarr", "x"), ("SONARR", "X"))
 MAX_PAIR_BYTES = 2 * 1024 * 1024  # bytes; larger or non-UTF-8 files are compared by hash only
+HASH_CHUNK_BYTES = 64 * 1024  # bytes read per step when hashing an over-cap file; bounds memory
 NEAR_MAX_RATIO = 0.20  # share of differing lines at or below which a pair is near
 MIN_FAR_DIFF_LINES = 10  # fewer differing lines than this is never far (small-file noise)
 TSV_HEADER = ["key", "radarr_path", "sonarr_path", "class", "diff_lines", "total_lines"]
@@ -90,22 +92,43 @@ def _index(files: Sequence[str], side: str) -> tuple[dict[str, str], list[Issue]
             number = 2
             while f"{key}#{number}" in index:
                 number += 1
+            # both files are kept, so the collision is information, not a failure
             issues.append(
-                Issue("pair.key-collision", f"{side}: {path} and {index[key]} normalise to {key}; kept as {key}#{number}")
+                Issue(
+                    "pair.key-collision",
+                    f"{side}: {path} and {index[key]} normalise to {key}; kept as {key}#{number}",
+                    severity=Severity.REPORT,
+                )
             )
             key = f"{key}#{number}"
         index[key] = path
     return index, issues
 
 
-def _read(root: Path, rel: str) -> tuple[bytes | None, Issue | None]:
+def _resolve(root: Path, rel: str) -> tuple[Path | None, Issue | None]:
     try:
         target = (root / rel).resolve()
         if not target.is_relative_to(root.resolve()) or not target.is_file():
             return None, Issue("pair.unreadable", f"{rel}: not a regular file inside the snapshot")
-        return target.read_bytes(), None
+        return target, None
     except OSError as exc:
         return None, Issue("pair.unreadable", f"{rel}: {exc}")
+
+
+def _digest_file(path: Path) -> bytes:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def _compare_files(left: Path, right: Path) -> tuple[PairClass, int, int]:
+    # stat before reading: an over-cap file is hashed in chunks, never read whole
+    if max(left.stat().st_size, right.stat().st_size) > MAX_PAIR_BYTES:
+        same = _digest_file(left) == _digest_file(right)
+        return (PairClass.SAME if same else PairClass.FAR), 0, 0
+    return classify(left.read_bytes(), right.read_bytes())
 
 
 def pair_trees(radarr_root: Path, sonarr_root: Path) -> tuple[list[Pair], list[Issue]]:
@@ -125,41 +148,53 @@ def pair_trees(radarr_root: Path, sonarr_root: Path) -> tuple[list[Pair], list[I
         if not sonarr_path:
             pairs.append(Pair(key, radarr_path, "", PairClass.RADARR_ONLY, 0, 0))
             continue
-        left, left_issue = _read(radarr_root, radarr_path)
-        right, right_issue = _read(sonarr_root, sonarr_path)
+        left, left_issue = _resolve(radarr_root, radarr_path)
+        right, right_issue = _resolve(sonarr_root, sonarr_path)
         if left is None or right is None:
             issues += [issue for issue in (left_issue, right_issue) if issue]
             pairs.append(Pair(key, radarr_path, sonarr_path, PairClass.UNREADABLE, 0, 0))
             continue
-        cls, changed, total = classify(left, right)
+        try:
+            cls, changed, total = _compare_files(left, right)
+        except OSError as exc:
+            issues.append(Issue("pair.unreadable", f"{key}: {exc}"))
+            pairs.append(Pair(key, radarr_path, sonarr_path, PairClass.UNREADABLE, 0, 0))
+            continue
         pairs.append(Pair(key, radarr_path, sonarr_path, cls, changed, total))
     return pairs, issues
 
 
 def write_pairs_tsv(pairs: Sequence[Pair], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
-        writer.writerow(TSV_HEADER)
-        for p in pairs:
-            writer.writerow([p.key, p.radarr_path, p.sonarr_path, p.cls.value, p.diff_lines, p.total_lines])
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")  # same directory, so the rename is atomic
+    try:
+        with temp.open("x", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+            writer.writerow(TSV_HEADER)
+            for p in pairs:
+                writer.writerow([p.key, p.radarr_path, p.sonarr_path, p.cls.value, p.diff_lines, p.total_lines])
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)  # already renamed on success; removes the partial file on failure
 
 
 def read_pairs_tsv(path: Path) -> tuple[list[Pair], list[Issue]]:
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open(encoding="utf-8", newline="") as handle:
+            text = handle.read()
     except (OSError, UnicodeDecodeError) as exc:
         return [], [Issue("io.read", f"cannot read {path}: {exc}")]
-    rows = list(csv.reader(text.splitlines(), delimiter="\t"))
-    if not rows or rows[0] != TSV_HEADER:
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t")  # only real record breaks split rows
+    if next(reader, None) != TSV_HEADER:
         return [], [Issue("pair.tsv", f"{path}: expected header {TSV_HEADER}")]
     pairs: list[Pair] = []
-    for number, row in enumerate(rows[1:], start=2):
+    for row in reader:
         try:
             key, radarr_path, sonarr_path, cls, diff_lines, total_lines = row
             pairs.append(Pair(key, radarr_path, sonarr_path, PairClass(cls), int(diff_lines), int(total_lines)))
         except ValueError as exc:  # wrong column count, unknown class or non-integer count
-            return [], [Issue("pair.tsv", f"{path} row {number}: {exc}", line=number)]
+            line = reader.line_num
+            return [], [Issue("pair.tsv", f"{path} line {line}: {exc}", line=line)]
     return pairs, []
 
 
@@ -170,7 +205,7 @@ def _pair(args: argparse.Namespace) -> int:
     if pairs:
         try:
             write_pairs_tsv(pairs, args.out)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # ValueError: a name that cannot be encoded as UTF-8
             issues.append(Issue("io.write", f"cannot write {args.out}: {exc}"))
     code = _emit(run_id, "pair", args.format, len(pairs), "pairs", issues, args.limit)
     if args.format == "text" and pairs:
