@@ -1,0 +1,11 @@
+{
+  "rr": {
+    "repo": "/home/svnbjrn/dev/Reactive-Resume",
+    "sha": "ef0c187eb4748dc25c72500a0641c23d889aab12",
+    "dirty": [
+      "?? .caliber/",
+      "?? .github/instructions/"
+    ],
+    "archived_at": "2026-10-18T08:53:13Z"
+  }
+}

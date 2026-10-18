@@ -4,3 +4,8 @@ source/
 overlays/*/source/
 node_modules/
 .worktrees/
+.venv/
+__pycache__/
+.pytest_cache/
+extract/inventory/packs/
+extract/graph/
