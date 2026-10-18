@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import stat
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -116,13 +117,24 @@ def plan_calls(
 def _sizer(roots: Mapping[str, Path]) -> Callable[[Unit], int | None]:
     other = {"radarr": "sonarr", "sonarr": "radarr"}
 
-    def tokens_of(unit: Unit) -> int | None:
-        try:
-            size = (roots[unit.repo] / unit.path).stat().st_size
-            if unit.partner is not None:
-                size += (roots[other[unit.repo]] / unit.partner).stat().st_size
-        except OSError:
+    def size_of(root: Path, rel: str) -> int | None:
+        if not rel or Path(rel).is_absolute():
             return None
+        try:
+            info = (root / rel).stat()
+        except (OSError, ValueError):
+            return None
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+    def tokens_of(unit: Unit) -> int | None:
+        size = size_of(roots[unit.repo], unit.path)
+        if size is None:
+            return None
+        if unit.partner is not None:
+            partner = size_of(roots[other[unit.repo]], unit.partner)
+            if partner is None:
+                return None
+            size += partner
         return math.ceil(size / CHARS_PER_TOKEN)
 
     return tokens_of

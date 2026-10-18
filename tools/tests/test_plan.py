@@ -148,3 +148,46 @@ def test_cli_prints_the_plan_and_passes_under_the_cap(tmp_path: Path, capsys: py
 def test_cli_fails_over_the_cap(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(workspace(tmp_path, file_cap=1)) == 1
     assert "plan.over-cap" in capsys.readouterr().out
+
+
+PAIR_HEADER = "key\tradarr_path\tsonarr_path\tclass\tdiff_lines\ttotal_lines\n"
+
+
+def write_rows(tmp_path: Path, rows: str) -> None:
+    (tmp_path / "pairs.tsv").write_text(PAIR_HEADER + rows, encoding="utf-8")
+
+
+def test_a_nul_byte_in_a_path_is_an_unreadable_file_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = workspace(tmp_path, file_cap=10)
+    write_rows(tmp_path, "k\tsrc/A/x\x00.cs\tsrc/A/x\x00.cs\tsame\t0\t1\n")
+    assert main(argv) == 1
+    assert "plan.unreadable-file" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "k\t\tsrc/A/same.cs\tsame\t0\t1\n",
+        "k\tsrc/A/same.cs\t\tnear\t0\t1\n",
+        "k\tsrc/A\tsrc/A\tsame\t0\t1\n",
+    ],
+    ids=["same-empty-radarr-path", "near-empty-sonarr-path", "directory-path"],
+)
+def test_a_path_that_is_not_a_regular_file_is_unreadable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], row: str
+) -> None:
+    argv = workspace(tmp_path, file_cap=10)
+    write_rows(tmp_path, row)
+    assert main(argv) == 1
+    assert "plan.unreadable-file" in capsys.readouterr().out
+
+
+def test_an_absolute_path_is_unreadable(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    argv = workspace(tmp_path, file_cap=10)
+    absolute = str(tmp_path / "r" / "src/A/same.cs")
+    write_rows(tmp_path, f"k\t{absolute}\t{absolute}\tsame\t0\t1\n")
+    (tmp_path / "scope.txt").write_text(str(tmp_path / "r" / "src/A") + "\n", encoding="utf-8")
+    assert main(argv) == 1
+    assert "plan.unreadable-file" in capsys.readouterr().out
