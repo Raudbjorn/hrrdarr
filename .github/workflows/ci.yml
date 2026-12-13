@@ -101,7 +101,7 @@ jobs:
           test -n "$channel"
           rustup toolchain install "$channel" --profile minimal --component rustfmt
           rustc --version && cargo --version
-      - name: Install ffprobe (real-media tests, issue #39)
+      - name: "Install ffprobe (real-media tests, issue #39)"
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg
