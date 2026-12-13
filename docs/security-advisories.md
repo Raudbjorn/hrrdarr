@@ -82,7 +82,7 @@ connector is still needed.
 | --- | --- | --- | --- | --- |
 | #1 | [GHSA-8m95-fffc-h4c5](https://github.com/advisories/GHSA-8m95-fffc-h4c5) (CVE-2025-47736), parser crash on invalid UTF-8 | libsql-sqlite3-parser <= 0.13.0, no patched release | 0.13.0 via libsql | Unchanged: still required by remote mode. Assessed below; dismissal recommended |
 | #2 | [GHSA-pwjx-qhcg-rvj4](https://github.com/advisories/GHSA-pwjx-qhcg-rvj4) (RUSTSEC-2026-0049), CRL distribution-point matching | rustls-webpki >= 0.102.0-alpha.0, < 0.103.10 | 0.102.8, legacy stack | Package removed; the remaining 0.103.16 is outside the range |
-| #3 | [GHSA-965h-392x-2mh5](https://github.com/advisories/GHSA-965h-392x-2mh5) (RUSTSEC-2026-0098), URI name constraints | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Package removed |
+| #3 | [GHSA-965h-392x-2mh5](https://github.com/advisories/GHSA-965h-392x-2mh5) (RUSTSEC-2026-0098), URI name constraints | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Package removed. The old verifier ignored URI constraints after signature verification. Exposure required certificate misissuance, not a wildcard certificate. |
 | #4 | [GHSA-xgp8-3hg3-c2mh](https://github.com/advisories/GHSA-xgp8-3hg3-c2mh) (RUSTSEC-2026-0099), wildcard name constraints | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Package removed |
 | #5 | [GHSA-82j2-j2ch-gfr8](https://github.com/advisories/GHSA-82j2-j2ch-gfr8) (RUSTSEC-2026-0104), CRL BIT STRING panic | rustls-webpki < 0.103.13 | 0.102.8 | Package removed |
 | #18 | [GHSA-h2v8-394m-p7vv](https://github.com/advisories/GHSA-h2v8-394m-p7vv) (RUSTSEC-2026-0348), Brotli certificate decompression | rustls < 0.23.46 | 0.22.4, legacy stack | Package removed; the remaining 0.23.46 is the patched release |
