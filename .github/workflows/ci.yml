@@ -62,6 +62,18 @@ jobs:
         run: cargo fmt --check
       - name: cargo check --locked (all targets)
         run: cargo check --locked --all-targets
+      # libsql's `tls` feature once added a second, legacy rustls/webpki stack (#58,
+      # docs/security-advisories.md). Fail if any second copy of either crate returns.
+      - name: Single rustls and rustls-webpki in Cargo.lock
+        run: |
+          for crate in rustls rustls-webpki; do
+            copies=$(grep -c "^name = \"${crate}\"$" Cargo.lock)
+            echo "${crate}: ${copies} cop(ies) in Cargo.lock"
+            if [ "${copies}" -ne 1 ]; then
+              echo "::error::${crate} appears ${copies} times in Cargo.lock; see docs/security-advisories.md"
+              exit 1
+            fi
+          done
       # Pull requests check the test-merge commit against its base parent; pushes check the
       # pushed range. A clean checkout has no working-tree diff, so plain `git diff --check`
       # alone would check nothing.

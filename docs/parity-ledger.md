@@ -489,4 +489,4 @@ Open GitHub issues on 2026-12-13, excluding those this ledger's pull request res
 | [#35](https://github.com/Raudbjorn/hrrdarr/issues/35) | Support safe conversion from the divergent main migration history | — | scn.001 |
 | [#34](https://github.com/Raudbjorn/hrrdarr/issues/34) | Align download-client write capacity with selection and tag-reference bounds | — | api.010, fnd.016, ui.010 |
 
-Dependency risk without a code fix: the libSQL legacy TLS stack and SQL parser advisories are mitigated and tracked upstream; see [security-advisories.md](security-advisories.md).
+Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependabot alert #1) remains and is assessed in [security-advisories.md](security-advisories.md); the legacy rustls/webpki stack was removed.
