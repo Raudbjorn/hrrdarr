@@ -1,13 +1,11 @@
 // Owned library_ui_fixture only: real HTTP. Rules are created/edited/deleted through real UI clicks;
 // every claim is read back through the production AutoTagging, tag and library APIs.
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
-import {isAbsolute,join} from 'node:path';
+import {join} from 'node:path';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).hostname,'127.0.0.1');
-const artifacts=process.env.UI_SCREENSHOT_DIR;
-assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration114(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration114 artifact directory');
-await mkdir(artifacts,{recursive:true});
+const artifacts=await screenshotDir('autotagging');
 const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));

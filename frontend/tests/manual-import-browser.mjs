@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {constants} from 'node:fs';
 import {copyFile, mkdir, readFile, realpath, rename, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
+import {optionalScreenshotDir} from './screenshots.mjs';
 
 const origin=process.env.UI_URL;
 assert.ok(origin,'Set UI_URL to the owned Vite proxy');
@@ -15,11 +16,7 @@ assert.equal(new URL(origin).hostname,'127.0.0.1');
 assert.ok(process.env.UI_SCRATCH && isAbsolute(process.env.UI_SCRATCH),'Set absolute UI_SCRATCH from the owned fixture');
 const scratch=await realpath(process.env.UI_SCRATCH);
 assert.ok(basename(scratch).startsWith('hrrdarr-library-ui-'),'Only an owned library_ui_fixture may be modified');
-const artifacts=process.env.UI_SCREENSHOT_DIR;
-if(artifacts){
-  assert.ok(isAbsolute(artifacts) && artifacts.includes('/.do-not-commit/loop/iteration103'),'Use an owned ignored iteration103 screenshot directory');
-  await mkdir(artifacts,{recursive:true});
-}
+const artifacts = await optionalScreenshotDir();
 const { launchChromium } = await import('./playwright.mjs');
 const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});

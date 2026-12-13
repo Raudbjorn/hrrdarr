@@ -2,17 +2,13 @@
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdir,realpath} from 'node:fs/promises';
-import {isAbsolute,join,resolve} from 'node:path';
+import {join} from 'node:path';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.equal(new URL(origin).hostname,'127.0.0.1');
 const fixture=JSON.parse(process.env.UI_FIXTURE_JSON);assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
-// Evidence stays in an explicitly selected ignored iteration104/106 directory, independent of cwd.
-assert.ok(process.env.UI_SCREENSHOT_DIR&&isAbsolute(process.env.UI_SCREENSHOT_DIR),'Set an absolute UI_SCREENSHOT_DIR');
-const artifactPattern=/\/\.do-not-commit\/loop\/iteration10[46](?:[-/]|$)/;
-const screenshotRequested=resolve(process.env.UI_SCREENSHOT_DIR);assert.match(screenshotRequested,artifactPattern,'Screenshots must stay under ignored iteration104/106 artifacts');
-await mkdir(screenshotRequested,{recursive:true});
-const screenshotDirectory=await realpath(screenshotRequested);assert.match(screenshotDirectory,artifactPattern,'Screenshot directory must resolve to ignored iteration104/106 artifacts');
+// Screenshot directory comes from ./screenshots.mjs, independent of cwd.
+const screenshotDirectory=await screenshotDir('sabnzbd-provider');
 const screenshotRun=`${Date.now()}-${process.pid}`,screenshots=[];
 
 // ---- Owned SABnzbd mock: read-only API subset the backend uses for Test and refresh. ----
@@ -63,7 +59,7 @@ page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);
 // Secrets typed into the UI must never appear in an API response body.
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(body.includes(KEY_ORIGINAL)||body.includes(KEY_ROTATED))leaks.push(new URL(response.url()).pathname);}catch{}});
 const nav=page.getByRole('navigation',{name:'Workspace'}),editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
-async function screenshot(name){const path=join(screenshotDirectory,`iteration106-sabnzbd-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
+async function screenshot(name){const path=join(screenshotDirectory,`sabnzbd-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!text.includes(KEY_ORIGINAL)&&!text.includes(KEY_ROTATED),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
 async function ready(locator){await locator.waitFor();await until(()=>locator.isEnabled(),Boolean,'Control remained disabled');}

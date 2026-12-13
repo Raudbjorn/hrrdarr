@@ -1,17 +1,14 @@
 // Real naming APIs in an owned library fixture. One held GET tests stale-preview rejection.
 import assert from 'node:assert/strict';
-import {mkdir, realpath} from 'node:fs/promises';
+import {realpath} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
+import {optionalScreenshotDir} from './screenshots.mjs';
 
 const origin = process.env.UI_URL;
 assert.equal(new URL(origin).hostname, '127.0.0.1');
 assert.ok(process.env.UI_SCRATCH && isAbsolute(process.env.UI_SCRATCH));
 assert.ok(basename(await realpath(process.env.UI_SCRATCH)).startsWith('hrrdarr-library-ui-'));
-const artifacts = process.env.UI_SCREENSHOT_DIR;
-if (artifacts) {
-  assert.ok(isAbsolute(artifacts) && artifacts.includes('/.do-not-commit/loop/iteration104'));
-  await mkdir(artifacts, {recursive: true});
-}
+const artifacts = await optionalScreenshotDir();
 const { launchChromium } = await import('./playwright.mjs');
 const browser = await launchChromium();
 const page = await browser.newPage({viewport: {width: 1280, height: 900}});
