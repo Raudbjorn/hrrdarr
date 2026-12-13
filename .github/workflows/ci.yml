@@ -1,0 +1,182 @@
+# Repository-owned checks for Rust, the generated API contract and the frontend.
+# The commands mirror README.md "Verify". Recommended required checks are listed in README.md
+# "Continuous integration"; configuring branch protection is a separate administration step.
+#
+# Not run here, by design (and reported in each job summary where applicable):
+# - #[ignore]d Rust tests: two real case-insensitive filesystem rename tests need a casefold tmpfs
+#   in an unprivileged user namespace (tests/support/with-casefold-dir.sh: Linux >= 6.13), and the
+#   library UI fixture is a manual browser fixture. `cargo test` excludes them by default.
+# - frontend/tests/*-browser.mjs Playwright scripts: opt-in, need an owned fixture server and a
+#   browser; dependency installs set PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 so no browser is fetched.
+# Known failing or timing-sensitive tests are not hidden: no continue-on-error, no skip lists.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Debug info off keeps ~120 integration-test binaries within runner disk; panic locations
+  # still report file:line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+
+jobs:
+  rust-checks:
+    name: Rust format, locked build and whitespace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record tested commit
+        run: |
+          echo "Tested commit: $(git rev-parse HEAD) (event ${GITHUB_EVENT_NAME}, ref ${GITHUB_REF})" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt
+          rustc --version && cargo --version && cargo fmt --version
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      - name: cargo check --locked (all targets)
+        run: cargo check --locked --all-targets
+      # Pull requests check the test-merge commit against its base parent; pushes check the
+      # pushed range. A clean checkout has no working-tree diff, so plain `git diff --check`
+      # alone would check nothing.
+      - name: git diff --check (changes under test)
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            range_base=HEAD^1
+          elif [ -n "${PUSH_BEFORE}" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            range_base="${PUSH_BEFORE}"
+          else
+            range_base=HEAD~1
+          fi
+          echo "Checking whitespace in ${range_base}..HEAD"
+          git diff --check "${range_base}" HEAD
+      - name: Working tree unchanged by checks
+        run: |
+          git diff --check
+          test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
+
+  rust-tests:
+    name: Rust tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record tested commit
+        run: |
+          echo "Tested commit: $(git rev-parse HEAD) (event ${GITHUB_EVENT_NAME}, ref ${GITHUB_REF})" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt
+          rustc --version && cargo --version
+      - name: Install ffprobe (real-media tests, issue #39)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          ffprobe -version | head -n 1
+          # The importer runs ffprobe under a 3 GiB address-space cap (src/import/probe.rs).
+          if prlimit --as=$((3 * 1024 * 1024 * 1024)) -- ffprobe -version > /dev/null; then
+            echo "ffprobe starts under the 3 GiB address-space cap" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::ffprobe cannot start under the importer's 3 GiB address-space cap; real-media tests will fail (#39)"
+          fi
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build tests (cargo test --locked --no-run)
+        id: build
+        timeout-minutes: 50
+        run: |
+          cargo test --locked --no-run
+          df -h . | tail -n 1
+      - name: Run tests (cargo test --locked)
+        timeout-minutes: 60
+        run: cargo test --locked
+      - name: Report tests excluded from this run
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        run: |
+          {
+            echo "### Not run in CI"
+            echo "#[ignore]d Rust tests (opt-in; see the workflow header for why):"
+            echo '```'
+            cargo test --locked -q -- --ignored --list 2>/dev/null | grep ': test$' || echo "(none)"
+            echo '```'
+            echo "Playwright browser scripts (opt-in): $(find frontend/tests -maxdepth 1 -name '*-browser.mjs' | wc -l) files under frontend/tests/."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  frontend:
+    name: Frontend check, test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record tested commit
+        run: |
+          echo "Tested commit: $(git rev-parse HEAD) (event ${GITHUB_EVENT_NAME}, ref ${GITHUB_REF})" | tee -a "$GITHUB_STEP_SUMMARY"
+      # `npm run check` regenerates the TypeScript API contract with the Rust generate-api binary.
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt
+          rustc --version && cargo --version
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set up Node.js (.nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm ci
+        run: |
+          node --version && npm --version
+          npm --prefix frontend ci
+      - name: Generated API contract and Svelte check (npm run check)
+        run: npm --prefix frontend run check
+      - name: Frontend tests (npm test)
+        run: npm --prefix frontend test
+      - name: Production bundle (npm run build)
+        run: npm --prefix frontend run build
+      - name: Working tree unchanged by checks
+        run: |
+          git diff --check
+          test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
