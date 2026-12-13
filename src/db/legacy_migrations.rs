@@ -370,4 +370,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "download_client_capacity",
         include_str!("../../migrations/0092_download_client_capacity.sql"),
     ),
+    (
+        "import_list_authorization",
+        include_str!("../../migrations/0096_import_list_authorization.sql"),
+    ),
 ];

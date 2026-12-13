@@ -128,7 +128,7 @@ async fn registry_upgrade58_preserves_provider_rows_rolls_back_and_enforces_prot
     let c = db.connect().await?;
     assert_eq!(
         rows(&c, "SELECT max(version) FROM schema_migrations").await?,
-        vec![vec![libsql::Value::Integer(86)]] // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        vec![vec![libsql::Value::Integer(87)]] // Reasoning: preserved main histories append download-client capacity (0092) and Trakt authorization (0096); fresh history is 87.
     );
     for (index, (sql, expected)) in TABLES.iter().zip(&before).enumerate() {
         let mut expected = expected.clone();

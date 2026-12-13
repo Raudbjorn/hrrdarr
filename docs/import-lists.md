@@ -22,6 +22,11 @@ All routes are under `/api/v1/importlist` (generated types: `ImportList*` in
 | `GET /{id}/runs?limit=` | Recent sync runs (at most 32 retained per list) |
 | `GET /{id}/items?state=&limit=&offset=` | The list's membership snapshot and what happened to each item |
 | `GET/POST /exclusions`, `GET/DELETE /exclusions/{id}`, `DELETE /exclusions/bulk` | Exclusions |
+| `GET /{id}/authorization` | Device-authorization status of a list (no network); see [Trakt authorization](#trakt-authorization) |
+| `POST /{id}/authorization` | Start (or restart) a device authorization; `201` with the user code and verification URL |
+| `POST /{id}/authorization/poll` | Ask the service once whether the code was approved; paced server-side |
+| `DELETE /{id}/authorization/session` | Abandon a pending authorization (the existing connection is kept) |
+| `DELETE /{id}/authorization` | Disconnect: forget the stored tokens and any session locally |
 
 Naming: upstream names the exclusion sub-resource differently per application
 (`importlistexclusion` / `exclusions`); hrrdarr uses `/importlist/exclusions` for both domains with a
@@ -146,7 +151,7 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | --- | --- | --- |
 | `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. |
 | `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. DTDs are refused; size, nesting and node counts are bounded. |
-| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist and user list. `client_id` (header `trakt-api-key`) plus an optional **static** access token (`Authorization: Bearer`). |
+| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist and user list. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` and `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) are sent only to the token endpoints. |
 | `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. v4 read token as bearer; at most 500 items (20 per page, 25 requests). |
 | `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. |
 | `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. |
@@ -155,6 +160,77 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | `anilist` | TV | A public user's anime list (GraphQL, no auth); movies/music formats skipped; resolved by exact title. |
 | `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token); TVDB/TMDb ids carried. |
 | `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. |
+
+## Trakt authorization
+
+A saved Trakt list can be connected to a Trakt account through Trakt's **device authorization**
+(the flow for a server without a redirect target): the panel shows a short user code and Trakt's
+verification address, the user approves on any device, and hrrdarr receives an access/refresh
+token pair. One flow is supported; authorization-code/PKCE is not built. The static-token mode is
+unchanged: a list without a connection sends its saved `access_token` (or none, for public lists).
+Once a list is connected, the connection is the only credential its syncs and tests use; the
+static token is ignored until the connection is removed with Disconnect.
+
+Endpoints follow Trakt's published OpenAPI document (read 2026-12-13): `POST
+https://auth.trakt.tv/oauth/device/code`, `POST /oauth/device/token` (`200` tokens, `400` pending,
+`404` invalid code, `409` already used, `410` expired, `418` denied, `429` slow down) and `POST
+/oauth/token` with `grant_type=refresh_token`. List reads stay on `https://api.trakt.tv`.
+
+**Device sessions** (`import_list_oauth_sessions`, one per list). Start requests a code and stores
+it with `interval` and expiry exactly as returned; the device code itself is sealed and never
+returned, and it is cleared when the session ends. `POST .../poll` contacts Trakt only when the
+session is pending, unexpired and its `next_poll_at` fence has passed; the fence is advanced by a
+compare-and-set before the request, so concurrent callers poll at most once per interval, and
+nothing is sent after expiry (the session becomes `expired` locally). `429` adds five seconds to the
+interval (RFC 8628) for the rest of the session. `400` keeps waiting; `418` ends as `denied`, `410`
+as `expired`; `409`, `404`, `401/403` and an unusable `200` end as `failed` with `already_used`,
+`invalid_code`, `client_rejected` or `invalid_response`. A server error or transport failure keeps
+the session pending and is reported as its `error_code`. Polling is driven by the open settings
+panel; if the tab is closed the session waits until the panel polls again or it expires. Starting
+again replaces a pending session; an approval that arrives for a replaced session is discarded.
+
+**Connections** (`import_list_oauth_connections`, one per list). An approval stores the pair,
+sealed with the import-list key under its own AEAD context (not the list's secret envelope), with
+`expires_at = receipt + expires_in` and `refresh_after = expires_at - min(1 day, expires_in / 2)`.
+No token lifetime is assumed; both come from each response. Reconnecting an already connected
+list keeps the old connection working until the new code is approved.
+
+**Refresh.** A sync or test of a connected list refreshes first when `refresh_after` has passed.
+Refresh tokens are single-use, so refreshes are serialised per list twice: an in-process lock
+makes concurrent syncs, tests and engines of one process wait for the first refresh and then use
+its result, and a revision-checked claim (`state='refreshing'`) admits exactly one claimant across
+processes; a process that finds another's live claim fails the attempt as
+`authorization_refreshing` (retryable). The claimant sends one exchange from its own task (so a
+cancelled caller cannot drop a sent request half-handled) with a 30 s bound, and stores the
+replacement pair, expiry and next refresh time in one revision-checked `UPDATE`. A list read that
+the service rejects (`authentication`) with a token older than one hour is refreshed once more and
+retried once.
+
+| Refresh outcome | Result |
+| --- | --- |
+| `200` with a valid pair | Stored atomically; the sync continues with the new access token |
+| Connection refused / never sent, or `429` | Claim released, pair kept; the attempt fails retryably (`transport`, `rate_limited`, ...) |
+| `400` (e.g. `invalid_grant`) or other `4xx` | `reconnect_required`, reason `refresh_rejected` |
+| `5xx`, timeout or transport failure after sending, unreadable `200` | `reconnect_required`, reason `refresh_ambiguous`; never replayed |
+| Claim older than 120 s found (crash, lost write) | `reconnect_required`, reason `refresh_interrupted`; never replayed |
+| Stored pair cannot be opened with the key | `reconnect_required`, reason `credentials_unreadable` |
+
+`reconnect_required` drops the stored pair and makes syncs and tests fail fast with the stable
+class `reconnect_required` (not retried, no further exchange). The list definition, its snapshot,
+run history, provenance and everything it added stay. Authorizing again (Reconnect) replaces the
+connection and the list resumes. Disconnect deletes the connection and session locally; it does not
+revoke the grant at Trakt (revoke the application in Trakt's settings). Deleting a list deletes its
+connection and session. Changing the client id does not touch the connection; the next refresh
+with mismatched credentials is refused and requires reconnecting.
+
+Restoring a backup restores the pair that was current when it was taken; if a refresh happened
+since, that refresh token was spent and the restored list will need reconnecting.
+
+Status (`GET .../authorization`, type `ImportListAuthorization`) reports `state` (`none`,
+`connected`, `refreshing`, `reconnect_required`), `reason`, connection and expiry times, the session
+(status, user code, verification URL, interval, expiry, next poll, error class) and the server
+clock. Tokens, device codes and Trakt response bodies are never part of a DTO, a stored error or a
+log line; logs carry the list id and a stable reason only.
 
 ## Migration numbering
 
@@ -170,8 +246,10 @@ names, not execution ordinals. The three histories published by main are retaine
   Wanted timestamps, library-root health and backups through **87**.
 
 Tracker breadth and durable Wanted receipts now append to these histories, finishing at
-85 or 89. Two earlier PR #32 histories are also recognized without changing their existing
-tracker/receipt ordinals; see [migration compatibility](migration-compatibility.md).
+85 or 89. Download-client capacity (`0092_download_client_capacity.sql`) and then Trakt
+authorization (`0096_import_list_authorization.sql`) append after them: ordinals 86 and 87 on the
+fresh and main-derived histories, 90 and 91 on the legacy ones. Two earlier PR #32 histories are
+also recognized without changing their existing tracker/receipt ordinals; see [migration compatibility](migration-compatibility.md).
 
 Histories sharing a version number are distinguished by every recorded migration, not by
 that number alone. Common prefixes follow the fresh-database path.
@@ -240,6 +318,13 @@ nav button and is mounted lazily.
   shows Queued / Running / Succeeded / Failed with the fetched, added, existing, excluded,
   unresolved, failed and pending counters. "Recent syncs" shows the last 10 runs with their origin;
   "Items" shows the snapshot (state filter, 25 per page).
+* Authorization (Trakt lists only, from the implementation schema's `authorization: device`): an
+  "Authorization" toggle per list opens a group with the connection state (`role=status`), a
+  `role=alert` when a reconnect is required, Connect / Reconnect, Disconnect (confirm), and while a
+  code is pending the user code (with Copy), the verification address as a link opened in a new
+  tab (only for http(s) addresses), a countdown on the server clock (not a live region) and
+  Check approval now / Cancel. The panel polls sequentially at the server's `next_poll_at`, stops at
+  approval, denial, expiry, unmount or after 1000 polls, and pauses while the tab is hidden.
 * Exclusions: domain filter, paging, add form (domain, TVDB/TMDb id, title, optional year), single
   remove and select-many bulk delete, both with confirmation.
 * Messages use `role=status` / `role=alert`; no `innerHTML`; no horizontal overflow at 390 px
@@ -255,7 +340,12 @@ list's profile and tag and via `/items` that they are `added`, runs a second syn
 `added`, nothing duplicated), excludes a movie and checks a movie list skips it, points the list at
 a broken feed (plain-language `invalid_response`, previous state intact), clears a secret, uses
 Sync all, adds/removes/bulk-deletes exclusions, checks mobile layout and that deleting a list keeps
-what it added. Only the Custom provider is exercised in the browser.
+what it added. `frontend/tests/import-lists-trakt-browser.mjs` drives the Trakt authorization group
+against the same fixture, whose Trakt fake is mapped over `api.trakt.tv` and `auth.trakt.tv`:
+keyboard connect, code/link/countdown, approval picked up by panel polling, a sync with the issued
+token, a rejected refresh shown as a reconnect alert with list and library data kept, reconnect, one
+refresh of a due token, cancel, disconnect, 390 px layout and no token in the page. Other providers
+are exercised in the browser only through Custom.
 
 ## Not claimed
 
@@ -264,10 +354,17 @@ what it added. Only the Custom provider is exercised in the browser.
   API as understood by the implementer (not captured from the live service). Real-service drift
   (field names, paging, rate limits, anti-bot measures — IMDb in particular may refuse the CSV
   export to non-browser clients) is unobserved.
-* **Trakt OAuth is not implemented.** Only a static, user-supplied access token (or none, for
-  public lists) is supported; the device-code flow and token refresh are not built, so an expired
-  token must be replaced by hand. MyAnimeList / AniList / Plex / Simkl likewise use static
-  credentials; no OAuth flow of any provider is exercised.
+* **Trakt authorization is verified against an owned fake, not live Trakt.** The device flow,
+  status codes and refresh rotation are implemented from Trakt's published OpenAPI document and
+  authentication guide and exercised against an in-process fake that enforces single-use refresh
+  tokens. Not observed: Trakt's real response timing, `interval`/`expires_in` values, whether
+  `client_secret` or a registered `redirect_uri` is required for a given application, whether a
+  refresh also revokes the previous access token, whether an access token is rejected with `401` or
+  `403`, and rate limits on the auth host. Only the device flow is built (no
+  authorization-code/PKCE), each list holds its own connection (a TV and a movie list on one
+  account authorize separately), polling needs the settings panel open, and Disconnect does not
+  revoke the grant at Trakt. MyAnimeList / AniList / Plex / Simkl still use static credentials; no
+  OAuth flow of those providers is exercised.
 * **Search-on-add has a bounded admission limit.** Captures beyond 1024 target/indexer combinations
   remain visibly pending until configuration or monitoring reduces the capture. Chunked admission
   is not implemented. Fixture worker tests do not establish live indexer/download-client behavior.

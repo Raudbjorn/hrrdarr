@@ -650,6 +650,16 @@ export const deleteImportListExclusion = (id: number) => validId(id) ? request<v
 export const bulkDeleteImportListExclusions = (ids: number[]) => Array.isArray(ids) && ids.length >= 1 && ids.length <= IMPORT_LIST_MAX_BULK_DELETE && ids.every(validId) && new Set(ids).size === ids.length
   ? request<void>(`${IL}/exclusions/bulk`, { ids }, 'DELETE', true)
   : badIlArg<void>(`Choose 1 to ${IMPORT_LIST_MAX_BULK_DELETE} distinct exclusions.`);
+// Device authorization (Trakt): status and cancel/disconnect are local; start and poll may contact
+// the service, and the server paces polls to the interval the service asked for.
+import type { ImportListAuthorization } from './api.generated';
+const AUTHORIZATION_TIMEOUT_MS = 30_000;
+const ilAuth = (id: string, suffix = '') => `${IL}/${id}/authorization${suffix}`;
+export const getImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, undefined, true) : badListId<ImportListAuthorization>();
+export const startImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badListId<ImportListAuthorization>();
+export const pollImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id, '/poll'), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badListId<ImportListAuthorization>();
+export const cancelImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id, '/session'), undefined, 'DELETE', true) : badListId<ImportListAuthorization>();
+export const disconnectImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'DELETE', true) : badListId<ImportListAuthorization>();
 
 // System → Backup. Archives are addressed by opaque id only; uploads stream the raw archive body.
 import type { BackupFile, BackupDetail, BackupSettings, BackupSettingsUpdate, BackupCommand, PendingRestore, RestoreStatus } from './api.generated';

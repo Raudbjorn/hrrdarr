@@ -204,3 +204,74 @@ test('search admission distinguishes blocked requests from submitted work withou
   assert.match(describeSearch('pending','command_history_full'),/retry when capacity/);
   assert.equal(describeSearch('admitted',null),'Search submitted. Check Activity for results.');
 });
+
+// Trakt device authorization (#71): pure status text, server-paced poll delays, routes.
+import {describeAuthorization,describeSession,sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,RECONNECT_REASONS,SESSION_ERRORS,AUTH_POLL_MIN_MS} from '../src/lib/import-list-draft.ts';
+import {getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization} from '../src/lib/api.ts';
+const authz=(over={})=>({list_id:ID,method:'device',state:'none',reason:null,connected_at:null,refreshed_at:null,expires_at:null,refresh_after:null,session:null,server_time:1000,...over});
+const pending=(over={})=>({status:'pending',user_code:'AB12-CD34',verification_url:'https://trakt.tv/activate',interval_seconds:5,expires_at:1600,next_poll_at:1005,error_code:null,created_at:1000,...over});
+
+test('authorization states read as plain language and never as remote content',()=>{
+  assert.match(describeAuthorization(authz()),/Not connected\. Syncs use the static access token/);
+  assert.match(describeAuthorization(authz({state:'connected',refresh_after:1_700_000_000})),/Connected with Trakt\. The token is refreshed automatically after 2023-11-14 22:13 UTC/);
+  assert.match(describeAuthorization(authz({state:'refreshing'})),/being refreshed/);
+  for(const reason of Object.keys(RECONNECT_REASONS)){
+    const text=describeAuthorization(authz({state:'reconnect_required',reason}));
+    assert.ok(text.startsWith('Reconnect required: ')&&text.includes(RECONNECT_REASONS[reason])&&/keeps its items/.test(text),text);
+  }
+  assert.match(describeAuthorization(authz({state:'reconnect_required',reason:'something_new'})),/can no longer be used/);
+  assert.equal(describeSession(authz()),'');
+  assert.equal(describeSession(authz({session:pending()})),'Enter code AB12-CD34 at https://trakt.tv/activate. Waiting for approval.');
+  assert.match(describeSession(authz({session:pending({error_code:'slow_down'})})),/interval was widened/);
+  assert.match(describeSession(authz({server_time:1600,session:pending()})),/expired before it was approved/);
+  // Reasoning: approval text now requires the connection it produced (state connected).
+  assert.match(describeSession(authz({state:'connected',session:pending({status:'approved'})})),/approved/);
+  // Reasoning: a stale approval must not contradict a later reconnect requirement or disconnect.
+  assert.equal(describeSession(authz({state:'reconnect_required',reason:'refresh_rejected',session:pending({status:'approved'})})),'');
+  assert.equal(describeSession(authz({state:'none',session:pending({status:'approved'})})),'');
+  assert.match(describeSession(authz({session:pending({status:'denied'})})),/denied on Trakt/);
+  assert.match(describeSession(authz({session:pending({status:'expired'})})),/expired/);
+  for(const code of ['already_used','invalid_code','client_rejected','invalid_response'])
+    assert.equal(describeSession(authz({session:pending({status:'failed',error_code:code})})),SESSION_ERRORS[code]);
+  assert.match(describeError('reconnect_required'),/must be renewed.*nothing was removed/);
+  assert.match(describeError('authorization_refreshing'),/will retry/);
+});
+
+test('the panel waits for the server poll fence and stops at expiry',()=>{
+  assert.equal(sessionActive(authz({session:pending()})),true);
+  assert.equal(sessionActive(authz({server_time:1600,session:pending()})),false);
+  assert.equal(sessionActive(authz({session:pending({status:'approved'})})),false);
+  assert.equal(sessionActive(authz()),false);
+  // Five seconds to the fence, plus a quarter second of slack.
+  assert.equal(authorizationPollDelay(authz({session:pending()})),5250);
+  // A fence already passed still waits the minimum; one beyond expiry waits only until expiry.
+  assert.equal(authorizationPollDelay(authz({session:pending({next_poll_at:900})})),AUTH_POLL_MIN_MS);
+  assert.equal(authorizationPollDelay(authz({session:pending({next_poll_at:5000,expires_at:1010})})),10_250);
+  assert.equal(secondsLeft(1600,1000.4),599);assert.equal(secondsLeft(1000,2000),0);
+  assert.equal(formatCountdown(599),'9:59');assert.equal(formatCountdown(5),'0:05');assert.equal(formatCountdown(-3),'0:00');
+});
+
+test('authorization client stubs use the documented routes and reject bad ids',async()=>{
+  const calls=[];
+  await withFetch(async(url,init)=>{calls.push([String(url),init?.method??'GET',init?.body]);return json(authz());},async()=>{
+    for(const r of [await getImportListAuthorization(ID),await startImportListAuthorization(ID),await pollImportListAuthorization(ID),await cancelImportListAuthorization(ID),await disconnectImportListAuthorization(ID)])
+      assert.equal(r.ok,true);
+    for(const r of [await getImportListAuthorization('x'),await startImportListAuthorization('../x'),await pollImportListAuthorization(''),await cancelImportListAuthorization('1'),await disconnectImportListAuthorization('nope')])
+      assert.equal(r.ok,false);
+  });
+  assert.deepEqual(calls,[
+    [`/api/v1/importlist/${ID}/authorization`,'GET',undefined],[`/api/v1/importlist/${ID}/authorization`,'POST',undefined],
+    [`/api/v1/importlist/${ID}/authorization/poll`,'POST',undefined],[`/api/v1/importlist/${ID}/authorization/session`,'DELETE',undefined],
+    [`/api/v1/importlist/${ID}/authorization`,'DELETE',undefined]]);
+});
+
+test('the authorization section is accessible and renders the verification address as text or a safe link',()=>{
+  const panel=readFileSync(new URL('../src/lib/ImportListsPanel.svelte',import.meta.url),'utf8');
+  assert.match(panel,/aria-label=\{`Authorization status \$\{l\.name\}`\}/);
+  assert.match(panel,/role="alert" aria-label=\{`Reconnect required \$\{l\.name\}`\}/);
+  assert.match(panel,/rel="noopener noreferrer"/);
+  assert.match(panel,/linkable\(auth\.session\.verification_url\)/);
+  assert.match(panel,/aria-expanded=\{authFor===l\.id\}/);
+  // The countdown ticks every second, so it is not a live region.
+  assert.doesNotMatch(panel,/role="status"[^>]*>\{formatCountdown/);
+});

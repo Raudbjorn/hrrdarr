@@ -170,6 +170,8 @@ pub struct ImplementationSchema {
     pub default_interval_minutes: i64,
     pub min_interval_minutes: i64,
     pub fields: Vec<Field>,
+    /// `device` when a saved list can be connected through the service's device authorization.
+    pub authorization: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
@@ -330,4 +332,81 @@ pub struct ListItem {
     pub imdb_id: Option<String>,
     pub title: String,
     pub year: Option<i64>,
+}
+
+/// OAuth connection state of a list. `none`: no connection, so a static token (or none, for public
+/// lists) is used; once connected the connection is the only credential its syncs use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ImportListAuthorizationState")]
+pub enum AuthorizationState {
+    None,
+    Connected,
+    /// A token refresh is in flight.
+    Refreshing,
+    /// Syncs fail with `reconnect_required` until the user authorizes again; list and library
+    /// data are kept.
+    ReconnectRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ImportListAuthorizationSessionStatus")]
+pub enum SessionStatus {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+    Failed,
+}
+impl SessionStatus {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "pending" => Self::Pending,
+            "approved" => Self::Approved,
+            "denied" => Self::Denied,
+            "expired" => Self::Expired,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// A device authorization the user completes on the service's own site. The device code itself
+/// stays server-side.
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "ImportListAuthorizationSession")]
+pub struct AuthorizationSession {
+    pub status: SessionStatus,
+    /// Code the user enters at `verification_url`.
+    pub user_code: String,
+    pub verification_url: String,
+    /// Seconds between polls the service asked for (raised after a slow-down answer).
+    pub interval_seconds: i64,
+    pub expires_at: i64,
+    /// The server does not contact the service for this session before this time.
+    pub next_poll_at: i64,
+    /// Failure class of a finished session, or the transient class of the last poll while pending.
+    pub error_code: Option<String>,
+    pub created_at: i64,
+}
+
+/// Authorization status of one list. Tokens and service responses are never part of it.
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "ImportListAuthorization")]
+pub struct Authorization {
+    pub list_id: Uuid,
+    /// `device` when the implementation offers device authorization, otherwise null.
+    pub method: Option<String>,
+    pub state: AuthorizationState,
+    /// Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
+    /// `refresh_interrupted` or `credentials_unreadable`.
+    pub reason: Option<String>,
+    pub connected_at: Option<i64>,
+    pub refreshed_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    /// The token is refreshed by the first sync after this time.
+    pub refresh_after: Option<i64>,
+    pub session: Option<AuthorizationSession>,
+    /// Server clock (seconds) when this status was read, for countdowns independent of the client clock.
+    pub server_time: i64,
 }

@@ -1,9 +1,10 @@
 //! Trakt lists (Sonarr "Trakt List/Popular/User", Radarr equivalents) over the public Trakt v2 API.
 //!
-//! Authentication is a Trakt application client id (`trakt-api-key`) plus an optional static OAuth
-//! access token (`Authorization: Bearer`) that private lists and watchlists need. The OAuth device
-//! flow and token refresh are NOT implemented: the user supplies an access token obtained elsewhere
-//! and it is used until it expires.
+//! Authentication is a Trakt application client id (`trakt-api-key`) plus an optional OAuth access
+//! token (`Authorization: Bearer`) that private lists and watchlists need. The token is either a
+//! static one the user supplies, or, once the list is connected through Trakt's device
+//! authorization, the connection's current token, which `import_lists::authorization` refreshes and
+//! injects as `access_token` before this fetch runs (protocol in [`super::trakt_auth`]).
 //!
 //! Identity: shows carry the TVDB id, movies the TMDb id, and both always carry the IMDb id. Pages
 //! are requested with `page`/`limit`; fetching stops at `limit` items or at the first short page, and
@@ -23,8 +24,8 @@ pub fn implementation() -> Implementation {
         name: "trakt",
         label: "Trakt",
         description: "Popular, trending, anticipated and most-watched lists, a user's watchlist or a custom list from Trakt. \
-            Uses a Trakt client id and an optional static OAuth access token for private lists; the OAuth device flow and \
-            token refresh are not implemented, so the access token must be renewed by hand when it expires.",
+            Uses a Trakt client id. Private lists and watchlists need authorization: connect the saved list with Trakt \
+            (device code; the token is refreshed automatically), or supply a static OAuth access token that you renew by hand.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
         default_interval_minutes: 360,
         min_interval_minutes: 15,
@@ -80,10 +81,25 @@ fn fields() -> Vec<Field> {
         .required()
         .secret(),
         field(
+            "client_secret",
+            "Client secret",
+            FieldKind::Text,
+            "Optional Trakt application client secret, sent only to Trakt's token endpoints when connecting and refreshing.",
+        )
+        .secret(),
+        field(
+            "redirect_uri",
+            "Redirect URI",
+            FieldKind::Text,
+            "Redirect URI registered for the Trakt application; sent with token refreshes.",
+        )
+        .max_length(512)
+        .with_default(text_default(super::trakt_auth::DEFAULT_REDIRECT_URI)),
+        field(
             "access_token",
             "Access token",
             FieldKind::Text,
-            "Optional static OAuth access token for private lists and watchlists.",
+            "Optional static OAuth access token for private lists and watchlists; ignored while the list is connected with Trakt.",
         )
         .secret(),
     ]

@@ -561,12 +561,12 @@ async fn trakt_schema_validation_domains_and_defaults() {
         .expect("trakt is available")
         .clone();
     assert_eq!(trakt["domains"], json!(["tv", "movies"]));
+    // Reasoning: #71 added device authorization with refresh; the description now states both
+    // supported modes (connected list, or a static token renewed by hand) instead of the deferral.
+    let description = trakt["description"].as_str().unwrap();
     assert!(
-        trakt["description"]
-            .as_str()
-            .unwrap()
-            .contains("not implemented"),
-        "the static-token scope is stated"
+        description.contains("device code") && description.contains("static OAuth access token"),
+        "both authorization modes are stated: {description}"
     );
     let field = |name: &str| {
         trakt["fields"]
@@ -609,9 +609,11 @@ async fn trakt_schema_validation_domains_and_defaults() {
         )
         .await
         .1;
+    // Reasoning: #71 added the `redirect_uri` setting (sent only with token refreshes); its schema
+    // default is applied on create like every other defaulted setting.
     assert_eq!(
         created["settings"],
-        json!({"list_type": "popular", "limit": 100})
+        json!({"list_type": "popular", "limit": 100, "redirect_uri": "urn:ietf:wg:oauth:2.0:oob"})
     );
     // client_id is required; unknown types and out-of-range limits are rejected; secrets are not settings.
     for (label, body) in [

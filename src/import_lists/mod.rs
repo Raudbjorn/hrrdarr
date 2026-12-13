@@ -2,6 +2,7 @@
 //! are synchronised on a schedule or on demand and added to the library through the one safe
 //! catalog add path. See `docs/import-lists.md` for the contract and its limits.
 pub mod api;
+pub mod authorization;
 pub mod catalog;
 pub mod error;
 pub mod exclusions;

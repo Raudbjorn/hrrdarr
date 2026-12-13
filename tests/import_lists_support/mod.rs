@@ -262,6 +262,11 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
 }
 impl Harness {
     pub async fn new() -> Self {
+        Self::with_origins(Vec::new()).await
+    }
+    /// Like [`Harness::new`], with extra production origins mapped first (for example a stateful
+    /// fake that replaces the scripted feed for one service).
+    pub async fn with_origins(overrides: Vec<(String, String)>) -> Self {
         let dir = std::env::temp_dir().join(format!("hrrdarr-lists-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let db = Arc::new(Database::open_local(dir.join("db")).await.unwrap());
@@ -288,9 +293,13 @@ impl Harness {
             MetadataClient::with_origins(&format!("{meta_base}/"), &format!("{meta_base}/"))
                 .unwrap(),
         );
-        let map = FIXED_ORIGINS
-            .iter()
-            .map(|o| ((*o).to_owned(), feed_base.clone()))
+        let map = overrides
+            .into_iter()
+            .chain(
+                FIXED_ORIGINS
+                    .iter()
+                    .map(|o| ((*o).to_owned(), feed_base.clone())),
+            )
             .collect();
         let deps = Deps {
             transport: Arc::new(Transport::new().unwrap().with_origin_map(map)),

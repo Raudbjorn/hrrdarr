@@ -8,7 +8,6 @@
 //! the worker and memory stays bounded by the snapshot cap. No database transaction is held across
 //! a network call: fetches and metadata lookups complete first, then short writes follow.
 use super::{
-    catalog,
     error::{ApiError, Result},
     model::*,
     providers::FetchError,
@@ -303,7 +302,8 @@ impl Engine {
             if !list.enabled {
                 return finish(&c, run_id, list_id, Ok(())).await;
             }
-            match catalog::fetch(&self.transport, &runtime).await {
+            // OAuth-connected lists refresh their token here first; others fetch as before.
+            match super::authorization::fetch(&self.store, &self.transport, &runtime).await? {
                 Ok(items) => persist_snapshot(&c, run_id, &list, &items).await?,
                 Err(error) => return fail_or_retry(&c, run_id, list_id, error).await,
             }
