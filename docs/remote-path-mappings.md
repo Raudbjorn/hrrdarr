@@ -53,8 +53,13 @@ network request, client submission or filesystem operation is involved.
 The resulting path can be supplied to the existing typed manual-import preview.
 That preview still enforces source identity, no-follow traversal, target ownership,
 and destination constraints. Translation alone grants no filesystem authority.
-Automatic polling/download-to-import consumption remains part of the pending durable
-pipeline; this endpoint does not bypass durable client submissions.
+This endpoint does not bypass durable client submissions. Automatic download processing
+now consumes these mappings separately: it resolves each completed download's client path
+remote-to-local. `path_mapping_missing` means no usable mapping was found.
+`path_mapping_changed` means the captured mapping failed revalidation while recording
+a preparation failure. A newer revision can still match the same host and remote path
+(`src/commands/processing.rs`; see `docs/download-processing.md`).
+When this document was first written, that consumption was still pending.
 
 ## Snapshot reconstruction
 
@@ -83,6 +88,7 @@ forward/reverse prefixes, Windows/UNC/Unicode paths, real safe manual previews i
 both domains, snapshot precedence/replay/rollback and schema-14 upgrade/reopen.
 
 No live clients, production databases or media were used. Windows local filesystem validation, every platform-specific system-folder policy,
-V3 wire compatibility, automatic queue integration, and settings UI are not claimed.
+V3 wire compatibility and a settings UI are not claimed. Automatic consumption by
+download processing is covered by that feature's own evidence, not by this document's tests.
 New persistent state is schema-15 mappings and revision enforcement; no dependency
 was added. Mapping deletion never deletes media or library rows.
