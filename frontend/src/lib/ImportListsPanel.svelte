@@ -1,15 +1,16 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,Tag} from './api.generated';
-  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,listTags,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,type SettingsWriteState,type Result} from './api';
+  import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder} from './api.generated';
+  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,type SettingsWriteState,type Result} from './api';
   import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
+  import {createTagSections} from './settings-reads';
 
-  const PAGE=25,LOOKUP_PAGE=50,LOOKUP_MAX_PAGES=20,RUN_HISTORY=10;
-  type Lookups={profiles:Record<MediaDomain,QualityProfileSummary[]>;roots:Record<MediaDomain,RootFolder[]>;tags:Record<MediaDomain,Tag[]>};
+  const PAGE=25,LOOKUP_MAX_PAGES=20,RUN_HISTORY=10;
+  type Lookups={profiles:Record<MediaDomain,QualityProfileSummary[]>;roots:Record<MediaDomain,RootFolder[]>};
 
   let schema=$state<ImportListImplementation[]>([]),lists=$state<ImportList[]>([]);
-  let lookups=$state<Lookups>({profiles:{tv:[],movies:[]},roots:{tv:[],movies:[]},tags:{tv:[],movies:[]}});
+  let lookups=$state<Lookups>({profiles:{tv:[],movies:[]},roots:{tv:[],movies:[]}});
   let draft=$state<ImportListDraft|null>(null),editing=$state<ImportList|null>(null);
   let pickImpl=$state(''),pickMedia=$state<MediaDomain>('tv');
   let lookupsReady=$state(false),loading=$state(false),write=$state<SettingsWriteState>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state(''),lookupError=$state('');
@@ -20,81 +21,97 @@
   let exAdd=$state({media:'tv' as MediaDomain,id:'',title:'',year:''});
   // Identity of the write whose outcome is unknown; only an explicit successful readback clears it.
   let pending=$state.raw<PendingWrite|null>(null);
-  let alive=true,itemVersion=0,exVersion=0;
+  let alive=true,itemVersion=0,exVersion=0,listVersion=0,lookupVersion=0;
+  let tagSections=$state(createTagSections(()=>alive));
   const pollTokens=new Map<string,number>(),paused=new Set<string>();
   const inFlight=$derived(write==='busy'||testing);
-  const writeLocked=$derived(inFlight||write==='uncertain');
+  const writeLocked=$derived(loading||inFlight||write==='uncertain');
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
   const pickable=$derived(schema.find(s=>s.implementation===pickImpl)??null);
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
   const implLabel=(name:string)=>schema.find(s=>s.implementation===name)?.label??name;
 
-  async function loadAll<T>(fetchPage:(offset:number)=>Promise<Result<{items:T[];total:number}>>):Promise<Result<T[]>> {
-    const out:T[]=[];
+  async function loadAll<T extends {id:number}>(fetchPage:(offset:number)=>Promise<Result<{items:T[];total:number;offset:number}>>):Promise<Result<T[]>> {
+    const out:T[]=[],seen=new Set<number>();
     for(let i=0;i<LOOKUP_MAX_PAGES;i++){
-      const r=await fetchPage(i*LOOKUP_PAGE);
+      const r=await fetchPage(out.length);
       if(!r.ok)return r;
-      out.push(...r.data.items);
-      if(out.length>=r.data.total||r.data.items.length===0)break;
+      const page=r.data;
+      if(!Array.isArray(page?.items)||page.offset!==out.length||!Number.isSafeInteger(page.total)||out.length+page.items.length>page.total)
+        return {ok:false,error:'Invalid lookup page.'};
+      for(const row of page.items){
+        if(!Number.isSafeInteger(row?.id)||row.id<=0||seen.has(row.id))return {ok:false,error:'Invalid or repeated lookup ID.'};
+        seen.add(row.id);out.push(row);
+      }
+      if(out.length===page.total)return {ok:true,data:out};
+      if(!page.items.length)break;
     }
-    return {ok:true,data:out};
+    return {ok:false,error:'The lookup returned an incomplete collection.'};
   }
   async function loadLookups() {
+    const version=++lookupVersion;
     lookupError='';
-    const [pt,pm,rt,rm,tt,tm]=await Promise.all([
+    const [pt,pm,rt,rm]=await Promise.all([
       loadAll(o=>listQualityProfiles('tv',o)),loadAll(o=>listQualityProfiles('movies',o)),
-      loadAll(o=>listRootFolders('tv',o)),loadAll(o=>listRootFolders('movies',o)),listTags('tv'),listTags('movies')]);
-    if(!alive)return;
+      loadAll(o=>listRootFolders('tv',o)),loadAll(o=>listRootFolders('movies',o))]);
+    if(!alive||version!==lookupVersion)return;
     lookupsReady=true;
-    const bad=[pt,pm,rt,rm,tt,tm].find(r=>!r.ok);
-    if(bad&&!bad.ok)lookupError=`Profiles, root folders or tags could not be loaded: ${bad.error}`;
+    const bad=[pt,pm,rt,rm].find(r=>!r.ok);
+    if(bad&&!bad.ok)lookupError=`Profiles or root folders could not be loaded: ${bad.error}`;
     lookups={
       profiles:{tv:pt.ok?pt.data:[],movies:pm.ok?pm.data:[]},
       roots:{tv:rt.ok?rt.data:[],movies:rm.ok?rm.data:[]},
-      tags:{tv:tt.ok?tt.data:[],movies:tm.ok?tm.data:[]},
     };
   }
   async function loadLists():Promise<boolean> {
+    const version=++listVersion;
     const l=await listImportLists();
-    if(!alive)return false;
+    if(!alive||version!==listVersion)return false;
     if(!l.ok){error=l.error;return false;}
     if(!l.data||!Array.isArray(l.data.items)){error='Saved import lists could not be read: invalid API response.';return false;}
     lists=l.data.items;
     return true;
   }
-  async function load():Promise<boolean> {
+  async function load(target:PendingWrite|null=null) {
+    if(loading)return;
     loading=true;error='';
-    const s=await getImportListSchema();
-    if(!alive)return false;
-    if(!s.ok){loading=false;error=s.error;return false;}
-    schema=s.data.items;
-    if(!pickImpl&&schema[0]){pickImpl=schema[0].implementation;pickMedia=supportedDomains(schema[0])[0]??'tv';}
+    if(!target){
+      const s=await getImportListSchema();
+      if(!alive)return;
+      if(!s.ok){loading=false;error=s.error;return;}
+      schema=s.data.items;
+      if(!pickImpl&&schema[0]){pickImpl=schema[0].implementation;pickMedia=supportedDomains(schema[0])[0]??'tv';}
+    }
     const ok=await loadLists();
     loading=false;
-    if(!ok)return false;
+    if(!ok)return;
+    if(target&&write==='uncertain'&&pending===target)reconcile(target);
+    void tagSections.tv.load();
+    void tagSections.movies.load();
     void loadLookups();
     void loadExclusions();
-    // Pick up runs already in flight (scheduled or from another tab) without blocking the list.
-    for(const l of lists){
+    void loadLatestRuns();
+  }
+  // Pick up runs started elsewhere without holding the write lock or replacing a newer run.
+  async function loadLatestRuns() {
+    const snapshot=lists;
+    for(const l of snapshot){
+      const current=runs[l.id];
       const r=await listImportListRuns(l.id,1);
-      if(!alive)return false;
-      const latest=r.ok?r.data.items[0]:undefined;
+      if(!alive||snapshot!==lists)return;
+      if(current!==runs[l.id])continue;
+      const latest=r.ok?r.data?.items?.[0]:undefined;
       if(latest){runs[l.id]=latest;if(isRunActive(latest))void poll(l.id);}
     }
-    return true;
   }
   // Explicit readback after an unknown write outcome. A failed read keeps the lock and the draft;
   // a complete saved list decides, by stable identity, whether the pending write took effect.
-  async function reconcile() {
-    const target=pending;
-    if(write!=='uncertain'||!target||loading)return;
-    notice='';
-    const ok=await load();
-    if(!alive||!ok||write!=='uncertain'||pending!==target)return;
+  function reconcile(target:PendingWrite) {
     const found=readback(target,lists);
     pending=null;write='idle';error='';testNote='';
     if(target.kind==='create'){
       if(found.kind==='applied'){draft=null;editing=null;notice=`Import list "${found.item?.name??target.name}" was saved. Review it before changing it again.`;}
+      else if(found.kind==='not_applied'&&found.item)notice=`The ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
       else notice=`No saved ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
       if(found.kind==='not_applied'){editing=found.item;notice=`Saved import list "${target.name}" is unchanged. Your edits are kept; review them and save again.`;}
@@ -137,7 +154,7 @@
     if(!draft||writeLocked)return;
     const input=built();
     if(!input)return;
-    const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,media:input.media_type};
+    const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,media:input.media_type,existingIds:lists.map(l=>l.id)};
     write='busy';error='';notice='';
     const result=editing?await updateImportList(editing.id,input):await createImportList(input);
     if(!alive)return;
@@ -146,9 +163,9 @@
       if(uncertainFailure(result)){pending=target;write='uncertain';}else write='idle';
       error=result.error;return;
     }
-    write='idle';notice=`Import list "${result.data.name}" saved.`;
+    notice=`Import list "${result.data.name}" saved.`;
     // Typed secrets leave state with the draft.
-    draft=null;editing=null;testNote='';await loadLists();
+    draft=null;editing=null;testNote='';await loadLists();write='idle';
   }
   async function runTest() {
     if(!draft||writeLocked)return;
@@ -179,9 +196,8 @@
       if(uncertainFailure(result)){pending={kind:'delete',id:l.id,name:l.name};write='uncertain';}else write='idle';
       error=result.error;return;
     }
-    write='idle';
     forget(l.id);
-    notice=`Import list "${l.name}" deleted.`;await loadLists();
+    notice=`Import list "${l.name}" deleted.`;await loadLists();write='idle';
   }
 
   // Sync runs: sequential polling that stops on a terminal run, when hidden, or on unmount.
@@ -205,7 +221,7 @@
     runErrors[id]='Stopped watching this run. Reload to check it again.';
   }
   async function finishRun(id:string) {
-    await loadLists();
+    if(!loading&&write==='idle')await loadLists();
     if(!alive)return;
     if(historyFor===id)await loadHistory(id);
     if(itemsFor?.id===id){itemsFor=lists.find(l=>l.id===id)??itemsFor;await loadItems();}
@@ -263,20 +279,24 @@
     return [i.tvdb_id!==null?`TVDB ${i.tvdb_id}`:'',i.tmdb_id!==null?`TMDb ${i.tmdb_id}`:'',i.imdb_id??''].filter(Boolean).join(', ');
   }
 
-  async function loadExclusions() {
+  async function loadExclusions(canClamp=true):Promise<void> {
     const version=++exVersion;
     exLoading=true;exError='';
     const r=await listImportListExclusions({...(exFilter?{media_type:exFilter}:{}),limit:PAGE,offset:exPage*PAGE});
     if(!alive||version!==exVersion)return;
     exLoading=false;
     if(!r.ok){exError=r.error;return;}
-    if(r.data.items.length===0&&r.data.total>0&&exPage>0){exPage=pageCount(r.data.total,PAGE)-1;void loadExclusions();return;}
+    if(r.data.items.length===0&&r.data.total>0){
+      const last=pageCount(r.data.total,PAGE)-1;
+      if(canClamp&&exPage>last){exPage=last;return loadExclusions(false);}
+      exError='Exclusions could not be read: inconsistent page.';return;
+    }
     exRows=r.data.items;exTotal=r.data.total;
     const visible=new Set(exRows.map(e=>e.id));
     exSelected=exSelected.filter(id=>visible.has(id));
   }
-  function setFilter(value:string) {exFilter=value==='tv'||value==='movies'?value:'';exPage=0;exSelected=[];void loadExclusions();}
-  function gotoExPage(p:number) {exPage=p;exSelected=[];void loadExclusions();}
+  function setFilter(value:string) {exFilter=value==='tv'||value==='movies'?value:'';gotoExPage(0);}
+  function gotoExPage(p:number) {exPage=p;exSelected=[];exRows=[];void loadExclusions();}
   async function addExclusion() {
     if(exBusy)return;
     const input=buildExclusion(exAdd.media,exAdd.id,exAdd.title,exAdd.year);
@@ -330,12 +350,12 @@
   {#if write==='uncertain'}
     <div role="alert">
       <p>Write outcome unknown. Reload before another write.{draft?' Your draft is kept.':''}</p>
-      <button type="button" disabled={loading||inFlight} onclick={()=>void reconcile()}>Reload import lists</button>
+      <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>Reload import lists</button>
     </div>
   {/if}
   {#if !draft}
     <div class="toolbar">
-      <button type="button" disabled={writeLocked||loading||lists.length===0} onclick={syncAll}>Sync all</button>
+      <button type="button" disabled={writeLocked||lists.length===0} onclick={syncAll}>Sync all</button>
     </div>
     <ul class="list-items" aria-label="Configured import lists">
       {#each lists as l (l.id)}
@@ -395,18 +415,20 @@
     </ul>
     <form class="add" onsubmit={e=>{e.preventDefault();startAdd();}} aria-label="Add import list">
       <label>Implementation
-        <select aria-label="Implementation" disabled={writeLocked||loading} value={pickImpl} onchange={e=>choosePick(e.currentTarget.value)}>
+        <select aria-label="Implementation" disabled={writeLocked} value={pickImpl} onchange={e=>choosePick(e.currentTarget.value)}>
           {#each schema as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
         </select>
       </label>
       <label>Media type
-        <select aria-label="List media type" disabled={writeLocked||loading} bind:value={pickMedia}>
+        <select aria-label="List media type" disabled={writeLocked} bind:value={pickMedia}>
           {#each pickable?supportedDomains(pickable):[] as d (d)}<option value={d}>{DOMAIN_LABELS[d]}</option>{/each}
         </select>
       </label>
-      <button type="submit" disabled={writeLocked||loading||!lookupsReady||!pickable}>Add list</button>
+      <button type="submit" disabled={writeLocked||!lookupsReady||!pickable}>Add list</button>
     </form>
   {:else if impl}
+    {@const tagSection=tagSections[draft.media]}
+    {@const missing=tagSection.missingIds(draft.tagIds)}
     <form onsubmit={e=>{e.preventDefault();void save();}} aria-label={editing?`Edit ${editing.name}`:`Add ${impl.label}`}>
       <fieldset disabled={writeLocked}>
         <legend>{editing?'Edit':'Add'} {impl.label} ({DOMAIN_LABELS[draft.media]})</legend>
@@ -468,9 +490,18 @@
           </label>
           <div role="group" aria-label="Tags">
             <small>Tags applied to added {draft.media==='tv'?'series':'movies'}</small>
-            {#each lookups.tags[draft.media] as t (t.id)}
-              <label class="inline"><input type="checkbox" checked={draft.tagIds.includes(t.id)} onchange={()=>draft!.tagIds=toggleId(draft!.tagIds,t.id)}/> {t.label}</label>
-            {:else}<small>No {DOMAIN_LABELS[draft.media]} tags exist.</small>{/each}
+            {#if tagSection.error}
+              <div role="alert">
+                <p>{tagSection.error}{tagSection.loaded?' Showing the tags loaded earlier.':''}</p>
+                <button type="button" disabled={tagSection.loading} onclick={()=>void tagSection.load()}>Retry {draft.media==='tv'?'TV':'movie'} tags</button>
+              </div>
+            {/if}
+            {#if missing.length}<p>{missing.length} selected tag{missing.length===1?' is':'s are'} kept unchanged. IDs: {missing.join(', ')}.</p>{/if}
+            {#if tagSection.loaded}
+              {#each tagSection.items as t (t.id)}
+                <label class="inline"><input type="checkbox" checked={draft.tagIds.includes(t.id)} onchange={()=>draft!.tagIds=toggleId(draft!.tagIds,t.id)}/> {t.label}</label>
+              {:else}{#if !tagSection.error}<small>No {DOMAIN_LABELS[draft.media]} tags exist.</small>{/if}{/each}
+            {:else if tagSection.loading}<small role="status">Loading {DOMAIN_LABELS[draft.media]} tags…</small>{/if}
           </div>
         </fieldset>
         <div class="actions">
@@ -505,16 +536,16 @@
     </label>
     {#if exLoading}<p role="status">Loading exclusions…</p>{/if}
     {#if exRows.length>0}
-      <label class="inline"><input type="checkbox" checked={allSelected} onchange={e=>exSelected=e.currentTarget.checked?exRows.map(r=>r.id):[]}/> Select all on this page</label>
-      <button type="button" disabled={exBusy||exSelected.length===0||exSelected.length>IMPORT_LIST_MAX_BULK_DELETE} onclick={removeSelected}>Delete selected ({exSelected.length})</button>
+      <label class="inline"><input type="checkbox" disabled={exLoading||exBusy} checked={allSelected} onchange={e=>exSelected=e.currentTarget.checked?exRows.map(r=>r.id):[]}/> Select all on this page</label>
+      <button type="button" disabled={exLoading||exBusy||exSelected.length===0||exSelected.length>IMPORT_LIST_MAX_BULK_DELETE} onclick={removeSelected}>Delete selected ({exSelected.length})</button>
     {/if}
     <ul class="list-items" aria-label="Exclusions">
       {#each exRows as e (e.id)}
         <li>
-          <label class="inline"><input type="checkbox" checked={exSelected.includes(e.id)} onchange={()=>exSelected=toggleId(exSelected,e.id)} aria-label={`Select ${e.title}`}/> <strong>{e.title}</strong></label>
+          <label class="inline"><input type="checkbox" disabled={exLoading||exBusy} checked={exSelected.includes(e.id)} onchange={()=>exSelected=toggleId(exSelected,e.id)} aria-label={`Select ${e.title}`}/> <strong>{e.title}</strong></label>
           <span class="badge">{DOMAIN_LABELS[e.media_type]}</span>
           <span class="meta">{e.media_type==='tv'?'TVDB':'TMDb'} {e.external_id}{e.year?`, ${e.year}`:''}</span>
-          <button type="button" disabled={exBusy} onclick={()=>removeExclusion(e)} aria-label={`Remove exclusion ${e.title}`}>Remove</button>
+          <button type="button" disabled={exLoading||exBusy} onclick={()=>removeExclusion(e)} aria-label={`Remove exclusion ${e.title}`}>Remove</button>
         </li>
       {:else}{#if !exLoading}<li>No exclusions.</li>{/if}{/each}
     </ul>

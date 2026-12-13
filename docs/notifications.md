@@ -148,14 +148,17 @@ unverified.
 The Connect panel (`#/settings/connect`, `frontend/src/lib/NotificationsPanel.svelte`) applies the
 same unknown-outcome rule as the import-list panel: after a lost response or 5xx from a create,
 update or delete, every write and test control (and its handler) stays locked until "Reload
-notifications" reads the complete saved list. The pending write is matched by case-insensitive name
-(create), ID plus expected revision (update) or ID (delete); the draft is kept when the readback
-shows no effect, and a failed readback keeps the lock and the draft. Navigation and tag-catalog
-refreshes do not unlock. Definite 4xx rejections stay editable; nothing is retried automatically.
+notifications" reads the complete saved list. A create must have both a case-insensitive name
+match and an ID absent from the list before Save. A matching pre-existing ID means the name is
+already in use; the draft and any typed secrets stay open. Updates use ID plus expected revision
+and deletes use ID. A failed readback keeps the lock and the draft. Navigation and tag-catalog
+refreshes do not unlock or interrupt readback. Definite 4xx rejections stay editable; nothing
+is retried automatically.
 
-TV tags, movie tags and recent deliveries load independently. A failed or malformed read shows an
-alert with its own Retry button instead of "No ... tags exist" / "No deliveries yet"; earlier data
-stays visible and is marked as loaded earlier; selected tag IDs in a draft are kept unchanged.
+TV tags, movie tags and recent deliveries load independently without delaying recovery. A failed
+read or malformed entry shows an alert with its own Retry button instead of "No ... tags exist"
+or "No deliveries yet". Earlier data stays visible and is marked as loaded earlier. Selected tag
+IDs without labels remain visible and unchanged in the draft.
 `frontend/tests/ux-recovery-browser.mjs` covers both behaviours with transport faults injected
 against an in-process mock API; `frontend/tests/notifications-browser.mjs` also lets the real
 fixture commit a create, drops its response, and checks the lock holds until Reload finds it.

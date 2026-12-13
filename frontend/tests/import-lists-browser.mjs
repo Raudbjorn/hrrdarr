@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
-const { launchChromium } = await import('./playwright.mjs');
+const { launchChromium, REQUEST_SETTLE_MS } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
 assert.ok(fixture.list_origin&&fixture.tv_path&&fixture.movie_path,'fixture must provide list_origin, tv_path and movie_path');
@@ -266,7 +266,7 @@ try{
  await panel.getByText('Write outcome unknown. Reload before another write.',{exact:false}).waitFor();
  assert.equal(await probe.getByRole('button',{name:'Save',exact:true}).isDisabled(),true,'Save is locked');
  await probe.evaluate(form=>form.requestSubmit());
- await page.waitForTimeout(250);
+ await page.waitForTimeout(REQUEST_SETTLE_MS); // Keep the POST counter installed for a delayed duplicate.
  await page.unroute('**/api/v1/importlist',loseFirstPost);
  assert.equal(probePosts,1,'no second POST while the outcome is unknown');
  assert.equal((await lists()).filter(l=>l.name==='Lost response probe').length,1,'the lost POST committed on the real server');

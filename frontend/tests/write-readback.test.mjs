@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readback,nameKey,uncertainFailure} from '../src/lib/write-readback.ts';
+import {createTagSections,validDeliveries} from '../src/lib/settings-reads.ts';
 
 const A={id:'00000000-0000-4000-8000-00000000000a',name:'Hook One',revision:3};
 const tvList={id:'00000000-0000-4000-8000-00000000000b',name:'Shared',revision:1,media_type:'tv'};
@@ -16,18 +17,28 @@ test('only definite rejections stay recoverable', () => {
 });
 
 test('create readback matches the server name rule (ASCII case folding only)', () => {
-  assert.deepEqual(readback({kind:'create',name:'hook one'},[A]),{kind:'applied',item:A});
-  assert.deepEqual(readback({kind:'create',name:'Hook Two'},[A]),{kind:'not_applied',item:null});
+  assert.deepEqual(readback({kind:'create',name:'hook one',existingIds:[]},[A]),{kind:'applied',item:A});
+  assert.deepEqual(readback({kind:'create',name:'Hook Two',existingIds:[]},[A]),{kind:'not_applied',item:null});
   assert.equal(nameKey('ÉCOLE Hook'),'École hook');
   // SQLite lower() leaves non-ASCII letters alone, so these are distinct names server-side.
-  assert.deepEqual(readback({kind:'create',name:'École'},[{...A,name:'école'}]),{kind:'not_applied',item:null});
+  assert.deepEqual(readback({kind:'create',name:'École',existingIds:[]},[{...A,name:'école'}]),{kind:'not_applied',item:null});
 });
 
 test('create readback is scoped to the media domain when one is given', () => {
   // A movie list with the same name must not be mistaken for the lost TV create.
-  assert.deepEqual(readback({kind:'create',name:'Shared',media:'tv'},[movieList]),{kind:'not_applied',item:null});
-  assert.deepEqual(readback({kind:'create',name:'shared',media:'tv'},[movieList,tvList]),{kind:'applied',item:tvList});
-  assert.deepEqual(readback({kind:'create',name:'Shared',media:'movies'},[tvList]),{kind:'not_applied',item:null});
+  const pending={kind:'create',name:'shared',media:'tv',existingIds:[movieList.id]};
+  assert.deepEqual(readback(pending,[movieList]),{kind:'not_applied',item:null});
+  assert.deepEqual(readback(pending,[movieList,tvList]),{kind:'applied',item:tvList});
+  assert.deepEqual(readback({kind:'create',name:'Shared',media:'movies',existingIds:[]},[tvList]),{kind:'not_applied',item:null});
+});
+
+test('a lost duplicate-name rejection keeps the draft unless a new ID appears', () => {
+  const notification={kind:'create',name:'hook one',existingIds:[A.id]};
+  assert.deepEqual(readback(notification,[A]),{kind:'not_applied',item:A});
+  const list={kind:'create',name:'SHARED',media:'tv',existingIds:[movieList.id,tvList.id]};
+  assert.deepEqual(readback(list,[movieList,tvList]),{kind:'not_applied',item:tvList});
+  const replacement={...tvList,id:A.id};
+  assert.deepEqual(readback(list,[movieList,replacement]),{kind:'applied',item:replacement});
 });
 
 test('update readback compares the expected revision of the same id', () => {
@@ -41,4 +52,38 @@ test('delete readback is applied only when the id is gone', () => {
   assert.deepEqual(readback({kind:'delete',id:A.id,name:A.name},[A]),{kind:'not_applied',item:A});
   // Another record with the same name does not keep a deleted id alive.
   assert.deepEqual(readback({kind:'delete',id:A.id,name:A.name},[{...A,id:tvList.id}]),{kind:'applied',item:null});
+});
+
+test('delivery readback rejects malformed rows and duplicate keys but accepts an empty journal', () => {
+  const row={id:1,event_sequence:3,notification_id:A.id,event_kind:'grab',media_type:'tv',state:'pending',attempts:0,
+    next_attempt_at:1,last_error:null,created_at:0,completed_at:null};
+  assert.ok(validDeliveries({items:[]}));
+  assert.ok(validDeliveries({items:[row]}));
+  for(const bad of [null,{},row,{...row,id:2,attempts:-1},{...row,id:2,event_kind:null},{...row,id:2,media_type:'unknown'}]){
+    assert.equal(validDeliveries({items:[row,bad]}),false);
+  }
+});
+
+test('tag reads keep earlier choices on failure and ignore stale responses within one domain', async t => {
+  const tags=createTagSections(()=>true);
+  const stale=Promise.withResolvers();
+  const tv={id:1,media_type:'tv',label:'Family'};
+  const replies=[stale.promise,Response.json([tv]),Response.json([tv]),Response.json([null]),Response.json([])];
+  t.mock.method(globalThis,'fetch',()=>replies.shift());
+  const first=tags.tv.load();
+  await tags.tv.load();
+  stale.resolve(Response.json([]));
+  await first;
+  assert.deepEqual(tags.tv.items,[tv]);
+  await tags.movies.load();
+  assert.ok(tags.movies.error,'a tag from the wrong domain is not an empty catalog');
+  assert.equal(tags.movies.loaded,false);
+  await tags.tv.load();
+  assert.ok(tags.tv.error);
+  assert.deepEqual(tags.tv.items,[tv]);
+  assert.deepEqual(tags.tv.missingIds([1,2]),[2]);
+  await tags.movies.load();
+  assert.equal(tags.movies.error,'');
+  assert.equal(tags.movies.loaded,true);
+  assert.deepEqual(tags.movies.items,[]);
 });

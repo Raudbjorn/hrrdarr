@@ -10,6 +10,10 @@ import { pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
 const SETUP_HINT = 'Run "npm --prefix frontend ci", then "npm --prefix frontend run browser:install" for the matching Chromium, or set PLAYWRIGHT_EXECUTABLE to a compatible Chromium binary.';
 
+// Negative browser assertions need an observation window: allow a duplicate submit or a
+// just-released response to cross the route boundary before checking that nothing changed.
+export const REQUEST_SETTLE_MS = 250;
+
 /**
  * Loads the repository-locked `playwright` package, or an explicit `PLAYWRIGHT_MODULE`
  * (path to a Playwright `index.mjs`) when the operator overrides module resolution.
@@ -38,7 +42,8 @@ export async function lockedPlaywright() {
     const { version } = JSON.parse(await readFile(playwrightPkg, 'utf8'));
     const { browsers } = JSON.parse(await readFile(join(dirname(corePkg), 'browsers.json'), 'utf8'));
     return { version, chromium: browsers.find((b) => b.name === 'chromium')?.browserVersion ?? null };
-  } catch {
+  } catch (error) {
+    console.warn(`[browser] Could not read locked Playwright metadata: ${error?.message ?? error}`);
     return null;
   }
 }

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir } from "node:fs/promises";
-const { launchChromium } = await import('./playwright.mjs');
+const { launchChromium, REQUEST_SETTLE_MS } = await import('./playwright.mjs');
 const origin = process.env.UI_URL,
 	scratch = process.env.UI_SCRATCH,
 	shots = process.env.UI_SCREENSHOT_DIR;
@@ -191,7 +191,7 @@ try {
 	await panel.getByText("Write outcome unknown. Reload before another write.", { exact: false }).waitFor();
 	assert.equal(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled(), true, "Save is locked");
 	await panel.locator("form").evaluate((form) => form.requestSubmit());
-	await page.waitForTimeout(250);
+	await page.waitForTimeout(REQUEST_SETTLE_MS); // Keep the POST counter installed for a delayed duplicate.
 	await page.unroute("**/api/v1/notifications", loseFirstPost);
 	assert.equal(probePosts, 1, "no second POST while the outcome is unknown");
 	const probeCount = async () => (await api("/api/v1/notifications")).items.filter((n) => n.name === "Lost response probe").length;

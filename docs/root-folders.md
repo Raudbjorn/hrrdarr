@@ -79,9 +79,11 @@ requirements and never modify source bytes or media.
 ## Existing-library importer
 
 `#/add/import` reads roots one page at a time (`ROOT_FOLDER_PAGE_SIZE` = 50 in
-`frontend/src/lib/api.ts`) with Previous/Next buttons and a page summary; keyboard focus stays in
-the pager at the first/last page. A failed page offers a retry of that page, and an emptied last
-page moves to the new last page. While a root is being created the TV/Movies switch is disabled,
+`frontend/src/lib/api.ts`) with Previous/Next buttons and a page summary. Keyboard focus stays
+on an enabled pager button, moves to the root list if the pager disappears, or moves to Retry
+if the page fails. Retry requests the failed page. If roots were removed, the importer jumps
+back to the new last page at most once. An inconsistent empty page shows an error instead of
+reloading indefinitely. While a root is being created the TV/Movies switch is disabled,
 so the request always settles in the domain that sent it. After creation the panel opens the page
 that holds the new root (roots are listed by ascending ID) and keeps a direct Select button for it
 if it is not on that page.

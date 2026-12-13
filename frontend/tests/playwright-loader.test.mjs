@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import fs, { readFile, readdir } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadPlaywright, launchChromium, lockedPlaywright } from './playwright.mjs';
@@ -41,6 +42,19 @@ test('the installed playwright is the exact version declared and locked', async 
   const locked = await lockedPlaywright();
   assert.equal(locked?.version, declared);
   assert.match(locked?.chromium ?? '', /^\d+\.\d+\.\d+\.\d+$/, 'browsers.json must name the expected Chromium build');
+});
+
+test('lockedPlaywright reports the cause when browser metadata cannot be read', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const read = t.mock.method(fs, 'readFile', async () => { throw new Error('metadata read denied'); });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await lockedPlaywright(), null);
+    assert.match(warn.mock.calls.flatMap((call) => call.arguments).join(' '), /Playwright.*metadata read denied/);
+  } finally {
+    read.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('loadPlaywright fails with an actionable error for an invalid PLAYWRIGHT_MODULE override', async () => {

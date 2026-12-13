@@ -31,6 +31,7 @@
   let roots: RootFolder[] = $state([]);
   let rootsOffset = $state(0), rootsTotal = $state(0), rootsRequested = $state(0), rootsLoaded = $state(false);
   let rootsLoading = $state(false), rootsError = $state('');
+  let rootList = $state<HTMLUListElement>(), rootPager = $state<HTMLElement>(), rootRetry = $state<HTMLButtonElement>();
   let newRootPath = $state(''), addingRoot = $state(false), addRootError = $state('');
   // The root created last stays selectable even if ordering puts it on another page.
   let addedRoot: RootFolder | null = $state(null);
@@ -71,20 +72,38 @@
   }
 
   // The newest request owns the list: a superseded page or an old-domain page is dropped.
-  async function loadRoots(offset: number) {
+  async function loadRoots(offset: number, trigger?: HTMLButtonElement) {
     const version = ++rootsVersion, scope = domain;
-    rootsLoading = true; rootsError = ''; rootsRequested = offset;
-    const result = await listRootFolders(scope, offset);
-    if (!alive || version !== rootsVersion || scope !== domain) return;
-    if (!result.ok) { rootsLoading = false; rootsError = result.error; return; }
-    const page = result.data;
-    if (!Array.isArray(page.items) || !Number.isSafeInteger(page.total) || page.total < 0 || !Number.isSafeInteger(page.offset) || page.offset < 0) {
-      rootsLoading = false; rootsError = 'Root folders could not be read: invalid API response.'; return;
+    const invalidPage = 'Root folders could not be read: invalid API response.';
+    rootsLoading = true; rootsError = '';
+    // A deletion can invalidate the requested page. Allow one jump back, in the same request generation.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      rootsRequested = offset;
+      const result = await listRootFolders(scope, offset);
+      if (!alive || version !== rootsVersion || scope !== domain) return;
+      if (!result.ok) { rootsError = result.error; break; }
+      const page = result.data;
+      if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || page.total < 0 || page.offset !== offset) {
+        rootsError = invalidPage; break;
+      }
+      if (page.items.length === 0 && page.total > 0) {
+        if (attempt > 0 || offset < page.total) { rootsError = invalidPage; break; }
+        offset = lastPageOffset(page.total);
+        continue;
+      }
+      roots = page.items; rootsTotal = page.total; rootsOffset = page.total === 0 ? 0 : offset;
+      rootsLoaded = true;
+      break;
     }
-    // The last page emptied (roots removed elsewhere): move to the new last page.
-    if (page.items.length === 0 && page.total > 0 && offset > 0) { void loadRoots(lastPageOffset(page.total)); return; }
-    rootsLoading = false; rootsLoaded = true;
-    roots = page.items; rootsTotal = page.total; rootsOffset = page.offset;
+    rootsLoading = false;
+
+    if (!trigger) return;
+    await tick();
+    if (!alive || version !== rootsVersion || step !== 'roots') return;
+    // Don't steal focus if the user moved on while the request was pending.
+    if (document.activeElement !== trigger && document.activeElement !== document.body) return;
+    if (trigger.isConnected && !trigger.disabled) trigger.focus();
+    else (rootRetry ?? rootPager?.querySelector<HTMLButtonElement>('button:enabled') ?? rootList)?.focus();
   }
   function changeDomain(next: MediaDomain) {
     // Blocked while a root is being created, so its settlement always releases `addingRoot`
@@ -107,12 +126,6 @@
     newRootPath = ''; addedRoot = result.data;
     // Roots are listed by ascending id, so the new root normally lands on the last page.
     await loadRoots(lastPageOffset(previousTotal + 1));
-  }
-  // A pager button becomes disabled on the first/last page; keep keyboard focus inside the pager.
-  async function goToRootsPage(offset: number, trigger: HTMLButtonElement) {
-    await loadRoots(offset);
-    await tick();
-    if (trigger.isConnected && trigger.disabled) trigger.parentElement?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus();
   }
   function chooseRoot(root: RootFolder) {
     if (batchRunning || root.unmapped_folders === null) return;
@@ -329,10 +342,10 @@
   {#if step === 'roots'}
     <div class="step-body">
       {#if rootsLoading}<p role="status">Loading root folders…</p>{/if}
-      {#if rootsError}<p role="alert" class="error">{rootsError}</p><button onclick={() => void loadRoots(rootsRequested)}>Retry loading root folders</button>{/if}
+      {#if rootsError}<p role="alert" class="error">{rootsError}</p><button bind:this={rootRetry} onclick={(event) => void loadRoots(rootsRequested, event.currentTarget)}>Retry loading root folders</button>{/if}
       {#if rootsLoaded && !rootsError}
         {#if rootsTotal === 0}<p>No root folders registered for {domain === 'tv' ? 'TV' : 'movies'} yet. Add one below.</p>{/if}
-        <ul class="collection" aria-label="Root folders">
+        <ul bind:this={rootList} tabindex="-1" class="collection" aria-label="Root folders">
           {#each roots as root (root.id)}
             <li>
               <button aria-pressed={selectedRoot?.id === root.id} disabled={batchRunning || root.unmapped_folders === null} onclick={() => chooseRoot(root)}>
@@ -344,10 +357,10 @@
         {#if rootsTotal > ROOT_FOLDER_PAGE_SIZE || rootsOffset > 0}
           {@const currentPage = Math.floor(rootsOffset / ROOT_FOLDER_PAGE_SIZE) + 1}
           {@const totalPages = Math.max(1, Math.ceil(rootsTotal / ROOT_FOLDER_PAGE_SIZE))}
-          <nav class="actions" aria-label="Root folder pages">
-            <button type="button" disabled={rootsOffset === 0} onclick={(event) => void goToRootsPage(Math.max(0, rootsOffset - ROOT_FOLDER_PAGE_SIZE), event.currentTarget)}>Previous root folders</button>
+          <nav bind:this={rootPager} class="actions" aria-label="Root folder pages">
+            <button type="button" disabled={rootsOffset === 0} onclick={(event) => void loadRoots(Math.max(0, rootsOffset - ROOT_FOLDER_PAGE_SIZE), event.currentTarget)}>Previous root folders</button>
             <span aria-live="polite">Page {currentPage} of {totalPages} ({rootsTotal} root folder{rootsTotal === 1 ? '' : 's'})</span>
-            <button type="button" disabled={rootsOffset + roots.length >= rootsTotal} onclick={(event) => void goToRootsPage(rootsOffset + ROOT_FOLDER_PAGE_SIZE, event.currentTarget)}>Next root folders</button>
+            <button type="button" disabled={rootsOffset + roots.length >= rootsTotal} onclick={(event) => void loadRoots(rootsOffset + ROOT_FOLDER_PAGE_SIZE, event.currentTarget)}>Next root folders</button>
           </nav>
         {/if}
       {/if}

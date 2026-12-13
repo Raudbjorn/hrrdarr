@@ -1,8 +1,8 @@
 // Self-contained browser regression: starts its own loopback Vite server and answers every
 // /api request from an in-process stateful mock, so it needs no backend fixture.
 // Covers ambiguous-write locking and explicit readback in Connect (#53) and Import lists (#72),
-// failed tag/delivery reads in Connect (#54), and root-folder creation and paging in the
-// existing-library importer (#73, #74).
+// failed tag/delivery reads (#54), root lookups in Import lists and Collections, and
+// root-folder creation and paging in the existing-library importer (#73, #74).
 // Evidence limit: transport faults (lost responses, 5xx after commit, held requests) are injected
 // at the browser network boundary against a mock; they exercise the real rendered components,
 // not real server commits or filesystem checks.
@@ -10,10 +10,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { launchChromium } from './playwright.mjs';
+import { launchChromium, REQUEST_SETTLE_MS } from './playwright.mjs';
 
 const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VITE_START_MS = 30_000;
+const READBACK_TIMEOUT_MS = 3_000; // Must finish before the API's 10 s timeout can release a stalled read.
 
 function startVite() {
   const env = { ...process.env };
@@ -59,6 +60,9 @@ const api = {
     last_sync_at: null, last_success_at: null, last_error: null, created_at: 0, updated_at: 0,
   }],
   roots: { tv: Array.from({ length: 65 }, (_, i) => tvRoot(i + 1)), movies: Array.from({ length: 50 }, (_, i) => movieRoot(i + 1)) },
+  collection: { id: 1, tmdb_id: 1, title: 'Example saga', overview: null, monitored: false, settings_revision: null, search_on_add: false,
+    quality_profile_id: null, root_folder_id: null, root_folder_path: null, minimum_availability: null, tag_ids: [], last_info_sync: null,
+    movie_count: 0, library_movie_count: 0, missing_movie_count: 0, movies: [] },
 };
 const writes = [], unknown = [], reads = [];
 const queued = new Map(), sticky = new Map();
@@ -66,17 +70,19 @@ const fault = (key, behaviour) => { if (!queued.has(key)) queued.set(key, []); q
 const takeFault = (key) => sticky.get(key) ?? queued.get(key)?.shift();
 const writeCount = (prefix) => writes.filter((w) => w.startsWith(prefix)).length;
 
+const urlField = { name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], min: null, max: null, max_length: 2048 };
+const secretField = (name, label) => ({ name, label, kind: 'text', required: false, secret: true, help: '', default: null, options: [], min: null, max: null, max_length: 1024 });
 const NOTIF_SCHEMA = { items: [{ implementation: 'webhook', label: 'Webhook', description: 'HTTP webhook', kind: 'structured', domains: ['tv', 'movies'],
-  fields: [{ name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], min: null, max: null, max_length: 2048 }] }] };
+  fields: [urlField, secretField('password', 'Password')] }] };
 const LIST_SCHEMA = { items: [{ implementation: 'rss', label: 'RSS list', description: 'Generic RSS list', domains: ['tv', 'movies'], default_interval_minutes: 360, min_interval_minutes: 60,
-  fields: [{ name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], min: null, max: null, max_length: 2048 }] }] };
+  fields: [urlField, secretField('bearer_token', 'Bearer token')] }] };
 
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 async function serveRead(route, key, produce) {
   const f = takeFault(key);
   if (f?.hold) await f.hold;
   if (f?.kind === 'lose') return route.abort('failed');
-  if (f?.kind === 'invalid') return json(route, { unexpected: true });
+  if (f?.body !== undefined) return json(route, f.body);
   if (f?.status) return json(route, envelope(f), f.status);
   return json(route, produce());
 }
@@ -87,6 +93,7 @@ async function serveWrite(route, key, commit) {
   if (f?.kind === 'lose-before-commit') return route.abort('failed');
   if (f?.status) return json(route, envelope(f), f.status); // definite rejection: nothing committed
   const outcome = commit();
+  if (outcome.status === 409 && f?.kind === 'lose-conflict') return route.abort('failed');
   if (outcome.status >= 400) return json(route, outcome.body, outcome.status);
   if (f?.kind === 'lose-after-commit') return route.abort('failed');
   if (f?.kind === 'commit-then-502') return json(route, envelope({ code: 'bad_gateway', message: 'Bad gateway after commit' }), 502);
@@ -150,11 +157,13 @@ async function handle(route) {
   if (p === '/api/v1/importlist' && m === 'GET') return serveRead(route, 'GET lists', () => ({ items: api.lists }));
   if (p === '/api/v1/importlist' && m === 'POST') return serveWrite(route, 'POST list', () => createList(req.postDataJSON()));
   if (p === '/api/v1/importlist/exclusions') return json(route, { items: [], total: 0, limit: Number(url.searchParams.get('limit') ?? 50), offset: 0 });
-  if (/^\/api\/v1\/importlist\/[0-9a-f-]{36}\/runs$/.test(p)) return json(route, { items: [] });
+  if (/^\/api\/v1\/importlist\/[0-9a-f-]{36}\/runs$/.test(p)) return serveRead(route, 'GET runs', () => ({ items: [] }));
   if ((match = p.match(/^\/api\/v1\/importlist\/([0-9a-f-]{36})$/))) {
     if (m === 'PUT') return serveWrite(route, 'PUT list', () => updateList(match[1], req.postDataJSON()));
     if (m === 'DELETE') return serveWrite(route, 'DELETE list', () => remove(api.lists, match[1]));
   }
+  if (m === 'GET' && p === '/api/v1/movies/collections') return json(route, { items: [api.collection], total: 1, limit: 25, offset: 0 });
+  if (m === 'GET' && p === `/api/v1/movies/collections/${api.collection.id}`) return json(route, api.collection);
   if (/^\/api\/v1\/(tv|movies)\/quality-profiles$/.test(p)) return json(route, { items: [], total: 0, limit: 50, offset: 0 });
   if ((match = p.match(/^\/api\/v1\/(tv|movies)\/root-folders$/))) {
     const domain = match[1], list = api.roots[domain];
@@ -190,7 +199,53 @@ try {
   await page.route((u) => new URL(u).pathname.startsWith('/api/'), handle);
   const nav = page.getByRole('navigation', { name: 'Workspace' });
   const go = (label) => nav.getByRole('button', { name: label, exact: true }).click();
-  const settle = () => page.waitForTimeout(250); // only used to prove that no request follows
+  const settle = () => page.waitForTimeout(REQUEST_SETTLE_MS);
+  const focused = (control) => control.and(page.locator(':focus')).waitFor({ state: 'attached' });
+
+  async function reloadWhileStalled(reload, notice, action, optionalReads) {
+    const gate = deferred();
+    for (const [key] of optionalReads) fault(key, { hold: gate.promise });
+    try {
+      // Prove each optional request actually started. None can complete until editing is restored.
+      const deadline = { timeout: READBACK_TIMEOUT_MS };
+      await Promise.all([
+        ...optionalReads.map(([, url]) => page.waitForRequest(`**/api/v1/${url}`, deadline)),
+        notice.waitFor(deadline), reload.click(),
+      ]);
+      assert.equal(await action.isEnabled(), true, 'readback must unlock before optional reads finish');
+    } finally {
+      gate.release();
+    }
+  }
+
+  async function checkDuplicateDraft(panel, reload, key, name, secretLabel) {
+    const secret = panel.getByLabel(secretLabel, { exact: true });
+    const field = panel.getByLabel('Name', { exact: true });
+    const save = panel.getByRole('button', { name: 'Save', exact: true });
+    await field.fill(name);
+    await panel.getByLabel('URL *').fill('https://draft.example.invalid/unsaved');
+    await secret.fill('draft-only-secret');
+    fault(key, { kind: 'lose-conflict' }); // Only drop the actual same-name 409, not a successful create.
+    await save.click();
+    await reload.click();
+    await panel.getByText(/already in use/i).waitFor();
+    assert.equal(await panel.getByText(/was saved\./i).count(), 0);
+    assert.equal(await field.inputValue(), name);
+    assert.equal(await secret.inputValue(), 'draft-only-secret');
+    assert.equal(await save.isEnabled(), true);
+    await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }
+
+  // A server may return fewer rows than requested. Lookups must not assume a stride of 50.
+  function shortRootPage(domain) {
+    const roots = api.roots[domain], limit = 25;
+    fault(`GET roots:${domain}`, { body: { items: roots.slice(0, limit), total: roots.length, limit, offset: 0 } });
+  }
+  async function checkRootOptions(panel, domain) {
+    const options = panel.getByLabel('Root folder').locator('option');
+    await options.nth(1).waitFor({ state: 'attached' });
+    assert.deepEqual((await options.allTextContents()).slice(1), api.roots[domain].map((root) => root.path), 'no skipped or duplicate roots');
+  }
 
   // ===== #53: Connect locks writes after ambiguous outcomes and reconciles explicitly =====
   await page.goto(`${origin}/#/settings/connect`);
@@ -240,13 +295,28 @@ try {
   assert.equal(await notifSave.isDisabled(), true);
   assert.equal(await notif.getByLabel('Name', { exact: true }).inputValue(), 'Hook One');
 
-  step('#53 successful readback finds the committed create by name');
-  await reloadNotif.click();
+  step('#53 refreshing Tags during Reload cannot supersede the saved-state readback');
+  const heldNotifications = deferred();
+  fault('GET notifications', { hold: heldNotifications.promise });
+  await Promise.all([page.waitForRequest('**/api/v1/notifications'), reloadNotif.click()]);
+  assert.equal(await reloadNotif.isDisabled(), true);
+  await go('Tags');
+  api.tags.tv.push({ id: 3, media_type: 'tv', label: 'added-during-readback' });
+  await page.getByRole('region', { name: 'Tags settings' }).getByRole('button', { name: 'Reload tags' }).click();
+  await go('Connect');
+  await notif.getByRole('checkbox', { name: 'added-during-readback' }).waitFor({ timeout: READBACK_TIMEOUT_MS });
+  assert.equal(await reloadNotif.isDisabled(), true, 'only the outstanding readback owns the lock');
+  heldNotifications.release();
   await notif.getByText('Notification "Hook One" was saved.', { exact: false }).waitFor();
   assert.equal(await unknownOutcome.count(), 0);
   assert.equal(await notif.getByRole('button', { name: 'Edit Hook One', exact: true }).isEnabled(), true);
   assert.equal(api.notifications.length, 1);
   assert.equal(writeCount('POST /api/v1/notifications'), 2, 'readback must not retry the write');
+
+  step('#53 a lost duplicate-name rejection keeps the notification draft and its password');
+  await notif.getByLabel('Add notification').selectOption('webhook');
+  await checkDuplicateDraft(notif, reloadNotif, 'POST notification', 'hook one', 'Password');
+  assert.equal(writeCount('POST /api/v1/notifications'), 3, 'no automatic duplicate retry');
 
   step('#53 uncertain update that did not commit keeps the edits for an explicit retry');
   await notif.getByRole('button', { name: 'Edit Hook One', exact: true }).click();
@@ -255,8 +325,8 @@ try {
   await notifSave.click();
   await unknownOutcome.waitFor();
   assert.equal(await notifSave.isDisabled(), true);
-  await reloadNotif.click();
-  await notif.getByText('Saved notification "Hook One" is unchanged. Your edits are kept', { exact: false }).waitFor();
+  await reloadWhileStalled(reloadNotif, notif.getByText('Saved notification "Hook One" is unchanged. Your edits are kept'), notifSave,
+    [['GET tags:tv', 'tv/tags'], ['GET tags:movies', 'movies/tags'], ['GET deliveries', 'notifications/deliveries*']]);
   assert.equal(await notif.getByLabel('URL *').inputValue(), 'https://hook.example.invalid/v2');
   assert.equal(api.notifications[0].revision, 1);
   await notifSave.click();
@@ -293,8 +363,14 @@ try {
   await page.reload();
   await notif.getByText('Recent deliveries could not be loaded: Delivery journal unavailable.').waitFor();
   assert.equal(await notif.getByText('No deliveries yet.').count(), 0);
+  const retryDeliveries = notif.getByRole('button', { name: 'Retry recent deliveries', exact: true });
   sticky.delete('GET deliveries');
-  await notif.getByRole('button', { name: 'Retry recent deliveries', exact: true }).click();
+  fault('GET deliveries', { body: { items: [api.deliveries[0], { ...api.deliveries[0], id: 2, attempts: 'invalid' }] } });
+  await retryDeliveries.click();
+  await notif.getByText('Recent deliveries could not be loaded: invalid API response.').waitFor();
+  assert.equal(await notif.getByText('No deliveries yet.').count(), 0);
+  assert.equal(await notif.getByText('grab (tv): delivered, 1 attempt').count(), 0, 'a malformed row invalidates the whole read');
+  await retryDeliveries.click();
   await notif.getByText('grab (tv): delivered, 1 attempt').waitFor();
   assert.equal(await notif.getByText('Recent deliveries could not be loaded', { exact: false }).count(), 0);
 
@@ -313,12 +389,20 @@ try {
   assert.equal(await notif.getByLabel('Name', { exact: true }).inputValue(), 'Tagged hook', 'retry must keep the unsaved draft');
 
   step('#54 a failed refresh keeps earlier data marked stale; invalid payloads are failures');
-  fault('GET tags:movies', { kind: 'invalid' });
+  fault('GET tags:movies', { body: { unexpected: true } });
   fault('GET deliveries', { status: 500, code: 'storage_error', message: 'Delivery read failed.' });
   await notifSave.click(); // a successful save reloads every section
   await notif.getByText('Notification "Tagged hook" saved.').waitFor();
   await notif.getByText('Recent deliveries could not be loaded: Delivery read failed. Showing deliveries loaded earlier.').waitFor();
   await notif.getByText('grab (tv): delivered, 1 attempt').waitFor();
+  fault('GET deliveries', { body: { items: [null] } });
+  await retryDeliveries.click();
+  await notif.getByText('Recent deliveries could not be loaded: invalid API response. Showing deliveries loaded earlier.').waitFor();
+  await notif.getByText('grab (tv): delivered, 1 attempt').waitFor();
+  fault('GET deliveries', { body: { items: [] } });
+  await retryDeliveries.click();
+  await notif.getByText('No deliveries yet.').waitFor();
+  assert.equal(await retryDeliveries.count(), 0, 'a genuine empty response clears the error');
   const saved = api.notifications.find((n) => n.name === 'Tagged hook');
   assert.deepEqual([saved.tv.tag_ids, saved.movies.tag_ids], [[1], [2]]);
   await notif.getByRole('button', { name: 'Edit Tagged hook', exact: true }).click();
@@ -337,7 +421,17 @@ try {
   sticky.delete('GET tags:movies');
   await notif.getByRole('button', { name: 'Cancel', exact: true }).click();
 
+  step('#74 Collections offers every root after a short first lookup page');
+  shortRootPage('movies');
+  await go('Collections');
+  const collections = page.getByRole('region', { name: 'Collections', exact: true });
+  await collections.getByRole('button', { name: 'Details for Example saga' }).click();
+  await checkRootOptions(collections, 'movies');
+
   // ===== #72: Import lists lock writes after ambiguous outcomes and reconcile explicitly =====
+  api.lists[0].tag_ids = [2];
+  sticky.set('GET tags:movies', { status: 503, message: 'List tags unavailable.' });
+  shortRootPage('tv');
   await go('Import lists');
   const lists = page.getByRole('region', { name: 'Import lists', exact: true });
   const listUnknown = lists.getByText('Write outcome unknown. Reload before another write.');
@@ -346,8 +440,23 @@ try {
   const listName = lists.getByLabel('Name', { exact: true });
   const tvItem = lists.locator('li:has(span[aria-label="Media type TV"])');
 
+  step('#72 an unavailable import-list tag catalog exposes selected IDs; retry preserves the draft');
+  await lists.getByRole('button', { name: 'Edit Shared feed', exact: true }).click();
+  const listTags = lists.getByRole('group', { name: 'Tags', exact: true });
+  await listTags.getByText('List tags unavailable.').waitFor();
+  assert.equal(await listTags.getByText(/No Movies tags exist/i).count(), 0);
+  assert.match(await listTags.innerText(), /\b2\b/, 'the saved tag ID is still visible');
+  await listName.fill('Unsaved edit');
+  sticky.delete('GET tags:movies');
+  await listTags.getByRole('button', { name: 'Retry movie tags' }).click();
+  assert.equal(await listTags.getByRole('checkbox', { name: 'uhd-movies' }).isChecked(), true);
+  assert.equal(await listTags.getByRole('alert').count(), 0);
+  assert.equal(await listName.inputValue(), 'Unsaved edit');
+  await lists.getByRole('button', { name: 'Cancel', exact: true }).click();
+
   step('#72 a definite rejection stays recoverable without a lock');
   await lists.getByRole('button', { name: 'Add list', exact: true }).click();
+  await checkRootOptions(lists, 'tv');
   await listName.fill('Shared feed'); // the same name already exists for movies only
   await lists.getByLabel('Enable automatic add').uncheck();
   await lists.getByLabel('URL *').fill('https://feeds.example.invalid/tv.xml');
@@ -378,25 +487,43 @@ try {
   await go('Import lists');
   await listUnknown.waitFor();
   assert.equal(await listSave.isDisabled(), true);
-  fault('GET lists', { status: 503, code: 'storage_unavailable', message: 'List store unavailable.' });
-  await reloadLists.click();
+  const heldLists = deferred();
+  fault('GET lists', { hold: heldLists.promise, status: 503, code: 'storage_unavailable', message: 'List store unavailable.' });
+  await Promise.all([page.waitForRequest('**/api/v1/importlist'), reloadLists.click()]);
+  assert.equal(await reloadLists.isDisabled(), true, 'a second reload cannot overlap readback');
+  heldLists.release();
   await lists.getByText('List store unavailable.').waitFor();
   await listUnknown.waitFor();
   assert.equal(await listName.inputValue(), 'Shared feed');
-  await reloadLists.click();
-  await lists.getByText('Import list "Shared feed" was saved.', { exact: false }).waitFor();
+  await reloadWhileStalled(reloadLists, lists.getByText('Import list "Shared feed" was saved.'),
+    tvItem.getByRole('button', { name: 'Edit Shared feed' }), [['GET runs', 'importlist/*/runs*']]);
   assert.equal(await tvItem.count(), 1);
   assert.equal(api.lists.length, 2);
   assert.equal(writeCount('POST /api/v1/importlist'), 3);
 
-  step('#72 an uncertain update that committed closes the stale draft');
-  await tvItem.getByRole('button', { name: 'Edit Shared feed', exact: true }).click();
-  await lists.getByLabel('URL *').fill('https://feeds.example.invalid/tv-v2.xml');
-  fault('PUT list', { kind: 'commit-then-502' });
-  await listSave.click();
-  await listUnknown.waitFor();
-  await reloadLists.click();
-  await lists.getByText('Import list "Shared feed" has a newer saved revision.', { exact: false }).waitFor();
+  step('#72 a lost duplicate-name rejection keeps the list draft and bearer token');
+  await lists.getByRole('button', { name: 'Add list', exact: true }).click();
+  await lists.getByLabel('Enable automatic add').uncheck();
+  await checkDuplicateDraft(lists, reloadLists, 'POST list', 'SHARED FEED', 'Bearer token');
+  assert.equal(writeCount('POST /api/v1/importlist'), 4, 'no automatic duplicate retry');
+
+  for (const [revision, kind] of [[2, 'commit-then-502'], [3, 'lose-after-commit']]) {
+    step(`#72 a committed update (${kind}) closes the stale draft without a second PUT`);
+    await tvItem.getByRole('button', { name: 'Edit Shared feed', exact: true }).click();
+    const url = `https://feeds.example.invalid/tv-v${revision}.xml`;
+    await lists.getByLabel('URL *').fill(url);
+    fault('PUT list', { kind });
+    await listSave.click();
+    await listUnknown.waitFor();
+    assert.equal(await listSave.isDisabled(), true);
+    await reloadLists.click();
+    await lists.getByText('Import list "Shared feed" has a newer saved revision.').waitFor();
+    assert.equal(await listSave.count(), 0);
+    assert.equal(writeCount('PUT /api/v1/importlist/'), revision - 1);
+    await tvItem.getByRole('button', { name: 'Edit Shared feed', exact: true }).click();
+    assert.equal(await lists.getByLabel('URL *').inputValue(), url, 'reopening shows the committed update');
+    await lists.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }
 
   step('#72 an uncertain delete locks list actions until readback');
   fault('DELETE list', { kind: 'lose-after-commit' });
@@ -415,7 +542,8 @@ try {
   // ===== #74: root folders are paginated through the backend page contract =====
   await go('Import existing');
   const importer = page.getByRole('region', { name: 'Import existing library' });
-  const rootItems = importer.getByRole('list', { name: 'Root folders' }).getByRole('listitem');
+  const rootList = importer.getByRole('list', { name: 'Root folders' });
+  const rootItems = rootList.getByRole('listitem');
   const pager = importer.getByRole('navigation', { name: 'Root folder pages' });
   const domainNav = importer.getByRole('navigation', { name: 'Import domain' });
   const next = pager.getByRole('button', { name: 'Next root folders' }), previous = pager.getByRole('button', { name: 'Previous root folders' });
@@ -516,18 +644,39 @@ try {
   await domainNav.getByRole('button', { name: 'TV', exact: true }).click();
   await importer.getByText('Page 1 of 2 (66 root folders)').waitFor();
   fault('GET roots:tv', { status: 503, code: 'root_library_limit', message: 'Root listing unavailable.' });
-  await next.click();
+  const retryRoots = importer.getByRole('button', { name: 'Retry loading root folders' });
+  await next.press('Enter');
   await importer.getByText('Root listing unavailable.').waitFor();
-  await importer.getByRole('button', { name: 'Retry loading root folders' }).click();
+  await focused(retryRoots);
+  await page.keyboard.press('Enter');
   await importer.getByText('Page 2 of 2 (66 root folders)').waitFor();
+  await focused(previous);
   await previous.click();
   await importer.getByText('Page 1 of 2 (66 root folders)').waitFor();
   api.roots.tv = api.roots.tv.slice(0, 50); // roots removed elsewhere: page 2 no longer exists
-  await next.click();
+  await next.press('Enter');
   await pager.waitFor({ state: 'detached' });
   await importer.getByText('/library/tv-50').waitFor();
+  await focused(rootList);
   assert.equal(await rootItems.count(), 50);
   assert.equal(await importer.getByRole('alert').count(), 0);
+
+  step('#74 an inconsistent last page stops after one correction and focuses Retry');
+  api.roots.tv = Array.from({ length: 101 }, (_, i) => tvRoot(i + 1));
+  await domainNav.getByRole('button', { name: 'Movies', exact: true }).click();
+  await domainNav.getByRole('button', { name: 'TV', exact: true }).click();
+  await importer.getByText('Page 1 of 3 (101 root folders)').waitFor();
+  await next.press('Enter');
+  await importer.getByText('Page 2 of 3 (101 root folders)').waitFor();
+  await focused(next);
+  const tvReads = () => reads.filter((p) => p === '/api/v1/tv/root-folders').length;
+  const beforeCorrection = tvReads();
+  // The first empty page can be explained by removals. The corrected page cannot.
+  for (const offset of [100, 50]) fault('GET roots:tv', { body: { items: [], total: 51, limit: 50, offset } });
+  await page.keyboard.press('Enter');
+  await importer.getByRole('alert').filter({ hasText: 'invalid API response.' }).waitFor();
+  await focused(retryRoots);
+  assert.equal(tvReads() - beforeCorrection, 2, 'only one correction is allowed');
 
   const unexpectedWrites = unknown.filter((u) => !u.startsWith('GET '));
   assert.deepEqual(unexpectedWrites, [], 'no unmocked writes');

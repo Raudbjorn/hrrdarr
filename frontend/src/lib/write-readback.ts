@@ -5,8 +5,8 @@ import type { MediaDomain } from './api.generated';
 
 /** The write whose outcome is unknown, identified by what the server keeps stable. */
 export type PendingWrite =
-  /** Create: names are unique (case-insensitively, per media domain when `media` is set). */
-  | { kind: 'create'; name: string; media?: MediaDomain }
+  /** A name match only counts if the ID was absent from the pre-save collection. */
+  | { kind: 'create'; name: string; media?: MediaDomain; existingIds: readonly string[] }
   /** Update: the server bumps `revision` on every committed change to `id`. */
   | { kind: 'update'; id: string; name: string; revision: number }
   | { kind: 'delete'; id: string; name: string };
@@ -29,7 +29,8 @@ export function readback<T extends SavedRecord>(pending: PendingWrite, saved: re
     case 'create': {
       const key = nameKey(pending.name);
       const item = saved.find(s => nameKey(s.name) === key && (pending.media === undefined || s.media_type === pending.media));
-      return item ? { kind: 'applied', item } : { kind: 'not_applied', item: null };
+      if (!item) return { kind: 'not_applied', item: null };
+      return pending.existingIds.includes(item.id) ? { kind: 'not_applied', item } : { kind: 'applied', item };
     }
     case 'update': {
       const item = saved.find(s => s.id === pending.id);

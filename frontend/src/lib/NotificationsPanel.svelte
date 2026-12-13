@@ -1,9 +1,10 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {Notification,NotificationImplementation,Tag,NotificationDelivery,NotificationDeliveryList,NotificationList,MediaDomain} from './api.generated';
-  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listTags,listNotificationDeliveries,type SettingsWriteState} from './api';
+  import type {Notification,NotificationImplementation,NotificationDelivery,NotificationList,MediaDomain} from './api.generated';
+  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,type SettingsWriteState} from './api';
   import {blankDraft,draftFromNotification,buildInput,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
+  import {createTagSections,validDeliveries} from './settings-reads';
 
   // The tag catalog version comes from Settings -> Tags: a tag created there must reach the
   // scope choices here without a page reload.
@@ -11,85 +12,70 @@
 
   // Optional reads load, fail and retry independently. A failed refresh keeps the last good data
   // (marked stale) instead of claiming that nothing exists.
-  type Section<T>={items:T[];loaded:boolean;loading:boolean;error:string};
+  let alive=true,deliveryEpoch=0;
   const DELIVERY_LIMIT=10;
-  const TAG_NOUN:Record<MediaDomain,string>={tv:'TV',movies:'Movie'};
-  const emptySection=<T,>():Section<T>=>({items:[],loaded:false,loading:false,error:''});
   let schema=$state<NotificationImplementation[]>([]),items=$state<Notification[]>([]);
-  let tagSections=$state<Record<MediaDomain,Section<Tag>>>({tv:emptySection(),movies:emptySection()});
-  let deliveries=$state<Section<NotificationDelivery>>(emptySection());
+  let tagSections=$state(createTagSections(()=>alive));
+  let deliveries=$state({items:[] as NotificationDelivery[],loaded:false,loading:false,error:''});
   let draft=$state<NotificationDraft|null>(null),editing=$state<Notification|null>(null);
   let loading=$state(false),write=$state<SettingsWriteState>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state('');
   // Identity of the write whose outcome is unknown; only an explicit successful readback clears it.
   let pending=$state.raw<PendingWrite|null>(null);
-  let alive=true,epoch=0;
-  const sectionEpochs={tv:0,movies:0,deliveries:0};
   const inFlight=$derived(write==='busy'||testing);
-  const writeLocked=$derived(inFlight||write==='uncertain');
+  const writeLocked=$derived(loading||inFlight||write==='uncertain');
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
 
-  const validTags=(v:unknown):v is Tag[]=>Array.isArray(v)&&v.every(t=>!!t&&typeof t==='object'&&Number.isSafeInteger((t as Tag).id)&&typeof (t as Tag).label==='string');
-  const validDeliveries=(v:unknown):v is NotificationDeliveryList=>!!v&&typeof v==='object'&&Array.isArray((v as NotificationDeliveryList).items);
   const validList=(v:unknown):v is NotificationList=>!!v&&typeof v==='object'&&Array.isArray((v as NotificationList).items);
 
-  async function loadTags(domain:MediaDomain) {
-    const token=++sectionEpochs[domain],target=tagSections[domain];
-    target.loading=true;
-    const r=await listTags(domain);
-    if(!alive||token!==sectionEpochs[domain])return;
-    target.loading=false;
-    if(r.ok&&validTags(r.data)){target.items=r.data;target.loaded=true;target.error='';}
-    else target.error=`${TAG_NOUN[domain]} tags could not be loaded: ${r.ok?'invalid API response.':r.error}`;
-  }
   async function loadDeliveries() {
-    const token=++sectionEpochs.deliveries;
+    const token=++deliveryEpoch;
     deliveries.loading=true;
     const r=await listNotificationDeliveries(DELIVERY_LIMIT);
-    if(!alive||token!==sectionEpochs.deliveries)return;
+    if(!alive||token!==deliveryEpoch)return;
     deliveries.loading=false;
     if(r.ok&&validDeliveries(r.data)){deliveries.items=r.data.items;deliveries.loaded=true;deliveries.error='';}
     else deliveries.error=`Recent deliveries could not be loaded: ${r.ok?'invalid API response.':r.error}`;
   }
-  async function load():Promise<boolean> {
-    // A superseded read is dropped: a catalog refresh must not overwrite newer state.
-    const token=++epoch;
+  async function load(target:PendingWrite|null=null) {
+    if(loading)return;
     loading=true;error='';
-    const [s,l]=await Promise.all([getNotificationSchema(),listNotifications(),loadTags('tv'),loadTags('movies'),loadDeliveries()]);
-    if(!alive||token!==epoch)return false;
+    // Request the saved collection first, ahead of optional reads sharing the same connection pool.
+    const required=Promise.all([target?null:getNotificationSchema(),listNotifications()]);
+    void tagSections.tv.load();
+    void tagSections.movies.load();
+    void loadDeliveries();
+    const [s,l]=await required;
+    if(!alive)return;
     loading=false;
-    if(!s.ok){error=s.error;return false;}
-    if(!l.ok){error=l.error;return false;}
-    if(!validList(l.data)){error='Saved notifications could not be read: invalid API response.';return false;}
-    schema=s.data.items;items=l.data.items;
-    return true;
+    if(s&&!s.ok){error=s.error;return;}
+    if(!l.ok){error=l.error;return;}
+    if(!validList(l.data)){error='Saved notifications could not be read: invalid API response.';return;}
+    if(s)schema=s.data.items;
+    items=l.data.items;
+    if(target&&write==='uncertain'&&pending===target)reconcile(target);
   }
   // Explicit readback after an unknown write outcome. A failed read keeps the lock and the draft;
   // a complete saved list decides, by stable identity, whether the pending write took effect.
-  async function reconcile() {
-    const target=pending;
-    if(write!=='uncertain'||!target||loading)return;
-    notice='';
-    const ok=await load();
-    if(!alive||!ok||write!=='uncertain'||pending!==target)return;
+  function reconcile(target:PendingWrite) {
     const found=readback(target,items);
     pending=null;write='idle';error='';testNote='';
     if(target.kind==='create'){
       if(found.kind==='applied'){draft=null;editing=null;notice=`Notification "${found.item?.name??target.name}" was saved. Review it before changing it again.`;}
+      else if(found.kind==='not_applied'&&found.item)notice=`The notification name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
       else notice=`No saved notification is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
       if(found.kind==='not_applied'){editing=found.item;notice=`Saved notification "${target.name}" is unchanged. Your edits are kept; review them and save again.`;}
       else{draft=null;editing=null;notice=found.kind==='missing'?`Notification "${target.name}" no longer exists. The draft was closed.`:`Notification "${found.item?.name??target.name}" has a newer saved revision. The draft was closed; reopen it to review the saved settings.`;}
     }else notice=found.kind==='applied'?`Notification "${target.name}" was deleted.`:`Notification "${target.name}" still exists; it was not deleted.`;
   }
-  // A tag created in Settings -> Tags bumps the catalog version: reload through the same path
-  // used after a write, so the scope choices list the new tag. The draft in progress is kept.
+  // A catalog refresh must not replace a pending readback or clear its error.
   let seenTagVersions:{tv:number,movies:number}|null=null;
   $effect(()=>{
     const tv=tagVersions.tv,movies=tagVersions.movies;
     if(!seenTagVersions){seenTagVersions={tv,movies};return;}
-    if(tv===seenTagVersions.tv&&movies===seenTagVersions.movies)return;
+    if(tv!==seenTagVersions.tv)void tagSections.tv.load();
+    if(movies!==seenTagVersions.movies)void tagSections.movies.load();
     seenTagVersions={tv,movies};
-    void load();
   });
   function startAdd(name:string) {
     const found=schema.find(s=>s.implementation===name);
@@ -112,7 +98,7 @@
     if(!draft||writeLocked)return;
     const input=built();
     if(!input)return;
-    const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name};
+    const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,existingIds:items.map(n=>n.id)};
     write='busy';error='';notice='';
     const result=editing?await updateNotification(editing.id,input):await createNotification(input);
     if(!alive)return;
@@ -173,7 +159,7 @@
   {#if write==='uncertain'}
     <div role="alert">
       <p>Write outcome unknown. Reload before another write.{draft?' Your draft is kept.':''}</p>
-      <button type="button" disabled={loading||inFlight} onclick={()=>void reconcile()}>Reload notifications</button>
+      <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>Reload notifications</button>
     </div>
   {/if}
   {#if !draft}
@@ -191,7 +177,7 @@
       {/each}
     </ul>
     <label>Add notification
-      <select disabled={writeLocked||loading} onchange={e=>{if(e.currentTarget.value)startAdd(e.currentTarget.value);}} aria-label="Add notification">
+      <select disabled={writeLocked} onchange={e=>{if(e.currentTarget.value)startAdd(e.currentTarget.value);}} aria-label="Add notification">
         <option value="">Choose an implementation…</option>
         {#each schema as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
       </select>
@@ -205,7 +191,7 @@
         </div>
       {/if}
       {#if deliveries.loaded}
-        <ul>{#each deliveries.items as d (d.id)}<li>{d.event_kind}{d.media_type?` (${d.media_type})`:''}: {d.state}, {d.attempts} attempt{d.attempts===1?'':'s'}{d.last_error?`, ${d.last_error}`:''}</li>{:else}<li>No deliveries yet.</li>{/each}</ul>
+        <ul>{#each deliveries.items as d (d.id)}<li>{d.event_kind}{d.media_type?` (${d.media_type})`:''}: {d.state}, {d.attempts} attempt{d.attempts===1?'':'s'}{d.last_error?`, ${d.last_error}`:''}</li>{:else}{#if !deliveries.error}<li>No deliveries yet.</li>{/if}{/each}</ul>
       {:else if deliveries.loading}<p role="status">Loading recent deliveries…</p>{/if}
     </section>
   {:else if impl}
@@ -236,6 +222,7 @@
           {#if impl.domains.includes(key as 'tv'|'movies')}
             {@const scope=key==='tv'?draft.tv:draft.movies}
             {@const tagSection=tagSections[key as MediaDomain]}
+            {@const missing=tagSection.missingIds(scope.tagIds)}
             <fieldset class="scope" aria-label={`${label} scope`}>
               <legend><label class="inline"><input type="checkbox" bind:checked={scope.on}/> {label}</label></legend>
               {#if scope.on}
@@ -247,14 +234,14 @@
                   {#if tagSection.error}
                     <div role="alert">
                       <p>{tagSection.error}{tagSection.loaded?' Showing the tags loaded earlier.':''}</p>
-                      {#if !tagSection.loaded&&scope.tagIds.length}<p>{scope.tagIds.length} selected tag{scope.tagIds.length===1?' is':'s are'} kept unchanged.</p>{/if}
-                      <button type="button" disabled={tagSection.loading} onclick={()=>void loadTags(key as MediaDomain)}>Retry {key==='tv'?'TV':'movie'} tags</button>
+                      <button type="button" disabled={tagSection.loading} onclick={()=>void tagSection.load()}>Retry {key==='tv'?'TV':'movie'} tags</button>
                     </div>
                   {/if}
+                  {#if missing.length}<p>{missing.length} selected tag{missing.length===1?' is':'s are'} kept unchanged. IDs: {missing.join(', ')}.</p>{/if}
                   {#if tagSection.loaded}
                     {#each tagSection.items as t (t.id)}
                       <label class="inline"><input type="checkbox" checked={scope.tagIds.includes(t.id)} onchange={()=>scope.tagIds=toggleTag(scope.tagIds,t.id)}/> {t.label}</label>
-                    {:else}<small>No {label} tags exist.</small>{/each}
+                    {:else}{#if !tagSection.error}<small>No {label} tags exist.</small>{/if}{/each}
                   {:else if tagSection.loading}<small role="status">Loading {label} tags…</small>{/if}
                 </div>
               {/if}
