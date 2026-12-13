@@ -3,6 +3,7 @@
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,Tag} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,listTags,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,type SettingsWriteState,type Result} from './api';
   import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,type ImportListDraft} from './import-list-draft';
+  import {readback,uncertainFailure,type PendingWrite} from './write-readback';
 
   const PAGE=25,LOOKUP_PAGE=50,LOOKUP_MAX_PAGES=20,RUN_HISTORY=10;
   type Lookups={profiles:Record<MediaDomain,QualityProfileSummary[]>;roots:Record<MediaDomain,RootFolder[]>;tags:Record<MediaDomain,Tag[]>};
@@ -17,9 +18,12 @@
   let itemsFor=$state<ImportList|null>(null),itemState=$state(''),itemPage=$state(0),itemRows=$state<ImportListItem[]>([]),itemTotal=$state(0),itemsLoading=$state(false),itemsError=$state('');
   let exFilter=$state<''|MediaDomain>(''),exPage=$state(0),exRows=$state<ImportListExclusion[]>([]),exTotal=$state(0),exLoading=$state(false),exError=$state(''),exNotice=$state(''),exSelected=$state<number[]>([]),exBusy=$state(false);
   let exAdd=$state({media:'tv' as MediaDomain,id:'',title:'',year:''});
+  // Identity of the write whose outcome is unknown; only an explicit successful readback clears it.
+  let pending=$state.raw<PendingWrite|null>(null);
   let alive=true,itemVersion=0,exVersion=0;
   const pollTokens=new Map<string,number>(),paused=new Set<string>();
-  const busy=$derived(write==='busy'||testing);
+  const inFlight=$derived(write==='busy'||testing);
+  const writeLocked=$derived(inFlight||write==='uncertain');
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
   const pickable=$derived(schema.find(s=>s.implementation===pickImpl)??null);
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
@@ -54,28 +58,56 @@
     const l=await listImportLists();
     if(!alive)return false;
     if(!l.ok){error=l.error;return false;}
+    if(!l.data||!Array.isArray(l.data.items)){error='Saved import lists could not be read: invalid API response.';return false;}
     lists=l.data.items;
     return true;
   }
-  async function load() {
+  async function load():Promise<boolean> {
     loading=true;error='';
     const s=await getImportListSchema();
-    if(!alive)return;
-    if(!s.ok){loading=false;error=s.error;return;}
+    if(!alive)return false;
+    if(!s.ok){loading=false;error=s.error;return false;}
     schema=s.data.items;
     if(!pickImpl&&schema[0]){pickImpl=schema[0].implementation;pickMedia=supportedDomains(schema[0])[0]??'tv';}
     const ok=await loadLists();
     loading=false;
-    if(!ok)return;
+    if(!ok)return false;
     void loadLookups();
     void loadExclusions();
     // Pick up runs already in flight (scheduled or from another tab) without blocking the list.
     for(const l of lists){
       const r=await listImportListRuns(l.id,1);
-      if(!alive)return;
+      if(!alive)return false;
       const latest=r.ok?r.data.items[0]:undefined;
       if(latest){runs[l.id]=latest;if(isRunActive(latest))void poll(l.id);}
     }
+    return true;
+  }
+  // Explicit readback after an unknown write outcome. A failed read keeps the lock and the draft;
+  // a complete saved list decides, by stable identity, whether the pending write took effect.
+  async function reconcile() {
+    const target=pending;
+    if(write!=='uncertain'||!target||loading)return;
+    notice='';
+    const ok=await load();
+    if(!alive||!ok||write!=='uncertain'||pending!==target)return;
+    const found=readback(target,lists);
+    pending=null;write='idle';error='';testNote='';
+    if(target.kind==='create'){
+      if(found.kind==='applied'){draft=null;editing=null;notice=`Import list "${found.item?.name??target.name}" was saved. Review it before changing it again.`;}
+      else notice=`No saved ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list is named "${target.name}". Your draft is kept; review it and save again.`;
+    }else if(target.kind==='update'){
+      if(found.kind==='not_applied'){editing=found.item;notice=`Saved import list "${target.name}" is unchanged. Your edits are kept; review them and save again.`;}
+      else{draft=null;editing=null;notice=found.kind==='missing'?`Import list "${target.name}" no longer exists. The draft was closed.`:`Import list "${found.item?.name??target.name}" has a newer saved revision. The draft was closed; reopen it to review the saved settings.`;}
+    }else if(found.kind==='applied'){forget(target.id);notice=`Import list "${target.name}" was deleted.`;}
+    else notice=`Import list "${target.name}" still exists; it was not deleted.`;
+  }
+  // Drop per-list run state once a list is known to be gone.
+  function forget(id:string) {
+    pollTokens.set(id,(pollTokens.get(id)??0)+1);
+    if(historyFor===id)historyFor=null;
+    if(itemsFor?.id===id)itemsFor=null;
+    delete runs[id];delete runErrors[id];
   }
 
   function choosePick(name:string) {
@@ -86,15 +118,15 @@
   }
   function startAdd() {
     const found=pickable;
-    if(!found||busy||!lookupsReady||!supportedDomains(found).includes(pickMedia))return;
+    if(!found||writeLocked||!lookupsReady||!supportedDomains(found).includes(pickMedia))return;
     editing=null;draft=blankDraft(found,pickMedia);notice='';error='';testNote='';
   }
   function startEdit(l:ImportList) {
     const found=schema.find(s=>s.implementation===l.implementation);
-    if(!found||busy||!lookupsReady)return;
+    if(!found||writeLocked||!lookupsReady)return;
     editing=l;draft=draftFromList(l,found);notice='';error='';testNote='';
   }
-  function cancel() {if(busy)return;draft=null;editing=null;error='';testNote='';}
+  function cancel() {if(writeLocked)return;draft=null;editing=null;error='';testNote='';}
   function built() {
     if(!draft||!impl)return null;
     const input=buildInput(draft,impl,editing?.secrets_configured??[]);
@@ -102,19 +134,24 @@
     return input.data;
   }
   async function save() {
-    if(!draft||busy)return;
+    if(!draft||writeLocked)return;
     const input=built();
     if(!input)return;
+    const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,media:input.media_type};
     write='busy';error='';notice='';
     const result=editing?await updateImportList(editing.id,input):await createImportList(input);
     if(!alive)return;
-    if(!result.ok){write=result.status===undefined||result.status>=500?'uncertain':'idle';error=result.error;return;}
+    if(!result.ok){
+      // A definite rejection (4xx) stays recoverable; a lost response or 5xx may follow a commit.
+      if(uncertainFailure(result)){pending=target;write='uncertain';}else write='idle';
+      error=result.error;return;
+    }
     write='idle';notice=`Import list "${result.data.name}" saved.`;
     // Typed secrets leave state with the draft.
     draft=null;editing=null;testNote='';await loadLists();
   }
   async function runTest() {
-    if(!draft||busy)return;
+    if(!draft||writeLocked)return;
     const input=built();
     if(!input)return;
     testing=true;error='';testNote='';
@@ -125,7 +162,7 @@
     testNote=describeTest(result.data);
   }
   async function testSaved(l:ImportList) {
-    if(busy)return;
+    if(writeLocked)return;
     testing=true;error='';notice='';
     const result=await testSavedImportList(l.id);
     if(!alive)return;
@@ -134,16 +171,16 @@
     notice=`${l.name}: ${describeTest(result.data)}`;
   }
   async function remove(l:ImportList) {
-    if(busy||!window.confirm(`Delete import list "${l.name}"? Its sync history is discarded; series and movies it added stay in the library.`))return;
+    if(writeLocked||!window.confirm(`Delete import list "${l.name}"? Its sync history is discarded; series and movies it added stay in the library.`))return;
     write='busy';error='';notice='';
     const result=await deleteImportList(l.id);
     if(!alive)return;
+    if(!result.ok){
+      if(uncertainFailure(result)){pending={kind:'delete',id:l.id,name:l.name};write='uncertain';}else write='idle';
+      error=result.error;return;
+    }
     write='idle';
-    if(!result.ok){error=result.error;return;}
-    pollTokens.set(l.id,(pollTokens.get(l.id)??0)+1);
-    if(historyFor===l.id)historyFor=null;
-    if(itemsFor?.id===l.id)itemsFor=null;
-    delete runs[l.id];
+    forget(l.id);
     notice=`Import list "${l.name}" deleted.`;await loadLists();
   }
 
@@ -178,7 +215,7 @@
     for(const id of [...paused])void poll(id);
   }
   async function syncNow(l:ImportList) {
-    if(busy)return;
+    if(writeLocked)return;
     error='';notice='';delete runErrors[l.id];
     const r=await syncImportList(l.id);
     if(!alive)return;
@@ -187,7 +224,7 @@
     if(isRunActive(r.data))void poll(l.id);else await finishRun(l.id);
   }
   async function syncAll() {
-    if(busy)return;
+    if(writeLocked)return;
     error='';notice='';
     const r=await syncAllImportLists();
     if(!alive)return;
@@ -283,17 +320,22 @@
     return()=>{alive=false;document.removeEventListener('visibilitychange',onVisibility);};
   });
 </script>
-<section aria-label="Import lists" aria-busy={loading||busy}>
+<section aria-label="Import lists" aria-busy={loading||inFlight}>
   <h2>Import lists</h2>
   <p>Import lists add series and movies from external sources on a schedule. Credentials are write-only: they are stored encrypted and never shown again. A list with automatic add turned off records what it finds without adding anything.</p>
   {#if loading}<p role="status">Loading import lists…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if lookupError}<p role="alert">{lookupError}</p>{/if}
   {#if notice}<p role="status" aria-label="Notice">{notice}</p>{/if}
-  {#if write==='uncertain'}<p role="alert">Write outcome unknown. Reload before another write.</p>{/if}
+  {#if write==='uncertain'}
+    <div role="alert">
+      <p>Write outcome unknown. Reload before another write.{draft?' Your draft is kept.':''}</p>
+      <button type="button" disabled={loading||inFlight} onclick={()=>void reconcile()}>Reload import lists</button>
+    </div>
+  {/if}
   {#if !draft}
     <div class="toolbar">
-      <button type="button" disabled={busy||loading||lists.length===0} onclick={syncAll}>Sync all</button>
+      <button type="button" disabled={writeLocked||loading||lists.length===0} onclick={syncAll}>Sync all</button>
     </div>
     <ul class="list-items" aria-label="Configured import lists">
       {#each lists as l (l.id)}
@@ -310,12 +352,12 @@
           {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run)}</p>{/if}
           {#if runErrors[l.id]}<p role="alert">{runErrors[l.id]}</p>{/if}
           <div class="actions">
-            <button type="button" disabled={busy||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={`Sync now ${l.name}`}>Sync now</button>
-            <button type="button" disabled={busy||!lookupsReady} onclick={()=>startEdit(l)} aria-label={`Edit ${l.name}`}>Edit</button>
-            <button type="button" disabled={busy} onclick={()=>testSaved(l)} aria-label={`Test ${l.name}`}>Test</button>
+            <button type="button" disabled={writeLocked||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={`Sync now ${l.name}`}>Sync now</button>
+            <button type="button" disabled={writeLocked||!lookupsReady} onclick={()=>startEdit(l)} aria-label={`Edit ${l.name}`}>Edit</button>
+            <button type="button" disabled={writeLocked} onclick={()=>testSaved(l)} aria-label={`Test ${l.name}`}>Test</button>
             <button type="button" aria-expanded={historyFor===l.id} onclick={()=>toggleHistory(l)} aria-label={`Recent syncs ${l.name}`}>Recent syncs</button>
             <button type="button" aria-expanded={itemsFor?.id===l.id} onclick={()=>openItems(l)} aria-label={`Items ${l.name}`}>Items</button>
-            <button type="button" disabled={busy} onclick={()=>remove(l)} aria-label={`Delete ${l.name}`}>Delete</button>
+            <button type="button" disabled={writeLocked} onclick={()=>remove(l)} aria-label={`Delete ${l.name}`}>Delete</button>
           </div>
           {#if historyFor===l.id}
             <div role="group" aria-label={`Recent syncs for ${l.name}`} class="sub">
@@ -353,20 +395,20 @@
     </ul>
     <form class="add" onsubmit={e=>{e.preventDefault();startAdd();}} aria-label="Add import list">
       <label>Implementation
-        <select aria-label="Implementation" disabled={busy||loading} value={pickImpl} onchange={e=>choosePick(e.currentTarget.value)}>
+        <select aria-label="Implementation" disabled={writeLocked||loading} value={pickImpl} onchange={e=>choosePick(e.currentTarget.value)}>
           {#each schema as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
         </select>
       </label>
       <label>Media type
-        <select aria-label="List media type" disabled={busy||loading} bind:value={pickMedia}>
+        <select aria-label="List media type" disabled={writeLocked||loading} bind:value={pickMedia}>
           {#each pickable?supportedDomains(pickable):[] as d (d)}<option value={d}>{DOMAIN_LABELS[d]}</option>{/each}
         </select>
       </label>
-      <button type="submit" disabled={busy||loading||!lookupsReady||!pickable}>Add list</button>
+      <button type="submit" disabled={writeLocked||loading||!lookupsReady||!pickable}>Add list</button>
     </form>
   {:else if impl}
     <form onsubmit={e=>{e.preventDefault();void save();}} aria-label={editing?`Edit ${editing.name}`:`Add ${impl.label}`}>
-      <fieldset disabled={busy}>
+      <fieldset disabled={writeLocked}>
         <legend>{editing?'Edit':'Add'} {impl.label} ({DOMAIN_LABELS[draft.media]})</legend>
         <p>{impl.description}</p>
         <label>Name<input bind:value={draft.name} autocomplete="off" required/></label>

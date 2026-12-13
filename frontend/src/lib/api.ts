@@ -296,7 +296,9 @@ export const deleteSearchCommand = (id:string) => validOperation(id) ? request<v
 // Existing-library import wizard: point at a root folder, list its unmapped subfolders, match
 // each to a metadata lookup result and create it (there is no bulk-create endpoint; each folder
 // is one addLibrary call), then adopt on-disk files via a rescan command.
-export const listRootFolders = (domain: MediaDomain, offset = 0) => request<ApiPage<RootFolder>>(`/api/v1/${domain}/root-folders?limit=50&offset=${offset}`, undefined, undefined, true);
+/** Root-folder page size; the backend accepts 1-100 and lists roots by ascending id. */
+export const ROOT_FOLDER_PAGE_SIZE = 50;
+export const listRootFolders = (domain: MediaDomain, offset = 0) => request<ApiPage<RootFolder>>(`/api/v1/${domain}/root-folders?limit=${ROOT_FOLDER_PAGE_SIZE}&offset=${offset}`, undefined, undefined, true);
 export const getRootFolder = (domain: MediaDomain, id: number) => validId(id) ? request<RootFolder>(`/api/v1/${domain}/root-folders/${id}`, undefined, undefined, true) : invalid<RootFolder>();
 export const createRootFolder = (domain: MediaDomain, path: string) => path.trim().length > 0 && path.length <= 4096 ? request<RootFolder>(`/api/v1/${domain}/root-folders`, { path }, 'POST', true) : Promise.resolve<Result<RootFolder>>({ ok: false, error: 'Root folder path is required.' });
 export const createRescanCommand = (domain: MediaDomain, targetId: number, priority: CommandPriority = 'normal') => validId(targetId) ? request<RescanBatch>(`/api/v1/${domain}/rescan-commands`, { target_id: targetId, priority }, 'POST', true) : invalid<RescanBatch>();

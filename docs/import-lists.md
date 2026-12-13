@@ -216,6 +216,17 @@ nav button and is mounted lazily.
   minimum availability (movies), search on add, automatic add, interval, all scoped to the chosen
   domain. Save is blocked client-side (mirroring the server) when automatic add lacks a profile or
   root folder. Test fetches the unsaved draft and writes nothing.
+* Unknown write outcomes: a lost response or 5xx from a create, update or delete locks every list
+  write (Add, Edit, Save, Test, Sync now, Sync all, Delete) in both controls and handlers until
+  "Reload import lists" reads the complete saved list. The pending write is identified by a stable
+  key: a create by media domain plus case-insensitive name (the backend's uniqueness rule), an
+  update by ID plus expected revision, a delete by ID. If the readback shows the write took effect
+  the draft closes; if it shows no effect the draft is kept for an explicit retry. A failed
+  readback keeps both the lock and the draft; navigating away does not unlock. Definite 4xx
+  rejections stay editable. No write is retried automatically. `frontend/tests/ux-recovery-browser.mjs`
+  covers these paths with transport faults injected against an in-process mock API;
+  `frontend/tests/import-lists-browser.mjs` also lets the real fixture commit a create, drops its
+  response, and checks the lock holds until Reload finds the saved list without a duplicate.
 * Sync status: after "Sync now" the panel polls the runs endpoint sequentially (1 s backing off to
   5 s, at most 600 polls, paused while the tab is hidden, stopped on unmount or a terminal run) and
   shows Queued / Running / Succeeded / Failed with the fetched, added, existing, excluded,

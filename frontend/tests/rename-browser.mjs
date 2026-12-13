@@ -3,11 +3,10 @@
 // durable rename events. Files are real; nothing is mocked except the fixture's catalogue.
 import assert from 'node:assert/strict';
 import {mkdir,readdir,readFile,writeFile,stat} from 'node:fs/promises';
-import {pathToFileURL} from 'node:url';
 const origin=process.env.UI_URL,scratch=process.env.UI_SCRATCH;
 assert.ok(origin&&scratch,'Set UI_URL and UI_SCRATCH');assert.equal(new URL(origin).hostname,'127.0.0.1');assert.ok(scratch.startsWith('/'));
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const { launchChromium } = await import('./playwright.mjs');
+const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(15000);
 const errors=[],writes=[];page.on('pageerror',e=>errors.push(e.message));
 page.on('request',r=>{const u=new URL(r.url());if(u.pathname.startsWith('/api/v1/')&&!['GET','HEAD'].includes(r.method()))writes.push(`${r.method()} ${u.pathname}`);});

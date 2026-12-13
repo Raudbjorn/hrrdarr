@@ -3,13 +3,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
-const { chromium } = await import(
-	pathToFileURL(
-		process.env.PLAYWRIGHT_MODULE ||
-			"/usr/lib/node_modules/playwright/index.mjs",
-	).href
-);
+const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL,
 	scratch = process.env.UI_SCRATCH,
 	shots = process.env.UI_SCREENSHOT_DIR;
@@ -26,12 +20,7 @@ const receiver = http.createServer((req, res) => {
 });
 await new Promise((r) => receiver.listen(0, "127.0.0.1", r));
 const hook = `http://127.0.0.1:${receiver.address().port}`;
-const browser = await chromium.launch({
-	headless: true,
-	...(process.env.PLAYWRIGHT_EXECUTABLE
-		? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE }
-		: {}),
-});
+const browser = await launchChromium();
 const page = await browser.newPage();
 page.setDefaultTimeout(15000);
 const errors = [];
@@ -185,9 +174,37 @@ try {
 	);
 	await panel.getByRole("button", { name: "Cancel", exact: true }).click();
 	await panel.getByText("No notifications are configured.").waitFor();
+	// A create the real server commits but whose response is lost locks every write until an
+	// explicit readback finds the saved record by name; nothing is retried automatically.
+	let probePosts = 0;
+	const loseFirstPost = async (route) => {
+		if (route.request().method() !== "POST" || probePosts++ > 0) return route.fallback();
+		await route.fetch(); // the real fixture commits the create
+		await route.abort("failed"); // the browser never receives the response
+	};
+	await page.route("**/api/v1/notifications", loseFirstPost);
+	await panel.getByLabel("Add notification").selectOption({ label: "Webhook" });
+	await panel.getByLabel("Name", { exact: true }).fill("Lost response probe");
+	await panel.getByLabel(/^URL/).fill(`${hook}/lost`);
+	await tv.getByLabel("On series add", { exact: true }).check();
+	await panel.getByRole("button", { name: "Save", exact: true }).click();
+	await panel.getByText("Write outcome unknown. Reload before another write.", { exact: false }).waitFor();
+	assert.equal(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled(), true, "Save is locked");
+	await panel.locator("form").evaluate((form) => form.requestSubmit());
+	await page.waitForTimeout(250);
+	await page.unroute("**/api/v1/notifications", loseFirstPost);
+	assert.equal(probePosts, 1, "no second POST while the outcome is unknown");
+	const probeCount = async () => (await api("/api/v1/notifications")).items.filter((n) => n.name === "Lost response probe").length;
+	assert.equal(await probeCount(), 1, "the lost POST committed on the real server");
+	await panel.getByRole("button", { name: "Reload notifications", exact: true }).click();
+	await panel.getByText('Notification "Lost response probe" was saved.', { exact: false }).waitFor();
+	assert.equal(await probeCount(), 1, "readback does not create a duplicate");
+	page.once("dialog", (d) => d.accept());
+	await panel.getByRole("button", { name: "Delete Lost response probe", exact: true }).click();
+	await panel.getByText("No notifications are configured.").waitFor();
 	assert.deepEqual(errors, []);
 	console.log(
-		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft.",
+		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create with a lost response locked until readback.",
 	);
 } catch (error) {
 	await page

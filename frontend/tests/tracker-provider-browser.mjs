@@ -4,8 +4,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdir,realpath} from 'node:fs/promises';
 import {isAbsolute,join,resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.equal(new URL(origin).hostname,'127.0.0.1');
 const fixture=JSON.parse(process.env.UI_FIXTURE_JSON);assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
 // Evidence stays in an explicitly selected ignored iteration123 directory, independent of cwd.
@@ -38,7 +37,7 @@ const server=createServer((request,response)=>{
 await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
 const port=server.address().port,base=`http://127.0.0.1:${port}`;
 
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});

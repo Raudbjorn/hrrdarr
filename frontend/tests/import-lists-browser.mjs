@@ -4,8 +4,7 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
 assert.ok(fixture.list_origin&&fixture.tv_path&&fixture.movie_path,'fixture must provide list_origin, tv_path and movie_path');
@@ -13,7 +12,7 @@ const artifacts=process.env.UI_SCREENSHOT_DIR;
 assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration122(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration122 artifact directory');
 await mkdir(artifacts,{recursive:true});
 const TOKEN='bearer-secret-token-9f3a';
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 page.on('dialog',d=>{void d.accept();});
@@ -251,6 +250,32 @@ try{
  await panel.getByText('No import lists are configured.').waitFor();
  assert.deepEqual(await lists(),[]);
  assert.equal((await library('tv')).filter(s=>[202,203].includes(s.tvdb_id)).length,2);
+
+ // --- A create the real server commits but whose response is lost locks list writes until an
+ // explicit readback finds it by domain and name; nothing is retried automatically.
+ let probePosts=0;
+ const loseFirstPost=async route=>{if(route.request().method()!=='POST'||probePosts++>0)return route.fallback();await route.fetch();await route.abort('failed');};
+ await page.route('**/api/v1/importlist',loseFirstPost);
+ await addList('Custom list','tv');
+ const probe=panel.getByRole('form',{name:'Add Custom list'});
+ await probe.getByLabel('Name',{exact:true}).fill('Lost response probe');
+ await probe.getByLabel('Enabled',{exact:true}).uncheck();
+ await probe.getByLabel(/^List URL/).fill(`${fixture.list_origin}/feed/tv`);
+ await probe.getByLabel('Bearer token',{exact:true}).fill(TOKEN);
+ await probe.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByText('Write outcome unknown. Reload before another write.',{exact:false}).waitFor();
+ assert.equal(await probe.getByRole('button',{name:'Save',exact:true}).isDisabled(),true,'Save is locked');
+ await probe.evaluate(form=>form.requestSubmit());
+ await page.waitForTimeout(250);
+ await page.unroute('**/api/v1/importlist',loseFirstPost);
+ assert.equal(probePosts,1,'no second POST while the outcome is unknown');
+ assert.equal((await lists()).filter(l=>l.name==='Lost response probe').length,1,'the lost POST committed on the real server');
+ await panel.getByRole('button',{name:'Reload import lists',exact:true}).click();
+ await panel.getByText('Import list "Lost response probe" was saved.',{exact:false}).waitFor();
+ assert.equal((await lists()).length,1,'readback does not create a duplicate');
+ await panel.getByRole('button',{name:'Delete Lost response probe',exact:true}).click();
+ await panel.getByText('Import list "Lost response probe" deleted.').waitFor();
+ assert.deepEqual(await lists(),[]);
  assert.deepEqual(errors,[]);
- console.log('Import lists browser passed: add/validate/test/save, write-only token, sync queued->succeeded added=2 with profile+tag, items view, second sync adds nothing, movie exclusion skip, broken feed keeps state, secret clear, sync all, exclusion single+bulk delete, 390px no overflow, delete.');
+ console.log('Import lists browser passed: add/validate/test/save, write-only token, sync queued->succeeded added=2 with profile+tag, items view, second sync adds nothing, movie exclusion skip, broken feed keeps state, secret clear, sync all, exclusion single+bulk delete, 390px no overflow, delete, committed create with a lost response locked until readback.');
 }catch(error){await page.screenshot({path:join(artifacts,'import-lists-failure.png'),fullPage:true}).catch(()=>{});throw error;}finally{await browser.close();}

@@ -35,7 +35,7 @@ and real policy routes for both-domain isolation, dirty-draft confirmation,
 navigation retention, normalized empty values, concurrent-writer conflicts, and a
 committed write whose response is lost. An intercepted failed readback checks that
 another write remains blocked until successful readback. Run with `UI_URL` and the
-existing Playwright installation as for `revision-policy-browser.mjs`.
+locked Playwright dependency ([browser toolchain](library-ui.md#browser-toolchain)).
 
 ## Not claimed
 

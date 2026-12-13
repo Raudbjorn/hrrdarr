@@ -7,8 +7,7 @@
 // overlap these seeded subfolders and every create below would then hit a real path conflict.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE || '/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL;
 const tvPath = process.env.UI_TV_ROOT;
 const moviePath = process.env.UI_MOVIE_ROOT;
@@ -26,7 +25,7 @@ writeFileSync(`${tvPath}/Second Fixture Show/Second.Fixture.Show.S01E01.mkv`, Bu
 mkdirSync(`${moviePath}/Fixture Import Movie`, { recursive: true });
 writeFileSync(`${moviePath}/Fixture Import Movie/Fixture.Import.Movie.2021.1080p.WEB-DL.mkv`, Buffer.alloc(65536));
 
-const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE } : {}) });
+const browser = await launchChromium();
 const page = await browser.newPage();
 page.setDefaultTimeout(15000);
 const errors = [];

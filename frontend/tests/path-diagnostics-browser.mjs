@@ -4,8 +4,7 @@
 import assert from 'node:assert/strict';
 import {copyFile,mkdir,readFile,realpath,rename,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join,resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,providerOrigin=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,providerOrigin])assert.equal(new URL(value).hostname,'127.0.0.1');
 assert.ok(process.env.UI_SCRATCH&&isAbsolute(process.env.UI_SCRATCH));
@@ -20,7 +19,7 @@ const screenshotDirectory=await realpath(screenshotRequested);
 assert.match(screenshotDirectory,/\/\.do-not-commit\/loop\/iteration103(?:[-/]|$)/,'Screenshot directory must resolve to ignored iteration103 artifacts');
 const screenshotRun=`${Date.now()}-${process.pid}`,screenshots=[];
 async function screenshot(name){const path=join(screenshotDirectory,`iteration103-${name}-${screenshotRun}.png`);await page.screenshot({path});screenshots.push(path);}
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(20000);
 const errors=[],external=[],writes=[],reconciliations=[],overlays=[];
