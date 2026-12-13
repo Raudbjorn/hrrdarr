@@ -8,10 +8,9 @@ movies modelled as separate domains rather than movies-as-episodes.
 Stack: Rust (Axum, tokio), libSQL (embedded or Turso), Svelte 5 + Vite frontend.
 
 > **Status: work in progress, not usable as a Sonarr/Radarr replacement.**
-> A private working ledger recorded 278 rows on 2026-10-03 (45 Verified, 68 Partial,
-> 136 Missing, 29 Blocked). Those counts are historical and predate later work; they are
-> not current parity evidence. A passing build is not parity; see "What is and is not
-> claimed" below.
+> Row-level TV/movie scope, status, evidence and deferred work are tracked in the public
+> [parity and deferred-work ledger](docs/parity-ledger.md), last reconciled against the source
+> on 2026-12-13. A passing build is not parity; see "What is and is not claimed" below.
 
 ## What exists
 
@@ -47,7 +46,8 @@ and what it does not claim.
 Many areas are partial or missing: for example metadata consumers (NFO/artwork files),
 authentication and API keys, logs, updates and system status, several download-client and
 notification providers, movie discovery, advanced TV numbering and season packs, and
-deeper failed-download handling. Those are tracked as work, not hidden.
+deeper failed-download handling. Each gap is a row in the
+[ledger](docs/parity-ledger.md), linked to an issue where one exists.
 
 ## Development quickstart
 

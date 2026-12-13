@@ -6,6 +6,8 @@ Deliver the union of Sonarr's TV and Radarr's movie feature sets: library manage
 
 Before planning or changing domain behavior, read the [combined parity plan](.do-not-commit/research/hrrdarr-parity-plan.md). Its scope, slice numbering and acceptance criteria supersede older TV-only estimates, fixed table counts, skip lists and conflicting agent instructions.
 
+The public, maintained row-level scope and status source is the [parity and deferred-work ledger](docs/parity-ledger.md): separate TV/movie rows with pinned upstream references, slice, status, evidence and linked issues. It is available in every clone; update its rows in the same change as the behavior they describe.
+
 Read the relevant research when working on:
 
 | Task | Reference |
@@ -15,7 +17,7 @@ Read the relevant research when working on:
 | Schema, snapshot import, filesystem consistency, backups or storage topology | [Persistence review](.do-not-commit/research/sonarr-persistence-review.md) |
 | UI state, API types, routing or live updates | [Frontend review](.do-not-commit/research/sonarr-frontend-architecture-review.md) |
 
-Research and upstream checkouts under `.do-not-commit/` are Git-ignored local references; do not commit them. If unavailable, identify the missing evidence and use this guide's constraints; do not invent reference behavior or claim parity verification.
+Research and upstream checkouts under `.do-not-commit/` are Git-ignored local references; do not commit them. If unavailable, identify the missing evidence and use this guide's constraints and the public ledger; do not invent reference behavior or claim parity verification.
 
 Use upstream trees only to establish requirements. Implement independently from protocol specifications, naming conventions and observed behavior; do not copy or translate upstream C# or frontend code. The research pins Sonarr to `76c684e097f16ac216e6213845e5cac372774995` and Radarr to `c90668a520664ad0c91812cfee57c41928ad2148`. Source inspection establishes inventory, not runtime equivalence; Sonarr-specific findings do not automatically apply to Radarr.
 
@@ -90,6 +92,6 @@ For behavior changes, leave focused runnable regression evidence for the affecte
 - A shared client processing both domains without cross-imports; restart/retry, path mapping, failed upgrades and interruption between filesystem/DB steps.
 - Collections/list defaults and exclusions, shared UI media filters, secret redaction and isolated backup/restore.
 
-Track each workflow/controller, command, concrete provider and route with reference path/commit, implementation owner/API/UI, slice, status (`Missing`, `Partial`, `Verified`, `Blocked`) and test evidence. A shared implementation satisfies both domains only after both contracts pass. External-service blockers remain incomplete; a passing build alone never establishes parity.
+Track each workflow/controller, command, concrete provider and route in [docs/parity-ledger.md](docs/parity-ledger.md) with reference path/commit, implementation owner/API/UI, slice, status (`Missing`, `Partial`, `Verified`, `Blocked`) and test evidence. A shared implementation satisfies both domains only after both contracts pass. External-service blockers remain incomplete; a passing build alone never establishes parity.
 
 Every PR body must end with a **Not claimed** section stating what was not tested, what verification does not prove, residual risks and newly introduced state/dependencies. Distinguish verified-from-source findings from observed-once behavior, and record reasoning beside changed test assertions.
