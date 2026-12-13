@@ -5,10 +5,11 @@
 //! missing component and the rest appended lexically) and compared in lexical and resolved form.
 //!
 //! Limits: bind mounts and other mount aliases are not symlinks, so two paths naming one directory
-//! through different mounts are not detected. Resolution observes the filesystem at one instant; a
-//! symlink swapped after the last check is not seen (the engine rechecks before publishing).
+//! through different mounts are not detected. Resolution observes the filesystem at one instant;
+//! every check (including [`FolderAliases::recheck`]) resolves both sides again, but a symlink
+//! swapped after the last check is not seen (the engine rechecks just before publishing).
 use std::{
-    collections::HashMap,
+    collections::BTreeSet,
     ffi::OsString,
     fs, io,
     path::{Component, Path, PathBuf},
@@ -101,44 +102,45 @@ fn related(a: &Path, b: &Path) -> bool {
 }
 
 /// Overlap state for one candidate backup folder: the folder as configured, and every protected
-/// path already resolved (keyed by stored text), so a recheck under the write lock or before
-/// publication resolves only rows it has not seen.
+/// path compared so far (as stored), so the last recheck before publication needs no database
+/// read. Resolutions are never cached: a protected symlink retargeted between two checks is seen
+/// by the second.
 pub(crate) struct FolderAliases {
     folder: PathBuf,
-    known: HashMap<String, PathBuf>,
+    seen: BTreeSet<String>,
 }
 impl FolderAliases {
     pub(crate) fn new(folder: PathBuf) -> Self {
         Self {
             folder,
-            known: HashMap::new(),
+            seen: BTreeSet::new(),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
     /// Blocking. Whether the folder, lexically or resolved, equals, contains or lies inside any
-    /// protected path, lexically or resolved. The folder itself is resolved strictly: a folder that
-    /// cannot be resolved is refused by the caller (it could not be created or written either).
-    /// `TimedOut` when `deadline` passes before every path was compared.
+    /// protected path, lexically or resolved; every path is resolved afresh. The folder itself is
+    /// resolved strictly: a folder that cannot be resolved is refused by the caller (it could not
+    /// be created or written either). `TimedOut` when `deadline` passes before every path was
+    /// compared (checked before each path; a single stalled syscall is not interrupted).
     pub(crate) fn overlaps(&mut self, protected: &[String], deadline: Instant) -> io::Result<bool> {
+        self.seen.extend(protected.iter().cloned());
+        let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "alias check deadline");
+        if Instant::now() > deadline {
+            return Err(timed_out());
+        }
         let real = resolve(&self.folder, true)?;
         for stored in protected {
             if Instant::now() > deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "alias check deadline",
-                ));
+                return Err(timed_out());
             }
             let lexical = Path::new(stored);
             if !lexical.is_absolute() {
                 continue;
             }
-            let resolved = match self.known.get(stored) {
-                Some(resolved) => resolved.clone(),
-                None => {
-                    let resolved = resolve(lexical, false)?;
-                    self.known.insert(stored.clone(), resolved.clone());
-                    resolved
-                }
-            };
+            let resolved = resolve(lexical, false)?;
             for side in [self.folder.as_path(), real.as_path()] {
                 if related(side, lexical) || related(side, &resolved) {
                     return Ok(true);
@@ -147,11 +149,47 @@ impl FolderAliases {
         }
         Ok(false)
     }
-    /// Blocking. Re-resolves the folder against every protected path already checked, without a
+    /// Blocking. Re-resolves the folder and every protected path already compared, without a
     /// database read (the last step before publication).
     pub(crate) fn recheck(&mut self, deadline: Instant) -> io::Result<bool> {
-        let protected: Vec<String> = self.known.keys().cloned().collect();
+        let protected: Vec<String> = self.seen.iter().cloned().collect();
         self.overlaps(&protected, deadline)
+    }
+}
+
+/// Test-only pause points inside blocking closures, keyed by backup folder so parallel tests
+/// never observe each other's hooks.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+    type Hook = Arc<dyn Fn() + Send + Sync>;
+    static HOOKS: Mutex<Vec<(PathBuf, &'static str, Hook)>> = Mutex::new(Vec::new());
+    pub(crate) fn install(
+        folder: &Path,
+        point: &'static str,
+        hook: impl Fn() + Send + Sync + 'static,
+    ) {
+        HOOKS
+            .lock()
+            .unwrap()
+            .push((folder.to_owned(), point, Arc::new(hook)));
+    }
+    pub(crate) fn remove(folder: &Path) {
+        HOOKS.lock().unwrap().retain(|(f, _, _)| f != folder);
+    }
+    pub(crate) fn run(folder: &Path, point: &'static str) {
+        let hook = HOOKS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(f, p, _)| f == folder && *p == point)
+            .map(|(_, _, hook)| hook.clone());
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 
@@ -252,6 +290,20 @@ mod tests {
         assert!(!check.overlaps(&protected, deadline).unwrap());
         fs::remove_file(s.0.join("outside")).unwrap();
         symlink(&media, s.0.join("outside")).unwrap();
+        assert!(check.recheck(deadline).unwrap());
+        // A protected symlink retargeted onto the folder after the first check is resolved
+        // again by the recheck, not compared through its earlier resolution.
+        let old_target = s.0.join("media-old");
+        let backup_root = s.0.join("backup-root");
+        fs::create_dir(&old_target).unwrap();
+        fs::create_dir(&backup_root).unwrap();
+        symlink(&old_target, s.0.join("library")).unwrap();
+        let retargeted = vec![text(s.0.join("library"))];
+        let mut check = FolderAliases::new(backup_root.clone());
+        assert!(!check.overlaps(&retargeted, deadline).unwrap());
+        assert!(!check.recheck(deadline).unwrap());
+        fs::remove_file(s.0.join("library")).unwrap();
+        symlink(&backup_root, s.0.join("library")).unwrap();
         assert!(check.recheck(deadline).unwrap());
         assert_eq!(
             check

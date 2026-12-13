@@ -608,7 +608,8 @@ async fn destination(
         .map_err(|refusal| match refusal {
             AliasRefusal::Overlap => UNSAFE,
             AliasRefusal::Unresolvable => FOLDER,
-            AliasRefusal::TimedOut => TIMEOUT,
+            // The single alias-check permit was held past the budget (a stalled resolution).
+            AliasRefusal::TimedOut | AliasRefusal::Busy => TIMEOUT,
             AliasRefusal::Storage => STORAGE,
         })?;
     Ok((folder, stored.retention_days, aliases))
@@ -733,8 +734,10 @@ async fn run(
         if Instant::now() > deadline {
             return Err(TIMEOUT);
         }
-        // A symlink swapped onto a protected path since `destination` is refused here, just
-        // before publication (a swap after this point is not detected).
+        #[cfg(test)]
+        super::aliases::hooks::run(&publish_folder, "recheck");
+        // A symlink swapped onto a protected path since `destination` (on either side) is
+        // refused here, just before publication (a swap after this point is not detected).
         match aliases.recheck(deadline) {
             Ok(false) => {}
             Ok(true) => return Err(UNSAFE),
@@ -888,6 +891,56 @@ mod tests {
         .await;
         assert!(encrypted_credentials(broken).await.is_err());
         assert!(encrypted_credentials(dir.join("absent.db")).await.is_err());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn protected_symlink_retargeted_onto_the_folder_before_publication_is_refused() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("hrrdarr-retarget-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let base = fs::canonicalize(&base).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                super::super::aliases::hooks::remove(&self.0.join("Backups"));
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+        // `/library` initially points at `/media-old`; the default folder is `Backups` beside
+        // the database and is unrelated to it lexically and resolved.
+        let old_target = base.join("media-old");
+        let folder = base.join("Backups");
+        let library = base.join("library");
+        fs::create_dir(&old_target).unwrap();
+        symlink(&old_target, &library).unwrap();
+        let db = db::Database::open_local(&base.join("hrrdarr.db"))
+            .await
+            .unwrap();
+        db.connect()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO root_folders(media_type,path) VALUES('movies',?1)",
+                [library.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        // Between `destination` and the pre-publication recheck, the protected symlink is
+        // retargeted onto the backup folder.
+        let (link, target) = (library.clone(), folder.clone());
+        super::super::aliases::hooks::install(&folder, "recheck", move || {
+            fs::remove_file(&link).unwrap();
+            symlink(&target, &link).unwrap();
+        });
+        let failure = create_backup(&db, BackupType::Manual, BackupLimits::command())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.0, "backup_folder_unsafe");
+        assert_eq!(fs::read_link(&library).unwrap(), folder, "the hook ran");
+        let published: Vec<_> = fs::read_dir(folder.join("manual"))
+            .map(|entries| entries.map(|e| e.unwrap().file_name()).collect())
+            .unwrap_or_default();
+        assert!(published.is_empty(), "nothing published: {published:?}");
     }
     #[test]
     fn expired_inventory_never_reports_a_missing_backup_or_empty_list() {

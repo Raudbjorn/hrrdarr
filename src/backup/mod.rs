@@ -49,6 +49,10 @@ const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const MAX_PATH_BYTES: usize = 4096;
 const REQUEST_SECONDS: u64 = 10;
 static INVENTORY_WORK: Semaphore = Semaphore::const_new(1);
+/// Resolved-ancestry checks in flight, process-wide. A resolution blocked on a stalled mount keeps
+/// its permit until the syscall returns, so later saves and backups wait (until their deadline)
+/// instead of each stranding another blocking thread.
+static ALIAS_WORK: Semaphore = Semaphore::const_new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -396,11 +400,13 @@ pub(crate) enum AliasRefusal {
     /// The folder itself could not be resolved (so it could not be created or written either).
     Unresolvable,
     TimedOut,
+    /// Another resolution still held the single permit when `deadline` passed.
+    Busy,
     Storage,
 }
 /// Resolved-ancestry overlap: the folder and every protected path are compared lexically and
-/// after following symlinks, including through a nonexistent suffix. The filesystem work runs off
-/// the executor against `deadline`; `check` keeps the paths it has already resolved.
+/// after following symlinks, including through a nonexistent suffix. `check` records the paths
+/// compared so a later [`aliases::FolderAliases::recheck`] needs no database read.
 pub(crate) async fn aliases_media(
     c: &libsql::Connection,
     check: aliases::FolderAliases,
@@ -409,8 +415,27 @@ pub(crate) async fn aliases_media(
     let protected = protected_paths(c)
         .await
         .map_err(|_| AliasRefusal::Storage)?;
+    resolve_aliases(check, protected, deadline).await
+}
+/// Runs the filesystem work off the executor under [`ALIAS_WORK`]: waits for the permit until
+/// `deadline` (then `Busy`), and moves it into the blocking closure, so a caller that times out
+/// or disconnects never frees it while the resolution is still running.
+async fn resolve_aliases(
+    check: aliases::FolderAliases,
+    protected: Vec<String>,
+    deadline: Instant,
+) -> std::result::Result<aliases::FolderAliases, AliasRefusal> {
+    let permit = tokio::time::timeout_at(deadline.into(), ALIAS_WORK.acquire())
+        .await
+        .map_err(|_| AliasRefusal::Busy)?
+        .map_err(|_| AliasRefusal::Storage)?;
     let (check, outcome) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        #[cfg(test)]
+        aliases::hooks::run(check.folder(), "resolve");
         let mut check = check;
+        // shortcut: a stalled lstat/readlink cannot be cancelled; it keeps this thread and the
+        // permit until it returns.
         let outcome = check.overlaps(&protected, deadline);
         (check, outcome)
     })
@@ -442,6 +467,11 @@ fn alias_error(refusal: AliasRefusal) -> Error {
         AliasRefusal::Overlap => overlap_error(),
         AliasRefusal::Unresolvable => unwritable(),
         AliasRefusal::TimedOut => timeout(),
+        AliasRefusal::Busy => Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "backup_folder_check_busy",
+            "Another backup folder check is still running; try again shortly",
+        ),
         AliasRefusal::Storage => storage(),
     }
 }
@@ -805,8 +835,8 @@ async fn update_settings(
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
         let result = async {
-            // Recheck under the write lock so a concurrent library change cannot slip in; only
-            // protected paths not resolved above are resolved here.
+            // Recheck under the write lock so a concurrent library change cannot slip in; every
+            // protected path is resolved again, so a symlink retargeted since is seen too.
             if let Some(folder) = &folder {
                 if overlaps_media(&tx, folder).await? {
                     return Err(overlap_error());
@@ -891,6 +921,91 @@ mod tests {
         ] {
             assert!(valid_id(bad).is_err(), "{bad}");
         }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stalled_alias_resolution_strands_one_worker_and_reports_busy() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        // A unique folder keys the hook; resolution never creates it.
+        let folder =
+            std::env::temp_dir().join(format!("hrrdarr-alias-busy-{}", uuid::Uuid::new_v4()));
+        let entered = Arc::new(AtomicUsize::new(0));
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = Mutex::new(stalled);
+        let counter = entered.clone();
+        // Stands in for an lstat on a hung mount: only the first resolution stalls.
+        aliases::hooks::install(&folder, "resolve", move || {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = stalled
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(60));
+            }
+        });
+        let wait_for = |what: &'static str, done: Box<dyn Fn() -> bool>| async move {
+            let give_up = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < give_up, "{what}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let first = {
+            let folder = folder.clone();
+            tokio::spawn(async move {
+                resolve_aliases(
+                    aliases::FolderAliases::new(folder),
+                    Vec::new(),
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await
+                .is_ok()
+            })
+        };
+        let seen = entered.clone();
+        wait_for(
+            "first resolution reaches the stalled syscall",
+            Box::new(move || seen.load(Ordering::SeqCst) == 1),
+        )
+        .await;
+        // Its HTTP waiter gives up; the blocking resolution (and its permit) carries on.
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        for _ in 0..5 {
+            let save = resolve_aliases(
+                aliases::FolderAliases::new(folder.clone()),
+                Vec::new(),
+                Instant::now() + Duration::from_millis(30),
+            )
+            .await;
+            assert!(matches!(save, Err(AliasRefusal::Busy)));
+        }
+        assert_eq!(
+            entered.load(Ordering::SeqCst),
+            1,
+            "timed-out saves never started another blocking resolution"
+        );
+        assert_eq!(ALIAS_WORK.available_permits(), 0);
+        release.send(()).unwrap();
+        wait_for(
+            "the stalled resolution returns its permit when it finishes",
+            Box::new(|| ALIAS_WORK.available_permits() == 1),
+        )
+        .await;
+        let after = resolve_aliases(
+            aliases::FolderAliases::new(folder.clone()),
+            Vec::new(),
+            Instant::now() + Duration::from_secs(10),
+        )
+        .await;
+        assert!(after.is_ok(), "checks resume once the stall clears");
+        assert_eq!(entered.load(Ordering::SeqCst), 2);
+        aliases::hooks::remove(&folder);
+        assert_eq!(
+            alias_error(AliasRefusal::Busy).1,
+            "backup_folder_check_busy"
+        );
     }
     #[tokio::test]
     async fn timed_out_inventory_holds_admission_until_blocking_work_finishes() {
