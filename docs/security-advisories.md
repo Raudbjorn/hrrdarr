@@ -13,9 +13,9 @@ its cross-references) and the repository's Dependabot alerts.
 
 ### Resolution: the legacy TLS stack is removed
 
-Before this change, `Cargo.lock` carried two rustls stacks. The current stack (rustls 0.23.46,
-rustls-webpki 0.103.15) comes from the direct `rustls` dependency and `reqwest`, and is outside
-every advisory listed below. The legacy stack (rustls 0.22.4, rustls-webpki 0.102.8, hyper-rustls
+Before this change, `Cargo.lock` carried two rustls stacks. The current stack (rustls 0.23.46 and
+rustls-webpki, now 0.103.16) comes from the direct `rustls` dependency and `reqwest`, and is
+outside every advisory listed below. The legacy stack (rustls 0.22.4, rustls-webpki 0.102.8, hyper-rustls
 0.25.0, tokio-rustls 0.25.0) came only from `libsql` 0.9.30's default `tls` feature. No newer
 release on those lines fixes it, and libsql 0.10.0 still requires `hyper-rustls ^0.25`.
 
@@ -25,7 +25,8 @@ hrrdarr now depends on `libsql = { version = "0.9.30", default-features = false,
 - With `tls` off, hyper-rustls 0.25 and the whole legacy stack are absent from `Cargo.lock`.
 - With `replication` and `sync` off (embedded replicas and offline sync, which hrrdarr never
   used), tonic 0.11, `libsql_replication` and their dependencies are also gone. No package was
-  added or upgraded; the lockfile change only removes packages (313 to 265 entries).
+  added or upgraded by that change; it only removes packages (313 to 265 entries). The
+  rustls-webpki patch update listed under "Other advisory matches" is a separate change.
 - libsql's default features had also enabled tokio's `process` feature for the whole build. Only
   `tests/commands_api.rs` uses it, so it is now a dev-dependency feature and production builds no
   longer compile it. Features that only libsql had enabled and no hrrdarr code uses (for example
@@ -80,7 +81,7 @@ connector is still needed.
 | Alert | Advisory | Affected range | Before | After |
 | --- | --- | --- | --- | --- |
 | #1 | [GHSA-8m95-fffc-h4c5](https://github.com/advisories/GHSA-8m95-fffc-h4c5) (CVE-2025-47736), parser crash on invalid UTF-8 | libsql-sqlite3-parser <= 0.13.0, no patched release | 0.13.0 via libsql | Unchanged: still required by remote mode. Assessed below; dismissal recommended |
-| #2 | [GHSA-pwjx-qhcg-rvj4](https://github.com/advisories/GHSA-pwjx-qhcg-rvj4) (RUSTSEC-2026-0049), CRL distribution-point matching | rustls-webpki >= 0.102.0-alpha.0, < 0.103.10 | 0.102.8, legacy stack | Package removed; the remaining 0.103.15 is outside the range |
+| #2 | [GHSA-pwjx-qhcg-rvj4](https://github.com/advisories/GHSA-pwjx-qhcg-rvj4) (RUSTSEC-2026-0049), CRL distribution-point matching | rustls-webpki >= 0.102.0-alpha.0, < 0.103.10 | 0.102.8, legacy stack | Package removed; the remaining 0.103.16 is outside the range |
 | #3 | [GHSA-965h-392x-2mh5](https://github.com/advisories/GHSA-965h-392x-2mh5) (RUSTSEC-2026-0098), URI name constraints | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Package removed |
 | #4 | [GHSA-xgp8-3hg3-c2mh](https://github.com/advisories/GHSA-xgp8-3hg3-c2mh) (RUSTSEC-2026-0099), wildcard name constraints | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Package removed |
 | #5 | [GHSA-82j2-j2ch-gfr8](https://github.com/advisories/GHSA-82j2-j2ch-gfr8) (RUSTSEC-2026-0104), CRL BIT STRING panic | rustls-webpki < 0.103.13 | 0.102.8 | Package removed |
@@ -139,14 +140,17 @@ Revisit when any of the following happens:
 ### Other advisory matches in Cargo.lock (outside issue #58)
 
 The OSV.dev query above also reports advisories that were not open Dependabot alerts when this
-was assessed. They are recorded here, not assessed:
+was assessed. One is fixed here; the rest are recorded, not assessed:
 
 - Removed with the legacy stack: `bincode` 1.3.3 (RUSTSEC-2025-0141), `rustls-pemfile` 2.2.0
   (RUSTSEC-2025-0134) and `webpki-roots` 1.0.9 (RUSTSEC-2026-0381).
-- Still present: `rustls-webpki` 0.103.15
-  ([RUSTSEC-2026-0382](https://osv.dev/vulnerability/RUSTSEC-2026-0382), distrusted emSign
-  intermediates, fixed in 0.103.16). This is the verifier that both reqwest and the remote-database
-  connector use, so updating it is the recommended follow-up.
+- Fixed: `rustls-webpki` 0.103.15 was affected by
+  [RUSTSEC-2026-0382](https://osv.dev/vulnerability/RUSTSEC-2026-0382) (distrusted emSign
+  intermediates). It is the verifier both reqwest and the remote-database connector use, so
+  `Cargo.lock` now pins the patch release 0.103.16
+  (`cargo update -p rustls-webpki --precise 0.103.16`). Re-resolution also pointed four
+  Windows-only dependency edges from `windows-sys` 0.52.0 to the already-locked 0.61.2; Linux
+  builds are unaffected.
 - Still present, not compiled for Linux targets: `webpki-root-certs` 1.0.9 (RUSTSEC-2026-0383,
   fixed in 1.0.10).
 - Still present, unrelated to TLS: `chrono` 0.4.45, `h2` 0.3.27, `quinn-proto` 0.11.18,
@@ -157,7 +161,7 @@ was assessed. They are recorded here, not assessed:
 
 ```sh
 cargo tree --locked -e normal -i rustls          # one copy: 0.23.x
-cargo tree --locked -e normal -i rustls-webpki   # one copy: 0.103.x
+cargo tree --locked -e normal -i rustls-webpki   # one copy: 0.103.16 or later
 cargo tree --locked -e normal -i libsql-sqlite3-parser
 grep -c '^name = "rustls"$' Cargo.lock           # 1
 ```
