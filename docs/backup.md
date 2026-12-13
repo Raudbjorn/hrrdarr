@@ -77,8 +77,9 @@ The worker runs each backup inside one iteration:
    discards it (`snapshot_invalid`).
 5. Hash it, write the manifest and the archive into staging (`0600`), `fsync`, then re-read the
    archive through the same validator restores use (structure, CRCs, manifest, SHA-256).
-6. Re-resolve the folder against the protected paths read in step 1 and refuse
-   (`backup_folder_unsafe`) a folder that now aliases one, then publish by hard link (no-clobber;
+6. Re-resolve the folder and every protected path read in step 1 (a protected symlink retargeted
+   since step 1 is seen) and refuse (`backup_folder_unsafe`) a folder that now aliases one, then
+   publish by hard link (no-clobber;
    falls back to an existence-checked rename) into the type folder and `fsync` the directory.
    Staging is removed on every path.
 7. Only then, and only for `scheduled` and `update` types, remove backups of the **same type**
@@ -206,8 +207,15 @@ are appended unchanged. A folder that does not exist yet therefore resolves to w
 would land, including through a symlinked parent or a dangling symlink. The folder is refused when
 its configured or resolved path equals, contains or lies inside the configured or resolved path of
 any protected entry. A protected path that cannot be fully resolved (permission, loop) is compared
-in its best-known form. The settings check is bounded by the ten-second request deadline
-(`backup_timeout`); the engine uses the backup's own budget.
+in its best-known form. Resolutions are never reused: every check, including both rechecks,
+resolves the folder and each protected path again. The settings check is bounded by the
+ten-second request deadline (`backup_timeout`); the engine uses the backup's own budget.
+
+One resolution runs at a time per process. A resolution stalled on a hung mount keeps that slot
+until its filesystem call returns (it cannot be cancelled), even after its request has timed out.
+Later settings saves wait for the slot until their deadline and then fail with 503
+`backup_folder_check_busy`; backups that cannot get the slot within their budget fail with
+`backup_timeout`. The deadline is checked before each path, not inside a single filesystem call.
 
 Limits:
 
@@ -241,8 +249,11 @@ resume and staged-tamper quarantine; an uploaded archive restored into an **isol
 instance** with a fresh data directory, read back over HTTP (series, movie, episode, provider);
 and an upgrade that publishes an `update` backup which restores and re-migrates. Unit tests cover
 the ZIP container, CRC-32, names, manifest prefix rules, the streamed upload bound, symlink
-resolution (relative, absolute, dangling, loops, missing suffixes, a swap seen by the
-pre-publication recheck) and the credential inventory on older schemas and unreadable tables.
+resolution (relative, absolute, dangling, loops, missing suffixes, a folder swap and a protected
+symlink retarget seen by the recheck), a backup refused with `backup_folder_unsafe` when a protected
+symlink is retargeted onto the folder just before publication, a stalled resolution that holds the
+single slot while later checks report busy without starting another worker, and the credential
+inventory on older schemas and unreadable tables.
 `frontend/tests/backup.test.mjs` covers pure helpers and client request shapes;
 `frontend/tests/backup-browser.mjs` drives the page against the owned UI fixture.
 
