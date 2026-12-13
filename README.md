@@ -181,6 +181,10 @@ indexers, download clients or metadata services, power-loss durability, multi-no
 operation, or wire compatibility with the Sonarr/Radarr V3 APIs. Upstream projects are
 requirements references only; no upstream code is copied or translated.
 
+Open dependency advisories that cannot yet be fixed, with their reachability assessment,
+mitigation and review conditions, are recorded in
+[docs/security-advisories.md](docs/security-advisories.md).
+
 ## License
 
 MIT. See `LICENSE`.
