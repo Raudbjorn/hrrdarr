@@ -86,10 +86,14 @@ jobs:
           git diff --check
           test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
 
-  rust-tests:
-    name: Rust tests
+  rust-test-shards:
+    name: Rust (${{ matrix.suite }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, integration-1, integration-2, integration-3]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,33 +135,64 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build tests (cargo test --locked --no-run)
-        id: build
-        timeout-minutes: 50
+          shared-key: rust-tests
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'unit' }}
+      - name: Run doctests
+        if: matrix.suite == 'unit'
+        run: cargo test --locked --doc
+      - name: Build and run selected tests
+        shell: bash
+        timeout-minutes: 110
+        env:
+          SUITE: ${{ matrix.suite }}
+          GROUP_COUNT: ${{ strategy.job-total }}
         run: |
-          cargo test --locked --no-run
-          df -h . | tail -n 1
-      - name: Run tests (cargo test --locked)
-        timeout-minutes: 60
-        run: |
+          if [[ $SUITE == unit ]]; then
+            targets=(--lib --bins)
+          else
+            # Partition Cargo's targets, not filenames: directory and explicit tests count too.
+            names=$(cargo metadata --locked --no-deps --format-version 1 |
+              jq -er '.packages[].targets[] | select(.kind == ["test"]) | .name' | LC_ALL=C sort)
+            mapfile -t tests <<< "$names"
+            targets=()
+            for ((i=${SUITE#integration-}-1; i<${#tests[@]}; i+=GROUP_COUNT-1)); do
+              targets+=(--test "${tests[i]}")
+            done
+            ((${#targets[@]} > 0))
+          fi
+
           # Replacement fixtures require distinct inodes after unlink/recreate. Keep the
           # scratch mount separate from /dev/shm for the cross-device recycle tests.
           scratch=$(mktemp -d)
           sudo mount -t tmpfs -o "size=2G,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$scratch"
           trap 'sudo umount "$scratch" && rmdir "$scratch"' EXIT
-          TMPDIR="$scratch" cargo test --locked
+          TMPDIR="$scratch" cargo test --locked --no-fail-fast "${targets[@]}" -- --format pretty |
+            tee "$RUNNER_TEMP/tests.log"
       - name: Report tests excluded from this run
-        if: ${{ always() && steps.build.outcome == 'success' }}
+        if: always()
         run: |
           {
-            echo "### Not run in CI"
+            echo "### Not run in CI (${{ matrix.suite }})"
             echo "#[ignore]d Rust tests (opt-in; see the workflow header for why):"
             echo '```'
-            cargo test --locked -q -- --ignored --list 2>/dev/null | grep ': test$' || echo "(none)"
+            if [[ -f "$RUNNER_TEMP/tests.log" ]]; then
+              awk '/^test .* \.\.\. ignored/ {print}' "$RUNNER_TEMP/tests.log"
+            else
+              echo "No test output available"
+            fi
             echo '```'
             echo "Playwright browser scripts (opt-in): $(find frontend/tests -maxdepth 1 -name '*-browser.mjs' | wc -l) files under frontend/tests/."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  rust-tests:
+    name: Rust tests
+    needs: rust-test-shards
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all Rust suites to pass
+        run: test "${{ needs.rust-test-shards.result }}" = success
 
   frontend:
     name: Frontend check, test and build

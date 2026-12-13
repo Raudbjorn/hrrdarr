@@ -157,8 +157,12 @@ ignored research files.
 | Check (job name) | Commands | Time bound |
 | --- | --- | --- |
 | Rust format, locked build and whitespace | `cargo fmt --check`, `cargo check --locked --all-targets`, `git diff --check` over the changed commits | 30 min |
-| Rust tests | `npm ci` for the TypeScript API contract test, then `cargo test --locked` with `ffprobe` installed (build step 50 min, test step 60 min) | 120 min |
+| Rust tests | Four parallel groups with `npm ci` and `ffprobe`: `cargo test --locked` for library, binaries and doctests on one runner, integration targets on three others | 120 min per group, 5 min for the final check |
 | Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
+
+CI sorts the integration test names from `cargo metadata` and assigns every third target to
+each integration runner. The groups run independently so one failure does not cancel the
+others. Require the single **Rust tests** check, which waits for all four groups to pass.
 
 CI checks whitespace against the PR merge's first parent, the previous `main` tip on a push,
 or the last commit's parent on manual dispatch. If a push's previous tip is unavailable
@@ -170,7 +174,7 @@ repository-administration step; the workflow does not do it.
 Not run in CI: the `#[ignore]`d Rust tests (two real case-insensitive filesystem rename tests
 need `tests/support/with-casefold-dir.sh`, which requires tmpfs casefold on Linux 6.13 or later
 in an unprivileged user namespace; one manual browser fixture) and the opt-in Playwright scripts
-`frontend/tests/*-browser.mjs`. The Rust test job lists the ignored tests in its run summary.
+`frontend/tests/*-browser.mjs`. Each Rust group reports ignored tests from its test output.
 Known failing or timing-sensitive tests (for example #39, #40, #41, #60) are not skipped, so
 their failures stay visible in the checks.
 
