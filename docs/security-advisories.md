@@ -1,144 +1,166 @@
 # Dependency advisory assessments
 
-This document records reachability assessments for dependency advisories that remain in the
-lockfiles, the mitigation chosen when no compatible fix exists, and the conditions for revisiting
-each decision. An advisory match is not proof that hrrdarr is exploitable, and a "not reachable"
-finding below is source-inspection evidence, not a runtime or fuzzing result.
+This document records how dependency advisories were resolved, the reachability assessment for
+those that remain in the lockfiles, the mitigation chosen when no compatible fix exists, and the
+conditions for revisiting each decision. An advisory match is not proof that hrrdarr is
+exploitable, and a "not reachable" finding below is source-inspection evidence, not a runtime or
+fuzzing result.
 
-Assessed on 2026-12-13 against commit `91e9e77` (`Cargo.lock` and `frontend/package-lock.json`
-unchanged by this assessment). `cargo audit` was not available on the assessing host; advisory
-data comes from the GitHub advisory database (RustSec IDs are its cross-references) and the
-repository's open Dependabot alerts.
+Assessed on 2026-12-13. Advisory data comes from the GitHub advisory database (RustSec IDs are
+its cross-references) and the repository's Dependabot alerts.
 
 ## libSQL legacy TLS stack and SQL parser (issue #58)
 
-### Two TLS stacks
+### Resolution: the legacy TLS stack is removed
 
-`Cargo.lock` contains two independent rustls stacks. Updating the direct `rustls` dependency
-does not touch the older one.
+Before this change, `Cargo.lock` carried two rustls stacks. The current stack (rustls 0.23.46,
+rustls-webpki 0.103.15) comes from the direct `rustls` dependency and `reqwest`, and is outside
+every advisory listed below. The legacy stack (rustls 0.22.4, rustls-webpki 0.102.8, hyper-rustls
+0.25.0, tokio-rustls 0.25.0) came only from `libsql` 0.9.30's default `tls` feature. No newer
+release on those lines fixes it, and libsql 0.10.0 still requires `hyper-rustls ^0.25`.
 
-| Stack | Crates | Reached through | Status |
-| --- | --- | --- | --- |
-| Current | rustls 0.23.46, rustls-webpki 0.103.15, hyper-rustls 0.27.10, tokio-rustls 0.26.5 | Direct `rustls` dependency and `reqwest` 0.13.5 (provider, list, notification and metadata HTTP) | Outside every advisory range listed below |
-| Legacy | rustls 0.22.4, rustls-webpki 0.102.8, hyper-rustls 0.25.0, tokio-rustls 0.25.0 | Only `libsql` 0.9.30 (`tls` feature) | In range for the advisories below |
+hrrdarr now depends on `libsql = { version = "0.9.30", default-features = false, features =
+["core", "remote"] }`:
 
-The SQL parser is a third, separate path: `libsql` 0.9.30 depends on `libsql-sqlite3-parser`
-0.13.0 (features `parser`, required by `hrana`, `replication` and `sync`).
+- With `tls` off, hyper-rustls 0.25 and the whole legacy stack are absent from `Cargo.lock`.
+- With `replication` and `sync` off (embedded replicas and offline sync, which hrrdarr never
+  used), tonic 0.11, `libsql_replication` and their dependencies are also gone. No package was
+  added or upgraded; the lockfile change only removes packages (313 to 265 entries).
+- libsql's default features had also enabled tokio's `process` feature for the whole build. Only
+  `tests/commands_api.rs` uses it, so it is now a dev-dependency feature and production builds no
+  longer compile it. Features that only libsql had enabled and no hrrdarr code uses (for example
+  tokio `signal` and `parking_lot`, hyper 0.14 `server`) are no longer compiled.
+- Remote databases dial through `hrrdarr::db::RemoteConnector` ([src/db/remote.rs](../src/db/remote.rs)),
+  passed to `libsql::Builder::new_remote(..).connector(..)`. It reproduces what the `tls` feature
+  did, on the current stack:
+  - `http://` URLs use plain TCP.
+  - `https://` URLs use TLS. libsql maps `libsql://` and scheme-less URLs to `https://`.
+  - Other schemes are refused.
+  - TLS uses tokio-rustls 0.26.5 and rustls 0.23.46 with the aws-lc-rs provider, without CRLs or
+    a client certificate.
+  - Certificates are checked by `rustls-platform-verifier` 0.7.1, the verifier reqwest already
+    uses. On Linux it loads the system trust store and verifies with rustls-webpki 0.103.
+  - New: TCP connection and TLS handshake are each bounded to 30 seconds.
+- Local embedded databases are unaffected.
 
-Re-check the paths with:
+Evidence:
+
+- `cargo tree --locked -i rustls@0.22.4` and the same command for `rustls-webpki@0.102.8`,
+  `hyper-rustls@0.25.0` and `tokio-rustls@0.25.0` now report that the specification matches no
+  package. `Cargo.lock` contains exactly one `rustls` and one `rustls-webpki`, and CI fails if a
+  second copy of either returns.
+- An OSV.dev batch query over every crates.io package in `Cargo.lock` matched all seven GHSA IDs
+  of alerts #2 to #5 and #18 to #20 before the change and none of them after.
+- `tests/storage_engine.rs::remote_transport_verifies_tls_for_https_and_libsql_urls_and_keeps_plain_http`
+  puts a TLS front with a private test CA ([tests/fixtures/remote-tls](../tests/fixtures/remote-tls/README.md))
+  before the owned Hrana fixture. With that CA trusted, it shows:
+  - `https://127.0.0.1:<port>` and `libsql://localhost:<port>` complete TLS handshakes and run the
+    real remote open path, including the engine preflight and migrations.
+  - `http://` through the same connector works without TLS.
+  - The production configuration (`Database::open_remote`, platform verifier) rejects the
+    untrusted certificate before any SQL reaches the fixture.
+- The existing remote tests over `http://` now run through the new connector:
+  `tests/storage_engine.rs::engine_preflight_local_and_remote_rejection_before_migration` and
+  `tests/startup_logging.rs::remote_failure_after_engine_preflight_never_logs_upstream_secrets`.
+- Unit tests in `src/db/remote.rs` cover scheme refusal, IPv6 server names and building the
+  production configuration.
+
+Not established: a connection to a real Turso endpoint; the macOS, Windows and Android platform
+verifiers; HTTP/2 (libsql's client uses HTTP/1.1 only, as before).
+
+Upstream context: libsql still pins hyper-rustls 0.25
+([tursodatabase/libsql#2266](https://github.com/tursodatabase/libsql/issues/2266)). If libsql moves
+to hyper 1 and rustls 0.23 or accepts a caller-supplied transport
+([#2328](https://github.com/tursodatabase/libsql/issues/2328),
+[#2349](https://github.com/tursodatabase/libsql/issues/2349)), reconsider whether the custom
+connector is still needed.
+
+### Dependabot alert mapping
+
+| Alert | Advisory | Affected range | Before | After |
+| --- | --- | --- | --- | --- |
+| #1 | [GHSA-8m95-fffc-h4c5](https://github.com/advisories/GHSA-8m95-fffc-h4c5) (CVE-2025-47736), parser crash on invalid UTF-8 | libsql-sqlite3-parser <= 0.13.0, no patched release | 0.13.0 via libsql | Unchanged: still required by remote mode. Assessed below; dismissal recommended |
+| #2 | [GHSA-pwjx-qhcg-rvj4](https://github.com/advisories/GHSA-pwjx-qhcg-rvj4) (RUSTSEC-2026-0049), CRL distribution-point matching | rustls-webpki >= 0.102.0-alpha.0, < 0.103.10 | 0.102.8, legacy stack | Package removed; the remaining 0.103.15 is outside the range |
+| #3 | [GHSA-965h-392x-2mh5](https://github.com/advisories/GHSA-965h-392x-2mh5) (RUSTSEC-2026-0098), URI name constraints | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Package removed |
+| #4 | [GHSA-xgp8-3hg3-c2mh](https://github.com/advisories/GHSA-xgp8-3hg3-c2mh) (RUSTSEC-2026-0099), wildcard name constraints | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Package removed |
+| #5 | [GHSA-82j2-j2ch-gfr8](https://github.com/advisories/GHSA-82j2-j2ch-gfr8) (RUSTSEC-2026-0104), CRL BIT STRING panic | rustls-webpki < 0.103.13 | 0.102.8 | Package removed |
+| #18 | [GHSA-h2v8-394m-p7vv](https://github.com/advisories/GHSA-h2v8-394m-p7vv) (RUSTSEC-2026-0348), Brotli certificate decompression | rustls < 0.23.46 | 0.22.4, legacy stack | Package removed; the remaining 0.23.46 is the patched release |
+| #19 | [GHSA-c8m5-c952-6cm4](https://github.com/advisories/GHSA-c8m5-c952-6cm4) (RUSTSEC-2026-0346), session `Debug` output | rustls < 0.23.46 | 0.22.4 | Package removed |
+| #20 | [GHSA-w44r-93j7-qv28](https://github.com/advisories/GHSA-w44r-93j7-qv28) (RUSTSEC-2026-0349), key-exchange record poisoning | rustls < 0.23.46 | 0.22.4 | Package removed |
+
+Dependabot evaluates `Cargo.lock` on the default branch, so alerts #2 to #5 and #18 to #20 are
+expected to close after merge; that has not been observed yet. Before removal, the legacy stack
+was executed only in remote mode. Its CRL advisories needed CRLs, which were never configured,
+and its Brotli advisory concerned a feature rustls 0.22 does not have. This file's history has
+the full per-advisory assessment.
+
+### libsql-sqlite3-parser (alert #1): remains, invalid input not reachable
+
+Path: `libsql` 0.9.30, feature `remote` → `hrana` → `parser` → `libsql-sqlite3-parser` 0.13.0.
+There is no patched release: 0.13.0 (2024-08-07) is the latest, and libsql 0.10.0 still requires
+`^0.13`. Removing the parser would mean removing remote-database support, which is a product
+decision and is not made here.
+
+Reachability, from the source of libsql 0.9.30 and the parser:
+
+- Local embedded mode, the default, never calls the parser: local connections hand SQL to SQLite
+  directly.
+- In remote mode, the Hrana client calls `libsql::parser::Statement::parse(&str)` on each statement
+  to classify it.
+- The advisory's trigger is invalid UTF-8 reaching an unchecked UTF-8 conversion of token bytes
+  (`dialect/mod.rs`). The parser's only entry from libsql takes a Rust `&str`, which is valid
+  UTF-8 by construction.
+- The lexer splits tokens at ASCII delimiters and treats every byte at or above 0x80 as an
+  identifier byte, so token slices stay on character boundaries.
+- hrrdarr writes the statement text; request values are bound parameters in the statements
+  inspected. The UTF-8 argument holds regardless of who authors the text.
+
+This was not fuzzed, and no runtime reproduction was attempted.
+
+Recommended Dependabot dismissal, for a maintainer to apply after review:
+
+- Reason: `tolerable_risk` ("Risk is tolerable to this project"). `not_used` would overstate the
+  case, because remote mode does execute the parser.
+- Comment (under GitHub's 280-character limit):
+
+  ```text
+  No fixed release exists. hrrdarr reaches this parser only in remote (Turso) mode via libsql Statement::parse(&str); a Rust &str is always valid UTF-8, so the invalid-UTF-8 trigger is unreachable. See docs/security-advisories.md.
+  ```
+
+Upstream tracking: [tursodatabase/libsql#2052](https://github.com/tursodatabase/libsql/issues/2052)
+and the upstream parser fix [gwenn/lemon-rs#86](https://github.com/gwenn/lemon-rs/issues/86).
+Revisit when any of the following happens:
+
+- libsql ships a patched parser or stops depending on it;
+- a new advisory matches libsql-sqlite3-parser;
+- hrrdarr passes the parser bytes rather than `&str`, or enables embedded replicas or sync;
+- `Cargo.lock` changes the libsql version.
+
+### Other advisory matches in Cargo.lock (outside issue #58)
+
+The OSV.dev query above also reports advisories that were not open Dependabot alerts when this
+was assessed. They are recorded here, not assessed:
+
+- Removed with the legacy stack: `bincode` 1.3.3 (RUSTSEC-2025-0141), `rustls-pemfile` 2.2.0
+  (RUSTSEC-2025-0134) and `webpki-roots` 1.0.9 (RUSTSEC-2026-0381).
+- Still present: `rustls-webpki` 0.103.15
+  ([RUSTSEC-2026-0382](https://osv.dev/vulnerability/RUSTSEC-2026-0382), distrusted emSign
+  intermediates, fixed in 0.103.16). This is the verifier that both reqwest and the remote-database
+  connector use, so updating it is the recommended follow-up.
+- Still present, not compiled for Linux targets: `webpki-root-certs` 1.0.9 (RUSTSEC-2026-0383,
+  fixed in 1.0.10).
+- Still present, unrelated to TLS: `chrono` 0.4.45, `h2` 0.3.27, `quinn-proto` 0.11.18,
+  `quinn-udp` 0.5.15, `serde_json` 1.0.151, `tokio` 1.53.1 and `url` 2.5.8 (one to three RustSec
+  IDs each).
+
+### Re-checking
 
 ```sh
-cargo tree --locked -e normal -i rustls@0.22.4
-cargo tree --locked -e normal -i rustls-webpki@0.102.8
+cargo tree --locked -e normal -i rustls          # one copy: 0.23.x
+cargo tree --locked -e normal -i rustls-webpki   # one copy: 0.103.x
 cargo tree --locked -e normal -i libsql-sqlite3-parser
-cargo tree --locked -e normal -i rustls@0.23.46
+grep -c '^name = "rustls"$' Cargo.lock           # 1
 ```
-
-Output at the assessed commit:
-
-```text
-rustls v0.22.4
-├── hyper-rustls v0.25.0
-│   └── libsql v0.9.30
-│       └── hrrdarr v0.1.0
-└── tokio-rustls v0.25.0
-    └── hyper-rustls v0.25.0 (*)
-
-rustls-webpki v0.102.8
-└── rustls v0.22.4
-    ├── hyper-rustls v0.25.0
-    │   └── libsql v0.9.30
-    │       └── hrrdarr v0.1.0
-    └── tokio-rustls v0.25.0
-        └── hyper-rustls v0.25.0 (*)
-
-libsql-sqlite3-parser v0.13.0
-└── libsql v0.9.30
-    └── hrrdarr v0.1.0
-```
-
-`hrrdarr` depends on `libsql = "0.9.30"` with default features (`core`, `replication`,
-`remote`, `sync`, `tls`).
-
-### Where hrrdarr executes the legacy code
-
-Established by reading hrrdarr's `src/main.rs` and `src/db/mod.rs` and the published sources of
-libsql 0.9.30 and hyper-rustls 0.25.0:
-
-- **Local embedded database** (the default; `HRRDARR_DATABASE_PATH`): `Database::open_local`
-  uses `libsql::Builder::new_local`. libsql's local builder does not construct its HTTPS
-  connector, and local connections hand SQL to SQLite directly; libsql calls its Rust SQL parser
-  only from the remote (hrana), replication, sync and wasm connection code. In this mode the
-  legacy TLS stack and the parser are compiled in but not executed.
-- **Remote database** (`TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` both set):
-  `Database::open_remote` uses `libsql::Builder::new_remote`, whose connector is
-  `hyper_rustls::HttpsConnectorBuilder::new().with_native_roots().https_or_http()`: a rustls 0.22
-  client with the platform root store, rustls' default WebPKI server verifier, no CRLs and no client
-  certificate. The hrana client passes each statement's text to
-  `libsql::parser::Statement::parse(&str)` to classify it. `https_or_http` also accepts plain
-  `http://` URLs, which use no TLS at all.
-
-### Applicability of each advisory
-
-| Advisory | Package and affected range | Lockfile copy in range | Reachable in hrrdarr | Evidence |
-| --- | --- | --- | --- | --- |
-| [GHSA-82j2-j2ch-gfr8](https://github.com/advisories/GHSA-82j2-j2ch-gfr8) (RUSTSEC-2026-0104), high: panic on a malformed CRL BIT STRING | rustls-webpki < 0.103.13 | 0.102.8 | No | Requires CRL bytes passed through revocation options. hyper-rustls 0.25 `with_native_roots()` builds `ClientConfig::builder().with_root_certificates(..).with_no_client_auth()` with no CRLs, and hrrdarr does not configure libsql's TLS. |
-| [GHSA-pwjx-qhcg-rvj4](https://github.com/advisories/GHSA-pwjx-qhcg-rvj4) (RUSTSEC-2026-0049), medium: CRL distribution-point matching | rustls-webpki >= 0.102.0-alpha.0, < 0.103.10 | 0.102.8 | No | Same precondition: CRL checking is not configured. |
-| [GHSA-xgp8-3hg3-c2mh](https://github.com/advisories/GHSA-xgp8-3hg3-c2mh) (RUSTSEC-2026-0099), low: name constraints accepted for wildcard names | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Remote mode only | Applies while verifying the configured database endpoint's certificate. Exploitation needs a misissued wildcard certificate from a name-constrained CA that chains to a platform-trusted root. |
-| [GHSA-965h-392x-2mh5](https://github.com/advisories/GHSA-965h-392x-2mh5) (RUSTSEC-2026-0098), low: URI name constraints ignored | rustls-webpki >= 0.101.0, < 0.103.12 | 0.102.8 | Remote mode only | Same conditions as the previous row: reachable only after signature verification and only with misissuance. |
-| [GHSA-h2v8-394m-p7vv](https://github.com/advisories/GHSA-h2v8-394m-p7vv) (RUSTSEC-2026-0348), low: Brotli certificate decompression allocation | rustls < 0.23.46 | 0.22.4 | No (not present) | rustls 0.22.4 has no certificate-compression support and no `brotli` feature; its features are `aws_lc_rs`, `logging`, `read_buf`, `ring` and `tls12`. |
-| [GHSA-c8m5-c952-6cm4](https://github.com/advisories/GHSA-c8m5-c952-6cm4) (RUSTSEC-2026-0346), medium: session `Debug` output exposes secrets | rustls < 0.23.46 | 0.22.4 | Not found | Exposure needs code that `Debug`-formats client session values, such as a custom session store that logs them. hyper-rustls 0.25 and libsql use rustls' built-in session cache; hrrdarr never handles rustls 0.22 types and installs no `log` backend, so rustls' own log records are discarded. |
-| [GHSA-w44r-93j7-qv28](https://github.com/advisories/GHSA-w44r-93j7-qv28) (RUSTSEC-2026-0349), low: unauthenticated ServerHello poisons the key-exchange record | rustls < 0.23.46 | 0.22.4 | Impact does not apply | rustls 0.22.4 keeps a per-server key-exchange hint, but it offers no hybrid post-quantum group, so the described downgrade from hybrid to classical key exchange cannot happen. Remote connections through this stack are classical-only in any case. |
-| [GHSA-8m95-fffc-h4c5](https://github.com/advisories/GHSA-8m95-fffc-h4c5) (CVE-2025-47736), low: crash on invalid UTF-8 input | libsql-sqlite3-parser <= 0.13.0, no patched release | 0.13.0 | Not with invalid UTF-8 | The unsound conversion is an unchecked UTF-8 conversion of token bytes. libsql reaches the parser only through `Statement::parse(&str)`, which passes the bytes of a Rust string (valid UTF-8 by construction). The lexer splits tokens on ASCII delimiters and treats every byte at or above 0x80 as an identifier character, so token slices stay on character boundaries. In hrrdarr only remote mode parses SQL there. Not fuzzed. |
-
-At the assessed commit these correspond to open Dependabot alerts #1 to #5 and #18 to #20.
-They are expected to remain open until libsql changes its dependencies: the current stack being
-patched does not resolve them.
-
-### Remediation options evaluated
-
-- **Newer libsql.** The latest release, 0.10.0 (2026-10-13), still requires `hyper-rustls ^0.25`
-  and `libsql-sqlite3-parser ^0.13` (crates.io dependency metadata), so it would not remove either
-  path; it is also a semver-incompatible update. No 0.9.x release followed 0.9.30.
-- **Patched releases on the old lines.** rustls 0.22.4, rustls-webpki 0.102.8 and hyper-rustls
-  0.25.0 are the last releases of their lines, and libsql-sqlite3-parser 0.13.0 is that crate's
-  latest release (crates.io, checked 2026-12-13). No compatible lockfile update exists.
-- **Feature reduction.** Without libsql's `tls` feature, its remote connector panics unless the
-  caller supplies one, which would mean new TLS plumbing between hyper 0.14 and rustls 0.23.
-  Dropping `remote` removes the documented Turso mode, and the parser stays reachable through
-  `replication` and `sync` unless those are dropped too. Not done: this needs a design decision
-  and remote-mode tests.
-- **Overriding the crates** (`[patch]` to rustls 0.23): hyper-rustls 0.25 targets the rustls
-  0.22 API, so this is not a compatible override. Not done.
-- **Disabling certificate verification:** rejected.
-
-### Temporary mitigation
-
-- Prefer the local embedded database, the default. It does not execute the legacy TLS stack or
-  the parser.
-- In remote mode, point `TURSO_DATABASE_URL` only at a trusted `libsql://` or `https://`
-  endpoint (never plain `http://`) and keep the platform root store current. The residual
-  exposure is the two name-constraint advisories, which require certificate misissuance, plus
-  classical-only key exchange.
-
-Upstream tracking: [tursodatabase/libsql#2266](https://github.com/tursodatabase/libsql/issues/2266)
-(hyper-rustls 0.25 forces rustls-webpki 0.102),
-[tursodatabase/libsql#2328](https://github.com/tursodatabase/libsql/issues/2328) (caller-supplied
-transport without hyper 0.14),
-[tursodatabase/libsql#2349](https://github.com/tursodatabase/libsql/issues/2349) (hyper 1 /
-rustls 0.23 stack), and for the parser
-[tursodatabase/libsql#2052](https://github.com/tursodatabase/libsql/issues/2052) and the upstream
-parser fix [gwenn/lemon-rs#86](https://github.com/gwenn/lemon-rs/issues/86).
-
-Revisit this assessment when any of the following happens:
-
-- libsql publishes a release on hyper 1 and rustls 0.23, accepts a caller-supplied transport, or
-  ships a patched `libsql-sqlite3-parser`;
-- a new advisory matches rustls 0.22.x, rustls-webpki 0.102.x, hyper-rustls 0.25.x or
-  libsql-sqlite3-parser;
-- hrrdarr configures CRLs or a custom TLS configuration for libsql, enables embedded replicas or
-  sync, or changes how it opens remote databases;
-- `Cargo.lock` changes the libsql version.
 
 ## deepmerge in Svelte build tooling (issue #59)
 
