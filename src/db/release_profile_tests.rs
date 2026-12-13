@@ -46,7 +46,7 @@ async fn release_profile_upgrade39_rollback_constraints_and_reopen() -> Result<(
     drop(raw);
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 85); // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+    assert_eq!(version(&c).await?, 86); // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     assert_eq!(
         c.query(
             "SELECT release_profile_version FROM snapshot_imports WHERE fingerprint='kept'",
@@ -93,7 +93,7 @@ async fn release_profile_upgrade39_rollback_constraints_and_reopen() -> Result<(
     drop(db);
     assert_eq!(
         version(&Database::open_local(&path).await?.connect().await?).await?,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     Ok(())
 }

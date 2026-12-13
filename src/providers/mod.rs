@@ -61,6 +61,14 @@ impl IntoResponse for Error {
 }
 impl From<libsql::Error> for Error {
     fn from(error: libsql::Error) -> Self {
+        if matches!(
+            &error,
+            libsql::Error::SqliteFailure(_, message)
+                | libsql::Error::RemoteSqliteFailure(_, _, message)
+                if message.contains("download_client_capacity")
+        ) {
+            return capacity();
+        }
         eprintln!(
             "{}",
             serde_json::json!({"level":"ERROR","event":"provider_database_error","correlation_id":Uuid::new_v4(),"error_class":format!("{:?}",std::mem::discriminant(&error))})
@@ -73,6 +81,44 @@ impl From<libsql::Error> for Error {
     }
 }
 pub(crate) type Result<T> = std::result::Result<T, Error>;
+pub(crate) const MAX_DOMAIN_CLIENTS: usize = 128;
+
+fn capacity() -> Error {
+    Error::Plain(
+        StatusCode::TOO_MANY_REQUESTS,
+        "download_client_capacity",
+        "Media domain already holds the maximum number of download clients",
+    )
+}
+
+/// Refuse a download-client scope when the media domain already holds the maximum number
+/// of other download-client scopes across all client implementations and enabled states.
+/// Replacing an existing client's scope within a <= 128 domain does not consume an extra slot.
+async fn check_client_capacity(
+    conn: &Connection,
+    id: &str,
+    domains: [(&str, bool); 2],
+) -> Result<()> {
+    for (media, present) in domains {
+        if !present {
+            continue;
+        }
+        let others: i64 = conn
+            .query(
+                "SELECT count(*) FROM provider_scopes s JOIN provider_implementations r ON r.implementation=s.implementation WHERE r.kind='download_client' AND s.media_type=? AND s.provider_id<>?",
+                params![media, id],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(corrupt)?
+            .get(0)?;
+        if others >= MAX_DOMAIN_CLIENTS as i64 {
+            return Err(capacity());
+        }
+    }
+    Ok(())
+}
 fn bad() -> Error {
     Error::Plain(
         StatusCode::BAD_REQUEST,
@@ -3172,6 +3218,15 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         _ => [("tv", None), ("movies", None)],
     };
     if settings.is_download_client() {
+        check_client_capacity(
+            conn,
+            id,
+            [
+                ("tv", client_tags[0].1.is_some()),
+                ("movies", client_tags[1].1.is_some()),
+            ],
+        )
+        .await?;
         for (media, scope) in client_tags {
             if let Some(scope_tags) = scope {
                 let tags = match scope_tags {
@@ -4935,10 +4990,14 @@ pub(crate) async fn import_configuration(
         .capture(conn, &id, None, Some(&settings))
         .await
         .map_err(|_| FAILED)?;
+    const CAPACITY: &str = "download client capacity exceeded; transaction not committed";
     conn.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,0,?,1,1,?,?)",params![id.clone(),implementation,input.name.clone(),i64::from(input.priority),settings.endpoint(),encrypted]).await.map_err(|_| FAILED)?;
     write_scopes(conn, &id, &settings)
         .await
-        .map_err(|_| FAILED)?;
+        .map_err(|e| match e {
+            Error::Plain(_, "download_client_capacity", _) => CAPACITY,
+            _ => FAILED,
+        })?;
     crate::completed_download_handling::reconcile(conn, Some(&id), None)
         .await
         .map_err(|_| FAILED)?;

@@ -3436,16 +3436,41 @@ async fn selection_capacity_change_during_preparation_is_terminal_without_fallba
             .unwrap();
         // Real selection captured the two-client configuration. While its first
         // torrent fetch is paused, add valid imported client configurations to
-        // cross the selector's 128-client bound. No receipts, attempts, schedules
-        // or invariant triggers are fabricated/removed by this fixture seam.
+        // cross the selector's 128-client bound. Migration 0092 refuses a 129th
+        // download-client scope per domain on every write, so an over-bound registry
+        // now exists only when its scopes predate 0092 (the migration never rejects
+        // existing rows). The seam first proves the bound refuses the 129th scope,
+        // then writes that scope with 0092's two capacity triggers absent and
+        // reinstalls them from the migration text in the same transaction: the
+        // committed state equals an upgraded over-limit database. No receipts,
+        // attempts or schedules are fabricated, and no other trigger is removed.
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await
             .unwrap();
-        for _ in 0..127 {
+        let scope_sql = "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)";
+        // Two existing clients + 126 reach the bound; the 127th addition is the 129th client.
+        for n in 0..127 {
             let id = uuid::Uuid::new_v4().to_string();
             tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'qbittorrent',?,1,50,1,1,?)",libsql::params![id.clone(),id.clone(),alternative_base.clone()]).await.unwrap();
-            tx.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",libsql::params![id,media,media]).await.unwrap();
+            let scope = tx
+                .execute(scope_sql, libsql::params![id.clone(), media, media])
+                .await;
+            if n < 126 {
+                scope.unwrap();
+                continue;
+            }
+            let refused = scope.unwrap_err().to_string();
+            assert!(refused.contains("download_client_capacity"), "{refused}");
+            tx.execute_batch("DROP TRIGGER download_client_scope_capacity_insert; DROP TRIGGER download_client_scope_capacity_update;").await.unwrap();
+            tx.execute(scope_sql, libsql::params![id, media, media])
+                .await
+                .unwrap();
+            tx.execute_batch(include_str!(
+                "../migrations/0092_download_client_capacity.sql"
+            ))
+            .await
+            .unwrap();
         }
         tx.commit().await.unwrap();
         selected.release.notify_one();

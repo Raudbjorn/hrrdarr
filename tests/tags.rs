@@ -643,3 +643,261 @@ async fn provider_scope_tags_are_in_use_until_unassigned_in_both_domains() {
         );
     }
 }
+
+#[tokio::test]
+async fn download_client_tag_details_stay_readable_at_127_and_128_and_recover_from_pre_upgrade_overflow()
+ {
+    let s = Scratch::new();
+    let db = Arc::new(Database::open_local(s.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    let app = hrrdarr::tags::router(db.clone()).merge(hrrdarr::providers::router(db.clone(), None));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    }));
+
+    for media in ["tv", "movies"] {
+        let path = format!("/api/v1/{media}/tags");
+        let (status, tag) = request(&base, "POST", &path, json!({"label": "cap-tag"})).await;
+        assert_eq!(status, 201);
+        let tag_id = tag["id"].as_i64().unwrap();
+        for n in 0..127usize {
+            let id = uuid::Uuid::new_v4().to_string();
+            let impl_name = if n % 2 == 0 { "qbittorrent" } else { "nzbget" };
+            let enabled = i64::from(n % 2 == 0);
+            c.execute(
+                "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,?,?,?,1,1,1,'http://127.0.0.1:1')",
+                libsql::params![id.clone(), impl_name, format!("{media}-{n}"), enabled],
+            )
+            .await
+            .unwrap();
+            if impl_name == "qbittorrent" {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,'cat',NULL,0,0,'started','default',0,0,0)",
+                    libsql::params![id.clone(), media],
+                )
+                .await
+                .unwrap();
+            } else {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state) VALUES(?,'nzbget',?,'cat',0,0,'started')",
+                    libsql::params![id.clone(), media],
+                )
+                .await
+                .unwrap();
+            }
+            c.execute(
+                "INSERT INTO download_client_tags(provider_id,media_type,tag_id) VALUES(?,?,?)",
+                libsql::params![id, media, tag_id],
+            )
+            .await
+            .unwrap();
+        }
+        let detail_path = format!("{path}/detail/{tag_id}");
+        let (status, d127) = request(&base, "GET", &detail_path, Value::Null).await;
+        assert_eq!(status, 200, "{media}: {d127}");
+        assert_eq!(d127["download_client_ids"].as_array().unwrap().len(), 127);
+
+        let scope = json!({"category": "cat", "recent_priority": "normal", "older_priority": "normal", "tags": [tag_id]});
+        let create_128 = json!({
+            "name": format!("{media}-128"),
+            "enabled": false,
+            "priority": 1,
+            "settings": {
+                "implementation": "sabnzbd",
+                "endpoint": "http://127.0.0.1:1/sab",
+                "tv": if media == "tv" { scope.clone() } else { Value::Null },
+                "movies": if media == "movies" { scope.clone() } else { Value::Null }
+            }
+        });
+        let (status, created) = request(&base, "POST", "/api/v1/providers", create_128).await;
+        assert_eq!(status, 201, "{media}: {created}");
+        let (status, d128) = request(&base, "GET", &detail_path, Value::Null).await;
+        assert_eq!(status, 200, "{media}: {d128}");
+        assert_eq!(d128["download_client_ids"].as_array().unwrap().len(), 128);
+
+        let create_129 = json!({
+            "name": format!("{media}-129"),
+            "enabled": true,
+            "priority": 1,
+            "settings": {
+                "implementation": "sabnzbd",
+                "endpoint": "http://127.0.0.1:1/sab",
+                "tv": if media == "tv" { scope.clone() } else { Value::Null },
+                "movies": if media == "movies" { scope } else { Value::Null }
+            }
+        });
+        let (status, err) = request(&base, "POST", "/api/v1/providers", create_129).await;
+        assert_eq!(status, 429, "{media}: {err}");
+        assert_eq!(err["error"]["code"], "download_client_capacity");
+        let (status, still_128) = request(&base, "GET", &detail_path, Value::Null).await;
+        assert_eq!(status, 200, "{media}: {still_128}");
+        assert_eq!(
+            still_128["download_client_ids"].as_array().unwrap().len(),
+            128
+        );
+    }
+
+    // Pre-upgrade over-limit database (129 download clients referencing tag 1) upgrades
+    // non-destructively, refuses silent truncation with 503 tag_reference_invariant, and recovers
+    // to 200 OK once one excess client is deleted.
+    let pre_path = s.0.join("pre-upgrade.db");
+    let raw = libsql::Builder::new_local(&pre_path).build().await.unwrap();
+    let pre = raw.connect().unwrap();
+    pre.execute_batch("PRAGMA foreign_keys=OFF; CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,checksum TEXT NOT NULL,sql TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);").await.unwrap();
+    let tx = pre.transaction().await.unwrap();
+    let mut rows = c
+        .query(
+            "SELECT version,name,checksum,sql FROM schema_migrations WHERE version<=85 ORDER BY version",
+            (),
+        )
+        .await
+        .unwrap();
+    while let Some(r) = rows.next().await.unwrap() {
+        let sql: String = r.get(3).unwrap();
+        tx.execute_batch(&sql).await.unwrap();
+        tx.execute(
+            "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+            libsql::params![
+                r.get::<i64>(0).unwrap(),
+                r.get::<String>(1).unwrap(),
+                r.get::<String>(2).unwrap(),
+                sql
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    drop(rows);
+    tx.execute(
+        "INSERT INTO tags(id,media_type,label) VALUES(1,'tv','legacy-over')",
+        (),
+    )
+    .await
+    .unwrap();
+    let movie_scope = "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent','movies','movies',NULL,0,0,'started','default',0,0,0)";
+    let mut legacy_ids = Vec::new();
+    for n in 0..129usize {
+        let id = uuid::Uuid::new_v4().to_string();
+        legacy_ids.push(id.clone());
+        tx.execute(
+            "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent',?,1,1,1,1,'http://127.0.0.1:1')",
+            libsql::params![id.clone(), format!("legacy-{n}")],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent','tv','tv',NULL,0,0,'started','default',0,0,0)",
+            [id.clone()],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO download_client_tags(provider_id,media_type,tag_id) VALUES(?,'tv',1)",
+            [id.clone()],
+        )
+        .await
+        .unwrap();
+        if n < 128 {
+            // 128 dual-domain clients plus one movie-only client also put movies at 129.
+            tx.execute(movie_scope, [id]).await.unwrap();
+        }
+    }
+    let movie_extra = uuid::Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent','legacy-movie',1,1,1,1,'http://127.0.0.1:1')",
+        [movie_extra.clone()],
+    )
+    .await
+    .unwrap();
+    tx.execute(movie_scope, [movie_extra.clone()])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(pre);
+    drop(raw);
+
+    let upgraded = Arc::new(Database::open_local(&pre_path).await.unwrap());
+    let up_app = hrrdarr::tags::router(upgraded.clone())
+        .merge(hrrdarr::providers::router(upgraded.clone(), None));
+    let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_base = format!("http://{}", up_listener.local_addr().unwrap());
+    let _up_server = Server(tokio::spawn(async move {
+        axum::serve(up_listener, up_app).await.unwrap();
+    }));
+    let (status, err_503) = request(&up_base, "GET", "/api/v1/tv/tags/detail/1", Value::Null).await;
+    assert_eq!(status, 503, "{err_503}");
+    assert_eq!(err_503["error"]["code"], "tag_reference_invariant");
+
+    let put_body = |provider: &Value| {
+        json!({
+            "revision": provider["revision"],
+            "name": provider["name"],
+            "enabled": provider["enabled"],
+            "priority": provider["priority"],
+            "settings": provider["settings"]
+        })
+    };
+    // While the domain is over the bound, an edit that keeps a TV scope is refused and rolls back.
+    let path = format!("/api/v1/providers/{}", legacy_ids[1]);
+    let (status, kept) = request(&up_base, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{kept}");
+    let mut rename = put_body(&kept);
+    rename["name"] = json!("renamed");
+    let (status, refused) = request(&up_base, "PUT", &path, rename).await;
+    assert_eq!(status, 429, "{refused}");
+    assert_eq!(refused["error"]["code"], "download_client_capacity");
+    let (status, unchanged) = request(&up_base, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{unchanged}");
+    assert_eq!(unchanged, kept);
+
+    // With both domains over the bound, dropping TV still writes the retained movie scope into
+    // an over-limit domain: the update is refused and makes no progress.
+    let path = format!("/api/v1/providers/{}", legacy_ids[0]);
+    let (status, dual) = request(&up_base, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{dual}");
+    let mut movies_only = put_body(&dual);
+    movies_only["settings"]["tv"] = Value::Null;
+    let (status, refused) = request(&up_base, "PUT", &path, movies_only.clone()).await;
+    assert_eq!(status, 429, "{refused}");
+    assert_eq!(refused["error"]["code"], "download_client_capacity");
+    let (status, unchanged) = request(&up_base, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{unchanged}");
+    assert_eq!(unchanged, dual);
+
+    // Deleting the movie-only client brings movies to 128 while TV stays over the bound.
+    let (status, _) = request(
+        &up_base,
+        "DELETE",
+        &format!("/api/v1/providers/{movie_extra}?revision=1"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, still_503) =
+        request(&up_base, "GET", "/api/v1/tv/tags/detail/1", Value::Null).await;
+    assert_eq!(status, 503, "{still_503}");
+
+    // Now the retained domain fits, so dropping the over-limit TV domain reconciles TV to 128.
+    let (status, updated) = request(&up_base, "PUT", &path, movies_only).await;
+    assert_eq!(status, 200, "{updated}");
+    assert!(updated["settings"]["tv"].is_null());
+    assert!(updated["settings"]["movies"].is_object());
+    let (status, ok_128) = request(&up_base, "GET", "/api/v1/tv/tags/detail/1", Value::Null).await;
+    assert_eq!(status, 200, "{ok_128}");
+    assert_eq!(ok_128["download_client_ids"].as_array().unwrap().len(), 128);
+
+    // Deleting another client keeps tag details readable below the bound.
+    let (status, _) = request(
+        &up_base,
+        "DELETE",
+        &format!("/api/v1/providers/{}?revision=1", legacy_ids[128]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, ok_127) = request(&up_base, "GET", "/api/v1/tv/tags/detail/1", Value::Null).await;
+    assert_eq!(status, 200, "{ok_127}");
+    assert_eq!(ok_127["download_client_ids"].as_array().unwrap().len(), 127);
+}
