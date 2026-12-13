@@ -73,8 +73,11 @@ jobs:
             range_base=HEAD^1
           elif [ -n "${PUSH_BEFORE}" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
             range_base="${PUSH_BEFORE}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && git rev-parse --verify -q HEAD^1 >/dev/null; then
+            range_base=HEAD^1
           else
-            range_base=HEAD~1
+            # A new branch or force push may have no reachable old tip. Check all of HEAD.
+            range_base=$(git mktree </dev/null)
           fi
           echo "Checking whitespace in ${range_base}..HEAD"
           git diff --check "${range_base}" HEAD
@@ -101,6 +104,19 @@ jobs:
           test -n "$channel"
           rustup toolchain install "$channel" --profile minimal --component rustfmt
           rustc --version && cargo --version
+      # tests/api_contract.rs runs the locked TypeScript compiler on actual API responses.
+      - &setup-node
+        name: Set up Node.js (.nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - &npm-ci
+        name: npm ci
+        run: |
+          node --version && npm --version
+          npm --prefix frontend ci
       - name: "Install ffprobe (real-media tests, issue #39)"
         run: |
           sudo apt-get update -q
@@ -160,16 +176,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Set up Node.js (.nvmrc)
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: npm ci
-        run: |
-          node --version && npm --version
-          npm --prefix frontend ci
+      - *setup-node
+      - *npm-ci
       - name: Generated API contract and Svelte check (npm run check)
         run: npm --prefix frontend run check
       - name: Frontend tests (npm test)

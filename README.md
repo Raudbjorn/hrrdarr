@@ -123,6 +123,7 @@ behind your own network controls. See [docs/host-api.md](docs/host-api.md).
 ## Verify
 
 ```sh
+npm --prefix frontend ci
 cargo fmt --check
 cargo check --locked
 cargo test --locked
@@ -146,8 +147,12 @@ ignored research files.
 | Check (job name) | Commands | Time bound |
 | --- | --- | --- |
 | Rust format, locked build and whitespace | `cargo fmt --check`, `cargo check --locked --all-targets`, `git diff --check` over the changed commits | 30 min |
-| Rust tests | `cargo test --locked` with `ffprobe` installed (build step 50 min, test step 60 min) | 120 min |
+| Rust tests | `npm ci` for the TypeScript API contract test, then `cargo test --locked` with `ffprobe` installed (build step 50 min, test step 60 min) | 120 min |
 | Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
+
+CI checks whitespace against the PR merge's first parent, the previous `main` tip on a push,
+or the last commit's parent on manual dispatch. If a push's previous tip is unavailable
+(for example, after a force push) or a manual run has no parent, CI checks the entire tree.
 
 All three should be required before merge. Configuring branch protection is a separate
 repository-administration step; the workflow does not do it.

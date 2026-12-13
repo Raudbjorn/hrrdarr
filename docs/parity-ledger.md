@@ -12,9 +12,11 @@ Pinned references: Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr 
 - The private ledger used `Blocked` for attempts stopped after repeated verification failures and left unmerged. Such rows are now `Missing` or `Partial` according to what is on `main`, with a note.
 - One row was added during reconciliation: `sys.002`.
 
-Status changes from the 2026-10-03 private ledger:
+Historical comparison: 2026-10-03 private ledger to the initial 2026-12-13 inspection,
+before review moved `hc.025` and `hc.026` from Verified to Partial. The [summary](#summary)
+includes those corrections.
 
-| 2026-10-03 status | Now Verified | Now Partial | Now Missing | Now Blocked |
+| 2026-10-03 status | Initially Verified | Initially Partial | Initially Missing | Initially Blocked |
 | --- | --- | --- | --- | --- |
 | Verified | 39 | 5 | 2 | 0 |
 | Partial | 19 | 96 | 0 | 0 |
@@ -26,14 +28,14 @@ Status changes from the 2026-10-03 private ledger:
 
 | Status | Meaning |
 | --- | --- |
-| Verified | Implemented for every domain the row covers (TV and movies for `Both`) and exercised by at least one runnable automated test in this repository. Synthetic fixtures, temporary databases and in-process fake servers count; live services do not. A broad row with only part of its scope implemented is Partial. |
-| Partial | Some implementation exists, but a domain, sub-feature, workflow, UI or test evidence is missing. |
+| Verified | The full requirement is implemented and its automated contract tests pass for every covered domain (both TV and movies for `Both`). Synthetic fixtures, temporary databases and in-process fake servers count; live-service checks alone do not. |
+| Partial | Some implementation exists, but part of the scope is missing or a required domain contract is failing or unconfirmed. |
 | Missing | Not implemented on `main`. |
 | Blocked | An external dependency or open decision prevents completion; the note names it. |
 
 Evidence types: `source` (located by inspection only), `unit` (Rust unit tests or frontend `node --test` files), `integration` (Rust tests under `tests/` against temporary databases and in-process servers), `mock-http` (tests against fake external services), `browser` (opt-in Playwright scripts in `frontend/tests/*-browser.mjs`, not part of `npm test`), `ignored` (an `#[ignore]`d opt-in test). **No row has live-service validation**; "observed once" in a note marks a dated manual run recorded in a feature document.
 
-Verified does not mean Sonarr/Radarr V3 wire compatibility, compatibility with real external services, power-loss durability or multi-node operation. A shared implementation counts for both domains only when both domains' tests exist.
+The initial inspection located tests; it did not establish that they passed. Check the cited contracts' results for the revision under review before relying on a Verified label. Verified does not mean Sonarr/Radarr V3 wire compatibility, compatibility with real external services, power-loss durability or multi-node operation.
 
 ## Summary
 
@@ -54,13 +56,13 @@ Verified does not mean Sonarr/Radarr V3 wire compatibility, compatibility with r
 | [Persistence and recovery requirements](#persistence-and-recovery-requirements) | 6 | 6 | 0 | 0 | 0 |
 | [System and authentication settings](#system-and-authentication-settings) | 2 | 0 | 1 | 1 | 0 |
 | [End-to-end scenarios](#end-to-end-scenarios) | 8 | 2 | 6 | 0 | 0 |
-| [Health checks](#health-checks) | 37 | 13 | 4 | 20 | 0 |
-| **Total** | **279** | **77** | **128** | **74** | **0** |
+| [Health checks](#health-checks) | 37 | 11 | 6 | 20 | 0 |
+| **Total** | **279** | **75** | **130** | **74** | **0** |
 
 ## Maintaining this ledger
 
 - Update the affected rows in the same pull request that changes behavior, citing repo-relative evidence (`path::test_name`) and the evidence type.
-- Promote a row to Verified only with runnable automated evidence for every domain it covers. Record a live-service check only with its date and as observed once.
+- Promote a row to Verified only after the automated contracts pass for every covered domain. Cite the passing run or reproducible command and revision. If a required contract fails, mark the row Partial. Record a live-service check only with its date and as observed once.
 - Add a new requirement as a new row with the next free ID in its section; never reuse or renumber IDs. Keep unknown references as `unknown` rather than guessing.
 - Link remaining work to an issue when one exists, and update the deferred-work table below when issues open or close.
 - Keep private research, local paths and upstream source text out of this file.
@@ -426,8 +428,8 @@ A scenario is Verified only when automated tests exercise it for both domains.
 | hc.022 | Download client removes completed downloads before import | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/DownloadClientRemovesCompletedDownloadsCheck.cs` | 5 | Partial | `src/providers/sabnzbd.rs` (RemovesCompletedDownloads warning); `src/providers/qbittorrent.rs`; `tests/sabnzbd_protocol.rs::test_connection_checks_version_categories_layout_and_key` | mock-http | detected only as a provider Test warning/status field; no health identity registered |
 | hc.023 | Download client sorting moves files before import | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/DownloadClientSortingCheck.cs` | 5 | Partial | `src/providers/sabnzbd.rs` (sorting_applies, sabnzbd_sorting_enabled); `tests/sabnzbd_protocol.rs::test_connection_checks_version_categories_layout_and_key`; `docs/sabnzbd-protocol.md` | mock-http | SABnzbd provider Test rejects sorting; no health detector and no equivalent for other clients found |
 | hc.024 | No indexers enabled for search, automatic search, interactive search or RSS | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/IndexerSearchCheck.cs`, `src/NzbDrone.Core/HealthCheck/Checks/IndexerRssCheck.cs` | 3 | **Verified** | `src/health/indexers.rs`; `src/health/tests.rs::indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes`; `src/health/indexers.rs::feeds_count_for_rss_but_never_for_search` | unit | all four capability-gap variants have distinct reasons |
-| hc.025 | Indexers temporarily unavailable after recent failures (backoff) | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/IndexerStatusCheck.cs` | 3 | **Verified** | `src/health/indexers.rs`; `src/health/tests.rs::indexer_backoff_health_distinguishes_recent_persistent_and_expired_both_domains`; `src/db/indexer_backoff_tests.rs` | unit | distinct reason from long-term failures; torrentrss is not in the backoff query's implementation list (source observation) |
-| hc.026 | Indexers unavailable due to persistent failures (six hours or more) | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/IndexerLongTermStatusCheck.cs` | 3 | **Verified** | `src/health/indexers.rs`; `src/health/tests.rs::indexer_backoff_health_distinguishes_recent_persistent_and_expired_both_domains` | unit | reason indexers_persistent_failures; Error when every enabled indexer is affected |
+| hc.025 | Indexers temporarily unavailable after recent failures (backoff) | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/IndexerStatusCheck.cs` | 3 | Partial | `src/health/indexers.rs`; `src/health/tests.rs::indexer_backoff_health_distinguishes_recent_persistent_and_expired_both_domains`; `src/db/indexer_backoff_tests.rs`; [Torrent RSS](torrent-rss.md) | unit | Torrent RSS has no durable backoff. The check excludes feeds from both the failure count and the enabled total. |
+| hc.026 | Indexers unavailable due to persistent failures (six hours or more) | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/IndexerLongTermStatusCheck.cs` | 3 | Partial | `src/health/indexers.rs`; `src/health/tests.rs::indexer_backoff_health_distinguishes_recent_persistent_and_expired_both_domains`; [Torrent RSS](torrent-rss.md) | unit | Torrent RSS is excluded from both counts. Both failure checks can report Error for all counted indexers even when a feed works. |
 | hc.027 | Jackett `/all` aggregate endpoint in use | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/IndexerJackettAllCheck.cs` | 6 | Missing | none found | source | searched src/providers and src/health for Jackett/all endpoint detection; none |
 | hc.028 | Indexer bound to a missing or disabled download client | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/IndexerDownloadClientCheck.cs` | 3 | **Verified** | `tests/health_indexer_client.rs::both_domains_relationship_matrix_is_pure_and_ignores_transport_and_endpoint`; `tests/health_engine.rs::indexer_download_client_binding_is_reported_and_cleared_through_the_owned_worker` | integration |  |
 | hc.029 | Notification providers unavailable due to failures | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/NotificationStatusCheck.cs` | 6 | Missing | `docs/notifications.md` | source | delivery retries/parking exist, but no NotificationStatus health identity; see [#54](https://github.com/Raudbjorn/hrrdarr/issues/54) for read-failure visibility |
