@@ -54,10 +54,28 @@ by SQL. All listeners use `127.0.0.1:0`.
 3. Set `UI_URL` to that frontend origin, `UI_SCRATCH` to the fixture scratch path,
    `UI_PROVIDER_ORIGIN` to the printed `provider_origin`, and `UI_METADATA_ORIGIN`
    to the printed `metadata` origin, then run `node frontend/tests/library-browser.mjs` against a fresh fixture.
-   Set `PLAYWRIGHT_MODULE` to the installed Playwright `index.mjs` if it is not at
-   `/usr/lib/node_modules/playwright/index.mjs`; Chromium must be installed.
+   The browser comes from the [browser toolchain](#browser-toolchain).
    Optional `UI_SCREENSHOT` writes a full-page mobile screenshot.
 4. Create the printed shutdown file and stop the owned Vite process after the run.
+
+### Browser toolchain
+
+Every `frontend/tests/*-browser.mjs` script loads Playwright through `frontend/tests/playwright.mjs`,
+which resolves the exact `playwright` devDependency locked in `frontend/package-lock.json`; no global
+npm install is used.
+
+1. `npm --prefix frontend ci` installs the locked module.
+2. `npm --prefix frontend run browser:install` downloads the Chromium build that Playwright version
+   was released against. Alternatively set `PLAYWRIGHT_EXECUTABLE` to a local Chromium binary; a
+   build other than the expected one is not guaranteed to be compatible. `PLAYWRIGHT_MODULE` (path
+   to a Playwright `index.mjs`) overrides module resolution.
+3. `npm --prefix frontend run browser:smoke` runs `frontend/tests/ux-recovery-browser.mjs`, which
+   starts its own loopback Vite server and answers every `/api` request from an in-process mock, so
+   it needs no backend fixture.
+
+At launch each script prints the Playwright version, the Chromium version that ran, its source
+(`PLAYWRIGHT_EXECUTABLE` or the Playwright-managed download) and the Chromium build the locked
+package expects. A missing module or browser fails with the setup commands above.
 
 The browser script checks both-domain lookup/add, independent monitoring, real
 copy imports, equal numeric episode/movie IDs, receipt reload, delayed stale TV

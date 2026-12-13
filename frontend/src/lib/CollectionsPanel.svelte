@@ -15,7 +15,7 @@
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
 
-  const LOOKUP_PAGE = 50, LOOKUP_MAX_PAGES = 10;
+  const LOOKUP_MAX_PAGES = 10;
 
   let items = $state<MovieCollection[]>([]), total = $state(0), page = $state(0);
   let filter = $state<MonitorFilter>('all'), queryText = $state(''), appliedText = $state('');
@@ -40,7 +40,7 @@
   async function loadAll<T>(fetchPage: (offset: number) => Promise<Result<{ items: T[]; total: number }>>): Promise<Result<T[]>> {
     const out: T[] = [];
     for (let i = 0; i < LOOKUP_MAX_PAGES; i++) {
-      const result = await fetchPage(i * LOOKUP_PAGE);
+      const result = await fetchPage(out.length);
       if (!result.ok) return result;
       out.push(...result.data.items);
       if (out.length >= result.data.total || result.data.items.length === 0) break;

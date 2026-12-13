@@ -143,6 +143,29 @@ rewrite them with a test-only origin map. Their wire formats follow the vendors'
 as remembered and were **not** exercised against the real services. Notifiarr in particular is
 unverified.
 
+## Settings UI
+
+The Connect panel (`#/settings/connect`, `frontend/src/lib/NotificationsPanel.svelte`) applies the
+same unknown-outcome rule as the import-list panel: after a lost response or 5xx from a create,
+update or delete, every write and test control (and its handler) stays locked until "Reload
+notifications" reads the complete saved list. For creates, Reload checks the case-insensitive
+name. A known ID means the name was taken. Even a new ID could belong to another writer, so
+the draft and typed secrets stay open. Choose Cancel to discard the draft and review the
+saved notification. If an update target is missing or its revision changed, the draft stays
+open for copying, but Save and Test are disabled. Cancel and reopen the current notification
+before editing it. Deletes use ID. A failed readback keeps the lock and the draft. Navigation and tag-catalog
+refreshes do not unlock or interrupt readback. Revision conflicts refresh the saved list;
+other validation errors stay editable. If an unfamiliar ID could be a renamed create, copy
+your edits and cancel to review saved notifications first. No write is retried automatically.
+
+TV tags, movie tags and recent deliveries load independently without delaying recovery. A failed
+read or malformed entry shows an alert with its own Retry button instead of "No ... tags exist"
+or "No deliveries yet". Earlier data stays visible and is marked as loaded earlier. Selected tag
+IDs without labels remain visible and unchanged in the draft.
+`frontend/tests/ux-recovery-browser.mjs` covers both behaviours with transport faults injected
+against an in-process mock API; `frontend/tests/notifications-browser.mjs` also lets the real
+fixture commit creates, updates and deletes, drops their responses, and checks recovery by ID.
+
 ## Custom script contract
 
 `custom_script` runs `path` only when it equals, byte for byte, an entry of the deployment-owned

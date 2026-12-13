@@ -1,11 +1,10 @@
 // Owned fresh library_ui_fixture + Vite proxy only. Backend flow/recovery tests remain separate.
 import assert from 'node:assert/strict';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(remote).hostname,'127.0.0.1');
 const heldReads=[];
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})}),page=await browser.newPage();page.setDefaultTimeout(15000);page.on('dialog',d=>d.accept());const errors=[];page.on('pageerror',e=>errors.push(e.message));
+const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(15000);page.on('dialog',d=>d.accept());const errors=[];page.on('pageerror',e=>errors.push(e.message));
 const nav=page.getByRole('navigation',{name:'Workspace'}),activity=page.getByRole('region',{name:'Activity',exact:true}),master=page.getByRole('region',{name:'Completed-download handling',exact:true}),processing=page.getByRole('region',{name:'Completed downloads',exact:true});
 const get=async path=>{const r=await page.request.get(`${origin}${path}`);assert.equal(r.status(),200,await r.text());return r.json();};
 const until=async(fn,accept,label)=>{const end=Date.now()+15000;while(Date.now()<end){const v=await fn();if(accept(v))return v;await page.waitForTimeout(100);}assert.fail(label);};

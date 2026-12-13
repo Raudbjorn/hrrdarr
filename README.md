@@ -63,7 +63,10 @@ git diff --check
 ```
 
 Some test suites are timing-sensitive; run them serially (`-- --test-threads=1`) on a
-loaded machine. Browser workflows use Playwright against a fixture server.
+loaded machine. Browser workflows use the Playwright version locked in
+`frontend/package-lock.json` against a fixture server; `npm --prefix frontend run browser:install`
+downloads its matching Chromium and `npm --prefix frontend run browser:smoke` runs a self-contained
+browser regression (see [browser toolchain](docs/library-ui.md#browser-toolchain)).
 
 ## Repository layout
 

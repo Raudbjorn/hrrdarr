@@ -1,10 +1,9 @@
 // Browser-only regression: synthetic API responses exercise retained request identity, not server admission.
 // Run against an owned loopback Vite server with UI_URL and optional PLAYWRIGHT_MODULE/PLAYWRIGHT_EXECUTABLE.
 import assert from 'node:assert/strict';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.equal(new URL(origin).hostname,'127.0.0.1');
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(10000);
 const errors=[],sent=[];page.on('pageerror',error=>errors.push(error.message));
 const indexer={id:'c0000000-0000-4000-8000-000000000001',revision:1,name:'Both-domain indexer',enabled:true,priority:1,has_credentials:false,

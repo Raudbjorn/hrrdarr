@@ -76,6 +76,18 @@ new ID and does not silently repair the old mapping. New snapshots reconcile by
 domain plus normalized path. Snapshot imports retain their existing private-database
 requirements and never modify source bytes or media.
 
+## Existing-library importer
+
+`#/add/import` reads roots one page at a time (`ROOT_FOLDER_PAGE_SIZE` = 50 in
+`frontend/src/lib/api.ts`) with Previous/Next buttons and a page summary. Keyboard focus stays
+on an enabled pager button, moves to the root list if the pager disappears, or moves to Retry
+if the page fails. Retry requests the failed page. If roots were removed, the importer jumps
+back to the new last page at most once. An inconsistent empty page shows an error instead of
+reloading indefinitely. While a root is being created the TV/Movies switch is disabled,
+so the request always settles in the domain that sent it. After creation the panel opens the page
+that holds the new root (roots are listed by ascending ID) and keeps a direct Select button for it
+if it is not on that page or a follow-up scan temporarily cannot list its folders.
+
 ## Evidence and remaining scope
 
 `tests/root_folders.rs` covers real HTTP CRUD for both domains, normalization,

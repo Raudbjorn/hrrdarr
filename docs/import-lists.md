@@ -216,6 +216,25 @@ nav button and is mounted lazily.
   minimum availability (movies), search on add, automatic add, interval, all scoped to the chosen
   domain. Save is blocked client-side (mirroring the server) when automatic add lacks a profile or
   root folder. Test fetches the unsaved draft and writes nothing.
+* TV and movie tags load independently. If one catalog fails or contains invalid entries, the
+  editor offers Retry for that domain, marks previously loaded choices as stale and shows any
+  selected IDs without labels. Retrying does not change the draft or its selections.
+* Unknown write outcomes: a lost response or 5xx from a create, update or delete locks every list
+  write (Add, Edit, Save, Test, Sync now, Sync all, Delete) in both controls and handlers until
+  "Reload import lists" reads the complete saved list. Sync history and optional lookups do not
+  delay recovery. For creates, Reload checks the case-insensitive name within the media domain.
+  A known ID means the name was taken. An unfamiliar ID could belong to another writer, so
+  Reload never discards a create draft or its credentials. Choose Cancel to discard the draft
+  and review the saved list. If an update target is missing or its revision changed, the draft
+  stays open for copying, but Save and Test are disabled. Cancel and reopen the current list
+  before editing it. Deletes use ID. A failed readback keeps both the lock and the draft;
+  navigating away does not unlock. A revision conflict refreshes the saved list, while other
+  validation errors stay editable. If an unfamiliar ID could be a renamed create, copy your
+  edits and cancel to review saved lists before retrying. No write is retried
+  automatically. `frontend/tests/ux-recovery-browser.mjs` covers these paths with transport
+  faults injected against an in-process mock API;
+  `frontend/tests/import-lists-browser.mjs` also drops real create, update and delete responses
+  and verifies recovery by ID against the owned fixture.
 * Sync status: after "Sync now" the panel polls the runs endpoint sequentially (1 s backing off to
   5 s, at most 600 polls, paused while the tab is hidden, stopped on unmount or a terminal run) and
   shows Queued / Running / Succeeded / Failed with the fetched, added, existing, excluded,

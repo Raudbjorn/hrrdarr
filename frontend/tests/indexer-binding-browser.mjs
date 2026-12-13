@@ -1,12 +1,11 @@
 // Opt-in regression against an owned library_ui_fixture and Vite proxy; no live services.
 import assert from 'node:assert/strict';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,providerOrigin=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,providerOrigin])assert.equal(new URL(value).hostname,'127.0.0.1');
 const roots={tv:process.env.UI_TV_ROOT||(process.env.UI_SCRATCH&&`${process.env.UI_SCRATCH}/tv`),movies:process.env.UI_MOVIE_ROOT||(process.env.UI_SCRATCH&&`${process.env.UI_SCRATCH}/movies`)};
 assert.ok(roots.tv&&roots.movies,'Set UI_SCRATCH or UI_TV_ROOT/UI_MOVIE_ROOT from the owned fixture');
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(15000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});

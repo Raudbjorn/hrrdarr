@@ -2,15 +2,14 @@
 import assert from 'node:assert/strict';
 import {realpath,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,primaryOrigin=process.env.UI_PROVIDER_ORIGIN,alternateOrigin=process.env.UI_ALTERNATE_PROVIDER_ORIGIN;
 for(const value of [origin,primaryOrigin,alternateOrigin])assert.equal(new URL(value).hostname,'127.0.0.1');
 assert.notEqual(primaryOrigin,alternateOrigin,'Client mocks must be independent');
 assert.ok(process.env.UI_SCRATCH&&isAbsolute(process.env.UI_SCRATCH),'Owned UI_SCRATCH is required');
 const scratch=await realpath(process.env.UI_SCRATCH);assert.ok(basename(scratch).startsWith('hrrdarr-library-ui-'));
 for(const domain of ['tv','movies'])assert.ok((await stat(join(scratch,`search-${domain}-202`))).isDirectory());
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});

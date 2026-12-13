@@ -1,55 +1,96 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {Notification,NotificationImplementation,Tag,NotificationDelivery,MediaDomain} from './api.generated';
-  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listTags,listNotificationDeliveries,type SettingsWriteState} from './api';
+  import type {Notification,NotificationImplementation,NotificationDelivery,MediaDomain} from './api.generated';
+  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,type SettingsWriteState} from './api';
   import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import {readback,uncertainFailure,type PendingWrite} from './write-readback';
+  import {createTagSections,validDeliveries,validNotifications} from './settings-reads';
 
   // The tag catalog version comes from Settings -> Tags: a tag created there must reach the
   // scope choices here without a page reload.
   let { tagVersions = {tv:0,movies:0} }: { tagVersions?: Record<MediaDomain, number> } = $props();
 
-  let schema=$state<NotificationImplementation[]>([]),items=$state<Notification[]>([]),tags=$state<{tv:Tag[];movies:Tag[]}>({tv:[],movies:[]});
-  let deliveries=$state<NotificationDelivery[]>([]);
+  // Optional reads load, fail and retry independently. A failed refresh keeps the last good data
+  // (marked stale) instead of claiming that nothing exists.
+  let alive=true,deliveryEpoch=0;
+  const DELIVERY_LIMIT=10;
+  let schema=$state<NotificationImplementation[]>([]),items=$state<Notification[]>([]);
+  let tagSections=$state(createTagSections(()=>alive));
+  let deliveries=$state({items:[] as NotificationDelivery[],loaded:false,loading:false,error:''});
   let draft=$state<NotificationDraft|null>(null),editing=$state<Notification|null>(null);
-  let loading=$state(false),write=$state<SettingsWriteState>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state('');
-  let alive=true,epoch=0;
-  const busy=$derived(write==='busy'||testing);
+  let loading=$state(false),write=$state<SettingsWriteState|'conflict'|'review'>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state('');
+  // A revision conflict requires a fresh snapshot even though the rejection is definite.
+  let pending=$state.raw<PendingWrite|null>(null);
+  const inFlight=$derived(write==='busy'||testing);
+  const writeLocked=$derived(loading||inFlight||pending!==null);
+  const staleEdit=$derived(editing!==null&&!items.some(n=>n.id===editing!.id&&n.revision===editing!.revision));
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
 
-  async function load() {
-    // A superseded read is dropped: a catalog refresh must not overwrite newer state.
-    const token=++epoch;
-    loading=true;error='';
-    const [s,l,tv,mv,d]=await Promise.all([getNotificationSchema(),listNotifications(),listTags('tv'),listTags('movies'),listNotificationDeliveries(10)]);
-    if(!alive||token!==epoch)return;
-    loading=false;
-    if(!s.ok){error=s.error;return;}
-    if(!l.ok){error=l.error;return;}
-    schema=s.data.items;items=l.data.items;
-    tags={tv:tv.ok?tv.data:[],movies:mv.ok?mv.data:[]};
-    deliveries=d.ok?d.data.items:[];
+  const draftBlocked=$derived(staleEdit||write==='review');
+
+  async function loadDeliveries() {
+    const token=++deliveryEpoch;
+    deliveries.loading=true;
+    const r=await listNotificationDeliveries(DELIVERY_LIMIT);
+    if(!alive||token!==deliveryEpoch)return;
+    deliveries.loading=false;
+    if(r.ok&&validDeliveries(r.data)){deliveries.items=r.data.items;deliveries.loaded=true;deliveries.error='';}
+    else deliveries.error=`Recent deliveries could not be loaded: ${r.ok?'invalid API response.':r.error}`;
   }
-  // A tag created in Settings -> Tags bumps the catalog version: reload through the same path
-  // used after a write, so the scope choices list the new tag. The draft in progress is kept.
+  async function load(target:PendingWrite|null=null) {
+    if(loading)return;
+    loading=true;error='';
+    // Request the saved collection first, ahead of optional reads sharing the same connection pool.
+    const required=Promise.all([target?null:getNotificationSchema(),listNotifications()]);
+    void tagSections.tv.load();
+    void tagSections.movies.load();
+    void loadDeliveries();
+    const [s,l]=await required;
+    if(!alive)return;
+    loading=false;
+    if(s&&!s.ok){error=s.error;return;}
+    if(!l.ok){error=l.error;return;}
+    if(!validNotifications(l.data?.items)){error='Saved notifications could not be read: invalid API response.';return;}
+    if(s)schema=s.data.items;
+    items=l.data.items;
+    if(target&&pending===target)reconcile(target);
+  }
+  // Explicit readback after an unknown write outcome. A failed read keeps the lock and the draft;
+  // a complete saved list decides, by stable identity, whether the pending write took effect.
+  function reconcile(target:PendingWrite) {
+    const found=readback(target,items);
+    if(write==='conflict'&&found.kind==='not_applied'){error='The saved revision is still out of date. Reload notifications again.';return;}
+    pending=null;write='idle';error='';testNote='';
+    if(target.kind==='create'){
+      if(found.kind==='unconfirmed')notice=`Notification "${found.item.name}" exists. We can’t confirm this draft created it. Your draft is kept. Choose Cancel to discard it and review the saved notification.`;
+      else if(found.kind==='possible_rename'){write='review';notice=`A new notification may be "${target.name}" under another name. Copy any edits you need, then choose Cancel to review the saved notifications before adding another.`;}
+      else if(found.kind==='not_applied'&&found.item)notice=`The notification name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
+      else notice=`No saved notification is named "${target.name}". Your draft is kept; review it and save again.`;
+    }else if(target.kind==='update'){
+      if(found.kind==='not_applied'){editing=found.item;notice=`Saved notification "${target.name}" is unchanged. Your edits are kept; review them and save again.`;}
+      else notice=found.kind==='missing'?`Notification "${target.name}" no longer exists.`:`Notification "${found.item?.name??target.name}" has a newer saved revision. We can’t confirm your changes were saved.`;
+    }else notice=found.kind==='applied'?`Notification "${target.name}" was deleted.`:`Notification "${target.name}" still exists; it was not deleted.`;
+  }
+  // A catalog refresh must not replace a pending readback or clear its error.
   let seenTagVersions:{tv:number,movies:number}|null=null;
   $effect(()=>{
     const tv=tagVersions.tv,movies=tagVersions.movies;
     if(!seenTagVersions){seenTagVersions={tv,movies};return;}
-    if(tv===seenTagVersions.tv&&movies===seenTagVersions.movies)return;
+    if(tv!==seenTagVersions.tv)void tagSections.tv.load();
+    if(movies!==seenTagVersions.movies)void tagSections.movies.load();
     seenTagVersions={tv,movies};
-    void load();
   });
   function startAdd(name:string) {
     const found=schema.find(s=>s.implementation===name);
-    if(!found||busy)return;
+    if(!found||writeLocked)return;
     editing=null;draft=blankDraft(found);notice='';error='';testNote='';
   }
   function startEdit(n:Notification) {
     const found=schema.find(s=>s.implementation===n.implementation);
-    if(!found||busy)return;
+    if(!found||writeLocked)return;
     editing=n;draft=draftFromNotification(n,found);notice='';error='';testNote='';
   }
-  function cancel() {if(busy)return;draft=null;editing=null;error='';testNote='';}
+  function cancel() {if(writeLocked)return;write='idle';draft=null;editing=null;notice='';error='';testNote='';}
   function built() {
     if(!draft||!impl)return null;
     const input=buildInput(draft,impl,editing?.secrets_configured??[]);
@@ -57,17 +98,24 @@
     return input.data;
   }
   async function save() {
-    if(!draft||busy)return;
+    if(!draft||writeLocked||draftBlocked)return;
     const input=built();
     if(!input)return;
+    const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,existingIds:items.map(n=>n.id)};
     write='busy';error='';notice='';
     const result=editing?await updateNotification(editing.id,input):await createNotification(input);
     if(!alive)return;
-    if(!result.ok){write=result.status===undefined||result.status>=500?'uncertain':'idle';error=result.error;return;}
+    if(!result.ok){
+      if(target.kind==='update'&&result.code==='notification_revision_conflict'){
+        pending=target;write='conflict';await load(target);return;
+      }
+      if(uncertainFailure(result)){pending=target;write='uncertain';}else write='idle';
+      error=result.error;return;
+    }
     write='idle';notice=`Notification "${result.data.name}" saved.`;draft=null;editing=null;await load();
   }
   async function runTest() {
-    if(!draft||busy)return;
+    if(!draft||writeLocked||draftBlocked)return;
     const input=built();
     if(!input)return;
     testing=true;error='';testNote='';
@@ -78,7 +126,7 @@
     testNote=describeTest(result.data);
   }
   async function testSaved(n:Notification) {
-    if(busy)return;
+    if(writeLocked)return;
     testing=true;error='';notice='';
     const result=await testSavedNotification(n.id);
     if(!alive)return;
@@ -87,12 +135,15 @@
     notice=`${n.name}: ${describeTest(result.data)}`;
   }
   async function remove(n:Notification) {
-    if(busy||!window.confirm(`Delete notification "${n.name}"? Pending deliveries for it are discarded.`))return;
+    if(writeLocked||!window.confirm(`Delete notification "${n.name}"? Pending deliveries for it are discarded.`))return;
     write='busy';error='';notice='';
     const result=await deleteNotification(n.id);
     if(!alive)return;
+    if(!result.ok){
+      if(uncertainFailure(result)){pending={kind:'delete',id:n.id,name:n.name};write='uncertain';}else write='idle';
+      error=result.error;return;
+    }
     write='idle';
-    if(!result.ok){error=result.error;return;}
     notice=`Notification "${n.name}" deleted.`;await load();
   }
   function toggleTag(list:number[],id:number) {return list.includes(id)?list.filter(t=>t!==id):[...list,id];}
@@ -104,40 +155,54 @@
   }
   onMount(()=>{void load();return()=>{alive=false;};});
 </script>
-<section aria-label="Notifications" aria-busy={loading||busy}>
+<section aria-label="Notifications" aria-busy={loading||inFlight}>
   <h2>Connect (notifications)</h2>
   <p>Notifications and media-server updates are sent from the durable event outbox, with retries. Secrets are write-only: they are stored encrypted and never shown again.</p>
   {#if loading}<p role="status">Loading notifications…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
-  {#if write==='uncertain'}<p role="alert">Write outcome unknown. Reload before another write.</p>{/if}
+  {#if staleEdit}<p role="alert">This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved notifications.</p>{/if}
+  {#if pending}
+    <div role="alert">
+      <p>{write==='conflict'?'The notification changed elsewhere. Reload to get the current revision.':'Write outcome unknown. Reload before another write.'}{draft?' Your draft is kept.':''}</p>
+      <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>Reload notifications</button>
+    </div>
+  {/if}
   {#if !draft}
     <ul class="notification-list" aria-label="Configured notifications">
       {#each items as n (n.id)}
         <li>
           <strong>{n.name}</strong> <span>{schema.find(s=>s.implementation===n.implementation)?.label??n.implementation}</span>
           <span>{n.enabled?'Enabled':'Disabled'}</span> <span>{summary(n)}</span>
-          <button disabled={busy} onclick={()=>startEdit(n)} aria-label={`Edit ${n.name}`}>Edit</button>
-          <button disabled={busy} onclick={()=>testSaved(n)} aria-label={`Test ${n.name}`}>Test</button>
-          <button disabled={busy} onclick={()=>remove(n)} aria-label={`Delete ${n.name}`}>Delete</button>
+          <button disabled={writeLocked} onclick={()=>startEdit(n)} aria-label={`Edit ${n.name}`}>Edit</button>
+          <button disabled={writeLocked} onclick={()=>testSaved(n)} aria-label={`Test ${n.name}`}>Test</button>
+          <button disabled={writeLocked} onclick={()=>remove(n)} aria-label={`Delete ${n.name}`}>Delete</button>
         </li>
       {:else}
         {#if !loading}<li>No notifications are configured.</li>{/if}
       {/each}
     </ul>
     <label>Add notification
-      <select disabled={busy||loading} onchange={e=>{if(e.currentTarget.value)startAdd(e.currentTarget.value);}} aria-label="Add notification">
+      <select disabled={writeLocked} onchange={e=>{if(e.currentTarget.value)startAdd(e.currentTarget.value);}} aria-label="Add notification">
         <option value="">Choose an implementation…</option>
         {#each schema as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
       </select>
     </label>
     <section aria-label="Recent deliveries">
       <h3>Recent deliveries</h3>
-      <ul>{#each deliveries as d (d.id)}<li>{describeDelivery(d)}</li>{:else}<li>No deliveries yet.</li>{/each}</ul>
+      {#if deliveries.error}
+        <div role="alert">
+          <p>{deliveries.error}{deliveries.loaded?' Showing deliveries loaded earlier.':''}</p>
+          <button type="button" disabled={deliveries.loading} onclick={()=>void loadDeliveries()}>Retry recent deliveries</button>
+        </div>
+      {/if}
+      {#if deliveries.loaded}
+        <ul>{#each deliveries.items as d (d.id)}<li>{describeDelivery(d)}</li>{:else}{#if !deliveries.error}<li>No deliveries yet.</li>{/if}{/each}</ul>
+      {:else if deliveries.loading}<p role="status">Loading recent deliveries…</p>{/if}
     </section>
   {:else if impl}
     <form onsubmit={e=>{e.preventDefault();void save();}} aria-label={editing?`Edit ${editing.name}`:`Add ${impl.label}`}>
-      <fieldset disabled={busy}>
+      <fieldset disabled={writeLocked}>
         <legend>{editing?'Edit':'Add'} {impl.label}</legend>
         <p>{impl.description}</p>
         <label>Name<input bind:value={draft.name} autocomplete="off" required/></label>
@@ -162,6 +227,8 @@
         {#each SCOPE_DEFS as {key,label,defs} (key)}
           {#if impl.domains.includes(key as 'tv'|'movies')}
             {@const scope=key==='tv'?draft.tv:draft.movies}
+            {@const tagSection=tagSections[key as MediaDomain]}
+            {@const missing=tagSection.missingIds(scope.tagIds)}
             <fieldset class="scope" aria-label={`${label} scope`}>
               <legend><label class="inline"><input type="checkbox" bind:checked={scope.on}/> {label}</label></legend>
               {#if scope.on}
@@ -170,17 +237,26 @@
                 {/each}
                 <div role="group" aria-label={`${label} tags`}>
                   <small>Tags (none means all {key==='tv'?'series':'movies'})</small>
-                  {#each tags[key as 'tv'|'movies'] as t (t.id)}
-                    <label class="inline"><input type="checkbox" checked={scope.tagIds.includes(t.id)} onchange={()=>scope.tagIds=toggleTag(scope.tagIds,t.id)}/> {t.label}</label>
-                  {:else}<small>No {label} tags exist.</small>{/each}
+                  {#if tagSection.error}
+                    <div role="alert">
+                      <p>{tagSection.error}{tagSection.loaded?' Showing the tags loaded earlier.':''}</p>
+                      <button type="button" disabled={tagSection.loading} onclick={()=>void tagSection.load()}>Retry {key==='tv'?'TV':'movie'} tags</button>
+                    </div>
+                  {/if}
+                  {#if missing.length}<p>{missing.length} selected tag{missing.length===1?' is':'s are'} kept unchanged. IDs: {missing.join(', ')}.</p>{/if}
+                  {#if tagSection.loaded}
+                    {#each tagSection.items as t (t.id)}
+                      <label class="inline"><input type="checkbox" checked={scope.tagIds.includes(t.id)} onchange={()=>scope.tagIds=toggleTag(scope.tagIds,t.id)}/> {t.label}</label>
+                    {:else}{#if !tagSection.error}<small>No {label} tags exist.</small>{/if}{/each}
+                  {:else if tagSection.loading}<small role="status">Loading {label} tags…</small>{/if}
                 </div>
               {/if}
             </fieldset>
           {/if}
         {/each}
         <div class="actions">
-          <button type="submit">Save</button>
-          <button type="button" onclick={runTest}>Test</button>
+          <button type="submit" disabled={draftBlocked}>Save</button>
+          <button type="button" disabled={draftBlocked} onclick={runTest}>Test</button>
           <button type="button" onclick={cancel}>Cancel</button>
         </div>
         {#if testing}<p role="status">Sending test…</p>{/if}
