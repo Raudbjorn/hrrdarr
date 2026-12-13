@@ -1,5 +1,5 @@
 import type {
-  ImportList, ImportListImplementation, ImportListInput, ImportListMonitor, ImportListRun, ImportListSettingValue, ImportListTestResult,
+  ImportList, ImportListImplementation, ImportListInput, ImportListItem, ImportListMonitor, ImportListRun, ImportListSettingValue, ImportListTestResult,
   ImportListExclusionInput, MediaDomain, MinimumAvailability, SeriesType,
 } from './api.generated';
 import type { Result } from './api';
@@ -183,17 +183,27 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   key_unavailable: 'The provider key for stored credentials is unavailable.',
   interrupted: 'The sync stopped repeatedly while processing this list, so scheduled syncs of it are paused. Resume it, or use Sync now to start over.',
   no_search_indexer: 'Enable an automatic-search indexer for this media type; the search will retry.',
-  search_on_add_target_limit: 'This addition exceeds the search target limit. Reduce its monitored episodes or enabled indexers.',
+  search_on_add_target_limit: 'More automatic-search indexers are enabled than one search step can queue. Disable some for this media type; the search then continues.',
   command_history_full: 'The search queue is full. The request will retry when capacity is available.',
   provider_changed: 'Search provider settings changed. The request will retry with the current settings.',
 };
 export const describeError = (code: string | null | undefined): string =>
   !code ? '' : ERROR_MESSAGES[code] ?? 'The sync failed for an unrecognised reason.';
 
-/** Admission is not a completed search or download. */
-export function describeSearch(status: string | null, error: string | null): string {
-  if (status === 'admitted') return 'Search submitted. Check Activity for results.';
-  if (status === 'pending') return error ? `Search waiting: ${describeError(error)}` : 'Search waiting to start.';
+/** Search-on-add progress fields of a membership item. */
+export type SearchProgress = Pick<ImportListItem, 'search_progress' | 'search_targets_total' | 'search_targets_admitted' | 'search_commands_admitted'>;
+
+/** Admission is not a completed search or download; a partly admitted request is never called complete. */
+export function describeSearch(status: string | null, error: string | null, progress?: SearchProgress): string {
+  const state = progress?.search_progress ?? status;
+  const queued = progress?.search_commands_admitted ?? null;
+  const done = progress?.search_targets_admitted ?? null;
+  const total = progress?.search_targets_total ?? null;
+  const counts = queued !== null && done !== null ? `${done}${total !== null ? ` of ${total}` : ''} target${(total ?? done) === 1 ? '' : 's'}, ${queued} search${queued === 1 ? '' : 'es'} queued` : '';
+  if (state === 'admitted') return counts ? `Search submitted (${counts}). Check Activity for results.` : 'Search submitted. Check Activity for results.';
+  if (state === 'blocked') return `Search blocked${counts && done ? ` after ${counts}` : ''}: ${describeError(error)}`;
+  if (state === 'partial') return `Search partly submitted (${counts}); the rest follows as queue capacity allows.${error ? ` Waiting: ${describeError(error)}` : ''}`;
+  if (state === 'pending') return error ? `Search waiting: ${describeError(error)}` : 'Search waiting to start.';
   return '';
 }
 

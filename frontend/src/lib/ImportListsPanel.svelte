@@ -423,7 +423,7 @@
               <button type="button" disabled={itemsLoading} onclick={()=>void loadItems()}>Refresh items</button>
               <ul aria-label="List items">
                 {#each itemRows as i (i.key)}
-                  <li>{i.title}{i.year?` (${i.year})`:''} <span class="badge">{ITEM_STATE_LABELS[i.state]??i.state}</span> <small>{itemIds(i)}</small>{#if i.error_code} <small>{describeError(i.error_code)}</small>{/if}{#if i.search_status} <small>{describeSearch(i.search_status,i.search_error_code)}</small>{/if}</li>
+                  <li>{i.title}{i.year?` (${i.year})`:''} <span class="badge">{ITEM_STATE_LABELS[i.state]??i.state}</span> <small>{itemIds(i)}</small>{#if i.error_code} <small>{describeError(i.error_code)}</small>{/if}{#if i.search_status} <small>{describeSearch(i.search_status,i.search_error_code,i)}</small>{/if}</li>
                 {:else}{#if !itemsLoading}<li>No items{itemState?` in this state`:' recorded yet; sync the list to fetch them'}.</li>{/if}{/each}
               </ul>
               <div class="actions">

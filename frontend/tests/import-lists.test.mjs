@@ -218,3 +218,18 @@ test('search admission distinguishes blocked requests from submitted work withou
   assert.match(describeSearch('pending','command_history_full'),/retry when capacity/);
   assert.equal(describeSearch('admitted',null),'Search submitted. Check Activity for results.');
 });
+
+test('chunked search progress distinguishes pending, partial, admitted and blocked work',()=>{
+  const p=(search_progress,total,done,queued)=>({search_progress,search_targets_total:total,search_targets_admitted:done,search_commands_admitted:queued});
+  assert.equal(describeSearch('pending',null,p('pending',null,null,null)),'Search waiting to start.');
+  assert.match(describeSearch('pending','command_history_full',p('pending',null,null,null)),/Search waiting: .*capacity/);
+  const partial=describeSearch('pending','command_history_full',p('partial',1026,256,256));
+  assert.match(partial,/partly submitted \(256 of 1026 targets, 256 searches queued\)/);
+  assert.match(partial,/Waiting: .*capacity/);
+  assert.doesNotMatch(partial,/Search submitted/);
+  assert.equal(describeSearch('admitted',null,p('admitted',1026,1026,1026)),'Search submitted (1026 of 1026 targets, 1026 searches queued). Check Activity for results.');
+  assert.equal(describeSearch('admitted',null,p('admitted',null,null,null)),'Search submitted. Check Activity for results.');
+  assert.match(describeSearch('pending','no_search_indexer',p('blocked',1026,256,512)),/Search blocked after 256 of 1026 targets, 512 searches queued: Enable an automatic-search indexer/);
+  assert.match(describeSearch('pending','key_unavailable',p('blocked',null,null,null)),/^Search blocked: /);
+  assert.ok(!ERROR_MESSAGES.search_on_add_target_limit.includes('_'));
+});

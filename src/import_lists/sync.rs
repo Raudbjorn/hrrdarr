@@ -380,8 +380,12 @@ impl Engine {
         Ok(done)
     }
 
-    /// Admission has no network side effects. Each request is committed all-or-nothing, and
-    /// a capacity/configuration failure stays pending across restarts instead of losing a tail.
+    /// Admission has no network side effects. A request that fits the shared pool is committed
+    /// all-or-nothing; a larger one advances by one bounded durable chunk per visit (see
+    /// `commands::search::admit_import_list`). A capacity/configuration failure stays pending
+    /// across restarts instead of losing a tail. At most [`SEARCH_REQUESTS_PER_TICK`] requests are
+    /// visited per tick, oldest readiness first; a chunked request moves behind others after each
+    /// chunk.
     async fn admit_searches(&self) -> Result<()> {
         let c = self.store.db.connect().await?;
         let mut rows = c.query(

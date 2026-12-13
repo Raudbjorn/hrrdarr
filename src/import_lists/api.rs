@@ -221,12 +221,20 @@ async fn items(
     .await?;
     let mut rows = c
         .query(
-            "SELECT i.key,i.title,i.year,i.tvdb_id,i.tmdb_id,i.imdb_id,i.state,i.error_code,i.library_id,r.status,r.error_code FROM import_list_items i JOIN import_lists l ON l.id=i.list_id LEFT JOIN import_list_additions a ON a.list_id=i.list_id AND a.media_type=l.media_type AND ((a.media_type='tv' AND a.series_id=i.library_id) OR (a.media_type='movies' AND a.movie_id=i.library_id)) LEFT JOIN import_list_search_requests r ON r.addition_id=a.id WHERE i.list_id=?1 AND (?2 IS NULL OR i.state=?2) ORDER BY i.seq LIMIT ?3 OFFSET ?4",
+            "SELECT i.key,i.title,i.year,i.tvdb_id,i.tmdb_id,i.imdb_id,i.state,i.error_code,i.library_id,r.status,r.error_code,r.targets_total,r.targets_admitted,r.commands_admitted FROM import_list_items i JOIN import_lists l ON l.id=i.list_id LEFT JOIN import_list_additions a ON a.list_id=i.list_id AND a.media_type=l.media_type AND ((a.media_type='tv' AND a.series_id=i.library_id) OR (a.media_type='movies' AND a.movie_id=i.library_id)) LEFT JOIN import_list_search_requests r ON r.addition_id=a.id WHERE i.list_id=?1 AND (?2 IS NULL OR i.state=?2) ORDER BY i.seq LIMIT ?3 OFFSET ?4",
             libsql::params![id, q.state.clone(), i64::from(limit), i64::from(offset)],
         )
         .await?;
     let mut out = Vec::new();
     while let Some(r) = rows.next().await? {
+        let status: Option<String> = r.get(9)?;
+        let error: Option<String> = r.get(10)?;
+        let total: Option<i64> = r.get(11)?;
+        let (targets, commands): (Option<i64>, Option<i64>) = (r.get(12)?, r.get(13)?);
+        let progress = status
+            .as_deref()
+            .map(|s| search_progress(s, error.as_deref(), targets.unwrap_or(0)).to_owned());
+        let known = total.is_some();
         out.push(Item {
             key: r.get(0)?,
             title: r.get(1)?,
@@ -237,8 +245,12 @@ async fn items(
             state: r.get(6)?,
             error_code: r.get(7)?,
             library_id: r.get(8)?,
-            search_status: r.get(9)?,
-            search_error_code: r.get(10)?,
+            search_status: status,
+            search_error_code: error,
+            search_progress: progress,
+            search_targets_total: total,
+            search_targets_admitted: targets.filter(|_| known),
+            search_commands_admitted: commands.filter(|_| known),
         });
     }
     Ok(Json(ItemPage {

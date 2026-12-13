@@ -131,22 +131,60 @@ reports (specials are never monitored by `first_season` / `last_season`).
 ### Search on add
 
 For a monitored add with `search_on_add=true`, the library transaction also records a durable
-search request. The list scheduler admits at most four requests per tick into the existing command
-worker: one automatic search per monitored episode/movie and enabled automatic-search indexer,
+search request. The list scheduler visits at most four requests per tick and admits them into the
+existing command worker: one automatic search per monitored episode/movie and enabled automatic-search indexer,
 using the normal download-client selection rules. A TV request includes only currently monitored
 series, seasons and episodes. An unmonitored add or a disabled search flag creates no request.
 
-Admission is atomic for the whole target/indexer capture. A missing provider key, no eligible
-indexer, or a full command pool leaves the request pending and retries after 60 seconds, including
-after process restart or deletion of the source list. A capture larger than the shared **1024
-command** bound remains pending with `search_on_add_target_limit`; chunked admission is tracked in [issue #67](https://github.com/Raudbjorn/hrrdarr/issues/67). It currently requires fewer monitored
-targets/indexers before it can be admitted. There is no partial admission or discarded tail.
+Admission of a capture of at most the shared **1024 command** bound is atomic for the whole
+target/indexer capture, as before. A missing provider key, no eligible indexer, or a full command
+pool leaves the request pending and retries after 60 seconds, including after process restart or
+deletion of the source list.
+
+A larger capture (for example a long-running monitored series multiplied by several indexers) is
+admitted in bounded durable chunks instead of being refused:
+
+* **Capture.** The first admission attempt that finds more than 1024 commands fixes the capture:
+  the number of monitored targets and the largest target ID at that moment (episode IDs for TV,
+  the movie ID for movies; the request's domain decides which, so equal numbers never mix). It is
+  stored on the request (`chunked_at`, `capture_max_target`, `targets_total`), not as one row per
+  target, so retained state is constant per request however large the capture. Requests, like
+  all search-on-add intent, are retained with their addition.
+* **Chunks.** Each step admits the next whole targets after the cursor, in ID order, with one
+  automatic search per target and enabled automatic-search indexer: at most 256 commands per
+  chunk, and only while fewer than 512 commands (half of the shared pool, of every kind) are
+  active. The commands, their background-authority markers and the advanced cursor
+  (`cursor_target`, `targets_admitted`, `commands_admitted`) commit in one transaction. A crash or
+  failure inside a chunk rolls the whole chunk back; a crash after it keeps it. A database trigger
+  only lets the cursor and counters advance.
+* **Fairness.** At most four requests are visited per scheduler tick. After a chunk the request
+  moves behind other due requests. While an all-at-once request waits for command capacity, a
+  chunked request does not admit and records `command_history_full`, so it cannot keep taking the
+  slots the smaller request needs.
+* **Changes between chunks.** Targets are re-checked when their chunk is admitted. A target that
+  was deleted or unmonitored is skipped; one monitored again, or added with an ID within the
+  captured bound, is included (so the admitted count can differ from `targets_total`). Each chunk
+  uses the indexers enabled for automatic search at that moment, at their current revision: an
+  edited indexer continues at its new revision, a disabled or deleted one is not used for the
+  remaining targets, and an indexer added later is used for them. With no usable indexer, no key,
+  or more than 256 automatic-search indexers in the domain, the request waits with
+  `no_search_indexer`, `key_unavailable` or `search_on_add_target_limit` and continues once that
+  is fixed. Deleting the source list keeps the request (the provenance link is nulled); deleting the
+  series or movie removes the request with its addition. Pruning terminal command history removes
+  command rows only; the cursor, not the history, prevents re-admission.
+
 The request's durable admitted marker prevents repeated syncs, restart, or pruning completed
 command history from submitting the same add's searches again.
 
-The membership API exposes `search_status` (`pending`, `admitted`, or null when no request exists)
-and `search_error_code`. `admitted` means commands were queued; it does not claim a successful
-search or download. Command progress and results use the existing search command API.
+The membership API exposes `search_status` (`pending` until every chunk is queued, then
+`admitted`, or null when no request exists), `search_error_code` and the progress fields
+`search_progress` (`pending`: nothing queued yet; `partial`: some chunks queued and more remain;
+`admitted`: everything queued; `blocked`: waiting for a configuration change, i.e.
+`key_unavailable`, `no_search_indexer` or `search_on_add_target_limit`), `search_targets_total`,
+`search_targets_admitted` and `search_commands_admitted`. Waiting for capacity is `pending` or
+`partial`, not `blocked`. Requests admitted before this migration report admitted without counts.
+`admitted` means commands were queued; it does not claim a successful search or download. Command
+progress and results use the existing search command API.
 
 List searches retain background movie availability, monitoring and delay policies. A delayed
 selected offer becomes a durable pending candidate, whose normal submission pipeline rechecks
@@ -206,10 +244,12 @@ The new append-only file `0084_import_list_search.sql` adds the search admission
 background-command authority markers. Existing provenance rows with `search_requested=1` are
 backfilled as pending requests, including rows whose source list was deleted.
 
-The append-only file `0094_import_list_admission.sql` (tentative number; renumbered if earlier
-files land first) appends to every accepted history. It adds the bounded `interruptions` counter to
-`import_list_runs`, with a trigger that only lets it advance by one or reset. Existing runs start at
-zero.
+The append-only file `0094_import_list_admission.sql` appends to every accepted history. It adds
+the bounded `interruptions` counter to `import_list_runs`, with a trigger that only lets it advance by one or reset. Existing runs start at
+zero. It also adds the chunked-admission capture and progress columns to
+`import_list_search_requests`, guarded by a trigger that lets progress only advance within a fixed
+capture and keeps an admitted request final. Existing requests keep a null capture and zero
+counters (admitted ones report no counts).
 
 `src/db/mod.rs` and `src/db/legacy_migrations.rs` define the accepted execution histories.
 Every recorded name, SQL body and checksum must match one complete prefix; mixed or tampered
@@ -270,8 +310,11 @@ nav button and is mounted lazily.
   5 s, at most 600 polls, paused while the tab is hidden, stopped on unmount or a terminal run) and
   shows Queued / Running / Succeeded / Failed with the fetched, added, existing, excluded,
   unresolved, failed and pending counters. When the newest run failed as `interrupted`, the row
-  explains that scheduled syncs are paused and offers **Resume** next to Sync now. "Recent syncs" shows the last 10 runs with their origin;
-  "Items" shows the snapshot (state filter, 25 per page).
+  explains that scheduled syncs are paused and offers **Resume** next to Sync now. "Recent syncs"
+  shows the last 10 runs with their origin; "Items" shows the snapshot (state filter, 25 per page).
+* Search on add: each item shows whether its search is waiting, partly submitted (targets of the
+  capture and searches queued so far, with the current wait reason), submitted, or blocked by
+  configuration. A partly submitted search is never shown as submitted.
 * Exclusions: domain filter, paging, add form (domain, TVDB/TMDb id, title, optional year), single
   remove and select-many bulk delete, both with confirmation.
 * Messages use `role=status` / `role=alert`; no `innerHTML`; no horizontal overflow at 390 px
@@ -300,9 +343,15 @@ what it added. Only the Custom provider is exercised in the browser.
   public lists) is supported; the device-code flow and token refresh are not built, so an expired
   token must be replaced by hand. MyAnimeList / AniList / Plex / Simkl likewise use static
   credentials; no OAuth flow of any provider is exercised.
-* **Search-on-add has a bounded admission limit.** Captures beyond 1024 target/indexer combinations
-  remain visibly pending until configuration or monitoring reduces the capture. Chunked admission
-  is not implemented. Fixture worker tests do not establish live indexer/download-client behavior.
+* **Chunked search-on-add is verified with fixtures only.** Chunking, its crash/rollback
+  boundaries, provider edits, target removal, list deletion, history pruning and fairness are
+  tested against an owned database and a fixture indexer. Chunk failures are simulated by a
+  trigger, and crashes between chunks by restarting the engine. Fixture worker tests do not
+  establish live indexer or download-client behaviour, or throughput with a busy worker. Fairness
+  is between list requests only: other command sources (user, Wanted, RSS) do not wait for a list
+  request, and an all-at-once request that never finds enough free capacity also holds back
+  chunked ones. A request with more than 256 automatic-search indexers in its domain waits as
+  `search_on_add_target_limit`.
 * **Not the whole Sonarr/Radarr surface.** Not built: CouchPotato (`lst.009`), RadarrList /
   RadarrList2 curated lists (`lst.011`), the Radarr discovery feed `GET /importlist/movie`
   (`api.050`), per-season monitoring copied from a source Sonarr, "tag existing items", list
