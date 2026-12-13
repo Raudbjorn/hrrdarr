@@ -133,10 +133,20 @@ async fn harness() -> Harness {
         .iter()
         .map(|o| ((*o).to_owned(), fake_base.clone()))
         .collect();
-    let dispatcher = Arc::new(Dispatcher::new(
+    let dispatcher = Arc::new(Dispatcher::new_with_script_allowlist(
         db.clone(),
         Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
         Transport::new().unwrap().with_origin_map(map),
+        [
+            "hook.sh",
+            "plain.sh",
+            "health.sh",
+            "system-hook.sh",
+            "slow.sh",
+        ]
+        .into_iter()
+        .map(|name| dir.join(name).to_string_lossy().into_owned())
+        .collect(),
     ));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_base = format!("http://{}", l.local_addr().unwrap());
@@ -1279,6 +1289,30 @@ async fn custom_script_receives_domain_environment_without_a_shell() {
         .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
         .await;
     assert_eq!(result["results"][0]["error"], "script_failed");
+
+    let denied = h._dir.join("denied.sh");
+    let denied_marker = h._dir.join("denied-ran");
+    std::fs::write(
+        &denied,
+        format!("#!/bin/sh\ntouch \"{}\"\n", denied_marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let draft = input(
+        "Denied",
+        "custom_script",
+        json!({"path":denied.to_str().unwrap()}),
+        json!({}),
+        tv_only(json!({})),
+    );
+    let (_, result) = h
+        .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+        .await;
+    assert_eq!(result["results"][0]["error"], "script_not_allowed");
+    assert!(
+        !denied_marker.exists(),
+        "non-allowlisted script must not execute"
+    );
 }
 
 #[tokio::test]
@@ -1786,7 +1820,7 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
     );
     // Editing filters after fan-out must not change the durable choice on delivery or retry.
     h.sql("UPDATE notification_scopes SET on_health_issue=(media_type='tv'),include_health_warnings=(media_type='tv');").await;
-    let restarted = Dispatcher::new(
+    let restarted = Dispatcher::new_with_script_allowlist(
         h.db.clone(),
         Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
         Transport::new().unwrap().with_origin_map(
@@ -1795,6 +1829,7 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
                 .map(|o| ((*o).to_owned(), h.fake_base.clone()))
                 .collect(),
         ),
+        vec![script.to_string_lossy().into_owned()],
     );
     assert_eq!(restarted.deliver_due().await.unwrap(), 3);
     let seen = h.seen();
@@ -1818,4 +1853,261 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
             .await,
         3
     );
+}
+
+/// A worker over the harness database with its own script allowlist, as another process (or the
+/// same process after a restart) would run it.
+fn worker(h: &Harness, script_allowlist: Vec<String>) -> Dispatcher {
+    Dispatcher::new_with_script_allowlist(
+        h.db.clone(),
+        Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
+        Transport::new().unwrap().with_origin_map(
+            FIXED_ORIGINS
+                .iter()
+                .map(|o| ((*o).to_owned(), h.fake_base.clone()))
+                .collect(),
+        ),
+        script_allowlist,
+    )
+}
+
+/// An executable that appends the TV series id of each run to `runs`, so duplicate or missing
+/// executions are visible. Not on the harness allowlist.
+fn counting_script(h: &Harness, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = h._dir.join(name);
+    let runs = h._dir.join(format!("{name}.runs"));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$sonarr_series_id\" >> \"{}\"\n",
+            runs.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, runs)
+}
+
+fn runs(path: &std::path::Path) -> Vec<String> {
+    let mut lines: Vec<String> = std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    lines.sort();
+    lines
+}
+
+async fn create_script_notification(h: &Harness, name: &str, script: &std::path::Path) {
+    let (code, n) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                name,
+                "custom_script",
+                json!({"path":script.to_str().unwrap()}),
+                json!({}),
+                tv_only(json!({"on_series_add":true})),
+            ),
+        )
+        .await;
+    // Saving an unlisted path succeeds; only running it is refused.
+    assert_eq!(code, 201, "{n}");
+}
+
+#[tokio::test]
+async fn unlisted_script_deliveries_are_held_without_blocking_and_run_once_after_restart() {
+    let h = harness().await;
+    let (script, runs_file) = counting_script(&h, "held.sh");
+    create_script_notification(&h, "Held Script", &script).await;
+    // More held deliveries than one claim batch (16), so a held row that stayed claimable would
+    // fill the batch ahead of the webhook delivery below.
+    let series: Vec<String> = (1..=17)
+        .map(|id| format!("({id},'S{id}','/tv/s{id}')"))
+        .collect();
+    h.sql(&format!(
+        "INSERT INTO series(id,title,path)VALUES{};",
+        series.join(",")
+    ))
+    .await;
+    // `Dispatcher::new` is the fail-closed default, independent of the process environment.
+    let refusing = Dispatcher::new(
+        h.db.clone(),
+        Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
+        Transport::new().unwrap(),
+    );
+    assert_eq!(refusing.fan_out().await.unwrap(), 17);
+    assert_eq!(refusing.deliver_due().await.unwrap(), 16);
+    assert_eq!(refusing.deliver_due().await.unwrap(), 1);
+    let held = "SELECT count(*) FROM notification_deliveries WHERE state='pending' AND attempts=0 AND last_error='script_not_allowed' AND lease_until=0 AND lease_owner IS NULL AND completed_at IS NULL";
+    assert_eq!(h.count(held).await, 17, "held, no attempt spent");
+    assert!(runs(&runs_file).is_empty(), "an unlisted script never runs");
+    // Held rows are skipped, not re-claimed every poll.
+    for _ in 0..3 {
+        assert_eq!(refusing.deliver_due().await.unwrap(), 0);
+    }
+    assert_eq!(h.count(held).await, 17);
+
+    // Other deliveries still get through in the next single batch.
+    let base = h.fake_base.clone();
+    let (code, n) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Hook",
+                "webhook",
+                json!({"url":format!("{base}/held-neighbour")}),
+                json!({}),
+                tv_only(json!({"on_series_add":true})),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{n}");
+    h.sql("INSERT INTO series(id,title,path)VALUES(18,'S18','/tv/s18');")
+        .await;
+    let refusing = worker(&h, Vec::new());
+    assert_eq!(refusing.fan_out().await.unwrap(), 2);
+    assert_eq!(refusing.deliver_due().await.unwrap(), 2);
+    assert_eq!(
+        h.seen()
+            .iter()
+            .filter(|c| c.target == "/held-neighbour")
+            .count(),
+        1
+    );
+    assert_eq!(h.count(held).await, 18);
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='failed'")
+            .await,
+        0
+    );
+
+    // Restarted with the path listed: every held delivery runs exactly once.
+    let restarted = worker(&h, vec![script.to_string_lossy().into_owned()]);
+    assert_eq!(restarted.deliver_due().await.unwrap(), 16);
+    assert_eq!(restarted.deliver_due().await.unwrap(), 2);
+    assert_eq!(restarted.deliver_due().await.unwrap(), 0);
+    let mut expected: Vec<String> = (1..=18).map(|id| id.to_string()).collect();
+    expected.sort();
+    assert_eq!(runs(&runs_file), expected);
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE n.implementation='custom_script' AND d.state='delivered' AND d.attempts=1 AND d.last_error IS NULL")
+            .await,
+        18
+    );
+}
+
+#[tokio::test]
+async fn a_worker_without_the_path_never_fails_a_delivery_another_worker_can_run() {
+    let h = harness().await;
+    let (script, runs_file) = counting_script(&h, "shared.sh");
+    create_script_notification(&h, "Shared Script", &script).await;
+    let refusing = worker(&h, Vec::new());
+    let allowed = worker(&h, vec![script.to_string_lossy().into_owned()]);
+
+    // Deterministic order: the process without the path claims first and holds it.
+    h.sql("INSERT INTO series(id,title,path)VALUES(1,'S1','/tv/s1');")
+        .await;
+    assert_eq!(refusing.fan_out().await.unwrap(), 1);
+    assert_eq!(refusing.deliver_due().await.unwrap(), 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='pending' AND attempts=0 AND last_error='script_not_allowed'")
+            .await,
+        1
+    );
+    assert_eq!(allowed.deliver_due().await.unwrap(), 1);
+    assert_eq!(refusing.deliver_due().await.unwrap(), 0);
+    assert_eq!(runs(&runs_file), vec!["1"]);
+
+    // Both workers polling at once: whichever claims first, the delivery ends delivered once.
+    h.sql("INSERT INTO series(id,title,path)VALUES(2,'S2','/tv/s2');")
+        .await;
+    assert_eq!(allowed.fan_out().await.unwrap(), 1);
+    for _ in 0..3 {
+        let (a, b) = tokio::join!(refusing.deliver_due(), allowed.deliver_due());
+        a.unwrap();
+        b.unwrap();
+    }
+    assert_eq!(runs(&runs_file), vec!["1", "2"]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered' AND attempts=1 AND last_error IS NULL")
+            .await,
+        2
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state!='delivered'")
+            .await,
+        0,
+        "no delivery was failed by the worker without the path"
+    );
+}
+
+#[tokio::test]
+async fn unlisted_script_test_is_refused_without_waiting_for_busy_script_slots() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness().await;
+    // slow.sh is on the harness allowlist; a both-domain test runs it twice, filling both slots.
+    let slow = h._dir.join("slow.sh");
+    let started = h._dir.join("slow-started");
+    std::fs::write(
+        &slow,
+        format!("#!/bin/sh\necho x >> \"{}\"\nsleep 6\n", started.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let busy = {
+        let draft = input(
+            "Slow",
+            "custom_script",
+            json!({"path":slow.to_str().unwrap()}),
+            json!({}),
+            both(json!({}), json!({})),
+        );
+        let api_base = h.api_base.clone();
+        tokio::spawn(async move {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(format!("{api_base}/api/v1/notifications/test"))
+                .header("content-type", "application/json")
+                .body(json!({"draft":draft}).to_string())
+                .send()
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while runs(&started).len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "slow scripts did not start"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let (unlisted, _) = counting_script(&h, "unlisted.sh");
+    let draft = input(
+        "Unlisted",
+        "custom_script",
+        json!({"path":unlisted.to_str().unwrap()}),
+        json!({}),
+        tv_only(json!({})),
+    );
+    let begun = std::time::Instant::now();
+    let (code, result) = h
+        .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+        .await;
+    let elapsed = begun.elapsed();
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(result["results"][0]["error"], "script_not_allowed");
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "refused while both slots were busy, not queued behind them: {elapsed:?}"
+    );
+    assert!(!busy.is_finished(), "the slow scripts were still running");
+    assert_eq!(busy.await.unwrap(), 200);
 }

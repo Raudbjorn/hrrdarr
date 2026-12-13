@@ -2,14 +2,13 @@
 import assert from 'node:assert/strict';
 import {realpath, readFile} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium} = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE || '/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL, metadata = process.env.UI_METADATA_ORIGIN;
 for (const value of [origin, metadata]) assert.equal(new URL(value).hostname, '127.0.0.1');
 assert.ok(process.env.UI_SCRATCH && isAbsolute(process.env.UI_SCRATCH));
 const scratch = await realpath(process.env.UI_SCRATCH);
 assert.ok(basename(scratch).startsWith('hrrdarr-library-ui-'));
-const browser = await chromium.launch({headless: true, ...(process.env.PLAYWRIGHT_EXECUTABLE ? {executablePath: process.env.PLAYWRIGHT_EXECUTABLE} : {})});
+const browser = await launchChromium();
 const page = await browser.newPage();
 page.setDefaultTimeout(20000);
 const errors = [], writes = [], external = [], blockedImages = [];

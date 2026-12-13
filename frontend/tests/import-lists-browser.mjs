@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+import { lostWrite } from './lost-write.mjs';
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
 assert.ok(fixture.list_origin&&fixture.tv_path&&fixture.movie_path,'fixture must provide list_origin, tv_path and movie_path');
@@ -13,7 +13,7 @@ const artifacts=process.env.UI_SCREENSHOT_DIR;
 assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration122(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration122 artifact directory');
 await mkdir(artifacts,{recursive:true});
 const TOKEN='bearer-secret-token-9f3a';
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 page.on('dialog',d=>{void d.accept();});
@@ -251,6 +251,36 @@ try{
  await panel.getByText('No import lists are configured.').waitFor();
  assert.deepEqual(await lists(),[]);
  assert.equal((await library('tv')).filter(s=>[202,203].includes(s.tvdb_id)).length,2);
+
+ // --- Each committed write loses its response, then the first explicit Reload fails.
+ const lose=write=>lostWrite(page,panel,'/api/v1/importlist',write);
+ const name='Lost response probe',renamed='Updated response probe';
+ const probeToken=panel.getByLabel('Bearer token',{exact:true});
+ const cancel=panel.getByRole('button',{name:'Cancel',exact:true});
+ await addList('Custom list','tv');
+ const probe=panel.getByRole('form',{name:'Add Custom list'});
+ await probe.getByLabel('Name',{exact:true}).fill(name);
+ await probe.getByLabel('Enabled',{exact:true}).uncheck();
+ await probe.getByLabel(/^List URL/).fill(`${fixture.list_origin}/feed/tv`);
+ await probeToken.fill(TOKEN);
+ await lose({method:'POST',name,draft:[[probeToken,TOKEN]],notice:`Import list "${name}" exists for TV.`});
+ await cancel.click();
+ const created=await lists();
+ assert.deepEqual(created.map(l=>[l.media_type,l.name]),[['tv',name]],'the lost POST committed exactly once');
+ const {id,revision}=created[0];
+
+ await panel.getByRole('button',{name:`Edit ${name}`,exact:true}).click();
+ await panel.getByLabel('Name',{exact:true}).fill(renamed);
+ await probeToken.fill('updated-probe-token');
+ await lose({method:'PUT',id,name:renamed,draft:[[probeToken,'updated-probe-token']],notice:`Import list "${renamed}" has a newer saved revision.`});
+ await cancel.click();
+ const updated=await lists();
+ assert.deepEqual(updated.map(l=>[l.id,l.revision,l.name]),[[id,revision+1,renamed]]);
+ assert.deepEqual(updated[0].secrets_configured,['bearer_token']);
+
+ await lose({method:'DELETE',id,name:renamed,notice:`Import list "${renamed}" was deleted.`});
+ await panel.getByText('No import lists are configured.').waitFor();
+ assert.deepEqual(await lists(),[]);
  assert.deepEqual(errors,[]);
- console.log('Import lists browser passed: add/validate/test/save, write-only token, sync queued->succeeded added=2 with profile+tag, items view, second sync adds nothing, movie exclusion skip, broken feed keeps state, secret clear, sync all, exclusion single+bulk delete, 390px no overflow, delete.');
+ console.log('Import lists browser passed: add/validate/test/save, write-only token, sync queued->succeeded added=2 with profile+tag, items view, second sync adds nothing, movie exclusion skip, broken feed keeps state, secret clear, sync all, exclusion single+bulk delete, 390px no overflow, delete, committed create/update/delete with lost responses and failed then successful Reload.');
 }catch(error){await page.screenshot({path:join(artifacts,'import-lists-failure.png'),fullPage:true}).catch(()=>{});throw error;}finally{await browser.close();}

@@ -23,6 +23,7 @@ pub enum ScriptError {
     InvalidPath,
     InvalidArguments,
     NotExecutable,
+    NotAllowed,
     Spawn,
     Timeout,
     Failed,
@@ -33,10 +34,115 @@ impl ScriptError {
             Self::InvalidPath => "script_path_invalid",
             Self::InvalidArguments => "script_arguments_invalid",
             Self::NotExecutable => "script_not_executable",
+            Self::NotAllowed => "script_not_allowed",
             Self::Spawn => "script_spawn_failed",
             Self::Timeout => "script_timeout",
             Self::Failed => "script_failed",
         }
+    }
+}
+
+/// Deployment-owned list of the exact executable paths `custom_script` may run.
+pub const ALLOWED_SCRIPT_PATHS_ENV: &str = "HRRDARR_ALLOWED_SCRIPT_PATHS";
+const MAX_ALLOWLIST_BYTES: usize = 16 * 1024;
+const MAX_ALLOWLIST_ENTRIES: usize = 64;
+
+/// Why an allowlist value was refused. The startup failure reports [`Self::code`] as its class so
+/// the operator can tell the cases apart; the value itself is never echoed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowlistError {
+    NonUnicode,
+    TooLarge,
+    ControlByte,
+    EmptyEntry,
+    /// Not an absolute normalized path (`validate_path`).
+    InvalidPath,
+    /// Whitespace or `:` inside an entry: almost always a space- or PATH-style list.
+    SeparatorInEntry,
+}
+impl AllowlistError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NonUnicode => "script_allowlist_non_unicode",
+            Self::TooLarge => "script_allowlist_too_large",
+            Self::ControlByte => "script_allowlist_control_byte",
+            Self::EmptyEntry => "script_allowlist_empty_entry",
+            Self::InvalidPath => "script_allowlist_invalid_path",
+            Self::SeparatorInEntry => "script_allowlist_separator_in_entry",
+        }
+    }
+}
+impl std::fmt::Display for AllowlistError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+impl std::error::Error for AllowlistError {}
+
+/// Parses the comma-separated allowlist strictly, like the host lists: a value that is empty or
+/// only ASCII spaces is an empty allowlist (every script refused); otherwise any control byte, empty
+/// entry, path `validate_path` rejects, or entry holding whitespace or `:` rejects the whole value.
+/// A partially applied list could allow a different file than intended: a comma inside a path
+/// splits it into a shorter path, and a colon- or space-separated list would be kept as one
+/// unmatchable entry. Only ASCII spaces around entries are stripped; duplicates are removed.
+pub fn parse_allowlist(raw: &str) -> Result<Vec<String>, AllowlistError> {
+    if raw.len() > MAX_ALLOWLIST_BYTES {
+        return Err(AllowlistError::TooLarge);
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(AllowlistError::ControlByte);
+    }
+    if raw.trim_matches(' ').is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries: Vec<&str> = raw.split(',').map(|e| e.trim_matches(' ')).collect();
+    if entries.len() > MAX_ALLOWLIST_ENTRIES {
+        return Err(AllowlistError::TooLarge);
+    }
+    let mut allowed: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.is_empty() {
+            return Err(AllowlistError::EmptyEntry);
+        }
+        if entry.contains(':') || entry.chars().any(char::is_whitespace) {
+            return Err(AllowlistError::SeparatorInEntry);
+        }
+        if validate_path(entry).is_err() {
+            return Err(AllowlistError::InvalidPath);
+        }
+        if !allowed.iter().any(|known| known == entry) {
+            allowed.push(entry.to_owned());
+        }
+    }
+    Ok(allowed)
+}
+
+/// Reads [`ALLOWED_SCRIPT_PATHS_ENV`] once at startup. Absent means an empty allowlist; a
+/// non-Unicode or invalid value is an error the caller must treat as fatal.
+pub fn allowlist_from_env() -> Result<Vec<String>, AllowlistError> {
+    allowlist_from(std::env::var_os(ALLOWED_SCRIPT_PATHS_ENV))
+}
+
+fn allowlist_from(raw: Option<std::ffi::OsString>) -> Result<Vec<String>, AllowlistError> {
+    match raw {
+        None => Ok(Vec::new()),
+        Some(raw) => parse_allowlist(raw.to_str().ok_or(AllowlistError::NonUnicode)?),
+    }
+}
+
+/// The startup record: whether the variable was set and how many paths it allows. Never paths.
+pub fn allowlist_record(configured: bool, allowed: &[String]) -> serde_json::Value {
+    serde_json::json!({"level":"INFO","event":"notification_script_allowlist","configured":configured,"allowed_entries":allowed.len()})
+}
+
+/// The checks `run_blocking` makes before touching the filesystem: a valid path, then an exact
+/// (byte-for-byte, uncanonicalized) allowlist match. Callers use it to refuse before waiting.
+pub fn check_allowed(path: &str, allowlist: &[String]) -> Result<(), ScriptError> {
+    validate_path(path)?;
+    if allowlist.iter().any(|allowed| allowed == path) {
+        Ok(())
+    } else {
+        Err(ScriptError::NotAllowed)
     }
 }
 
@@ -153,13 +259,15 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// Blocking; call from `spawn_blocking`.
+/// Blocking; call from `spawn_blocking`. `path` runs only when it is byte-for-byte one of the
+/// `allowlist` entries (no canonicalization); an empty allowlist refuses every script.
 pub fn run_blocking(
     path: &str,
     arguments: &str,
     env: &[(String, String)],
+    allowlist: &[String],
 ) -> Result<Output, ScriptError> {
-    validate_path(path)?;
+    check_allowed(path, allowlist)?;
     let args = split_arguments(arguments)?;
     let metadata = std::fs::metadata(Path::new(path)).map_err(|_| ScriptError::NotExecutable)?;
     {
@@ -328,6 +436,7 @@ mod tests {
             script.to_str().unwrap(),
             &format!("\"{}\"", pid_file.display()),
             &[],
+            &[script.to_str().unwrap().to_owned()],
         )
         .unwrap();
         assert!(
@@ -357,9 +466,118 @@ mod tests {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert_eq!(
-            run_blocking(script.to_str().unwrap(), "", &[]).err(),
+            run_blocking(
+                script.to_str().unwrap(),
+                "",
+                &[],
+                &[script.to_str().unwrap().to_owned()],
+            )
+            .err(),
             Some(ScriptError::Failed)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn allowlist_parses_strictly_and_refuses_partial_lists() {
+        assert_eq!(
+            parse_allowlist(" /usr/local/bin/hook , /opt/notify,/opt/notify"),
+            Ok(vec![
+                "/usr/local/bin/hook".to_owned(),
+                "/opt/notify".to_owned()
+            ]),
+            "ASCII spaces around entries are stripped and duplicates removed"
+        );
+        assert_eq!(parse_allowlist(""), Ok(vec![]));
+        assert_eq!(parse_allowlist("   "), Ok(vec![]));
+        // Each of these would otherwise allow nothing, or a different file, without a signal. The
+        // whole value is refused, with a reason the startup failure reports.
+        use AllowlistError::*;
+        for (bad, reason) in [
+            ("/opt/a.sh:/opt/b.sh", SeparatorInEntry), // PATH-style list kept as one entry
+            ("/opt/a.sh /opt/b.sh", SeparatorInEntry), // space-separated list kept as one entry
+            ("/opt/hooks/notify,v2.sh", InvalidPath),  // a comma would allow /opt/hooks/notify
+            ("relative.sh,/opt/ok", InvalidPath),      // one bad entry refuses the whole list
+            ("/a/../b", InvalidPath),                  // not normalized
+            ("/opt/ok,", EmptyEntry),                  // trailing empty entry
+            ("/opt/ok,,/opt/other", EmptyEntry),       // interior empty entry
+            (" , ", EmptyEntry),                       // only separators
+            ("/opt/ok\t,/opt/other", ControlByte),     // control byte
+            ("\t/opt/ok", ControlByte),                // one that trim() would have stripped
+        ] {
+            assert_eq!(parse_allowlist(bad), Err(reason), "{bad:?}");
+        }
+        let many = vec!["/opt/hook"; MAX_ALLOWLIST_ENTRIES + 1].join(",");
+        assert_eq!(parse_allowlist(&many), Err(TooLarge));
+        let long = format!("/{}", "a".repeat(MAX_ALLOWLIST_BYTES));
+        assert_eq!(parse_allowlist(&long), Err(TooLarge));
+        // Distinct, value-free codes for the startup failure.
+        let codes: std::collections::BTreeSet<_> = [
+            NonUnicode,
+            TooLarge,
+            ControlByte,
+            EmptyEntry,
+            InvalidPath,
+            SeparatorInEntry,
+        ]
+        .map(AllowlistError::code)
+        .into_iter()
+        .collect();
+        assert_eq!(codes.len(), 6);
+        assert_eq!(NonUnicode.to_string(), "script_allowlist_non_unicode");
+    }
+    #[test]
+    fn allowlist_source_is_fail_closed_and_reports_counts_only() {
+        assert_eq!(allowlist_from(None), Ok(vec![]));
+        assert_eq!(allowlist_from(Some("".into())), Ok(vec![]));
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let non_utf8 = std::ffi::OsString::from_vec(b"/opt/ok,/opt/\xff".to_vec());
+            assert_eq!(
+                allowlist_from(Some(non_utf8)),
+                Err(AllowlistError::NonUnicode),
+                "one non-Unicode byte refuses the value instead of silently shrinking it"
+            );
+        }
+        let allowed = allowlist_from(Some("/opt/hooks/secret-name".into())).unwrap();
+        let record = allowlist_record(true, &allowed);
+        assert_eq!(
+            record,
+            serde_json::json!({"level":"INFO","event":"notification_script_allowlist","configured":true,"allowed_entries":1})
+        );
+        assert!(!record.to_string().contains("/opt"));
+        assert_eq!(
+            allowlist_record(false, &[])["allowed_entries"],
+            serde_json::json!(0)
+        );
+    }
+    #[test]
+    fn allowlist_refuses_empty_and_unlisted_paths_without_executing() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-script-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("hook.sh");
+        let marker = dir.join("executed");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch \"{}\"\n", marker.display()),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = script.to_str().unwrap();
+        assert_eq!(
+            run_blocking(path, "", &[], &[]).err(),
+            Some(ScriptError::NotAllowed)
+        );
+        assert!(!marker.exists(), "empty allowlist must not execute script");
+        assert_eq!(
+            run_blocking(path, "", &[], &["/other/hook.sh".to_owned()]).err(),
+            Some(ScriptError::NotAllowed)
+        );
+        assert!(!marker.exists(), "unlisted path must not execute script");
+        assert!(run_blocking(path, "", &[], &[path.to_owned()]).is_ok());
+        assert!(marker.exists(), "listed path must execute");
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

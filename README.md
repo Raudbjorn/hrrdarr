@@ -46,6 +46,7 @@ HRRDARR_DATABASE_PATH=/tmp/hrrdarr.db cargo run
 | `HRRDARR_BIND` | Listen address (default `127.0.0.1:8760`). |
 | `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host and network allow-lists. |
 | `HRRDARR_PROVIDER_KEY` | Hex key used to encrypt provider credentials. |
+| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Exact executables Custom Script notifications may run; absent means none ([details](docs/host-api.md#custom-script-executable-allowlist)). |
 
 Frontend: `cd frontend && npm install && npm run dev`.
 
@@ -62,7 +63,10 @@ git diff --check
 ```
 
 Some test suites are timing-sensitive; run them serially (`-- --test-threads=1`) on a
-loaded machine. Browser workflows use Playwright against a fixture server.
+loaded machine. Browser workflows use the Playwright version locked in
+`frontend/package-lock.json` against a fixture server; `npm --prefix frontend run browser:install`
+downloads its matching Chromium and `npm --prefix frontend run browser:smoke` runs a self-contained
+browser regression (see [browser toolchain](docs/library-ui.md#browser-toolchain)).
 
 ## Repository layout
 

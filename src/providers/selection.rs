@@ -202,7 +202,7 @@ async fn eligible(
     } else {
         ("movie_tags", "movie_id")
     };
-    let mut rows=c.query(&format!("SELECT p.id,p.revision,p.priority,EXISTS(SELECT 1 FROM download_client_tags t WHERE t.provider_id=p.id AND t.media_type=s.media_type),EXISTS(SELECT 1 FROM download_client_tags t JOIN {table} o ON o.tag_id=t.tag_id WHERE t.provider_id=p.id AND t.media_type=s.media_type AND o.{column}=?),COALESCE(b.disabled_until>?,0) FROM providers p JOIN provider_scopes s ON s.provider_id=p.id LEFT JOIN download_client_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision WHERE p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client' AND protocol=?) AND s.media_type=? ORDER BY p.id LIMIT 129"),params![owner,now,protocol.clone(),media]).await?;
+    let mut rows=c.query(&format!("SELECT p.id,p.revision,p.priority,EXISTS(SELECT 1 FROM download_client_tags t WHERE t.provider_id=p.id AND t.media_type=s.media_type),EXISTS(SELECT 1 FROM download_client_tags t JOIN {table} o ON o.tag_id=t.tag_id WHERE t.provider_id=p.id AND t.media_type=s.media_type AND o.{column}=?),COALESCE(b.disabled_until>?,0) FROM providers p JOIN provider_scopes s ON s.provider_id=p.id LEFT JOIN download_client_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision WHERE p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client' AND protocol=?) AND s.media_type=? ORDER BY p.id LIMIT ?"),params![owner,now,protocol.clone(),media,(MAX_DOMAIN_CLIENTS+1) as i64]).await?;
     let mut clients = Vec::new();
     while let Some(row) = rows.next().await? {
         clients.push(Eligible {
@@ -216,7 +216,7 @@ async fn eligible(
             blocked: row.get::<i64>(5)? == 1,
         });
     }
-    if clients.len() > 128 {
+    if clients.len() > MAX_DOMAIN_CLIENTS {
         return Err(Error::Plain(
             StatusCode::CONFLICT,
             "refresh_limit",
@@ -486,53 +486,165 @@ mod tests {
                     .is_err()
             );
         }
-        // Use the validated scoped writer so the overflow fixture retains all required client options.
+        // Fill up to 127 and then 128 clients (including mixed torrent implementations); every
+        // accepted configuration up to MAX_DOMAIN_CLIENTS remains selectable without refresh_limit.
         let settings = read(&tx, &untagged.to_string()).await.unwrap().0.settings;
-        // Explicit authority is independent of the default plan's 128-client bound.
-        for _ in 0..127 {
+        let deluge_settings: ProviderSettings = serde_json::from_value(serde_json::json!({
+            "implementation": "deluge",
+            "endpoint": "http://127.0.0.1:1/json",
+            "tv": {"category": "tv", "recent_priority": "last", "older_priority": "last", "add_paused": false, "tags": []},
+            "movies": {"category": "movies", "recent_priority": "last", "older_priority": "last", "add_paused": false, "tags": []}
+        }))
+        .unwrap();
+        // 2 already exist (`tagged` and `untagged`); add 125 more to reach 127.
+        for _ in 0..125 {
             let id = Uuid::new_v4().to_string();
             tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'qbittorrent',?,1,1,1,1,'http://127.0.0.1:1')",params![id.clone(),id.clone()]).await.unwrap();
             write_scopes(&tx, &id, &settings).await.unwrap();
         }
-        for target in [
-            crate::db::MediaTarget::Episode(1),
-            crate::db::MediaTarget::Movie(1),
-        ] {
-            assert_eq!(
-                client
-                    .selection_plan(
-                        &tx,
-                        indexer,
-                        &target,
-                        ClientSelection::Default {},
-                        false,
-                        1000
-                    )
-                    .await
-                    .unwrap_err()
-                    .code,
-                "refresh_limit"
-            );
-            let explicit = ClientSelection::Explicit {
-                provider_id: untagged,
-                provider_revision: 1,
-            };
-            let selected = ClientRef {
-                client_id: untagged.to_string(),
-                client_revision: 1,
-            };
-            assert_eq!(
-                client
-                    .selection_plan(&tx, indexer, &target, explicit, true, 1000)
-                    .await
-                    .unwrap(),
-                vec![selected.clone()]
-            );
-            client
-                .revalidate_selection(&tx, indexer, &target, explicit, true, 1000, &selected)
+        // Check 127 clients, then add the 128th (a Deluge client) and check 128 clients.
+        for step in 0..2 {
+            if step == 1 {
+                let id = Uuid::new_v4().to_string();
+                tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'deluge',?,1,1,1,1,'http://127.0.0.1:1/json')",params![id.clone(),id.clone()]).await.unwrap();
+                write_scopes(&tx, &id, &deluge_settings).await.unwrap();
+            }
+            for target in [
+                crate::db::MediaTarget::Episode(1),
+                crate::db::MediaTarget::Movie(1),
+            ] {
+                let media = domain(&target).0;
+                // Unbound: the owner-tag match narrows 127/128 eligible clients to `tagged` alone.
+                tx.execute("UPDATE provider_scopes SET download_client_id=NULL WHERE provider_id=? AND media_type=?",params![indexer.to_string(),media]).await.unwrap();
+                assert_eq!(
+                    client
+                        .selection_plan(
+                            &tx,
+                            indexer,
+                            &target,
+                            ClientSelection::Default {},
+                            false,
+                            1000
+                        )
+                        .await
+                        .unwrap(),
+                    vec![ClientRef {
+                        client_id: tagged.to_string(),
+                        client_revision: 1
+                    }]
+                );
+                // Bound to untagged while `tagged` matches owner tag: tag preference still wins
+                // over binding (`download_client_unavailable`, NOT `refresh_limit`).
+                tx.execute("UPDATE provider_scopes SET download_client_id=? WHERE provider_id=? AND media_type=?",params![untagged.to_string(),indexer.to_string(),media]).await.unwrap();
+                // Reasoning: write capacity now caps domains at 128 clients (Issue #34), so
+                // 127- and 128-client configurations evaluate tag preference and binding rather
+                // than failing with `refresh_limit`.
+                assert_eq!(
+                    client
+                        .selection_plan(
+                            &tx,
+                            indexer,
+                            &target,
+                            ClientSelection::Default {},
+                            false,
+                            1000
+                        )
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "download_client_unavailable"
+                );
+                // Bound to `tagged` succeeds at both 127 and 128 clients.
+                tx.execute("UPDATE provider_scopes SET download_client_id=? WHERE provider_id=? AND media_type=?",params![tagged.to_string(),indexer.to_string(),media]).await.unwrap();
+                assert_eq!(
+                    client
+                        .selection_plan(
+                            &tx,
+                            indexer,
+                            &target,
+                            ClientSelection::Default {},
+                            false,
+                            1000
+                        )
+                        .await
+                        .unwrap(),
+                    vec![ClientRef {
+                        client_id: tagged.to_string(),
+                        client_revision: 1
+                    }]
+                );
+                // Backoff on `tagged` still blocks strict selection and allows non-strict fallback.
+                tx.execute("INSERT OR REPLACE INTO download_client_status(provider_id,media_type,config_revision,escalation_level,initial_failure_at,last_failure_at,disabled_until,next_health_at)VALUES(?,?,1,1,900,950,2000,NULL)",params![tagged.to_string(),media]).await.unwrap();
+                assert_eq!(
+                    client
+                        .selection_plan(
+                            &tx,
+                            indexer,
+                            &target,
+                            ClientSelection::Default {},
+                            true,
+                            1000
+                        )
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "download_client_unavailable"
+                );
+                assert_eq!(
+                    client
+                        .selection_plan(
+                            &tx,
+                            indexer,
+                            &target,
+                            ClientSelection::Default {},
+                            false,
+                            1000
+                        )
+                        .await
+                        .unwrap(),
+                    vec![ClientRef {
+                        client_id: tagged.to_string(),
+                        client_revision: 1
+                    }]
+                );
+                tx.execute(
+                    "DELETE FROM download_client_status WHERE provider_id=? AND media_type=?",
+                    params![tagged.to_string(), media],
+                )
                 .await
                 .unwrap();
+                // Explicit selection remains independent and succeeds at 127/128 clients.
+                let explicit = ClientSelection::Explicit {
+                    provider_id: untagged,
+                    provider_revision: 1,
+                };
+                let selected = ClientRef {
+                    client_id: untagged.to_string(),
+                    client_revision: 1,
+                };
+                assert_eq!(
+                    client
+                        .selection_plan(&tx, indexer, &target, explicit, true, 1000)
+                        .await
+                        .unwrap(),
+                    vec![selected.clone()]
+                );
+                client
+                    .revalidate_selection(&tx, indexer, &target, explicit, true, 1000, &selected)
+                    .await
+                    .unwrap();
+            }
         }
+        // A 129th download client is rejected by write capacity before it can exceed selection bounds.
+        let overflow_id = Uuid::new_v4().to_string();
+        tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'qbittorrent',?,1,1,1,1,'http://127.0.0.1:1')",params![overflow_id.clone(),overflow_id.clone()]).await.unwrap();
+        let err = write_scopes(&tx, &overflow_id, &settings)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Plain(StatusCode::TOO_MANY_REQUESTS, "download_client_capacity", _)
+        ));
         tx.rollback().await.unwrap();
         drop(c);
         drop(client);
@@ -698,5 +810,150 @@ mod tests {
         let mut null = scope;
         null["tags"] = serde_json::Value::Null;
         assert!(serde_json::from_value::<DownloadScope>(null).is_err());
+    }
+    #[tokio::test]
+    async fn pre_upgrade_over_limit_clients_preserve_rows_and_recover_after_delete() {
+        let root = std::env::temp_dir().join(format!("hrrdarr-overlimit-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("db");
+        let raw = libsql::Builder::new_local(&path).build().await.unwrap();
+        let c = raw.connect().unwrap();
+        c.execute("PRAGMA foreign_keys=OFF", ()).await.unwrap();
+        c.execute(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, sql TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+            (),
+        )
+        .await
+        .unwrap();
+        let history = crate::db::test_migration_histories()[0];
+        // Apply all migrations prior to 0092_download_client_capacity (stable if more are appended).
+        for (i, (name, sql)) in history
+            .iter()
+            .take_while(|(name, _)| *name != "download_client_capacity")
+            .enumerate()
+        {
+            c.execute_batch(sql).await.unwrap();
+            c.execute(
+                "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+                params![
+                    i as i64 + 1,
+                    *name,
+                    crate::db::sha256_hex(sql.as_bytes()),
+                    *sql
+                ],
+            )
+            .await
+            .unwrap();
+        }
+        c.execute("PRAGMA foreign_keys=ON", ()).await.unwrap();
+        c.execute_batch("INSERT INTO series(id,title,path)VALUES(1,'TV','/tv/1'); INSERT INTO seasons(series_id,number)VALUES(1,1); INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Episode');").await.unwrap();
+        let indexer = Uuid::new_v4();
+        c.execute(
+            "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'torznab','idx',1,1,1,1,'http://127.0.0.1:1')",
+            [indexer.to_string()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,enable_rss,enable_automatic_search,enable_interactive_search)VALUES(?,'torznab','tv','[5000]','[]',0,1,1,1)",
+            [indexer.to_string()],
+        )
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for n in 0..129usize {
+            let id = Uuid::new_v4();
+            ids.push(id);
+            c.execute(
+                "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'qbittorrent',?,1,1,1,1,'http://127.0.0.1:1')",
+                params![id.to_string(), format!("c-{n}")],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent','tv','tv',NULL,0,0,'started','default',0,0,0)",
+                [id.to_string()],
+            )
+            .await
+            .unwrap();
+        }
+        drop(c);
+        drop(raw);
+
+        // Upgrade non-destructively to the latest schema including 0092_download_client_capacity.
+        let db = Arc::new(Database::open_local(&path).await.unwrap());
+        let (_, client) = router_with_refresh(db.clone(), None);
+        let c = db.connect().await.unwrap();
+        let count: i64 = c
+            .query(
+                "SELECT count(*) FROM provider_scopes WHERE media_type='tv' AND implementation='qbittorrent'",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(count, 129, "upgrade preserves existing over-limit clients");
+
+        let target = crate::db::MediaTarget::Episode(1);
+        let tx = c.transaction().await.unwrap();
+        // Default selection refuses silent truncation on the pre-upgrade over-limit state.
+        assert_eq!(
+            client
+                .selection_plan(
+                    &tx,
+                    indexer,
+                    &target,
+                    ClientSelection::Default {},
+                    false,
+                    1000
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "refresh_limit"
+        );
+        // Explicit selection still works while over-limit.
+        let explicit = ClientSelection::Explicit {
+            provider_id: ids[0],
+            provider_revision: 1,
+        };
+        assert_eq!(
+            client
+                .selection_plan(&tx, indexer, &target, explicit, true, 1000)
+                .await
+                .unwrap(),
+            vec![ClientRef {
+                client_id: ids[0].to_string(),
+                client_revision: 1
+            }]
+        );
+        tx.rollback().await.unwrap();
+        // Deleting one excess client reconciles the domain back to 128 and restores default selection.
+        c.execute("DELETE FROM providers WHERE id=?", [ids[128].to_string()])
+            .await
+            .unwrap();
+        let tx = c.transaction().await.unwrap();
+        let plan = client
+            .selection_plan(
+                &tx,
+                indexer,
+                &target,
+                ClientSelection::Default {},
+                false,
+                1000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan.len(), 128);
+        tx.rollback().await.unwrap();
+        drop(c);
+        drop(client);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

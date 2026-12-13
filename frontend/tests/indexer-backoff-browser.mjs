@@ -1,12 +1,11 @@
 // Owned loopback HTTP failure -> persisted backoff -> Health UI -> saved-Test recovery. No overlays.
 import assert from 'node:assert/strict';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 // Reasoning: 0080 registers root_folder and mount_read_only per domain plus movies collection_root_folder, so scoped registries differ (tv 14, movies 15).
 const scopedChecks=domain=>domain==='tv'?14:15;
 const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,remote])assert.equal(new URL(value).hostname,'127.0.0.1');
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});

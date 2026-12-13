@@ -458,9 +458,9 @@ pub(super) fn read(
 async fn mapped(c: &Connection, report: &Report, table: &str, source: i64) -> Result<Option<i64>> {
     Ok(c.query("SELECT destination_id FROM snapshot_mappings WHERE application=? AND fingerprint=? AND destination_table=? AND source_id=?",params![report.application.name(),report.fingerprint.clone(),table,source]).await?.next().await?.map(|r|r.get(0)).transpose()?)
 }
-pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Report) -> Result<()> {
+pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Report) -> Result<bool> {
     if !matches!(report.application, Application::Radarr) {
-        return Ok(());
+        return Ok(false);
     }
     if c.is_autocommit() {
         return Err(INVALID);
@@ -468,8 +468,9 @@ pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Repor
     let activated=c.query("SELECT collection_version FROM snapshot_imports WHERE application='radarr' AND fingerprint=?",[report.fingerprint.clone()]).await?.next().await?.ok_or(INVALID)?.get::<i64>(0)?==1;
     // An already-applied snapshot never reactivates deleted policy, associations or exclusions.
     if activated {
-        return Ok(());
+        return Ok(false);
     }
+    let mut changed = false;
     let mut owners = BTreeMap::new();
     for (remote, fact) in &plan.facts {
         let intent = c
@@ -515,6 +516,7 @@ pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Repor
         } else {
             c.execute("INSERT INTO movie_collections(tmdb_id,title,sort_title,overview,images_json,added,last_info_sync)VALUES(?,?,?,?,?,?,?)",params![*remote,fact.title.clone(),fact.sort.clone(),fact.overview.clone(),fact.images.clone(),fact.added.clone(),fact.synced.clone()]).await?;
             report.mapped += 1;
+            changed = true;
             (c.last_insert_rowid(), true)
         };
         c.execute(
@@ -590,9 +592,13 @@ pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Repor
                     [collection],
                 )
                 .await?;
-                c.execute("UPDATE movie_collection_settings SET monitored=?,root_folder_id=?,quality_profile_id=?,minimum_availability=?,search_on_add=?,settings_revision=settings_revision+1 WHERE collection_id=? AND snapshot_owned=1 AND local_edit=0",params![i64::from(fact.monitored&&complete),root,profile,fact.availability.clone(),fact.search.map(i64::from),collection]).await?;
+                let updated = c.execute("UPDATE movie_collection_settings SET monitored=?,root_folder_id=?,quality_profile_id=?,minimum_availability=?,search_on_add=?,settings_revision=settings_revision+1 WHERE collection_id=? AND snapshot_owned=1 AND local_edit=0",params![i64::from(fact.monitored&&complete),root,profile,fact.availability.clone(),fact.search.map(i64::from),collection]).await?;
+                if updated > 0 {
+                    changed = true;
+                }
             } else {
                 c.execute("INSERT INTO movie_collection_settings(collection_id,monitored,root_folder_id,quality_profile_id,minimum_availability,search_on_add,snapshot_owned)VALUES(?,?,?,?,?,?,1)",params![collection,i64::from(fact.monitored&&complete),root,profile,fact.availability.clone(),fact.search.map(i64::from)]).await?;
+                changed = true;
             }
             // A partly mapped tag set must never broaden automatic matching/defaults.
             if resolved {
@@ -725,6 +731,7 @@ pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Repor
         crate::collections::repository::cleanup_without_library(c, *old)
             .await
             .map_err(|_| INVALID)?;
+        changed = true;
     }
     for (remote, title, year) in &plan.exclusions {
         if let Some(r) = c
@@ -790,5 +797,5 @@ pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Repor
         }
     }
     c.execute("UPDATE snapshot_imports SET collection_version=1 WHERE application='radarr' AND fingerprint=?",[report.fingerprint.clone()]).await?;
-    Ok(())
+    Ok(changed)
 }

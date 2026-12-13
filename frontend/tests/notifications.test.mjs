@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {blankDraft,buildInput,describeTest,draftFromNotification,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
+import {blankDraft,buildInput,describeDelivery,describeError,describeTest,draftFromNotification,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
 import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS} from '../src/lib/routes.ts';
 
@@ -19,6 +19,13 @@ test('trigger tables are domain specific',()=>{
   assert.ok(tv.includes('on_series_add')&&!tv.includes('on_movie_added'));
   assert.ok(movie.includes('on_movie_added')&&!movie.includes('on_series_add'));
   assert.ok(tv.includes('on_import_complete')&&!movie.includes('on_import_complete'));
+});
+
+test('rename triggers are labelled without a missing-executor caveat',()=>{
+  // The rename command executor now settles rename_commands, which emits rename events.
+  for(const table of [TV_TRIGGERS,MOVIE_TRIGGERS]){
+    assert.equal(table.find(t=>t.key==='on_rename')?.label,'On rename');
+  }
 });
 
 test('blank drafts start in a supported domain with defaults',()=>{
@@ -92,6 +99,18 @@ test('drafts from saved notifications never receive secret values',()=>{
 
 test('test outcomes are summarised without remote content',()=>{
   assert.equal(describeTest({id:null,name:'x',results:[{media_type:'tv',status:'delivered',error:null},{media_type:'movies',status:'failed',error:'authentication'}]}),'TV: delivered; Movies: failed (authentication)');
+  assert.equal(describeTest({id:null,name:'x',results:[{media_type:'tv',status:'failed',error:'script_not_allowed'}]}),'TV: failed (script_not_allowed: the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS)');
+  assert.equal(describeError('script_failed'),'script_failed');
+  assert.equal(describeError('constructor'),'constructor','unknown codes, including prototype names, pass through');
+});
+
+test('delivery journal lines show held script deliveries with the allowlist hint',()=>{
+  const d={id:1,event_sequence:1,notification_id:'n',event_kind:'add',media_type:'tv',state:'pending',attempts:0,next_attempt_at:0,last_error:'script_not_allowed',created_at:0,completed_at:null};
+  assert.equal(describeDelivery(d),'add (tv): held, 0 attempts, script_not_allowed: the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS');
+  // Same wording as before for every other state, which the browser suite matches.
+  assert.equal(describeDelivery({...d,state:'delivered',attempts:1,last_error:null}),'add (tv): delivered, 1 attempt');
+  assert.equal(describeDelivery({...d,state:'pending',attempts:2,last_error:'server_error',media_type:null}),'add: pending, 2 attempts, server_error');
+  assert.equal(describeDelivery({...d,state:'failed',attempts:1,last_error:'script_not_allowed'}),'add (tv): failed, 1 attempt, script_not_allowed: the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS');
 });
 
 test('client stubs use the documented routes and validate ids',async()=>{

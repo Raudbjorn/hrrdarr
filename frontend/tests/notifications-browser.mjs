@@ -3,13 +3,8 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
-const { chromium } = await import(
-	pathToFileURL(
-		process.env.PLAYWRIGHT_MODULE ||
-			"/usr/lib/node_modules/playwright/index.mjs",
-	).href
-);
+import { lostWrite } from './lost-write.mjs';
+const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL,
 	scratch = process.env.UI_SCRATCH,
 	shots = process.env.UI_SCREENSHOT_DIR;
@@ -26,12 +21,7 @@ const receiver = http.createServer((req, res) => {
 });
 await new Promise((r) => receiver.listen(0, "127.0.0.1", r));
 const hook = `http://127.0.0.1:${receiver.address().port}`;
-const browser = await chromium.launch({
-	headless: true,
-	...(process.env.PLAYWRIGHT_EXECUTABLE
-		? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE }
-		: {}),
-});
+const browser = await launchChromium();
 const page = await browser.newPage();
 page.setDefaultTimeout(15000);
 const errors = [];
@@ -185,9 +175,47 @@ try {
 	);
 	await panel.getByRole("button", { name: "Cancel", exact: true }).click();
 	await panel.getByText("No notifications are configured.").waitFor();
+	// Each committed write loses its response, then the first explicit Reload fails.
+	const collection = "/api/v1/notifications";
+	const probe = (write) => lostWrite(page, panel, collection, write);
+	const name = "Lost response probe", renamed = "Updated response probe";
+	const url = panel.getByLabel(/^URL/);
+	const password = panel.getByLabel("Password", { exact: true });
+	const cancel = panel.getByRole("button", { name: "Cancel", exact: true });
+	await panel.getByLabel("Add notification").selectOption({ label: "Webhook" });
+	await panel.getByLabel("Name", { exact: true }).fill(name);
+	await url.fill(`${hook}/lost`);
+	await panel.getByLabel("Username", { exact: true }).fill("user");
+	await password.fill("create-probe-secret");
+	await tv.getByLabel("On series add", { exact: true }).check();
+	await probe({
+		method: "POST", name, draft: [[url, `${hook}/lost`], [password, "create-probe-secret"]],
+		notice: `Notification "${name}" exists.`,
+	});
+	await cancel.click();
+	const created = (await api(collection)).items;
+	assert.equal(created.length, 1, "the lost POST committed exactly once");
+	assert.equal(created[0].name, name);
+	const { id, revision } = created[0];
+
+	await panel.getByRole("button", { name: `Edit ${name}`, exact: true }).click();
+	await panel.getByLabel("Name", { exact: true }).fill(renamed);
+	await password.fill("updated-probe-secret");
+	await probe({
+		method: "PUT", id, name: renamed, draft: [[password, "updated-probe-secret"]],
+		notice: `Notification "${renamed}" has a newer saved revision.`,
+	});
+	await cancel.click();
+	const updated = (await api(collection)).items;
+	assert.deepEqual(updated.map(n => [n.id, n.revision, n.name]), [[id, revision + 1, renamed]]);
+	assert.deepEqual(updated[0].secrets_configured, ["password"]);
+	page.once("dialog", (d) => d.accept());
+	await probe({ method: "DELETE", id, name: renamed, notice: `Notification "${renamed}" was deleted.` });
+	await panel.getByText("No notifications are configured.").waitFor();
+	assert.deepEqual((await api(collection)).items, [], "the deleted notification is absent");
 	assert.deepEqual(errors, []);
 	console.log(
-		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft.",
+		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload.",
 	);
 } catch (error) {
 	await page

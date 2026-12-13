@@ -6,13 +6,12 @@
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,scratch=process.env.UI_SCRATCH,tvRoot=process.env.UI_TV_ROOT,movieRoot=process.env.UI_MOVIE_ROOT;
 assert.ok(origin&&scratch&&tvRoot&&movieRoot);assert.equal(new URL(origin).hostname,'127.0.0.1');
 const sources=join(scratch,'downloaded-scan');assert.ok(existsSync(sources),'Fixture must provide the isolated downloaded-scan tree');
 const KEY='hrrdarr.downloaded-scan.pending.v1';
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})}),page=await browser.newPage();page.setDefaultTimeout(20000);
+const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(20000);
 page.on('dialog',dialog=>dialog.accept());
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const scanPosts=[],scanReads=[],resumeBodies=[];

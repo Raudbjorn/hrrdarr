@@ -1,10 +1,12 @@
 # Host startup and authority settings
 
-The process has no credential authentication. Its default bind address remains
-`127.0.0.1:8760`; port 8760 avoids the Readarr 8787 collision. Deployment bind,
-firewall and VPN configuration control network reachability. **Allowed hosts
-validate the HTTP authority; they do not restrict client IP addresses.** Anyone
-who can reach the listener can send an allowed Host value.
+The process has no credential authentication (`HostAuthentication::None`).
+Host allowlists and script executable allowlists do not provide user
+authentication. Its default bind address remains `127.0.0.1:8760`; port 8760
+avoids the Readarr 8787 collision. Deployment bind, firewall and VPN
+configuration control network reachability. **Allowed hosts validate the HTTP
+authority; they do not restrict client IP addresses.** Anyone who can reach the
+listener can send an allowed Host value.
 
 ## Deployment configuration
 
@@ -45,6 +47,52 @@ Configured lists have these bounds and rules:
 The configuration is immutable for the life of the process. Change deployment
 values and restart the process externally to apply them. There is no host-settings
 file, database migration, PUT operation or restart endpoint in this delivery.
+
+## Custom script executable allowlist
+
+| Variable | Default | Supported values |
+| --- | --- | --- |
+| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Absent: no custom script may execute | Comma-separated exact absolute paths of executables that `custom_script` notifications may run. Empty or only spaces: none. |
+
+The list is **fail-closed**: absent, empty or only spaces means no custom script
+runs. It is read once at startup, right after the host configuration and before
+the database is opened, and it is validated as strictly as the host lists. A
+refused value stops startup with one `process_failed` record, phase
+`script_configuration`, whose `error_class` names the reason without echoing the
+value:
+
+| `error_class` | Cause |
+| --- | --- |
+| `script_allowlist_non_unicode` | The value is not valid Unicode. |
+| `script_allowlist_too_large` | More than 16,384 bytes or 64 entries. |
+| `script_allowlist_control_byte` | A control byte (tab, CR, LF, NUL, DEL, ...) anywhere. |
+| `script_allowlist_empty_entry` | An empty interior or trailing entry, such as `/opt/a.sh,,/opt/b.sh` or `/opt/a.sh,` (entries are checked in order, so an earlier invalid entry such as a relative path is reported first). |
+| `script_allowlist_separator_in_entry` | Whitespace or `:` inside an entry: usually a space- or colon-separated list. |
+| `script_allowlist_invalid_path` | An entry that is not an absolute normalized path, including the tail of a path that contained a comma. |
+
+A partially applied list is never used, because it could allow a different file:
+a comma inside a path would split off a shorter path, and a colon- or
+space-separated list would otherwise become one entry that matches nothing.
+**Listed paths therefore cannot contain commas, colons or whitespace.** Only ASCII
+spaces around entries are stripped; duplicates are removed.
+
+A requested path runs only when it equals an entry byte for byte. There is no
+canonicalization, so a symlink or a `//` spelling must be listed as the
+notification spells it. When startup succeeds, the server prints one INFO record,
+`{"event":"notification_script_allowlist","configured":<variable set>,"allowed_entries":<count>}`,
+with no paths. There is no effective-configuration API field; restart to apply a
+change.
+
+**Upgrade note:** this allowlist is new. Existing Custom Script notifications stop
+running until their paths are listed and the server is restarted. Their deliveries
+are held meanwhile, not failed, and run once after that restart; see
+[notifications](notifications.md#custom-script-contract) for the hold and its
+2048-event bound. Give every process that shares a database the same value.
+
+List only purpose-built hook executables in directories the hrrdarr user cannot
+write. An interpreter such as `/bin/sh`, `bash` or `python` would let the
+notification's arguments, which anyone who can reach the API can edit, run
+arbitrary commands.
 
 ## Effective configuration API
 

@@ -202,3 +202,93 @@ fn invalid_environment_values_have_safe_phase_diagnostics() {
         assert!(!output.contains("sentinel"));
     }
 }
+
+#[test]
+fn invalid_script_allowlists_stop_startup_with_their_reason_and_no_value() {
+    // A partial list could allow a different file (a comma inside a path) or nothing at all
+    // (a space- or colon-separated list), so each stops startup and says why.
+    for (value, reason) in [
+        (
+            "/opt/sentinel/notify,v2-sentinel.sh",
+            "script_allowlist_invalid_path",
+        ),
+        (
+            "/opt/sentinel/a.sh:/opt/sentinel/b.sh",
+            "script_allowlist_separator_in_entry",
+        ),
+        (
+            "/opt/sentinel/a.sh /opt/sentinel/b.sh",
+            "script_allowlist_separator_in_entry",
+        ),
+        ("/opt/sentinel/a.sh,,/opt/b", "script_allowlist_empty_entry"),
+    ] {
+        let (status, output) = run(&[("HRRDARR_ALLOWED_SCRIPT_PATHS", value)]);
+        assert!(!status.success());
+        let event: Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["event"], "process_failed");
+        assert_eq!(event["phase"], "script_configuration");
+        assert_eq!(event["error_class"], reason, "{value:?}");
+        assert!(!output.contains("sentinel"), "{output}");
+    }
+}
+
+/// Starts the server until `event` is logged, then stops it; returns everything it printed.
+fn output_until_event(env: &[(&str, &str)], event: &str) -> String {
+    let dir = Scratch(std::env::temp_dir().join(format!("hrrdarr-log-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let path = dir.0.join("output");
+    let output = std::fs::File::create(&path).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+        .env_clear()
+        .env("HRRDARR_DATABASE_PATH", dir.0.join("db"))
+        .env("HRRDARR_BIND", "127.0.0.1:0")
+        .envs(env.iter().copied())
+        .current_dir(&dir.0)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let text = loop {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let exited = child.try_wait().unwrap().is_some();
+        if text.contains(event) || exited || Instant::now() >= deadline || text.len() > 64 * 1024 {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    text
+}
+
+#[test]
+fn script_allowlist_state_is_logged_once_at_startup_without_paths() {
+    for (env, configured, allowed) in [
+        (vec![], false, 0),
+        (vec![("HRRDARR_ALLOWED_SCRIPT_PATHS", "")], true, 0),
+        (
+            vec![(
+                "HRRDARR_ALLOWED_SCRIPT_PATHS",
+                "/opt/sentinel/a, /opt/sentinel/b,/opt/sentinel/a",
+            )],
+            true,
+            2,
+        ),
+    ] {
+        let output = output_until_event(&env, "notification_script_allowlist");
+        let records: Vec<Value> = output
+            .lines()
+            .filter(|line| line.contains("notification_script_allowlist"))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            records,
+            vec![
+                json!({"level":"INFO","event":"notification_script_allowlist","configured":configured,"allowed_entries":allowed})
+            ],
+            "{output}"
+        );
+        assert!(!output.contains("sentinel"), "{output}");
+    }
+}

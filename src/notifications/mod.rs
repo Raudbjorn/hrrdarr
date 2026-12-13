@@ -13,21 +13,34 @@ pub mod transport;
 use crate::{db::Database, providers::CredentialKey};
 use std::sync::Arc;
 
-/// Registry and test routes only; delivery runs in [`start`].
-pub fn router(db: Arc<Database>, key: Option<Arc<CredentialKey>>) -> axum::Router {
-    api::router(Arc::new(dispatcher::Dispatcher::new(
+/// Registry and test routes only; delivery runs in [`start`]. `script_allowlist` is the parsed
+/// [`script::ALLOWED_SCRIPT_PATHS_ENV`] value; empty refuses every custom script.
+pub fn router(
+    db: Arc<Database>,
+    key: Option<Arc<CredentialKey>>,
+    script_allowlist: Vec<String>,
+) -> axum::Router {
+    api::router(Arc::new(dispatcher::Dispatcher::new_with_script_allowlist(
         db,
         key,
         transport::Transport::new().expect("static HTTP client configuration"),
+        script_allowlist,
     )))
 }
 
 /// Starts the outbox worker. Every server process may run one: fan-out is idempotent and a
 /// delivery is claimed under a lease, so processes that share a database do not duplicate a send.
-pub fn start(db: Arc<Database>, key: Option<Arc<CredentialKey>>) -> dispatcher::Handle {
-    dispatcher::start(dispatcher::Dispatcher::new(
+/// A process whose `script_allowlist` lacks a custom script's path holds that delivery for one
+/// that lists it.
+pub fn start(
+    db: Arc<Database>,
+    key: Option<Arc<CredentialKey>>,
+    script_allowlist: Vec<String>,
+) -> dispatcher::Handle {
+    dispatcher::start(dispatcher::Dispatcher::new_with_script_allowlist(
         db,
         key,
         transport::Transport::new().expect("static HTTP client configuration"),
+        script_allowlist,
     ))
 }

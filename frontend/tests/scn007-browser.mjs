@@ -13,9 +13,8 @@ import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {isAbsolute,join} from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 const scratch=process.env.UI_SCRATCH,tvRoot=process.env.UI_TV_ROOT,movieRoot=process.env.UI_MOVIE_ROOT;
 assert.equal(new URL(origin).hostname,'127.0.0.1');
@@ -50,7 +49,7 @@ const torznabOrigin=`http://127.0.0.1:${mock.address().port}`;
 const releaseHeld=()=>{torznab.held=false;for(const release of torznab.waiting.splice(0))release();};
 
 const ZONE='Atlantic/Reykjavik'; // UTC+0 without DST: viewer-local days equal the UTC dates the server reports
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const context=await browser.newContext({timezoneId:ZONE,locale:'en-US',viewport:{width:1280,height:900}});
 // Keep interception enabled for the whole run: Playwright drops requests issued while the last
 // page-level unroute disables interception, so a context fallback stays installed.
