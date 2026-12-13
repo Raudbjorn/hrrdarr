@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,ERROR_MESSAGES,validHttpUrl,pageCount} from '../src/lib/import-list-draft.ts';
-import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions} from '../src/lib/api.ts';
+import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount} from '../src/lib/import-list-draft.ts';
+import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS} from '../src/lib/routes.ts';
 
 const field=(over)=>({name:'x',label:'X',kind:'text',required:false,secret:false,help:'',default:null,options:[],min:null,max:null,max_length:512,...over});
@@ -124,6 +124,17 @@ test('test and run outcomes are summarised without remote content',()=>{
   assert.equal(isRunActive({status:'queued'}),true);assert.equal(isRunActive({status:'running'}),true);assert.equal(isRunActive({status:'failed'}),false);assert.equal(isRunActive(undefined),false);
 });
 
+test('a run stopped after repeated interruptions is explained and offers resume',()=>{
+  const run={id:ID,list_id:ID,media_type:'tv',origin:'manual',status:'failed',fetched:true,attempts:0,items_fetched:3,added:1,existing:0,excluded:0,unresolved:0,failed:0,pending:2,error_code:'interrupted',created_at:1,started_at:1,completed_at:2,interruptions:3};
+  assert.ok(ERROR_MESSAGES.interrupted&&!ERROR_MESSAGES.interrupted.includes('_'));
+  assert.match(describeRun(run),/Failed: The sync stopped repeatedly.*paused.*Resume.*pending 2/);
+  assert.match(listStatus({last_sync_at:1700000000,last_error:'interrupted',last_success_at:null}),/stopped repeatedly/);
+  assert.equal(isRunResumable(run),true);
+  assert.equal(isRunResumable({...run,error_code:'timeout'}),false);
+  assert.equal(isRunResumable({...run,status:'queued',error_code:null}),false);
+  assert.equal(isRunResumable(undefined),false);
+});
+
 test('list status, time formatting and polling back-off are bounded',()=>{
   assert.equal(listStatus({last_sync_at:null,last_error:null,last_success_at:null}),'Not synced yet');
   assert.match(listStatus({last_sync_at:1700000000,last_error:'timeout',last_success_at:null}),/failed: .*too long/);
@@ -149,13 +160,15 @@ test('client stubs use the documented routes and methods',async()=>{
     await listImportListRuns(ID,3);await listImportListItems(ID,{state:'added',limit:10,offset:20});await listImportListItems(ID);
     await listImportListExclusions({media_type:'movies',limit:5,offset:10});await listImportListExclusions();
     await addImportListExclusion({media_type:'tv',external_id:5,title:'X'});await deleteImportListExclusion(9);await bulkDeleteImportListExclusions([1,2]);
+    await resumeImportListRun(ID,ID);
   });
   assert.deepEqual(calls.map(c=>c.slice(0,2)),[
     ['/api/v1/importlist','GET'],['/api/v1/importlist/schema','GET'],['/api/v1/importlist','POST'],[`/api/v1/importlist/${ID}`,'PUT'],[`/api/v1/importlist/${ID}`,'DELETE'],
     ['/api/v1/importlist/test','POST'],[`/api/v1/importlist/${ID}/test`,'POST'],[`/api/v1/importlist/${ID}/sync`,'POST'],['/api/v1/importlist/sync','POST'],
     [`/api/v1/importlist/${ID}/runs?limit=3`,'GET'],[`/api/v1/importlist/${ID}/items?state=added&limit=10&offset=20`,'GET'],[`/api/v1/importlist/${ID}/items?limit=50&offset=0`,'GET'],
     ['/api/v1/importlist/exclusions?media_type=movies&limit=5&offset=10','GET'],['/api/v1/importlist/exclusions?limit=50&offset=0','GET'],
-    ['/api/v1/importlist/exclusions','POST'],['/api/v1/importlist/exclusions/9','DELETE'],['/api/v1/importlist/exclusions/bulk','DELETE']]);
+    ['/api/v1/importlist/exclusions','POST'],['/api/v1/importlist/exclusions/9','DELETE'],['/api/v1/importlist/exclusions/bulk','DELETE'],
+    [`/api/v1/importlist/${ID}/runs/${ID}/resume`,'POST']]);
   assert.deepEqual(calls[5][2],{draft:{name:'a'},existing_id:ID});
   assert.deepEqual(calls[16][2],{ids:[1,2]});
 });
@@ -170,6 +183,7 @@ test('client stubs reject malformed ids and arguments without a request',async()
       await listImportListExclusions({media_type:'music'}),await listImportListExclusions({limit:0}),
       await deleteImportListExclusion(0),await deleteImportListExclusion(1.5),await bulkDeleteImportListExclusions([]),await bulkDeleteImportListExclusions([1,1]),await bulkDeleteImportListExclusions([1,-2]),
       await bulkDeleteImportListExclusions(Array.from({length:501},(_,i)=>i+1)),
+      await resumeImportListRun(ID,'../x'),await resumeImportListRun('x',ID),
     ]) assert.equal(r.ok,false);
   });
   assert.equal(n,0);

@@ -1,8 +1,8 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder} from './api.generated';
-  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,type ImportListDraft} from './import-list-draft';
+  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,type SettingsWriteState,type Result} from './api';
+  import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validImportLists} from './settings-reads';
 
@@ -250,6 +250,15 @@
     runs[l.id]=r.data;
     if(isRunActive(r.data))void poll(l.id);else await finishRun(l.id);
   }
+  async function resumeRun(l:ImportList,run:ImportListRun) {
+    if(writeLocked)return;
+    error='';notice='';delete runErrors[l.id];
+    const r=await resumeImportListRun(l.id,run.id);
+    if(!alive)return;
+    if(!r.ok){error=r.error;return;}
+    runs[l.id]=r.data;
+    if(isRunActive(r.data))void poll(l.id);else await finishRun(l.id);
+  }
   async function syncAll() {
     if(writeLocked)return;
     error='';notice='';
@@ -388,6 +397,7 @@
           {#if runErrors[l.id]}<p role="alert">{runErrors[l.id]}</p>{/if}
           <div class="actions">
             <button type="button" disabled={writeLocked||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={`Sync now ${l.name}`}>Sync now</button>
+            {#if run&&isRunResumable(run)}<button type="button" disabled={writeLocked} onclick={()=>resumeRun(l,run)} aria-label={`Resume interrupted sync ${l.name}`}>Resume</button>{/if}
             <button type="button" disabled={writeLocked||!lookupsReady} onclick={()=>startEdit(l)} aria-label={`Edit ${l.name}`}>Edit</button>
             <button type="button" disabled={writeLocked} onclick={()=>testSaved(l)} aria-label={`Test ${l.name}`}>Test</button>
             <button type="button" aria-expanded={historyFor===l.id} onclick={()=>toggleHistory(l)} aria-label={`Recent syncs ${l.name}`}>Recent syncs</button>

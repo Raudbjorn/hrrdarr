@@ -482,7 +482,12 @@ fetched: boolean, attempts: number, items_fetched: number, added: number, existi
 /**
  * Items of the snapshot still waiting to be processed.
  */
-pending: number, error_code: string | null, created_at: number, started_at: number | null, completed_at: number | null, };
+pending: number, error_code: string | null, created_at: number, started_at: number | null, completed_at: number | null,
+/**
+ * Consecutive reclaims after the claiming process stopped mid-pass, since the run last made
+ * persisted progress. At the engine bound the run fails with `interrupted` and can be resumed.
+ */
+interruptions: number, };
 
 export type ImportListRunCollection = { items: Array<ImportListRun>, };
 

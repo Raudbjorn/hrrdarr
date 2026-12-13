@@ -371,3 +371,121 @@ async fn list_search_admission_includes_searchable_trackers_for_both_domains() {
         2
     );
 }
+
+#[tokio::test]
+async fn interrupted_adds_before_and_after_the_library_transaction_keep_one_addition_and_search() {
+    let h = Harness::new().await;
+    h.meta.show(101, "Show", Some(2020));
+    h.meta.movie(201, "Film", Some(2020), None);
+    let (base, _api, _client) = provider_api(&h).await;
+    create_indexer(&base, &h.feed_base, "search").await;
+    let tv = list(&h, "tv", true, "first_season").await;
+    let movie = list(&h, "movies", true, "all").await;
+
+    // 1. The process stops inside the add, before its library transaction: nothing is recorded.
+    h.call(
+        "POST",
+        &format!("/api/v1/importlist/{tv}/sync"),
+        Value::Null,
+    )
+    .await;
+    h.meta.hold(101);
+    h.interrupt_at("show:101", 1).await;
+    for table in [
+        "series",
+        "import_list_additions",
+        "import_list_search_requests",
+        "search_commands",
+    ] {
+        assert_eq!(
+            h.count(&format!("SELECT count(*) FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    h.meta.release(101);
+    h.sql("UPDATE import_list_runs SET lease_until=1 WHERE status='running'")
+        .await;
+    h.restarted().tick(1).await.unwrap();
+    assert_eq!(h.items(&tv, "added").await.len(), 1);
+    assert_eq!(h.count("SELECT count(*) FROM series").await, 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_additions").await,
+        1
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM search_commands WHERE media_type='tv'")
+            .await,
+        1
+    );
+
+    // 2. The process stops after the library transaction committed but before the item settled
+    // (modelled by failing the settle write): the addition and its search intent already exist.
+    h.sql("CREATE TRIGGER crash_after_add BEFORE UPDATE OF state ON import_list_items WHEN NEW.state!='pending' BEGIN SELECT RAISE(ABORT,'simulated stop after add'); END").await;
+    h.call(
+        "POST",
+        &format!("/api/v1/importlist/{movie}/sync"),
+        Value::Null,
+    )
+    .await;
+    assert!(h.restarted().tick(1).await.is_err());
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_search_requests WHERE status='pending'")
+            .await,
+        1
+    );
+    assert_eq!(h.items(&movie, "pending").await.len(), 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_runs WHERE status='running'")
+            .await,
+        1
+    );
+    h.sql("DROP TRIGGER crash_after_add; UPDATE import_list_runs SET lease_until=1 WHERE status='running'").await;
+    h.restarted().tick(1).await.unwrap();
+    // The resumed item finds the committed record: it is not added twice and its one durable
+    // search request is admitted once.
+    let items = h.items(&movie, "existing").await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["library_id"], 1);
+    assert_eq!(items[0]["search_status"], "admitted");
+    let (_, runs) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{movie}/runs?limit=1"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (
+            runs["items"][0]["status"].as_str(),
+            runs["items"][0]["interruptions"].as_i64()
+        ),
+        (Some("succeeded"), Some(0)),
+        "{runs}"
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_additions").await,
+        2
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_search_requests WHERE status='admitted'")
+            .await,
+        2
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM search_commands WHERE media_type='movies'")
+            .await,
+        1
+    );
+    // Further syncs and restarts neither re-add nor re-search.
+    h.sync(&tv).await;
+    h.sync(&movie).await;
+    h.restarted().tick(4).await.unwrap();
+    assert_eq!(h.count("SELECT count(*) FROM search_commands").await, 2);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_additions").await,
+        2
+    );
+}

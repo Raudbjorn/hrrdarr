@@ -20,6 +20,7 @@ All routes are under `/api/v1/importlist` (generated types: `ImportList*` in
 | `POST /test`, `POST /{id}/test` | Fetch exactly as a sync does, write nothing; returns `{ok,item_count,error}` |
 | `POST /{id}/sync`, `POST /sync` | "Sync now" for one list / every enabled list; `202` with the run(s) |
 | `GET /{id}/runs?limit=` | Recent sync runs (at most 32 retained per list) |
+| `POST /{id}/runs/{run_id}/resume` | Re-queue the list's newest run when it stopped as `interrupted`; `202` with the run |
 | `GET /{id}/items?state=&limit=&offset=` | The list's membership snapshot and what happened to each item |
 | `GET/POST /exclusions`, `GET/DELETE /exclusions/{id}`, `DELETE /exclusions/bulk` | Exclusions |
 
@@ -58,8 +59,9 @@ URLs, tokens or response bodies.
 A sync is a durable run (`import_list_runs`): `queued -> running -> succeeded | failed`. Scheduled
 runs are queued by the background worker (`import_lists::start`, a 5 s tick) when
 `last_sync_at + interval` has elapsed (after a failed run a list is retried after at most 30
-minutes); "Sync now" queues a manual run and is idempotent while a run is active (the active run is
-returned). A disabled list is not scheduled and a manual sync of it is refused (`409`).
+minutes, except after an `interrupted` run; see below); "Sync now" queues a manual run and is
+idempotent while a run is active (the active run is returned). A disabled list is not scheduled and
+a manual sync of it is refused (`409`).
 
 A claimed run does this, with no database transaction held across any network call:
 
@@ -80,10 +82,34 @@ A claimed run does this, with no database transaction held across any network ca
 Crash recovery: a claim sets a lease; a `running` run whose lease expired is reclaimed and resumes
 from the stored snapshot and item states without refetching (tested with the source taken away). An
 add that committed just before a crash may be recorded as `existing` instead of `added` on resume;
-the provenance row is written in the add transaction and is never lost. Fetch failures that can
-succeed later (`timeout`, `transport`, `server_error`, `rate_limited`) are retried with 1/4/16 min
-backoff for three attempts; configuration, authentication, redirect and malformed-document
-failures are not retried.
+the provenance row and any search-on-add request are written in the add transaction, are never
+lost, and are never created twice (the resumed item finds the committed library record). Fetch
+failures that can succeed later (`timeout`, `transport`, `server_error`, `rate_limited`) are retried
+with 1/4/16 min backoff for three attempts; configuration, authentication, redirect and
+malformed-document failures are not retried.
+
+Repeated interruptions are bounded. Each reclaim of an expired lease increments the run's
+`interruptions` in the claim transaction. The count returns to zero whenever the run makes
+persisted progress: its snapshot is recorded, an item settles, or a pass completes. Ordinary
+25-item continuations re-queue the run, so they are never reclaims and never consume the budget;
+caught fetch failures use `attempts` instead. The third consecutive reclaim without progress fails
+the run with the static `error_code` `interrupted` (also the list's `last_error`), and the same
+claim moves on to the next runnable list. The failed run keeps its fetched snapshot, settled item
+states, counters and provenance; pending items stay pending. Scheduled syncs of that list are
+paused, because rescheduling would restart the same crash loop. Recovery is explicit:
+
+* **Resume** (`POST /{id}/runs/{run_id}/resume`) re-queues the same run with its interruption
+  count reset. It continues from the retained snapshot without refetching and keeps its counters.
+  Only the list's newest run can be resumed, only when it failed as `interrupted`, and only while
+  the list is enabled (`409` with `import_list_run_not_resumable`, `import_list_run_superseded` or
+  `import_list_disabled` otherwise).
+* **Retry** ("Sync now" / "Sync all") starts a new run that refetches the list. The snapshot
+  merge keeps finished items, so nothing is added twice. The older interrupted run can then no
+  longer be resumed.
+
+A successful run (either way) clears `last_error` and scheduling resumes. If the item that stops
+the process is still pending, either path can reach the bound again; the bound limits each run,
+not the number of explicit retries.
 
 With automatic add off (or the list disabled/unconfigured) the list is still fetched and its
 membership recorded, but nothing is added.
@@ -180,6 +206,11 @@ The new append-only file `0084_import_list_search.sql` adds the search admission
 background-command authority markers. Existing provenance rows with `search_requested=1` are
 backfilled as pending requests, including rows whose source list was deleted.
 
+The append-only file `0094_import_list_admission.sql` (tentative number; renumbered if earlier
+files land first) appends to every accepted history. It adds the bounded `interruptions` counter to
+`import_list_runs`, with a trigger that only lets it advance by one or reset. Existing runs start at
+zero.
+
 `src/db/mod.rs` and `src/db/legacy_migrations.rs` define the accepted execution histories.
 Every recorded name, SQL body and checksum must match one complete prefix; mixed or tampered
 histories are rejected. Historical SQL variants remain under `migrations/pr31/`.
@@ -238,7 +269,8 @@ nav button and is mounted lazily.
 * Sync status: after "Sync now" the panel polls the runs endpoint sequentially (1 s backing off to
   5 s, at most 600 polls, paused while the tab is hidden, stopped on unmount or a terminal run) and
   shows Queued / Running / Succeeded / Failed with the fetched, added, existing, excluded,
-  unresolved, failed and pending counters. "Recent syncs" shows the last 10 runs with their origin;
+  unresolved, failed and pending counters. When the newest run failed as `interrupted`, the row
+  explains that scheduled syncs are paused and offers **Resume** next to Sync now. "Recent syncs" shows the last 10 runs with their origin;
   "Items" shows the snapshot (state filter, 25 per page).
 * Exclusions: domain filter, paging, add form (domain, TVDB/TMDb id, title, optional year), single
   remove and select-many bulk delete, both with confirmation.
@@ -283,8 +315,12 @@ what it added. Only the Custom provider is exercised in the browser.
   match.
 * **Not part of the shared command pool.** Runs are their own durable journal with their own
   bounds (one active run per list, 32 retained, 5000 snapshot rows), not rows in the shared
-  1024-slot command capacity; they do not appear in `/api/v1/commands`. A crash-looping process
-  that dies inside the same add repeatedly has no attempt cap on lease reclaim.
+  1024-slot command capacity; they do not appear in `/api/v1/commands`.
+* **Interruption bound evidence is simulated.** The tests stop the engine by aborting its task
+  while a metadata lookup is held, or by failing the settle write after the library transaction.
+  No real process kill, power loss or partially written database page is exercised. The bound
+  counts reclaims, not their causes; a run interrupted by three unrelated restarts at the same item
+  also ends `interrupted`.
 * **Metadata outages** during processing mark the affected items `failed` (retried after an hour)
   rather than failing the run; the metadata client's own cool-downs are not re-tested here.
 * **Exclusion cleanup interplay:** there is no library delete API yet, so "add to exclusions on

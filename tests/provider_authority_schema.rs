@@ -205,7 +205,7 @@ async fn upgrade77_preserves_test_evidence_domains_and_reopens() -> Result<(), E
     );
     assert_eq!(
         number(&c, "SELECT max(version) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        87 // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
     );
     assert!(rows(&c, "PRAGMA foreign_key_check").await.is_empty());
     drop(c);

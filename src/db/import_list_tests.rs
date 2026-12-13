@@ -87,7 +87,7 @@ async fn import_lists_upgrade_from_previous_schema_is_atomic_and_preserves_rows(
     drop(raw);
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 86); // Reasoning: download-client capacity (0092) appends to the preserved main history; fresh history is 86.
+    assert_eq!(version(&c).await?, 87); // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE tvdb_id=9").await,
         1
@@ -98,7 +98,7 @@ async fn import_lists_upgrade_from_previous_schema_is_atomic_and_preserves_rows(
     drop(db);
     // Reopening is a no-op.
     let db = Database::open_local(&path).await?;
-    assert_eq!(version(&db.connect().await?).await?, 86); // Reasoning: download-client capacity (0092) appends to the preserved main history; fresh history is 86.
+    assert_eq!(version(&db.connect().await?).await?, 87); // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
     Ok(())
 }
 
@@ -369,5 +369,70 @@ async fn import_list_constraints_triggers_and_cascades() -> Result<(), Error> {
     c.execute("DELETE FROM series_tags", ()).await?;
     c.execute("DELETE FROM library_settings", ()).await.ok();
     c.execute("DELETE FROM series WHERE id=1", ()).await.ok();
+    Ok(())
+}
+
+/// Migration 0094 (`import_list_admission`) appends to every published history: an in-flight run
+/// keeps its row and starts with a full interruption budget, the upgrade is atomic, and the
+/// counter can only advance by one or reset.
+#[tokio::test]
+async fn admission_migration_upgrades_every_history_and_guards_run_interruptions()
+-> Result<(), Error> {
+    use super::published_prefix_tests::{Scratch, seed_lineage};
+    for history in HISTORIES {
+        let prefix = history.len() - 1;
+        assert_eq!(history[prefix].0, "import_list_admission");
+        let files = Scratch::new();
+        let path = files.0.join("db");
+        let (raw, c) = seed_lineage(&path, history, prefix).await?;
+        c.execute(&list_sql(LIST, "tv", "A", false), ()).await?;
+        c.execute(&format!("INSERT INTO import_list_runs(id,list_id,media_type,origin,status,next_attempt_at,lease_until,created_at,fetched_at,added) VALUES('c0000000-0000-4000-8000-000000000000','{LIST}','tv','manual','running',5,7,5,6,3)"), ()).await?;
+        c.execute(&format!("CREATE TRIGGER fail_admission BEFORE INSERT ON schema_migrations WHEN NEW.version={} BEGIN SELECT RAISE(ABORT,'admission fixture rollback'); END", prefix + 1), ()).await?;
+        drop(c);
+        drop(raw);
+        assert!(
+            Database::open_local(&path)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("rolled back")
+        );
+        let raw = libsql::Builder::new_local(&path).build().await?;
+        let c = raw.connect()?;
+        assert_eq!(version(&c).await?, prefix);
+        assert!(
+            c.query("SELECT interruptions FROM import_list_runs", ())
+                .await
+                .is_err(),
+            "a failed upgrade leaves the previous schema"
+        );
+        c.execute("DROP TRIGGER fail_admission", ()).await?;
+        drop(c);
+        drop(raw);
+        let db = Database::open_local(&path).await?;
+        let c = db.connect().await?;
+        assert_eq!(version(&c).await?, history.len());
+        assert_eq!(scalar(&c, "SELECT count(*) FROM import_list_runs WHERE status='running' AND lease_until=7 AND fetched_at=6 AND added=3 AND interruptions=0").await, 1);
+        for sql in [
+            "UPDATE import_list_runs SET interruptions=2",
+            "UPDATE import_list_runs SET interruptions=-1",
+        ] {
+            assert!(c.execute(sql, ()).await.is_err(), "{sql}");
+        }
+        for step in 1..=64 {
+            c.execute("UPDATE import_list_runs SET interruptions=?", [step as i64])
+                .await?;
+        }
+        assert!(
+            c.execute("UPDATE import_list_runs SET interruptions=65", ())
+                .await
+                .is_err(),
+            "bounded column"
+        );
+        c.execute("UPDATE import_list_runs SET interruptions=0", ())
+            .await?;
+        integrity(&c).await?;
+    }
     Ok(())
 }

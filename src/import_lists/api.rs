@@ -1,5 +1,6 @@
 //! HTTP surface: `/api/v1/importlist` (Sonarr "Import Lists" / Radarr "Lists", domain-qualified),
-//! `/exclusions`, `/schema`, `/test`, `/sync` and per-list `/{id}/sync`, `/runs`, `/items`.
+//! `/exclusions`, `/schema`, `/test`, `/sync` and per-list `/{id}/sync`, `/runs`, `/items`, plus
+//! `/{id}/runs/{run_id}/resume` for a run that stopped after repeated interruptions.
 use super::{
     catalog,
     error::{ApiError, Result},
@@ -52,6 +53,10 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/v1/importlist/{id}/test", post(test_saved))
         .route("/api/v1/importlist/{id}/sync", post(sync_one))
         .route("/api/v1/importlist/{id}/runs", get(runs))
+        .route(
+            "/api/v1/importlist/{id}/runs/{run_id}/resume",
+            post(resume_run),
+        )
         .route("/api/v1/importlist/{id}/items", get(items))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(engine)
@@ -134,6 +139,13 @@ async fn test_draft(
 async fn sync_one(State(e): S, Path(id): Path<String>) -> Result<(StatusCode, Json<Run>)> {
     let (run, _) = e.enqueue(&id, "manual").await?;
     Ok((StatusCode::ACCEPTED, Json(run)))
+}
+/// Re-queues an `interrupted` run from its retained snapshot; see `Engine::resume`.
+async fn resume_run(
+    State(e): S,
+    Path((id, run_id)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<Run>)> {
+    Ok((StatusCode::ACCEPTED, Json(e.resume(&id, &run_id).await?)))
 }
 async fn sync_all(State(e): S) -> Result<(StatusCode, Json<SyncAll>)> {
     Ok((StatusCode::ACCEPTED, Json(e.enqueue_all("manual").await?)))

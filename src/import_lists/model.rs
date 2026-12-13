@@ -241,6 +241,9 @@ pub struct Run {
     pub created_at: i64,
     pub started_at: Option<i64>,
     pub completed_at: Option<i64>,
+    /// Consecutive reclaims after the claiming process stopped mid-pass, since the run last made
+    /// persisted progress. At the engine bound the run fails with `interrupted` and can be resumed.
+    pub interruptions: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
