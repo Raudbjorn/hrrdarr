@@ -17,7 +17,8 @@ test('only definite rejections stay recoverable', () => {
 });
 
 test('create readback matches the server name rule (ASCII case folding only)', () => {
-  assert.deepEqual(readback({kind:'create',name:'hook one',existingIds:[]},[A]),{kind:'applied',item:A});
+  // Another writer can claim the same name after the last list read, even with identical settings.
+  assert.deepEqual(readback({kind:'create',name:'hook one',existingIds:[]},[A]),{kind:'unconfirmed',item:A});
   assert.deepEqual(readback({kind:'create',name:'Hook Two',existingIds:[]},[A]),{kind:'not_applied',item:null});
   assert.equal(nameKey('ÉCOLE Hook'),'École hook');
   // SQLite lower() leaves non-ASCII letters alone, so these are distinct names server-side.
@@ -28,17 +29,17 @@ test('create readback is scoped to the media domain when one is given', () => {
   // A movie list with the same name must not be mistaken for the lost TV create.
   const pending={kind:'create',name:'shared',media:'tv',existingIds:[movieList.id]};
   assert.deepEqual(readback(pending,[movieList]),{kind:'not_applied',item:null});
-  assert.deepEqual(readback(pending,[movieList,tvList]),{kind:'applied',item:tvList});
+  assert.deepEqual(readback(pending,[movieList,tvList]),{kind:'unconfirmed',item:tvList});
   assert.deepEqual(readback({kind:'create',name:'Shared',media:'movies',existingIds:[]},[tvList]),{kind:'not_applied',item:null});
 });
 
-test('a lost duplicate-name rejection keeps the draft unless a new ID appears', () => {
+test('a known ID rules out a create, but a replacement ID cannot prove who created it', () => {
   const notification={kind:'create',name:'hook one',existingIds:[A.id]};
   assert.deepEqual(readback(notification,[A]),{kind:'not_applied',item:A});
   const list={kind:'create',name:'SHARED',media:'tv',existingIds:[movieList.id,tvList.id]};
   assert.deepEqual(readback(list,[movieList,tvList]),{kind:'not_applied',item:tvList});
   const replacement={...tvList,id:A.id};
-  assert.deepEqual(readback(list,[movieList,replacement]),{kind:'applied',item:replacement});
+  assert.deepEqual(readback(list,[movieList,replacement]),{kind:'unconfirmed',item:replacement});
 });
 
 test('update readback compares the expected revision of the same id', () => {

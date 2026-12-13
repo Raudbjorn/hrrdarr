@@ -148,9 +148,10 @@ unverified.
 The Connect panel (`#/settings/connect`, `frontend/src/lib/NotificationsPanel.svelte`) applies the
 same unknown-outcome rule as the import-list panel: after a lost response or 5xx from a create,
 update or delete, every write and test control (and its handler) stays locked until "Reload
-notifications" reads the complete saved list. A create must have both a case-insensitive name
-match and an ID absent from the list before Save. A matching pre-existing ID means the name is
-already in use; the draft and any typed secrets stay open. Updates use ID plus expected revision
+notifications" reads the complete saved list. For creates, Reload checks the case-insensitive
+name. A known ID means the name was taken. Even a new ID could belong to another writer, so
+the draft and typed secrets stay open. Choose Cancel to discard the draft and review the
+saved notification. Updates use ID plus expected revision
 and deletes use ID. A failed readback keeps the lock and the draft. Navigation and tag-catalog
 refreshes do not unlock or interrupt readback. Definite 4xx rejections stay editable; nothing
 is retried automatically.

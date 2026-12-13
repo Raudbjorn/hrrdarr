@@ -222,11 +222,11 @@ nav button and is mounted lazily.
 * Unknown write outcomes: a lost response or 5xx from a create, update or delete locks every list
   write (Add, Edit, Save, Test, Sync now, Sync all, Delete) in both controls and handlers until
   "Reload import lists" reads the complete saved list. Sync history and optional lookups do not
-  delay recovery. A create must match the media domain and case-insensitive name **and** have
-  an ID absent from the list before Save. An existing ID means the name is already in use; the
-  draft, including typed credentials, stays open. Updates use ID plus expected revision and
-  deletes use ID. If readback shows the write took effect the draft closes; if it shows no effect
-  the draft is kept for an explicit retry. A failed readback keeps both the lock and the draft;
+  delay recovery. For creates, Reload checks the case-insensitive name within the media domain.
+  A known ID means the name was taken. An unfamiliar ID could belong to another writer, so
+  Reload never discards a create draft or its credentials. Choose Cancel to discard the draft
+  and review the saved list. Updates use ID plus expected revision and close stale drafts;
+  deletes use ID. A failed readback keeps both the lock and the draft;
   navigating away does not unlock. Definite 4xx rejections stay editable. No write is retried
   automatically. `frontend/tests/ux-recovery-browser.mjs` covers these paths with transport
   faults injected against an in-process mock API;

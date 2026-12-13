@@ -60,7 +60,7 @@
     const found=readback(target,items);
     pending=null;write='idle';error='';testNote='';
     if(target.kind==='create'){
-      if(found.kind==='applied'){draft=null;editing=null;notice=`Notification "${found.item?.name??target.name}" was saved. Review it before changing it again.`;}
+      if(found.kind==='unconfirmed')notice=`Notification "${found.item.name}" exists. We can’t confirm this draft created it. Your draft is kept. Choose Cancel to discard it and review the saved notification.`;
       else if(found.kind==='not_applied'&&found.item)notice=`The notification name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
       else notice=`No saved notification is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
@@ -87,7 +87,7 @@
     if(!found||writeLocked)return;
     editing=n;draft=draftFromNotification(n,found);notice='';error='';testNote='';
   }
-  function cancel() {if(writeLocked)return;draft=null;editing=null;error='';testNote='';}
+  function cancel() {if(writeLocked)return;draft=null;editing=null;notice='';error='';testNote='';}
   function built() {
     if(!draft||!impl)return null;
     const input=buildInput(draft,impl,editing?.secrets_configured??[]);

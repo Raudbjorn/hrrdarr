@@ -5,7 +5,7 @@ import type { MediaDomain } from './api.generated';
 
 /** The write whose outcome is unknown, identified by what the server keeps stable. */
 export type PendingWrite =
-  /** A name match only counts if the ID was absent from the pre-save collection. */
+  /** Known IDs rule out creation; an unfamiliar ID may belong to another writer. */
   | { kind: 'create'; name: string; media?: MediaDomain; existingIds: readonly string[] }
   /** Update: the server bumps `revision` on every committed change to `id`. */
   | { kind: 'update'; id: string; name: string; revision: number }
@@ -14,6 +14,8 @@ export type PendingWrite =
 export type SavedRecord = { id: string; name: string; revision: number; media_type?: MediaDomain };
 
 export type Readback<T extends SavedRecord> =
+  /** A matching record exists, but a stale snapshot cannot establish who created it. */
+  | { kind: 'unconfirmed'; item: T }
   /** The saved collection shows the write's effect (or, for an update, a newer revision). */
   | { kind: 'applied'; item: T | null }
   /** The saved collection shows no effect: the draft can be reviewed and saved again. */
@@ -30,7 +32,7 @@ export function readback<T extends SavedRecord>(pending: PendingWrite, saved: re
       const key = nameKey(pending.name);
       const item = saved.find(s => nameKey(s.name) === key && (pending.media === undefined || s.media_type === pending.media));
       if (!item) return { kind: 'not_applied', item: null };
-      return pending.existingIds.includes(item.id) ? { kind: 'not_applied', item } : { kind: 'applied', item };
+      return pending.existingIds.includes(item.id) ? { kind: 'not_applied', item } : { kind: 'unconfirmed', item };
     }
     case 'update': {
       const item = saved.find(s => s.id === pending.id);

@@ -218,17 +218,19 @@ try {
     }
   }
 
-  async function checkDuplicateDraft(panel, reload, key, name, secretLabel) {
+  async function checkDuplicateDraft(panel, reload, key, name, secretLabel, replaced) {
     const secret = panel.getByLabel(secretLabel, { exact: true });
     const field = panel.getByLabel('Name', { exact: true });
     const save = panel.getByRole('button', { name: 'Save', exact: true });
     await field.fill(name);
     await panel.getByLabel('URL *').fill('https://draft.example.invalid/unsaved');
     await secret.fill('draft-only-secret');
+    // Another tab can delete and recreate the record after the panel loaded its ID.
+    if (replaced) replaced.id = uuid(++seq);
     fault(key, { kind: 'lose-conflict' }); // Only drop the actual same-name 409, not a successful create.
     await save.click();
     await reload.click();
-    await panel.getByText(/already in use/i).waitFor();
+    await panel.getByText(replaced ? /can’t confirm this draft created it/ : /already in use/i).waitFor();
     assert.equal(await panel.getByText(/was saved\./i).count(), 0);
     assert.equal(await field.inputValue(), name);
     assert.equal(await secret.inputValue(), 'draft-only-secret');
@@ -307,7 +309,10 @@ try {
   await notif.getByRole('checkbox', { name: 'added-during-readback' }).waitFor({ timeout: READBACK_TIMEOUT_MS });
   assert.equal(await reloadNotif.isDisabled(), true, 'only the outstanding readback owns the lock');
   heldNotifications.release();
-  await notif.getByText('Notification "Hook One" was saved.', { exact: false }).waitFor();
+  // Even a committed create is indistinguishable from a lost conflict to this client.
+  await notif.getByText('Notification "Hook One" exists.', { exact: false }).waitFor();
+  assert.equal(await notifSave.isEnabled(), true);
+  await notif.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await unknownOutcome.count(), 0);
   assert.equal(await notif.getByRole('button', { name: 'Edit Hook One', exact: true }).isEnabled(), true);
   assert.equal(api.notifications.length, 1);
@@ -317,6 +322,11 @@ try {
   await notif.getByLabel('Add notification').selectOption('webhook');
   await checkDuplicateDraft(notif, reloadNotif, 'POST notification', 'hook one', 'Password');
   assert.equal(writeCount('POST /api/v1/notifications'), 3, 'no automatic duplicate retry');
+
+  step('#53 a lost conflict against an unseen ID cannot discard the password');
+  await notif.getByLabel('Add notification').selectOption('webhook');
+  await checkDuplicateDraft(notif, reloadNotif, 'POST notification', 'hook one', 'Password', api.notifications[0]);
+  assert.equal(writeCount('POST /api/v1/notifications'), 4);
 
   step('#53 uncertain update that did not commit keeps the edits for an explicit retry');
   await notif.getByRole('button', { name: 'Edit Hook One', exact: true }).click();
@@ -495,8 +505,10 @@ try {
   await lists.getByText('List store unavailable.').waitFor();
   await listUnknown.waitFor();
   assert.equal(await listName.inputValue(), 'Shared feed');
-  await reloadWhileStalled(reloadLists, lists.getByText('Import list "Shared feed" was saved.'),
-    tvItem.getByRole('button', { name: 'Edit Shared feed' }), [['GET runs', 'importlist/*/runs*']]);
+  await reloadWhileStalled(reloadLists, lists.getByText('Import list "Shared feed" exists for TV.'),
+    listSave, [['GET runs', 'importlist/*/runs*']]);
+  await lists.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await tvItem.getByRole('button', { name: 'Edit Shared feed' }).isEnabled(), true);
   assert.equal(await tvItem.count(), 1);
   assert.equal(api.lists.length, 2);
   assert.equal(writeCount('POST /api/v1/importlist'), 3);
@@ -506,6 +518,12 @@ try {
   await lists.getByLabel('Enable automatic add').uncheck();
   await checkDuplicateDraft(lists, reloadLists, 'POST list', 'SHARED FEED', 'Bearer token');
   assert.equal(writeCount('POST /api/v1/importlist'), 4, 'no automatic duplicate retry');
+
+  step('#72 a lost conflict against an unseen TV list ID cannot discard the token');
+  await lists.getByRole('button', { name: 'Add list', exact: true }).click();
+  await lists.getByLabel('Enable automatic add').uncheck();
+  await checkDuplicateDraft(lists, reloadLists, 'POST list', 'SHARED FEED', 'Bearer token', api.lists.find(l => l.media_type === 'tv'));
+  assert.equal(writeCount('POST /api/v1/importlist'), 5);
 
   for (const [revision, kind] of [[2, 'commit-then-502'], [3, 'lose-after-commit']]) {
     step(`#72 a committed update (${kind}) closes the stale draft without a second PUT`);

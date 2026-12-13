@@ -197,7 +197,10 @@ try {
 	const probeCount = async () => (await api("/api/v1/notifications")).items.filter((n) => n.name === "Lost response probe").length;
 	assert.equal(await probeCount(), 1, "the lost POST committed on the real server");
 	await panel.getByRole("button", { name: "Reload notifications", exact: true }).click();
-	await panel.getByText('Notification "Lost response probe" was saved.', { exact: false }).waitFor();
+	// The browser cannot attribute the matching record to this POST without its response.
+	await panel.getByText('Notification "Lost response probe" exists.', { exact: false }).waitFor();
+	assert.equal(await panel.getByLabel(/^URL/).inputValue(), `${hook}/lost`);
+	await panel.getByRole("button", { name: "Cancel", exact: true }).click();
 	assert.equal(await probeCount(), 1, "readback does not create a duplicate");
 	page.once("dialog", (d) => d.accept());
 	await panel.getByRole("button", { name: "Delete Lost response probe", exact: true }).click();

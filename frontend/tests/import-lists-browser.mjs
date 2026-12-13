@@ -271,7 +271,10 @@ try{
  assert.equal(probePosts,1,'no second POST while the outcome is unknown');
  assert.equal((await lists()).filter(l=>l.name==='Lost response probe').length,1,'the lost POST committed on the real server');
  await panel.getByRole('button',{name:'Reload import lists',exact:true}).click();
- await panel.getByText('Import list "Lost response probe" was saved.',{exact:false}).waitFor();
+ // The fixture knows the POST committed. The browser only knows the name is in use.
+ await panel.getByText('Import list "Lost response probe" exists for TV.',{exact:false}).waitFor();
+ assert.equal(await probe.getByLabel('Bearer token',{exact:true}).inputValue(),TOKEN);
+ await probe.getByRole('button',{name:'Cancel',exact:true}).click();
  assert.equal((await lists()).length,1,'readback does not create a duplicate');
  await panel.getByRole('button',{name:'Delete Lost response probe',exact:true}).click();
  await panel.getByText('Import list "Lost response probe" deleted.').waitFor();

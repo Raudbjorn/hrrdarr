@@ -110,7 +110,7 @@
     const found=readback(target,lists);
     pending=null;write='idle';error='';testNote='';
     if(target.kind==='create'){
-      if(found.kind==='applied'){draft=null;editing=null;notice=`Import list "${found.item?.name??target.name}" was saved. Review it before changing it again.`;}
+      if(found.kind==='unconfirmed')notice=`Import list "${found.item.name}" exists for ${DOMAIN_LABELS[found.item.media_type]}. We can’t confirm this draft created it. Your draft is kept. Choose Cancel to discard it and review the saved list.`;
       else if(found.kind==='not_applied'&&found.item)notice=`The ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
       else notice=`No saved ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
@@ -143,7 +143,7 @@
     if(!found||writeLocked||!lookupsReady)return;
     editing=l;draft=draftFromList(l,found);notice='';error='';testNote='';
   }
-  function cancel() {if(writeLocked)return;draft=null;editing=null;error='';testNote='';}
+  function cancel() {if(writeLocked)return;draft=null;editing=null;notice='';error='';testNote='';}
   function built() {
     if(!draft||!impl)return null;
     const input=buildInput(draft,impl,editing?.secrets_configured??[]);
