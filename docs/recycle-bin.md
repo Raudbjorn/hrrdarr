@@ -61,7 +61,18 @@ is removed without touching the bin.
 Each file gets a `file_deletions` row before any filesystem effect, with the source identity,
 planned destination and mode. Phases: `admitted` → (`copied`) → `committed` → `complete`, or
 `aborted`. No database transaction spans a file transfer. Recovery runs at worker startup (bounded
-wait for the effect permit) and before every new deletion batch:
+wait for the effect permit) and before every new deletion batch. Every recovery and deletion
+filesystem closure carries a clone of the global effect permit, so abandoning its waiter cannot
+release ownership while the closure runs. Worker startup waits up to 10 s for the permit
+(otherwise `event=file_delete_recovery_deferred code=import_busy`; the next deletion recovers) and
+then up to 10 s for the recovery pass, which runs in an owned task holding the permit and a
+database handle. When that wait expires the worker continues and logs
+`event=file_delete_recovery_deferred code=timeout state=continuing_in_background`: the pass is not
+cancelled. It keeps the permit (imports, scans, cleanup and deletions get `import_busy`) and
+database ownership until its filesystem work and journal updates finish, then logs
+`event=file_delete_recovery_finished state=background` (or `event=file_delete_recovery_failed
+state=background code=…`). An operating-system call that blocks indefinitely cannot be forcibly
+stopped; it holds the permit for as long as it blocks.
 
 - `admitted`, rename: if the file is at the destination and gone from the source, roll forward
   (commit); if still at the source, abort.

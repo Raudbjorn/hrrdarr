@@ -20,6 +20,78 @@ fn disarm(marker: &str) {
     CRASH_MARKERS.lock().unwrap().retain(|m| m != marker);
 }
 
+/// Paths (substring markers) whose recovery cleanup blocks inside its blocking filesystem closure
+/// until the test releases it, so an effect can be held across the bounded startup wait.
+struct Hold {
+    marker: String,
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+static HOLDS: Mutex<Vec<Hold>> = Mutex::new(Vec::new());
+/// A held closure proceeds on its own after this, so a failed test cannot wedge the blocking pool.
+const HOLD_LIMIT: Duration = Duration::from_secs(60);
+pub(super) fn effect_barrier(path: &str) {
+    let hold = HOLDS.lock().ok().and_then(|holds| {
+        holds
+            .iter()
+            .find(|h| path.contains(h.marker.as_str()))
+            .map(|h| (h.entered.clone(), h.gate.clone()))
+    });
+    let Some((entered, gate)) = hold else {
+        return;
+    };
+    let _ = entered.send(());
+    let (open, signal) = &*gate;
+    let deadline = std::time::Instant::now() + HOLD_LIMIT;
+    let mut released = open.lock().unwrap();
+    while !*released {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        released = signal.wait_timeout(released, left).unwrap().0;
+    }
+}
+struct Held {
+    marker: String,
+    entered: tokio::sync::mpsc::UnboundedReceiver<()>,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+impl Held {
+    fn arm(marker: &str) -> Self {
+        let (tx, entered) = tokio::sync::mpsc::unbounded_channel();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        HOLDS.lock().unwrap().push(Hold {
+            marker: marker.to_owned(),
+            entered: tx,
+            gate: gate.clone(),
+        });
+        Self {
+            marker: marker.to_owned(),
+            entered,
+            gate,
+        }
+    }
+    async fn entered(&mut self) {
+        tokio::time::timeout(Duration::from_secs(30), self.entered.recv())
+            .await
+            .expect("recovery reached the held filesystem effect")
+            .unwrap();
+    }
+    fn release(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.release();
+        if let Ok(mut holds) = HOLDS.lock() {
+            holds.retain(|h| h.marker != self.marker);
+        }
+    }
+}
+
 struct Scratch(Vec<PathBuf>);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -403,4 +475,218 @@ fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HeldEffect {
+    CommittedCopy,
+    InterruptedLink,
+}
+/// Seeds one unfinished journal row whose recovery mutates the original inside a blocking closure:
+/// a committed cross-device copy (the bin holds a separate copy and the record is detached;
+/// recovery removes the original) or an interrupted no-replace link (both names are the recorded
+/// inode; recovery unlinks the source name, then commits).
+async fn seed_effect(
+    db: &Database,
+    base: &std::path::Path,
+    bin: &std::path::Path,
+    media: MediaDomain,
+    effect: HeldEffect,
+) -> (PathBuf, PathBuf, Uuid) {
+    let (source, relative) = match media {
+        MediaDomain::Tv => (
+            base.join("tv/Show/Season 1/Show.S01E01E02.mkv"),
+            "Show/Season 1/Show.S01E01E02.mkv",
+        ),
+        MediaDomain::Movies => (
+            base.join("movies/Film (2020)/Film.mkv"),
+            "Film (2020)/Film.mkv",
+        ),
+    };
+    let recycled = bin.join(relative);
+    std::fs::create_dir_all(recycled.parent().unwrap()).unwrap();
+    match effect {
+        HeldEffect::CommittedCopy => drop(std::fs::copy(&source, &recycled).unwrap()),
+        HeldEffect::InterruptedLink => std::fs::hard_link(&source, &recycled).unwrap(),
+    }
+    let identity = fsops::observe(source.to_str().unwrap()).unwrap().unwrap();
+    let copy = fsops::observe(recycled.to_str().unwrap()).unwrap().unwrap();
+    let c = db.connect().await.unwrap();
+    let (phase, transfer, dest) = match effect {
+        HeldEffect::CommittedCopy => {
+            // The association commit already detached the record before cleanup began.
+            c.execute_batch(match media {
+                MediaDomain::Tv => "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=1; DELETE FROM file_metadata WHERE episode_file_id=1; DELETE FROM episode_files WHERE id=1;",
+                MediaDomain::Movies => "DELETE FROM file_metadata WHERE movie_file_id=1; DELETE FROM movie_files WHERE id=1;",
+            })
+            .await
+            .unwrap();
+            assert_ne!((copy.dev, copy.ino), (identity.dev, identity.ino));
+            ("committed", Some("copy"), Some(copy))
+        }
+        HeldEffect::InterruptedLink => {
+            assert_eq!((copy.dev, copy.ino), (identity.dev, identity.ino));
+            ("admitted", None, None)
+        }
+    };
+    let id = Uuid::new_v4();
+    c.execute("INSERT INTO file_deletions(id,batch_id,media_type,file_id,owner_id,path,mode,bin_path,destination,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,transfer,dest_dev,dest_ino,phase,created_at,updated_at) VALUES(?,?,?,1,1,?,'recycle',?,?,?,?,?,?,?,?,?,?,?,1,1)", libsql::params![id.to_string(), Uuid::new_v4().to_string(), domain(media), source.to_str().unwrap(), bin.to_str().unwrap(), recycled.to_str().unwrap(), identity.dev.to_string(), identity.ino.to_string(), identity.size as i64, identity.mtime, identity.mtime_ns, transfer, dest.map(|d| d.dev.to_string()), dest.map(|d| d.ino.to_string()), phase]).await.unwrap();
+    (source, recycled, id)
+}
+/// One held recovery: startup's bounded wait expires while the effect is blocked; the permit and
+/// database ownership stay with the effect until it really finishes; then the journal converges
+/// and admission resumes on a reopened database.
+async fn held_recovery_round(
+    db: Arc<Database>,
+    dbpath: &std::path::Path,
+    base: &std::path::Path,
+    bin: &std::path::Path,
+    media: MediaDomain,
+    effect: HeldEffect,
+) -> Arc<Database> {
+    let bytes = std::fs::read(match media {
+        MediaDomain::Tv => base.join("tv/Show/Season 1/Show.S01E01E02.mkv"),
+        MediaDomain::Movies => base.join("movies/Film (2020)/Film.mkv"),
+    })
+    .unwrap();
+    let (source, recycled, id) = seed_effect(&db, base, bin, media, effect).await;
+    let marker = format!(
+        "{}/{}/",
+        base.file_name().unwrap().to_str().unwrap(),
+        domain(media)
+    );
+    let mut held = Held::arm(&marker);
+    let permit = db.permit_id();
+    let phase = format!(
+        "SELECT phase||':'||coalesce(transfer,'')||':'||coalesce(error_code,'') FROM file_deletions WHERE id='{id}'"
+    );
+    // Startup returns at its deadline: the held effect cannot have finished.
+    deletion::startup_within(&db, Duration::from_millis(200))
+        .await
+        .unwrap();
+    held.entered().await;
+    let unfinished = match effect {
+        HeldEffect::CommittedCopy => "committed:copy:",
+        HeldEffect::InterruptedLink => "admitted::",
+    };
+    assert_eq!(
+        text(&db.connect().await.unwrap(), &phase).await.as_deref(),
+        Some(unfinished),
+        "{effect:?} {media:?}"
+    );
+    assert!(source.exists(), "{effect:?} {media:?}: the effect is held");
+    // Every other file operation is refused while the abandoned pass still owns the permit.
+    assert_eq!(
+        crate::import::acquire_deletion_guard(&db, "held-probe")
+            .err()
+            .map(|e| e.code()),
+        Some("import_busy")
+    );
+    let other = match media {
+        MediaDomain::Tv => MediaDomain::Movies,
+        MediaDomain::Movies => MediaDomain::Tv,
+    };
+    assert_eq!(
+        deletion::delete_files(db.clone(), other, vec![1], deletion::Mode::Recycle)
+            .await
+            .unwrap_err()
+            .code(),
+        "import_busy"
+    );
+    assert_eq!(
+        crate::import::execute(db.clone(), &Uuid::new_v4().to_string())
+            .await
+            .unwrap_err()
+            .code(),
+        "import_busy"
+    );
+    // A second startup defers rather than racing the held pass.
+    deletion::startup_within(&db, Duration::from_millis(100))
+        .await
+        .unwrap();
+    // Dropping every caller handle releases neither the permit nor the database lock.
+    drop(db);
+    assert!(crate::import::permit_held(permit));
+    assert!(
+        Database::open_local(dbpath).await.is_err(),
+        "the held pass still owns the database"
+    );
+    assert!(source.exists());
+    held.release();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while crate::import::permit_held(permit) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pass releases the permit once its effect finishes"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(held);
+    let db = Arc::new(Database::open_local(dbpath).await.unwrap());
+    let done = match effect {
+        HeldEffect::CommittedCopy => "complete:copy:",
+        HeldEffect::InterruptedLink => "complete:link:",
+    };
+    assert_eq!(
+        text(&db.connect().await.unwrap(), &phase).await.as_deref(),
+        Some(done),
+        "the detached pass finished its journal update"
+    );
+    assert!(!source.exists(), "{effect:?} {media:?}");
+    assert_eq!(std::fs::read(&recycled).unwrap(), bytes);
+    // Normal admission resumes on the reopened database.
+    drop(crate::import::acquire_deletion_guard(&db, "after-held").unwrap());
+    db
+}
+async fn held_recovery_retains_ownership(effect: HeldEffect) {
+    let base = scratch_dir(&std::env::temp_dir(), "held");
+    let _scratch = Scratch(vec![base.clone()]);
+    let dbpath = base.join("library.db");
+    let db = Arc::new(Database::open_local(&dbpath).await.unwrap());
+    library(&db, &base).await;
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    configure(&db, MediaDomain::Tv, &bin).await;
+    configure(&db, MediaDomain::Movies, &bin).await;
+    let db = held_recovery_round(db, &dbpath, &base, &bin, MediaDomain::Tv, effect).await;
+    // Repeated on the reopened database for the other domain (equal numeric file ids).
+    let db = held_recovery_round(db, &dbpath, &base, &bin, MediaDomain::Movies, effect).await;
+    // Real worker startup over the converged journal is a no-op.
+    let db = restart(db, &dbpath).await;
+    let c = db.connect().await.unwrap();
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletions WHERE phase='complete'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT (SELECT count(*) FROM episode_files)+(SELECT count(*) FROM movie_files)+(SELECT count(*) FROM episodes WHERE episode_file_id IS NOT NULL)"
+        )
+        .await,
+        0
+    );
+    // Only the link roll-forward commits here; the copy's commit preceded the seeded cleanup.
+    let history = match effect {
+        HeldEffect::CommittedCopy => 0,
+        HeldEffect::InterruptedLink => 3,
+    };
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM file_deletion_history").await,
+        history
+    );
+}
+
+#[tokio::test]
+async fn abandoned_startup_wait_keeps_committed_copy_cleanup_owned_in_both_domains() {
+    held_recovery_retains_ownership(HeldEffect::CommittedCopy).await;
+}
+
+#[tokio::test]
+async fn abandoned_startup_wait_keeps_interrupted_link_recovery_owned_in_both_domains() {
+    held_recovery_retains_ownership(HeldEffect::InterruptedLink).await;
 }
