@@ -134,6 +134,12 @@ npm --prefix frontend run build
 git diff --check
 ```
 
+On Linux, run the Rust suite with `TMPDIR` on an executable tmpfs separate from `/dev/shm`
+(used as the second device in recycle tests). CI mounts a private 2 GiB tmpfs for this step.
+The scan-cleanup and rename replacement tests assume that recreating a path immediately
+gives it a different inode. Both failed on the [runner's default filesystem](https://github.com/Raudbjorn/hrrdarr/actions/runs/49112201628/job/151074448258).
+Passing on tmpfs does not establish that replacements are safe when an inode is reused.
+
 Some test suites are timing-sensitive; run them serially (`-- --test-threads=1`) on a
 loaded machine. Browser workflows use the Playwright version locked in
 `frontend/package-lock.json` against a fixture server; `npm --prefix frontend run browser:install`

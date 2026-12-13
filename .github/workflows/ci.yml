@@ -140,7 +140,13 @@ jobs:
           df -h . | tail -n 1
       - name: Run tests (cargo test --locked)
         timeout-minutes: 60
-        run: cargo test --locked
+        run: |
+          # Replacement fixtures require distinct inodes after unlink/recreate. Keep the
+          # scratch mount separate from /dev/shm for the cross-device recycle tests.
+          scratch=$(mktemp -d)
+          sudo mount -t tmpfs -o "size=2G,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$scratch"
+          trap 'sudo umount "$scratch" && rmdir "$scratch"' EXIT
+          TMPDIR="$scratch" cargo test --locked
       - name: Report tests excluded from this run
         if: ${{ always() && steps.build.outcome == 'success' }}
         run: |
