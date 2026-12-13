@@ -258,7 +258,7 @@ pub fn implementations() -> Vec<Implementation> {
                 vec![
                     Field::path("path", "Script path")
                         .required()
-                        .help("Absolute path to an executable file."),
+                        .help("Absolute path to an executable file. The server runs it only when the path is listed exactly in HRRDARR_ALLOWED_SCRIPT_PATHS."),
                     Field::text("arguments", "Arguments").help(
                         "Whitespace separated; double quotes group words. Passed without a shell.",
                     ),
