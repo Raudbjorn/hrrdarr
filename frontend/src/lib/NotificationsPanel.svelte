@@ -2,7 +2,7 @@
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,NotificationList,MediaDomain} from './api.generated';
   import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,type SettingsWriteState} from './api';
-  import {blankDraft,draftFromNotification,buildInput,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validDeliveries} from './settings-reads';
 
@@ -191,7 +191,7 @@
         </div>
       {/if}
       {#if deliveries.loaded}
-        <ul>{#each deliveries.items as d (d.id)}<li>{d.event_kind}{d.media_type?` (${d.media_type})`:''}: {d.state}, {d.attempts} attempt{d.attempts===1?'':'s'}{d.last_error?`, ${d.last_error}`:''}</li>{:else}{#if !deliveries.error}<li>No deliveries yet.</li>{/if}{/each}</ul>
+        <ul>{#each deliveries.items as d (d.id)}<li>{describeDelivery(d)}</li>{:else}{#if !deliveries.error}<li>No deliveries yet.</li>{/if}{/each}</ul>
       {:else if deliveries.loading}<p role="status">Loading recent deliveries…</p>{/if}
     </section>
   {:else if impl}

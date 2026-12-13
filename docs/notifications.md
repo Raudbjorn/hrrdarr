@@ -166,8 +166,31 @@ fixture commit a create, drops its response, and checks the lock holds until Rel
 
 ## Custom script contract
 
-`custom_script` runs `path` (absolute, normalized, an executable regular file) with `arguments`
-split on whitespace (double quotes group; no escapes, expansion or shell). Environment is cleared
+`custom_script` runs `path` only when it equals, byte for byte, an entry of the deployment-owned
+`HRRDARR_ALLOWED_SCRIPT_PATHS` comma-separated allowlist (no canonicalization; validated and read
+once at startup, see [host settings](host-api.md#custom-script-executable-allowlist)). The
+allowlist is fail-closed: absent or empty means no custom script may execute. Saving a
+notification with an unlisted path still succeeds; running it is refused before anything is
+spawned and before waiting for a script slot:
+
+* A **test** (draft, saved or `testall`) reports `script_not_allowed` at once.
+* A **delivery** is **held**, not failed: it stays `pending` with `attempts` unchanged and
+  `last_error='script_not_allowed'` (the Connect journal shows it as held, with the hint). A worker
+  skips held deliveries whose path its own allowlist does not list, as it skips disabled
+  notifications, so they neither spin nor delay other deliveries. A worker that lists the path,
+  for example the same process restarted with the path added, delivers each held delivery once.
+  Held deliveries are bounded like every other: they are discarded with their event when it falls
+  out of the 2048-event outbox (the same bound as a disabled notification's held deliveries).
+* **Upgrade note:** after upgrading, an existing Custom Script notification holds its events until
+  the server restarts with its path in `HRRDARR_ALLOWED_SCRIPT_PATHS`. They run then, oldest first;
+  only events pushed out of the 2048-event outbox in the meantime are lost.
+* When several processes share a database, give every process the same value. A process that
+  lacks a path only postpones that delivery to one that lists it; it never fails it.
+
+List only purpose-built hook executables; do not list interpreters such as `/bin/sh`, `python` or
+`bash`, because `arguments` are API-editable configuration.
+`path` must also be absolute, normalized and an executable regular file; `arguments`
+are split on whitespace (double quotes group; no escapes, expansion or shell). Environment is cleared
 to `PATH=/usr/local/bin:/usr/bin:/bin` plus the event variables; cwd `/`, stdin closed, 30 s
 timeout, output capped at 8 KiB per stream. Exit status 0 is success. When the script exits or
 times out its whole process group is killed, so work it backgrounds (`cmd &`) does not outlive the
@@ -222,7 +245,8 @@ only to events that change files; other events are skipped.
 * A health check that escalates from warning to error emits no new transition (health engine
   behaviour), so a notification that excludes warnings is not told about the escalation.
 * Held deliveries of a disabled notification resume on re-enable however old they are, bounded only
-  by the 2048-event outbox.
+  by the 2048-event outbox. The same holds for custom-script deliveries held as
+  `script_not_allowed`: they run when a worker that lists the path picks them up, however old.
 * The dispatcher runs in every server process, including on a remote database. Fan-out is
   idempotent and delivery leases are renewed and owner-fenced. Tests use competing dispatchers over
   one local database; two live processes over a remote database were not exercised. Restart all

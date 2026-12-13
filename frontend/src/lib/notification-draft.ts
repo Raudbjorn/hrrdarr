@@ -1,4 +1,4 @@
-import type { MovieNotificationTriggers, Notification, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
+import type { MovieNotificationTriggers, Notification, NotificationDelivery, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
 import type { Result } from './api';
 
 export type TriggerDef<T> = { key: keyof T & string; label: string; requires?: keyof T & string };
@@ -9,7 +9,7 @@ export const TV_TRIGGERS: readonly TriggerDef<TvNotificationTriggers>[] = [
   { key: 'on_import', label: 'On import' },
   { key: 'on_upgrade', label: 'On upgrade', requires: 'on_import' },
   { key: 'on_import_complete', label: 'On import complete (stored, not yet emitted)' },
-  { key: 'on_rename', label: 'On rename (no rename executor yet)' },
+  { key: 'on_rename', label: 'On rename' },
   { key: 'on_series_add', label: 'On series add' },
   { key: 'on_series_delete', label: 'On series delete' },
   { key: 'on_episode_file_delete', label: 'On episode file delete' },
@@ -25,7 +25,7 @@ export const MOVIE_TRIGGERS: readonly TriggerDef<MovieNotificationTriggers>[] = 
   { key: 'on_grab', label: 'On grab' },
   { key: 'on_import', label: 'On import' },
   { key: 'on_upgrade', label: 'On upgrade', requires: 'on_import' },
-  { key: 'on_rename', label: 'On rename (no rename executor yet)' },
+  { key: 'on_rename', label: 'On rename' },
   { key: 'on_movie_added', label: 'On movie added' },
   { key: 'on_movie_delete', label: 'On movie delete' },
   { key: 'on_movie_file_delete', label: 'On movie file delete' },
@@ -143,13 +143,35 @@ export function buildInput(draft: NotificationDraft, impl: NotificationImplement
   };
 }
 
+// Failure classes whose code alone does not tell the operator what to change.
+const ERROR_HINTS: ReadonlyMap<string, string> = new Map([
+  ['script_not_allowed', 'the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS'],
+]);
+
+/** A failure class code, with a plain-language hint where the code alone is not actionable. */
+export function describeError(code: string): string {
+  const hint = ERROR_HINTS.get(code);
+  return hint ? `${code}: ${hint}` : code;
+}
+
+/**
+ * One delivery-journal line. A pending custom-script delivery marked `script_not_allowed` is held
+ * by the server, not retrying: it waits, without spending attempts, for a worker that lists the path.
+ */
+export function describeDelivery(d: NotificationDelivery): string {
+  const held = d.state === 'pending' && d.last_error === 'script_not_allowed';
+  const attempts = `${d.attempts} attempt${d.attempts === 1 ? '' : 's'}`;
+  const error = d.last_error ? `, ${describeError(d.last_error)}` : '';
+  return `${d.event_kind}${d.media_type ? ` (${d.media_type})` : ''}: ${held ? 'held' : d.state}, ${attempts}${error}`;
+}
+
 /** Plain-language summary of a test outcome; never includes remote content. */
 export function describeTest(result: NotificationTestResult): string {
   return result.results.map(r => {
     const domain = r.media_type === 'tv' ? 'TV' : 'Movies';
     return r.status === 'delivered' ? `${domain}: delivered`
       : r.status === 'skipped' ? `${domain}: nothing to send for a test event`
-      : `${domain}: failed (${r.error ?? 'unknown'})`;
+      : `${domain}: failed (${describeError(r.error ?? 'unknown')})`;
   }).join('; ');
 }
 

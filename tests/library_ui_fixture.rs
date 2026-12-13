@@ -1468,7 +1468,7 @@ async fn library_ui_fixture() {
         );
     }
     // Production starts the outbox worker next to the command worker; the fixture does the same.
-    let _notifier = hrrdarr::notifications::start(db.clone(), Some(key.clone()));
+    let _notifier = hrrdarr::notifications::start(db.clone(), Some(key.clone()), Vec::new());
     // The import-list scheduler runs beside the command worker, as in production.
     let list_deps = hrrdarr::import_lists::Deps::production(client.clone());
     let _list_sync = hrrdarr::import_lists::start(db.clone(), Some(key.clone()), list_deps.clone());
@@ -1477,6 +1477,7 @@ async fn library_ui_fixture() {
             .merge(hrrdarr::notifications::router(
                 db.clone(),
                 Some(key.clone()),
+                Vec::new(),
             ))
             .merge(hrrdarr::import_lists::router(
                 db.clone(),
