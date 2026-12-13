@@ -806,3 +806,110 @@ fn publication_never_replaces_a_destination_created_after_preflight() -> Result<
     }
     Ok(())
 }
+
+/// #66: the private work directory sits beside a destination whose parent path is not UTF-8. A
+/// publication race keeps the raced destination and the descriptor-relative publish succeeds once
+/// the name is free; every outcome leaves no work directory and an untouched source.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[tokio::test]
+async fn non_utf8_destination_parent_converts_through_a_descriptor_alias() -> Result<(), Error> {
+    use std::os::unix::ffi::OsStringExt;
+    let s = Scratch::new();
+    let raw = |bytes: &[u8]| std::ffi::OsString::from_vec(bytes.to_vec());
+    let source_parent = s.0.join(raw(b"source-\xfd"));
+    let parent = s.0.join(raw(b"directory-\xff"));
+    std::fs::create_dir(&source_parent)?;
+    std::fs::create_dir(&parent)?;
+    let source = source_parent.join(raw(b"old-\xfc.db"));
+    drop(premerge(&s.file("old.db"), 76).await?);
+    std::fs::copy(s.file("old.db"), &source)?;
+    let before = file_digest(&source).await?;
+    let entries = || -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(&parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
+    let destination = parent.join(raw(b"new-\xfe.db"));
+    let raced = destination.clone();
+    let error = super::convert::convert_premerge_pr32_with_hook(&source, &destination, move || {
+        std::fs::write(&raced, b"raced").unwrap();
+    })
+    .await
+    .expect_err("publication must never replace a destination that appeared late");
+    assert!(!error.to_string().is_empty());
+    assert_eq!(std::fs::read(&destination)?, b"raced");
+    assert_eq!(entries(), [raw(b"new-\xfe.db")]);
+    std::fs::remove_file(&destination)?;
+
+    let report = convert_premerge_pr32(&source, &destination).await?;
+    assert_eq!(report.source_version, 76);
+    assert_eq!(report.destination_version, MIGRATIONS.len());
+    assert_eq!(file_digest(&source).await?, before);
+    assert_eq!(entries(), [raw(b"new-\xfe.db")]);
+    // libSQL cannot open the byte-named file; verify a byte-identical copy under an ASCII name.
+    let inspect = s.file("inspect.db");
+    std::fs::copy(&destination, &inspect)?;
+    assert_eq!(std::fs::read(&destination)?, std::fs::read(&inspect)?);
+    let db = Database::open_local(&inspect).await?;
+    assert!(db.migration_backup().is_none());
+    let c = db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM schema_migrations").await?,
+        MIGRATIONS.len() as i64
+    );
+    Ok(())
+}
+
+/// #66: without a working procfs descriptor alias the converter refuses a non-UTF-8 destination
+/// parent by name, after removing its private work directory and without touching the source.
+#[cfg(unix)]
+#[tokio::test]
+async fn non_utf8_destination_parent_without_alias_is_refused_cleanly() -> Result<(), Error> {
+    use std::os::unix::ffi::OsStringExt;
+    let s = Scratch::new();
+    let source = s.file("old.db");
+    drop(premerge(&source, 76).await?);
+    let before = file_digest(&source).await?;
+    let parent =
+        s.0.join(std::ffi::OsString::from_vec(b"directory-\xff".to_vec()));
+    std::fs::create_dir(&parent)?;
+    let destination = parent.join("new.db");
+    let missing = s.file("no-procfs");
+    let error = super::convert::convert_with(&source, &destination, &missing, || {})
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not UTF-8"), "{error}");
+    assert!(
+        error.contains("choose a UTF-8 destination directory"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&parent)?.count(),
+        0,
+        "no work directory or destination"
+    );
+    assert_eq!(file_digest(&source).await?, before);
+    // An alias root that resolves elsewhere is refused too, not trusted by name.
+    let elsewhere = s.file("fake-procfs");
+    std::fs::create_dir(&elsewhere)?;
+    // Descriptors are allocated lowest-first, so the work directory's number is far below this.
+    for fd in 0..1024 {
+        std::fs::create_dir(elsewhere.join(fd.to_string()))?;
+    }
+    let error = super::convert::convert_with(&source, &destination, &elsewhere, || {})
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("does not resolve to the work directory"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_dir(&parent)?.count(), 0);
+    assert_eq!(file_digest(&source).await?, before);
+    Ok(())
+}

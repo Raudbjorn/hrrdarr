@@ -15,6 +15,10 @@
 //! migration runner, moves the data over inside one transaction and renames the result into place
 //! only after the integrity checks and a reopen pass. A failure leaves no destination and an
 //! untouched source.
+//!
+//! Source and destination paths are Unix bytes. libSQL only opens UTF-8 paths, so when the
+//! destination parent is not UTF-8 the private work directory beside it is reached through a
+//! verified Linux procfs descriptor alias (#66); other platforms refuse that case by name.
 use super::{Database, Error, INDEXER_EARLY_MIGRATIONS, MIGRATIONS, checksum};
 use libsql::{Connection, TransactionBehavior};
 use std::collections::BTreeMap;
@@ -586,9 +590,19 @@ pub(super) fn lock_source(source: &Path) -> Result<std::fs::File, Error> {
 }
 
 /// The early destination check is only a diagnostic; publication itself must exclude races.
+#[cfg(test)]
 pub(super) fn publish(built: &Path, destination: &Path) -> Result<(), Error> {
+    publish_at(rustix::fs::CWD, built, destination)
+}
+
+/// Rename `built` (relative to `dir`) to `destination` without ever replacing an existing entry.
+fn publish_at<Fd: std::os::fd::AsFd>(
+    dir: Fd,
+    built: &Path,
+    destination: &Path,
+) -> Result<(), Error> {
     rustix::fs::renameat_with(
-        rustix::fs::CWD,
+        dir,
         built,
         rustix::fs::CWD,
         destination,
@@ -597,12 +611,83 @@ pub(super) fn publish(built: &Path, destination: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// File names inside the private work directory. Both are ASCII, so only the directory part of a
+/// database path handed to libSQL can be non-UTF-8.
+const SOURCE_COPY: &str = "source.db";
+const CONVERTED: &str = "converted.db";
+
+/// Linux procfs view of this process's descriptor table. `<root>/<fd>/<name>` resolves `name`
+/// through the open directory descriptor, whatever bytes the directory's own path contains.
+const PROC_FD_ROOT: &str = "/proc/self/fd";
+
+/// The open private work directory. The descriptor stays open for the whole conversion, so the
+/// descriptor alias in `db_root` stays valid while asynchronous database operations run.
+struct WorkDir {
+    dir: std::os::fd::OwnedFd,
+    /// UTF-8 directory path for libSQL: the real path when it is UTF-8, otherwise the alias.
+    db_root: PathBuf,
+}
+
+/// Open the freshly created work directory and choose the UTF-8 path libSQL sees for it.
+///
+/// libSQL only accepts UTF-8 database paths. The work directory has to sit beside the destination
+/// so publication is a same-filesystem no-replace rename, so a destination parent containing
+/// non-UTF-8 bytes needs an alias: the Linux procfs descriptor path. It is checked to resolve to
+/// the opened directory, and anything else (no procfs, another platform) is refused clearly. The
+/// real path is never converted lossily.
+fn open_work_dir(path: &Path, proc_root: &Path) -> Result<WorkDir, Error> {
+    let dir = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    let db_root = if path.to_str().is_some() {
+        path.to_path_buf()
+    } else {
+        descriptor_alias(std::os::fd::AsFd::as_fd(&dir), proc_root)?
+    };
+    Ok(WorkDir { dir, db_root })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn descriptor_alias(dir: std::os::fd::BorrowedFd<'_>, proc_root: &Path) -> Result<PathBuf, Error> {
+    use std::os::fd::AsRawFd;
+    let alias = proc_root.join(dir.as_raw_fd().to_string());
+    let refuse = |detail: &str| -> Error {
+        format!(
+            "destination directory path is not UTF-8 and libSQL requires UTF-8 database paths; the descriptor alias under {} is unavailable ({detail}); mount procfs at /proc or choose a UTF-8 destination directory",
+            proc_root.to_string_lossy()
+        )
+        .into()
+    };
+    if alias.to_str().is_none() {
+        return Err(refuse("the alias root is not UTF-8"));
+    }
+    let expected = rustix::fs::fstat(dir)?;
+    let seen = rustix::fs::stat(&alias).map_err(|e| refuse(&e.to_string()))?;
+    if (seen.st_dev, seen.st_ino) != (expected.st_dev, expected.st_ino) {
+        return Err(refuse("it does not resolve to the work directory"));
+    }
+    Ok(alias)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn descriptor_alias(
+    _dir: std::os::fd::BorrowedFd<'_>,
+    _proc_root: &Path,
+) -> Result<PathBuf, Error> {
+    Err("destination directory path is not UTF-8 and libSQL requires UTF-8 database paths; this platform has no supported descriptor path alias, so choose a UTF-8 destination directory".into())
+}
+
 async fn convert_in(
     source: &std::fs::File,
     work: &Path,
 ) -> Result<(PathBuf, ConversionReport), Error> {
-    let copy = work.join("source.db");
-    let target = work.join("converted.db");
+    let copy = work.join(SOURCE_COPY);
+    let target = work.join(CONVERTED);
     // Clone the locked descriptor, not its pathname: copying cannot switch to an unlocked inode.
     // A cancelled caller also leaves the ownership lock held until this blocking copy completes.
     let (mut from, to) = (source.try_clone()?, copy.clone());
@@ -745,6 +830,16 @@ pub(super) async fn convert_premerge_pr32_with_hook<F: FnOnce()>(
     destination: &Path,
     before_publish: F,
 ) -> Result<ConversionReport, Error> {
+    convert_with(source, destination, Path::new(PROC_FD_ROOT), before_publish).await
+}
+
+/// `proc_root` is the descriptor alias root; tests substitute missing or wrong roots to prove refusal.
+pub(super) async fn convert_with<F: FnOnce()>(
+    source: &Path,
+    destination: &Path,
+    proc_root: &Path,
+    before_publish: F,
+) -> Result<ConversionReport, Error> {
     if std::fs::symlink_metadata(destination).is_ok() {
         return Err("destination already exists; conversion never overwrites a database".into());
     }
@@ -767,7 +862,10 @@ pub(super) async fn convert_premerge_pr32_with_hook<F: FnOnce()>(
     })
     .await??;
     let result = async {
-        let (built, report) = convert_in(&source_owner, &work).await?;
+        let (open, root) = (work.clone(), proc_root.to_path_buf());
+        // Held until publication: every libSQL path below may resolve through this descriptor.
+        let dir = tokio::task::spawn_blocking(move || open_work_dir(&open, &root)).await??;
+        let (built, report) = convert_in(&source_owner, &dir.db_root).await?;
         let mut wal = built.as_os_str().to_owned();
         wal.push("-wal");
         if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
@@ -776,7 +874,9 @@ pub(super) async fn convert_premerge_pr32_with_hook<F: FnOnce()>(
         // A converted database must open under the normal runner, with the current history intact.
         drop(Database::open_local(&built).await?);
         before_publish();
-        publish(&built, destination)?;
+        // Rename relative to the held descriptor: the private directory the database was built and
+        // verified in, even if a path component above it changed meanwhile.
+        publish_at(&dir.dir, Path::new(CONVERTED), destination)?;
         Ok::<_, Error>(report)
     }
     .await;
