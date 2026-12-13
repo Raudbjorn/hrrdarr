@@ -320,6 +320,11 @@ async fn step(
 ) -> Result<bool> {
     // A prior local storage failure can leave an interrupted claim. There is no other worker.
     recover(db, "storage_error").await?;
+    // Durable collection search-on-add intents become queued search commands before the claim.
+    // Each intent records its own deferral; a storage failure here must not stall other work.
+    if let Err(error) = collection_search::admit_due(db, client).await {
+        eprintln!("event=collection_search_admission_error code={}", error.1);
+    }
     let Some(command) = claim(db).await? else {
         return Ok(false);
     };

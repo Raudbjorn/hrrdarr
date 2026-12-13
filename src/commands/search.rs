@@ -192,7 +192,7 @@ async fn read(c: &Connection, id: Uuid) -> Result<SearchCommand> {
         .ok_or(Error(StatusCode::NOT_FOUND, "search_command_not_found"))?,
     )
 }
-async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
+pub(super) async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
     let value = match target {
         MediaTarget::Episode(id) => {
             let r=c.query("SELECT s.id,s.tvdb_id,s.title,e.season,e.number,l.series_type,l.use_scene_numbering FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(Error(StatusCode::CONFLICT,"target_changed"))?;
@@ -242,12 +242,12 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
         }
     }
 }
-/// Provenance is independent of list/library lifetime: deleting either cannot promote a
-/// background command (or its candidate) into the explicit user-search policy exception.
+/// Provenance is independent of list/collection/library lifetime: deleting any of them cannot
+/// promote a background command (or its candidate) into the explicit user-search exception.
 async fn decision_context(c: &Connection, id: Uuid) -> Result<SearchContext> {
     Ok(
         if c.query(
-            "SELECT 1 FROM import_list_search_commands WHERE command_id=?",
+            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1",
             [id.to_string()],
         )
         .await?
@@ -476,7 +476,7 @@ async fn preflight(
     Ok(())
 }
 #[allow(clippy::too_many_arguments)]
-async fn insert(
+pub(super) async fn insert(
     c: &Connection,
     id: Uuid,
     mode: SearchMode,

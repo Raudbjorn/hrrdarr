@@ -67,6 +67,7 @@ struct H {
     db: Arc<Database>,
     peer: Peer,
     client: Arc<MetadataClient>,
+    refresh: providers::RefreshClient,
     api: String,
     http: reqwest::Client,
     worker: Option<commands::Runtime>,
@@ -80,6 +81,11 @@ impl Drop for H {
     }
 }
 async fn harness() -> Result<H, Error> {
+    harness_with(None).await
+}
+/// With a release key the providers API is served too, so tests can configure indexers and the
+/// worker can seal search offers.
+async fn harness_with(key: Option<&str>) -> Result<H, Error> {
     let dir = std::env::temp_dir().join(format!("hrrdarr-collections-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let peer: Peer = Arc::new(Mutex::new(json!({"movie":{},"collection":{}})));
@@ -95,24 +101,29 @@ async fn harness() -> Result<H, Error> {
         &format!("{origin}/"),
     )?);
     let db = Arc::new(Database::open_local(dir.join("db")).await?);
-    let (_, refresh_client) = providers::router_with_refresh(db.clone(), None);
-    let worker = commands::start_with_metadata(db.clone(), refresh_client, client.clone())
+    let (provider_api, refresh_client) = providers::router_with_refresh(
+        db.clone(),
+        key.map(|hex| Arc::new(providers::CredentialKey::from_hex(hex).unwrap())),
+    );
+    let worker = commands::start_with_metadata(db.clone(), refresh_client.clone(), client.clone())
         .await
         .unwrap();
-    let (api, app) = server(
-        library::metadata_router(db.clone(), client.clone())
-            .merge(library::router(db.clone()))
-            .merge(tags::router(db.clone()))
-            .merge(autotagging::router(db.clone()))
-            .merge(collections::router(db.clone()))
-            .merge(commands::router(db.clone())),
-    )
-    .await;
+    let mut routes = library::metadata_router(db.clone(), client.clone())
+        .merge(library::router(db.clone()))
+        .merge(tags::router(db.clone()))
+        .merge(autotagging::router(db.clone()))
+        .merge(collections::router(db.clone()))
+        .merge(commands::router(db.clone()));
+    if key.is_some() {
+        routes = routes.merge(provider_api);
+    }
+    let (api, app) = server(routes).await;
     Ok(H {
         _files: Scratch(dir),
         db,
         peer,
         client,
+        refresh: refresh_client,
         api,
         http: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(5))
@@ -151,6 +162,18 @@ impl H {
             .unwrap()
             .get(0)
             .unwrap()
+    }
+    /// Polls `sql` until it yields `expected` (up to 20 seconds); returns the last value.
+    async fn wait(&self, sql: &str, expected: i64) -> i64 {
+        let mut value = self.scalar(sql).await;
+        for _ in 0..200 {
+            if value == expected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            value = self.scalar(sql).await;
+        }
+        value
     }
     async fn finish(mut self) {
         if let Some(w) = self.worker.take() {
@@ -341,10 +364,17 @@ async fn adoption_policy_validation_and_refresh_command() -> Result<(), Error> {
     assert!(detail["last_info_sync"].is_string());
     assert_eq!(h.scalar("SELECT count(*) FROM movies").await, 1);
 
-    // Monitoring adopts the already-known missing members with the configured policy.
+    // Monitoring adopts the already-known missing members with the configured policy, and
+    // search-on-add commits one durable intent per addition in the same transaction.
     let (s, mon) = h.call("PUT", &path, Some(json!({"monitored":true}))).await;
     assert_eq!(s, 200, "{mon}");
     assert_eq!(mon["library_movie_count"], 3);
+    assert_eq!(mon["searches_pending"], 2);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_search_requests WHERE status='pending' AND refresh_command_id IS NULL")
+            .await,
+        2
+    );
     assert_eq!(
         h.scalar("SELECT count(*) FROM movies WHERE path='/library/movies/Saga Two (2003)'")
             .await,
@@ -382,6 +412,9 @@ async fn adoption_policy_validation_and_refresh_command() -> Result<(), Error> {
             .await;
         if v["status"] == "succeeded" {
             assert_eq!(v["movies_added"], 1);
+            assert_eq!(v["searches_requested"], 1);
+            // Reasoning: this harness has no release key, so the durable intent is deferred
+            // (`key_unavailable`) and remains outstanding rather than counted as phantom work.
             assert_eq!(v["searches_pending"], 1);
             break;
         }
@@ -389,6 +422,31 @@ async fn adoption_policy_validation_and_refresh_command() -> Result<(), Error> {
     }
     let (_, after) = h.call("GET", &path, None).await;
     assert_eq!(after["movie_count"], 3);
+    assert_eq!(after["searches_pending"], 3);
+    let deferred = h
+        .wait(
+            "SELECT count(*) FROM collection_search_requests WHERE status='pending' AND error_code='key_unavailable'",
+            3,
+        )
+        .await;
+    assert_eq!(
+        deferred, 3,
+        "key unavailability stays visible on every intent"
+    );
+    let (_, after) = h.call("GET", &path, None).await;
+    let deferred_member = after["movies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tmdb_id"] == 104)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        deferred_member["search_request"]["error_code"],
+        "key_unavailable"
+    );
+    assert_eq!(deferred_member["search_request"]["status"], "pending");
+    assert_eq!(h.scalar("SELECT count(*) FROM search_commands").await, 0);
     assert_eq!(
         h.scalar("SELECT count(*) FROM movies").await,
         4,
@@ -704,5 +762,441 @@ async fn collection_discovery_preserves_removed_and_local_edit_intents() -> Resu
         0
     );
     h.finish().await;
+    Ok(())
+}
+
+// --- Collection search-on-add (issue #55): durable intents, admission and execution. ---
+
+const KEY_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const CAPS: &str = r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#;
+
+/// Owned Torznab peer: records every movie search and answers with a release for the film the
+/// request names (by TMDB id or title), so decisions evaluate the requested target.
+#[derive(Clone, Default)]
+struct Indexer {
+    searches: Arc<Mutex<Vec<String>>>,
+}
+async fn indexer(
+    State(state): State<Indexer>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> String {
+    if q.get("t").is_some_and(|t| t == "caps") {
+        return CAPS.to_owned();
+    }
+    let tmdb = q.get("tmdbid").cloned().unwrap_or_default();
+    let text = q.get("q").cloned().unwrap_or_default();
+    state
+        .searches
+        .lock()
+        .unwrap()
+        .push(format!("{tmdb}|{text}"));
+    let title = if tmdb == "202" || text.contains("Beta") {
+        "Beta.Film.2003.1080p.WEB-DL"
+    } else if tmdb == "204" || text.contains("Delta") {
+        "Delta.Film.2010.1080p.WEB-DL"
+    } else {
+        "Unrelated.Film.1999.1080p.WEB-DL"
+    };
+    let published = chrono::Utc::now().to_rfc2822();
+    format!(
+        r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>{title}</title><guid>fixture-{title}</guid><pubDate>{published}</pubDate><link>https://fixture.invalid/file.torrent</link><torznab:attr name="category" value="2030"/><torznab:attr name="size" value="1073741824"/><torznab:attr name="seeders" value="10"/></item></channel></rss>"#
+    )
+}
+impl Indexer {
+    fn searched(&self, tmdb: &str) -> usize {
+        self.searches
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.starts_with(&format!("{tmdb}|")))
+            .count()
+    }
+}
+impl H {
+    async fn create_indexer(&self) -> Indexer {
+        let remote = Indexer::default();
+        let (endpoint, task) =
+            server(Router::new().fallback(indexer).with_state(remote.clone())).await;
+        // Dropping the handle detaches the peer; it lives until the test's runtime ends.
+        drop(task);
+        let (status, body) = self
+            .call(
+                "POST",
+                "/api/v1/providers",
+                Some(json!({"name":"search","enabled":true,"priority":1,"settings":{"implementation":"torznab","endpoint":endpoint,
+                    "tv":{"categories":[5030],"anime_categories":[],"enable_rss":false},
+                    "movies":{"categories":[2030],"enable_rss":false}}})),
+            )
+            .await;
+        assert_eq!(status, 201, "{body}");
+        remote
+    }
+    /// Library member 201 adopts collection 700; a refresh learns catalog-only member 202.
+    async fn trilogy(&self) -> (i64, String) {
+        {
+            let mut p = self.peer.lock().unwrap();
+            p["movie"]["201"] = film(
+                201,
+                "Alpha Film",
+                2001,
+                json!({"tmdbId":700,"name":"Trilogy"}),
+            );
+            p["collection"]["700"] = json!({"tmdbId":700,"name":"Trilogy","parts":[
+                {"tmdbId":201,"title":"Alpha Film","year":2001},
+                {"tmdbId":202,"title":"Beta Film","year":2003}]});
+        }
+        let c = self.db.connect().await.unwrap();
+        c.execute_batch("INSERT INTO root_folders(media_type,path) VALUES('movies','/library/movies'); INSERT INTO quality_profiles VALUES(2,'movies','HD');")
+            .await
+            .unwrap();
+        let (s, added) = self
+            .call(
+                "POST",
+                "/api/v1/movies/lookup",
+                Some(json!({"tmdb_id":201,"path":"/library/movies/Alpha Film (2001)"})),
+            )
+            .await;
+        assert_eq!(s, 201, "{added}");
+        let id = self
+            .scalar("SELECT id FROM movie_collections WHERE tmdb_id=700")
+            .await;
+        let settled = self.refresh_collections().await;
+        assert_eq!(settled["movies_added"], 0, "{settled}");
+        assert_eq!(
+            self.scalar("SELECT count(*) FROM movie_collection_members")
+                .await,
+            2
+        );
+        (id, format!("/api/v1/movies/collections/{id}"))
+    }
+    async fn refresh_collections(&self) -> Value {
+        let (s, cmd) = self
+            .call(
+                "POST",
+                "/api/v1/movies/collections/refresh-commands",
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(s, 202, "{cmd}");
+        let id = cmd["id"].as_str().unwrap().to_owned();
+        for _ in 0..200 {
+            let (_, v) = self
+                .call(
+                    "GET",
+                    &format!("/api/v1/movies/collections/refresh-commands/{id}"),
+                    None,
+                )
+                .await;
+            if v["status"] == "succeeded" || v["status"] == "failed" {
+                return v;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("refresh {id} did not settle");
+    }
+    async fn policy(&self, path: &str, search_on_add: bool) -> Value {
+        let profile = 2;
+        let root = self.scalar("SELECT id FROM root_folders").await;
+        let (s, body) = self
+            .call(
+                "PUT",
+                path,
+                Some(json!({"quality_profile_id":profile,"root_folder_id":root,
+                    "minimum_availability":"released","search_on_add":search_on_add,"monitored":true})),
+            )
+            .await;
+        assert_eq!(s, 200, "{body}");
+        body
+    }
+    async fn movie_id(&self, tmdb: i64) -> i64 {
+        self.scalar(&format!("SELECT m.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id={tmdb}"))
+            .await
+    }
+}
+fn member(collection: &Value, tmdb: i64) -> Value {
+    collection["movies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tmdb_id"] == tmdb)
+        .unwrap_or_else(|| panic!("member {tmdb} missing: {collection}"))
+        .clone()
+}
+
+#[tokio::test]
+async fn monitoring_and_refresh_additions_admit_and_execute_background_searches()
+-> Result<(), Error> {
+    let h = harness_with(Some(KEY_HEX)).await?;
+    let remote = h.create_indexer().await;
+    let (id, path) = h.trilogy().await;
+    // Unreleased everywhere: the background availability rule must reject what a user search
+    // would be allowed to consider.
+    h.db.connect().await?.execute_batch("UPDATE movie_metadata SET runtime=100,digital_release='2999-01-01T00:00:00Z',physical_release='2999-01-01T00:00:00Z',in_cinemas='2999-01-01T00:00:00Z' WHERE tmdb_id=202; UPDATE quality_definitions SET min_size=0; INSERT OR REPLACE INTO release_delay_policies VALUES('movies',0,0,0);").await?;
+
+    // Immediate path: monitoring adds the known missing member and commits its intent with it.
+    let monitored = h.policy(&path, true).await;
+    let beta = h.movie_id(202).await;
+    assert_eq!(member(&monitored, 202)["movie_id"], beta);
+    assert_eq!(
+        member(&monitored, 202)["search_request"]["status"],
+        "pending"
+    );
+    assert!(member(&monitored, 201)["search_request"].is_null());
+    assert_eq!(monitored["searches_pending"], 1);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={beta} AND collection_id={id} AND refresh_command_id IS NULL")).await, 1);
+    // Admission: one automatic command per eligible indexer, with background authority.
+    assert_eq!(
+        h.wait(
+            "SELECT count(*) FROM collection_search_requests WHERE status='admitted'",
+            1
+        )
+        .await,
+        1
+    );
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM search_commands s JOIN collection_search_commands k ON k.command_id=s.id WHERE s.mode='automatic' AND s.media_type='movies' AND s.requested_movie_id={beta} AND k.movie_id={beta}")).await, 1);
+    // Execution: the worker runs the search against the indexer and evaluates the result with
+    // the RSS/background policy (minimum availability applies; no user-search exception).
+    assert_eq!(
+        h.wait(&format!("SELECT count(*) FROM search_commands WHERE requested_movie_id={beta} AND fetch_complete=1 AND status IN ('succeeded','failed')"), 1)
+            .await,
+        1
+    );
+    assert_eq!(remote.searched("202"), 1);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM search_results s JOIN search_commands c ON c.id=s.command_id WHERE c.requested_movie_id={beta} AND s.decision_json LIKE '%movie_unavailable%'")).await, 1);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM rss_candidates WHERE media_type='movies'")
+            .await,
+        0,
+        "an unavailable movie is not grabbed by a background search"
+    );
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(detail["searches_pending"], 0, "{detail}");
+    assert_eq!(member(&detail, 202)["search_request"]["status"], "admitted");
+    assert_eq!(member(&detail, 202)["search_request"]["active_searches"], 0);
+    // Background authority outlives the intent's lifecycle and cannot be removed directly.
+    assert!(
+        h.db.connect()
+            .await?
+            .execute("DELETE FROM collection_search_commands", ())
+            .await
+            .is_err()
+    );
+
+    // Refresh path: a new graph member is added and its intent is attributed to the run.
+    h.peer.lock().unwrap()["collection"]["700"]["parts"] = json!([
+        {"tmdbId":201,"title":"Alpha Film","year":2001},
+        {"tmdbId":202,"title":"Beta Film","year":2003},
+        {"tmdbId":204,"title":"Delta Film","year":2010}]);
+    let run = h.refresh_collections().await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(
+        (
+            run["movies_added"].as_i64(),
+            run["searches_requested"].as_i64()
+        ),
+        (Some(1), Some(1))
+    );
+    let delta = h.movie_id(204).await;
+    let run_id = run["id"].as_str().unwrap();
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={delta} AND collection_id={id} AND refresh_command_id='{run_id}'")).await, 1);
+    assert_eq!(
+        h.wait(&format!("SELECT count(*) FROM search_commands s JOIN collection_search_commands k ON k.command_id=s.id WHERE s.requested_movie_id={delta} AND s.fetch_complete=1 AND s.status IN ('succeeded','failed')"), 1)
+            .await,
+        1
+    );
+    assert_eq!(remote.searched("204"), 1);
+    // The run's pending count is derived from durable work and settles once the search ran.
+    let mut pending = Value::Null;
+    for _ in 0..100 {
+        let (_, v) = h
+            .call(
+                "GET",
+                &format!("/api/v1/movies/collections/refresh-commands/{run_id}"),
+                None,
+            )
+            .await;
+        pending = v["searches_pending"].clone();
+        if pending == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(pending, 0);
+
+    // Replays: refreshing the same graph or re-enabling monitoring creates no intent or search;
+    // the existing library member 201 and an excluded new member are never searched.
+    h.db.connect()
+        .await?
+        .execute(
+            "INSERT INTO movie_import_exclusions(tmdb_id,title) VALUES(205,'Epsilon Film')",
+            (),
+        )
+        .await?;
+    h.peer.lock().unwrap()["collection"]["700"]["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"tmdbId":205,"title":"Epsilon Film","year":2012}));
+    let replay = h.refresh_collections().await;
+    assert_eq!(
+        (
+            replay["status"].as_str(),
+            replay["movies_added"].as_i64(),
+            replay["searches_requested"].as_i64(),
+            replay["searches_pending"].as_i64()
+        ),
+        (Some("succeeded"), Some(0), Some(0), Some(0))
+    );
+    h.policy(&path, true).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_search_requests")
+            .await,
+        2
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM search_commands").await, 2);
+    assert_eq!(h.scalar("SELECT count(*) FROM movie_metadata d JOIN movies m ON m.metadata_id=d.id WHERE d.tmdb_id=205").await, 0);
+    assert_eq!(remote.searched("201"), 0);
+    h.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn disabled_search_on_add_commits_no_intent_on_either_path() -> Result<(), Error> {
+    let h = harness_with(Some(KEY_HEX)).await?;
+    let remote = h.create_indexer().await;
+    let (id, path) = h.trilogy().await;
+    let monitored = h.policy(&path, false).await;
+    assert!(member(&monitored, 202)["movie_id"].is_i64());
+    assert!(member(&monitored, 202)["search_request"].is_null());
+    h.peer.lock().unwrap()["collection"]["700"]["parts"] = json!([
+        {"tmdbId":201,"title":"Alpha Film","year":2001},
+        {"tmdbId":202,"title":"Beta Film","year":2003},
+        {"tmdbId":204,"title":"Delta Film","year":2010}]);
+    let run = h.refresh_collections().await;
+    assert_eq!(
+        (
+            run["movies_added"].as_i64(),
+            run["searches_requested"].as_i64(),
+            run["searches_pending"].as_i64()
+        ),
+        (Some(1), Some(0), Some(0))
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_search_requests")
+            .await,
+        0
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM search_commands").await, 0);
+    assert!(remote.searches.lock().unwrap().is_empty());
+    // Storage refuses an intent the collection policy did not request.
+    let beta = h.movie_id(202).await;
+    assert!(
+        h.db.connect()
+            .await?
+            .execute(
+                "INSERT INTO collection_search_requests(movie_id,collection_id,next_attempt_at,created_at) VALUES(?,?,0,0)",
+                libsql::params![beta, id],
+            )
+            .await
+            .is_err()
+    );
+    h.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn intents_survive_restart_unavailability_pressure_and_interrupted_admission()
+-> Result<(), Error> {
+    let mut h = harness_with(Some(KEY_HEX)).await?;
+    let (_, path) = h.trilogy().await;
+    // The process stops right after the addition commits: nothing has been dispatched yet.
+    h.worker.take().unwrap().shutdown().await;
+    let monitored = h.policy(&path, true).await;
+    assert_eq!(
+        member(&monitored, 202)["search_request"]["status"],
+        "pending"
+    );
+    let beta = h.movie_id(202).await;
+    let alpha = h.movie_id(201).await;
+    let ours = format!("SELECT count(*) FROM search_commands WHERE requested_movie_id={beta}");
+    let reset =
+        format!("UPDATE collection_search_requests SET next_attempt_at=0 WHERE movie_id={beta}");
+    let c = h.db.connect().await?;
+
+    // Restart without any automatic-search indexer: the intent stays pending and says why.
+    let driver = commands::start_driven(h.db.clone(), h.refresh.clone())
+        .await
+        .unwrap();
+    driver.step().await.unwrap();
+    let (_, detail) = h.call("GET", &path, None).await;
+    let request = member(&detail, 202)["search_request"].clone();
+    assert_eq!(
+        (request["status"].as_str(), request["error_code"].as_str()),
+        (Some("pending"), Some("no_search_indexer")),
+        "{request}"
+    );
+    assert!(request["next_attempt_at"].as_i64().unwrap() > 0);
+    assert_eq!(detail["searches_pending"], 1);
+    assert_eq!(h.scalar(&ours).await, 0);
+
+    // Queue pressure: a full shared command pool defers the whole intent, admitting nothing.
+    let remote = h.create_indexer().await;
+    c.execute_batch(&format!("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1024) INSERT INTO search_commands(id,mode,decision_context,media_type,requested_movie_id,captured_target_json,indexer_id,indexer_revision,priority,status,attempts,next_attempt_at,created_at,fetched,fetch_complete,selection_kind) SELECT printf('%08x-0000-4000-8000-%012x',x,x),'automatic','user_search','movies',m.id,json_object('media_type','movies','movie_id',m.id,'metadata_id',m.metadata_id),(SELECT id FROM providers WHERE name='search'),1,0,'queued',0,0,0,0,0,'default' FROM n CROSS JOIN movies m WHERE m.id={alpha}; {reset};")).await?;
+    driver.step().await.unwrap();
+    assert_eq!(h.scalar(&ours).await, 0);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={beta} AND status='pending' AND error_code='command_history_full'")).await, 1);
+    c.execute_batch(&format!("UPDATE search_commands SET status='cancelled',completed_at=unixepoch(),error_code=NULL WHERE status IN ('queued','retry_wait'); {reset};")).await?;
+
+    // An admission interrupted before its commit leaves no partial commands or markers behind.
+    c.execute_batch(&format!("CREATE TRIGGER interrupt_admission BEFORE UPDATE ON collection_search_requests WHEN NEW.status='admitted' BEGIN SELECT RAISE(ABORT,'simulated interruption'); END; {reset};")).await?;
+    driver.step().await.unwrap();
+    assert_eq!(h.scalar(&ours).await, 0);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_search_commands")
+            .await,
+        0
+    );
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={beta} AND status='pending' AND error_code IS NOT NULL")).await, 1);
+    c.execute_batch(&format!("DROP TRIGGER interrupt_admission; {reset};"))
+        .await?;
+
+    // After another restart the recovered intent is admitted exactly once and executed.
+    drop(driver);
+    let driver = commands::start_driven(h.db.clone(), h.refresh.clone())
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        driver.step().await.unwrap();
+        if h.scalar(&format!("{ours} AND fetch_complete=1")).await == 1 {
+            break;
+        }
+    }
+    assert_eq!(h.scalar(&ours).await, 1);
+    assert_eq!(h.scalar(&format!("{ours} AND fetch_complete=1")).await, 1);
+    assert_eq!(remote.searched("202"), 1);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={beta} AND status='admitted' AND error_code IS NULL")).await, 1);
+
+    // Restarts and loss of command history never re-admit a settled intent.
+    drop(driver);
+    let driver = commands::start_driven(h.db.clone(), h.refresh.clone())
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        driver.step().await.unwrap();
+    }
+    assert_eq!(h.scalar(&ours).await, 1);
+    c.execute_batch(&format!("DELETE FROM search_results WHERE command_id IN (SELECT id FROM search_commands WHERE requested_movie_id={beta}); DELETE FROM search_commands WHERE requested_movie_id={beta};")).await?;
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_search_commands")
+            .await,
+        0
+    );
+    for _ in 0..3 {
+        driver.step().await.unwrap();
+    }
+    assert_eq!(h.scalar(&ours).await, 0);
+    assert_eq!(remote.searched("202"), 1);
+    drop(driver);
     Ok(())
 }

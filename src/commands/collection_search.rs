@@ -1,0 +1,186 @@
+//! Collection search-on-add admission (issue #55).
+//!
+//! `collections::add_missing` commits one pending intent per added movie in the same transaction
+//! as the movie (migration `0093_collection_search.sql`). Each worker step turns a few due intents
+//! into ordinary automatic search commands that the existing worker claims and runs. Admission is
+//! local (no network effects) and all-or-nothing per intent: an intent is admitted together with
+//! every search command and background-authority marker, settled as skipped, or left pending with
+//! its error code and a retry time. The settled intent, not retained command history, makes
+//! replays idempotent. Admitted commands carry background (RSS) decision authority, so they never
+//! receive the explicit user-search availability/delay exception.
+use super::*;
+use crate::{db::MediaTarget, providers::IndexerOperation, providers::RefreshClient};
+
+/// Intents admitted per worker step; the rest wait for later steps.
+const REQUESTS_PER_STEP: i64 = 4;
+/// Delay before a deferred intent (queue pressure, missing indexer, locked key) is retried.
+const RETRY_SECONDS: i64 = 60;
+
+enum Outcome {
+    Admitted(usize),
+    Skipped(&'static str),
+    Gone,
+}
+
+/// Admits due intents. Per-intent failures stay pending with an error code; only a failure to
+/// record that state is returned.
+pub(super) async fn admit_due(db: &Database, client: &RefreshClient) -> Result<usize> {
+    let c = connection(db).await?;
+    let mut rows = c
+        .query(
+            "SELECT movie_id FROM collection_search_requests WHERE status='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,movie_id LIMIT ?",
+            params![now()?, REQUESTS_PER_STEP],
+        )
+        .await?;
+    let mut due = Vec::new();
+    while let Some(row) = rows.next().await? {
+        due.push(row.get::<i64>(0)?);
+    }
+    drop(rows);
+    if due.is_empty() {
+        return Ok(0);
+    }
+    // Search offers are sealed with the release key; without it every admitted search would fail.
+    let key_available = client
+        .seal_release("search-key-preflight", b"configured")
+        .is_ok();
+    let mut admitted = 0;
+    for movie_id in due {
+        match admit(&c, key_available, movie_id).await {
+            Ok(Outcome::Admitted(commands)) => {
+                admitted += 1;
+                eprintln!(
+                    "event=collection_search_admitted movie_id={movie_id} commands={commands}"
+                );
+            }
+            Ok(Outcome::Skipped(reason)) => {
+                eprintln!("event=collection_search_skipped movie_id={movie_id} reason={reason}");
+            }
+            Ok(Outcome::Gone) => {}
+            Err(Error(_, code)) => {
+                c.execute(
+                    "UPDATE collection_search_requests SET next_attempt_at=?,error_code=? WHERE movie_id=? AND status='pending'",
+                    params![now()? + RETRY_SECONDS, code, movie_id],
+                )
+                .await?;
+                eprintln!(
+                    "event=collection_search_deferred movie_id={movie_id} code={code} retry_seconds={RETRY_SECONDS}"
+                );
+            }
+        }
+    }
+    Ok(admitted)
+}
+
+async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Outcome> {
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        let Some(row) = tx
+            .query(
+                "SELECT m.monitored,EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1) FROM collection_search_requests r JOIN movies m ON m.id=r.movie_id JOIN movie_metadata d ON d.id=m.metadata_id WHERE r.movie_id=? AND r.status='pending'",
+                [movie_id],
+            )
+            .await?
+            .next()
+            .await?
+        else {
+            return Ok(Outcome::Gone);
+        };
+        let skip = if row.get::<i64>(0)? != 1 {
+            Some("not_monitored")
+        } else if row.get::<i64>(1)? == 1 {
+            Some("excluded")
+        } else {
+            None
+        };
+        drop(row);
+        let timestamp = now()?;
+        // Changes made after the addition settle the intent without searching.
+        if let Some(reason) = skip {
+            tx.execute(
+                "UPDATE collection_search_requests SET status='skipped',skip_reason=?,settled_at=?,error_code=NULL WHERE movie_id=? AND status='pending'",
+                params![reason, timestamp, movie_id],
+            )
+            .await?;
+            return Ok(Outcome::Skipped(reason));
+        }
+        if !key_available {
+            return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "key_unavailable"));
+        }
+        let sources = automatic_indexers(&tx).await?;
+        if sources.is_empty() {
+            return Err(Error(StatusCode::CONFLICT, "no_search_indexer"));
+        }
+        if sources.len() > MAX_COMMANDS as usize {
+            return Err(Error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "search_on_add_target_limit",
+            ));
+        }
+        // All of the intent's commands fit in the shared pool, or none are admitted.
+        if command_capacity(&tx).await? + sources.len() as i64 > MAX_COMMANDS {
+            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+        }
+        let target = MediaTarget::Movie(movie_id);
+        let captured = search::identity(&tx, &target).await?;
+        for source in &sources {
+            let id = Uuid::new_v4();
+            search::insert(
+                &tx,
+                id,
+                search::SearchMode::Automatic,
+                &target,
+                &captured,
+                *source,
+                CommandPriority::Normal,
+                timestamp,
+            )
+            .await?;
+            tx.execute(
+                "INSERT INTO collection_search_commands(command_id,movie_id) VALUES(?,?)",
+                params![id.to_string(), movie_id],
+            )
+            .await?;
+        }
+        tx.execute(
+            "UPDATE collection_search_requests SET status='admitted',settled_at=?,error_code=NULL WHERE movie_id=? AND status='pending'",
+            params![timestamp, movie_id],
+        )
+        .await?;
+        Ok(Outcome::Admitted(sources.len()))
+    }
+    .await;
+    finish(tx, outcome).await
+}
+
+/// Enabled movie indexers with automatic search, in priority order, that the search worker would
+/// accept. Indexers it would refuse are left out rather than failing the whole intent.
+async fn automatic_indexers(c: &Connection) -> Result<Vec<rss::RssTarget>> {
+    let mut rows = c
+        .query(
+            "SELECT p.id,p.revision FROM providers p JOIN provider_scopes s ON s.provider_id=p.id JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.enabled=1 AND i.kind='indexer' AND s.media_type='movies' AND s.enable_automatic_search=1 ORDER BY p.priority,p.id LIMIT ?",
+            [MAX_COMMANDS + 1],
+        )
+        .await?;
+    let mut candidates = Vec::new();
+    while let Some(row) = rows.next().await? {
+        candidates.push(rss::RssTarget {
+            media_type: MediaDomain::Movies,
+            indexer_id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
+            indexer_revision: row.get(1)?,
+            selection_kind: rss::SelectionKind::Default,
+            client_id: None,
+            client_revision: None,
+        });
+    }
+    drop(rows);
+    let mut sources = Vec::new();
+    for candidate in candidates {
+        if rss::valid_target(c, candidate, IndexerOperation::Automatic).await? {
+            sources.push(candidate);
+        }
+    }
+    Ok(sources)
+}

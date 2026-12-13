@@ -11,7 +11,7 @@
   } from './api';
   import {
     AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, draftDirty, draftOf, isActive, lastSyncLabel,
-    libraryMonitorPatch, listQuery, monitorPatch, pageCount, policyPatch, policySummary, refreshSummary, statusText, toggleId,
+    libraryMonitorPatch, listQuery, monitorPatch, pageCount, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, searchRequestText, statusText, toggleId,
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
 
@@ -180,7 +180,7 @@
 
 <section aria-label="Collections" aria-busy={loading}>
   <h2>Collections</h2>
-  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds the collection's known missing movies to the library, and later refreshes add new ones. There is no artwork. “Search on add” is recorded and counted as pending searches, but searches are not submitted yet.</p>
+  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds the collection's known missing movies to the library, and later refreshes add new ones. There is no artwork. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
 
   <div role="group" aria-label="Refresh collections">
     <button onclick={startRefresh} disabled={refreshRunning}>Refresh collections</button>
@@ -224,7 +224,7 @@
             <input type="checkbox" aria-label={`Select ${c.title}`} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
             <strong>{c.title}</strong>
             <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
-            <span>{countsLabel(c)}</span> · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
+            <span>{countsLabel(c)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
             <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? 'Hide' : 'Details for'} {c.title}</button>
           </li>
         {/each}
@@ -244,7 +244,7 @@
       {#if detail}
         <h3>{detail.title}</h3>
         {#if detail.overview}<p>{detail.overview}</p>{/if}
-        <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)} · {lastSyncLabel(detail.last_info_sync)}</p>
+        <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
 
         <form aria-label="Collection settings" onsubmit={e => { e.preventDefault(); void savePolicy(); }}>
           <fieldset disabled={!idle}>
@@ -278,7 +278,7 @@
 
         <h4>In library ({inLibrary.length})</h4>
         <ul aria-label="Movies in library">
-          {#each inLibrary as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · movie {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
+          {#each inLibrary as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · movie {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}{#if m.search_request} · {searchRequestText(m.search_request)}{/if}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
         </ul>
         <h4>Missing ({missing.length})</h4>
         <ul aria-label="Missing movies">

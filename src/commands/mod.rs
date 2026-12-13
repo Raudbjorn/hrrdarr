@@ -24,6 +24,7 @@ use uuid::Uuid;
 pub mod backup;
 pub mod blocklist;
 pub mod collection_refresh;
+mod collection_search;
 pub mod downloaded_scan;
 pub mod housekeeping;
 pub mod manual_import;

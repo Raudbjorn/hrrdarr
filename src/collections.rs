@@ -1,7 +1,7 @@
 //! Movie collections (api.036). Catalog membership is adopted from movie metadata and the
 //! RefreshCollections command; the per-collection policy decides whether missing members are added
-//! to the library. There is no TV counterpart. Search-on-add is stored and counted but this module
-//! does not itself submit searches.
+//! to the library. There is no TV counterpart. With search-on-add, every addition commits a durable
+//! search intent in the same transaction; the command worker admits it as background searches.
 pub mod repository;
 
 #[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize, ts_rs::TS)]
@@ -67,6 +67,37 @@ fn missing() -> Error {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "CollectionSearchStatus")]
+pub enum SearchStatus {
+    /// Awaiting admission; `error_code` explains a deferral.
+    Pending,
+    /// Admitted as automatic background searches, one per eligible indexer.
+    Admitted,
+    /// Settled without searching because the movie changed after it was added.
+    Skipped,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "CollectionSearchSkipReason")]
+pub enum SkipReason {
+    NotMonitored,
+    Excluded,
+}
+/// The durable search-on-add intent a collection committed when it added this movie.
+#[derive(Clone, Debug, Serialize, ts_rs::TS)]
+#[ts(rename = "CollectionSearchRequest")]
+pub struct SearchRequest {
+    pub status: SearchStatus,
+    pub skip_reason: Option<SkipReason>,
+    /// Last admission failure while pending, e.g. `no_search_indexer`, `command_history_full`
+    /// or `key_unavailable`; admission is retried at `next_attempt_at` (Unix seconds).
+    pub error_code: Option<String>,
+    pub next_attempt_at: Option<i64>,
+    /// Admitted searches that are still queued, running or waiting to retry.
+    pub active_searches: i64,
+}
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "CollectionMovie")]
 pub struct Member {
@@ -77,6 +108,8 @@ pub struct Member {
     /// Library movie id when the movie is in the library; null for catalog-only members.
     pub movie_id: Option<i64>,
     pub monitored: Option<bool>,
+    /// Present when a collection added this movie with search-on-add enabled.
+    pub search_request: Option<SearchRequest>,
 }
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "MovieCollection")]
@@ -97,6 +130,9 @@ pub struct Collection {
     pub movie_count: i64,
     pub library_movie_count: i64,
     pub missing_movie_count: i64,
+    /// Search-on-add intents this collection committed that are still awaiting admission or whose
+    /// admitted searches have not finished.
+    pub searches_pending: i64,
     /// Members are listed by the detail endpoint only; list responses carry an empty array.
     pub movies: Vec<Member>,
 }
@@ -167,7 +203,50 @@ fn positive(id: i64) -> Result<i64> {
     }
 }
 
-const SELECT: &str = "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id";
+/// A search-on-add intent `q` is outstanding until it settles and none of its admitted searches is
+/// queued, running or waiting to retry. Shared with the RefreshCollections progress counter.
+pub(crate) const OUTSTANDING_SEARCH: &str = "(q.status='pending' OR EXISTS(SELECT 1 FROM collection_search_commands k JOIN search_commands sc ON sc.id=k.command_id WHERE k.movie_id=q.movie_id AND sc.status IN ('queued','running','retry_wait')))";
+const ACTIVE_SEARCHES: &str = "(SELECT count(*) FROM collection_search_commands k JOIN search_commands sc ON sc.id=k.command_id WHERE k.movie_id=q.movie_id AND sc.status IN ('queued','running','retry_wait'))";
+
+fn select() -> String {
+    format!(
+        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}) FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
+    )
+}
+
+fn search_request(r: &libsql::Row, offset: i32) -> Result<Option<SearchRequest>> {
+    let Some(status) = r.get::<Option<String>>(offset)? else {
+        return Ok(None);
+    };
+    let corrupt = || {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "database_error",
+            "Collection search intent has an unknown state",
+        )
+    };
+    let status = match status.as_str() {
+        "pending" => SearchStatus::Pending,
+        "admitted" => SearchStatus::Admitted,
+        "skipped" => SearchStatus::Skipped,
+        _ => return Err(corrupt()),
+    };
+    let skip_reason = match r.get::<Option<String>>(offset + 1)?.as_deref() {
+        None => None,
+        Some("not_monitored") => Some(SkipReason::NotMonitored),
+        Some("excluded") => Some(SkipReason::Excluded),
+        Some(_) => return Err(corrupt()),
+    };
+    Ok(Some(SearchRequest {
+        status,
+        skip_reason,
+        error_code: r.get(offset + 2)?,
+        next_attempt_at: (status == SearchStatus::Pending)
+            .then(|| r.get::<i64>(offset + 3))
+            .transpose()?,
+        active_searches: r.get(offset + 4)?,
+    }))
+}
 
 async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result<Collection> {
     let id: i64 = row.get(0)?;
@@ -188,7 +267,7 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
     if with_members {
         let mut rows = c
             .query(
-                "SELECT d.id,d.tmdb_id,d.title,d.year,mv.id,mv.monitored FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id WHERE m.collection_id=? ORDER BY d.year IS NULL,d.year,d.title,d.id LIMIT 1001",
+                &format!("SELECT d.id,d.tmdb_id,d.title,d.year,mv.id,mv.monitored,q.status,q.skip_reason,q.error_code,q.next_attempt_at,{ACTIVE_SEARCHES} FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id LEFT JOIN collection_search_requests q ON q.movie_id=mv.id WHERE m.collection_id=? ORDER BY d.year IS NULL,d.year,d.title,d.id LIMIT 1001"),
                 [id],
             )
             .await?;
@@ -200,6 +279,7 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
                 year: r.get(3)?,
                 movie_id: r.get(4)?,
                 monitored: r.get::<Option<i64>>(5)?.map(|v| v != 0),
+                search_request: search_request(&r, 6)?,
             });
         }
     }
@@ -220,12 +300,13 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
         movie_count: total,
         library_movie_count: library,
         missing_movie_count: total - library,
+        searches_pending: row.get(14)?,
         movies,
     })
 }
 async fn read(c: &Connection, id: i64, with_members: bool) -> Result<Collection> {
     let row = c
-        .query(&format!("{SELECT} WHERE c.id=?"), [id])
+        .query(&format!("{} WHERE c.id=?", select()), [id])
         .await?
         .next()
         .await?
@@ -270,7 +351,10 @@ async fn list(
         .get::<i64>(0)?;
     let mut rows = c
         .query(
-            &format!("{SELECT} {filter} ORDER BY c.title COLLATE NOCASE,c.id LIMIT ?3 OFFSET ?4"),
+            &format!(
+                "{} {filter} ORDER BY c.title COLLATE NOCASE,c.id LIMIT ?3 OFFSET ?4",
+                select()
+            ),
             params![monitored, pattern, i64::from(limit), i64::from(offset)],
         )
         .await?;
@@ -442,9 +526,10 @@ async fn apply_patch(tx: &Connection, id: i64, p: &Patch) -> Result<()> {
         )
         .await?;
     }
-    // A monitored collection with complete policy adopts its already-known missing members now.
+    // A monitored collection with complete policy adopts its already-known missing members now;
+    // with search-on-add each addition commits its search intent in this transaction.
     if p.monitored == Some(true) {
-        add_missing(tx, id).await?;
+        add_missing(tx, id, None).await?;
     }
     crate::health::library_roots_changed(tx)
         .await
@@ -487,9 +572,15 @@ fn folder_name(title: &str, year: Option<i64>) -> String {
 }
 
 /// Adds catalog-only members of a monitored, fully configured collection to the library.
-/// Returns (movies added, searches left pending). Existing library movies and path collisions
-/// are skipped, never replaced.
-pub(crate) async fn add_missing(c: &Connection, id: i64) -> Result<(i64, i64)> {
+/// Returns (movies added, search intents committed). With search-on-add, each added movie gets a
+/// durable pending search intent in the caller's transaction, attributed to `refresh_command` when
+/// a RefreshCollections run made the addition. Existing library movies, excluded members and path
+/// collisions are skipped, never replaced, so replaying the addition never creates an intent.
+pub(crate) async fn add_missing(
+    c: &Connection,
+    id: i64,
+    refresh_command: Option<&str>,
+) -> Result<(i64, i64)> {
     let Some(row) = c
         .query(
             "SELECT c.quality_profile_id,r.path,c.minimum_availability,c.search_on_add FROM movie_collection_settings c JOIN root_folders r ON r.id=c.root_folder_id AND r.media_type='movies' WHERE c.collection_id=? AND c.monitored=1 AND c.quality_profile_id IS NOT NULL AND c.minimum_availability IS NOT NULL AND NOT EXISTS(SELECT 1 FROM movie_collection_intents i JOIN movie_collections m ON m.tmdb_id=i.tmdb_id WHERE m.id=c.collection_id AND i.removed=1)",
@@ -568,6 +659,13 @@ pub(crate) async fn add_missing(c: &Connection, id: i64) -> Result<(i64, i64)> {
         crate::autotagging::apply_item(c, MediaDomain::Movies, movie_id)
             .await
             .map_err(|e| Error(e.0, e.1, e.2))?;
+        if search {
+            c.execute(
+                "INSERT INTO collection_search_requests(movie_id,collection_id,refresh_command_id,next_attempt_at,created_at)VALUES(?,?,?,0,unixepoch())",
+                params![movie_id, id, refresh_command.map(str::to_owned)],
+            )
+            .await?;
+        }
         added += 1;
     }
     Ok((added, if search { added } else { 0 }))
@@ -582,11 +680,12 @@ async fn restore_discovered_collection(c: &Connection, tmdb_id: i64) -> libsql::
     Ok(true)
 }
 
-/// Applies a fetched collection graph. Returns (movies added, searches pending).
+/// Applies a fetched collection graph. Returns (movies added, search intents committed).
 pub(crate) async fn apply_graph(
     c: &Connection,
     id: i64,
     graph: &CollectionDetails,
+    refresh_command: Option<&str>,
 ) -> Result<(i64, i64)> {
     let tmdb: Option<i64> = c
         .query("SELECT tmdb_id FROM movie_collections WHERE id=?", [id])
@@ -665,7 +764,7 @@ pub(crate) async fn apply_graph(
         )
         .await?;
     }
-    let added = add_missing(c, id).await?;
+    let added = add_missing(c, id, refresh_command).await?;
     if added.0 > 0 {
         crate::health::library_roots_changed(c)
             .await
@@ -786,7 +885,7 @@ mod tests {
                     .collect(),
             };
             let tx = c.transaction().await?;
-            super::apply_graph(&tx, 1, &graph).await.unwrap();
+            super::apply_graph(&tx, 1, &graph, None).await.unwrap();
             tx.commit().await?;
             let row=c.query("SELECT count(*),min(d.tmdb_id),max(d.tmdb_id) FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.collection_id=1",()).await?.next().await?.unwrap();
             assert_eq!(
