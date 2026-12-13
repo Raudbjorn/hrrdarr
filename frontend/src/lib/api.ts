@@ -296,7 +296,9 @@ export const deleteSearchCommand = (id:string) => validOperation(id) ? request<v
 // Existing-library import wizard: point at a root folder, list its unmapped subfolders, match
 // each to a metadata lookup result and create it (there is no bulk-create endpoint; each folder
 // is one addLibrary call), then adopt on-disk files via a rescan command.
-export const listRootFolders = (domain: MediaDomain, offset = 0) => request<ApiPage<RootFolder>>(`/api/v1/${domain}/root-folders?limit=50&offset=${offset}`, undefined, undefined, true);
+/** Root-folder page size; the backend accepts 1-100 and lists roots by ascending id. */
+export const ROOT_FOLDER_PAGE_SIZE = 50;
+export const listRootFolders = (domain: MediaDomain, offset = 0) => request<ApiPage<RootFolder>>(`/api/v1/${domain}/root-folders?limit=${ROOT_FOLDER_PAGE_SIZE}&offset=${offset}`, undefined, undefined, true);
 export const getRootFolder = (domain: MediaDomain, id: number) => validId(id) ? request<RootFolder>(`/api/v1/${domain}/root-folders/${id}`, undefined, undefined, true) : invalid<RootFolder>();
 export const createRootFolder = (domain: MediaDomain, path: string) => path.trim().length > 0 && path.length <= 4096 ? request<RootFolder>(`/api/v1/${domain}/root-folders`, { path }, 'POST', true) : Promise.resolve<Result<RootFolder>>({ ok: false, error: 'Root folder path is required.' });
 export const createRescanCommand = (domain: MediaDomain, targetId: number, priority: CommandPriority = 'normal') => validId(targetId) ? request<RescanBatch>(`/api/v1/${domain}/rescan-commands`, { target_id: targetId, priority }, 'POST', true) : invalid<RescanBatch>();
@@ -590,7 +592,7 @@ export const getRenameCommand = (id: string): Promise<Result<RenameCommandDetail
 export const cancelRenameCommand = (id: string): Promise<Result<RenameCommand>> => validOperation(id) ? request<RenameCommand>(`/api/v1/rename/commands/${id}/cancel`, undefined, 'POST', true) : Promise.resolve(invalidRename('Invalid command ID.'));
 // Notifications (Connect): registry, schema-driven forms, test and delivery journal.
 import type { NotificationList, NotificationImplementationList, Notification, NotificationInput, NotificationTestInput, NotificationTestResult, NotificationTestAllResult, NotificationDeliveryList } from './api.generated';
-const validUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+export const validUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 const badUuid = <T>(): Promise<Result<T>> => Promise.resolve({ ok: false, error: 'Notification ID must be a UUID.' });
 export const listNotifications = () => request<NotificationList>('/api/v1/notifications', undefined, undefined, true);
 export const getNotificationSchema = () => request<NotificationImplementationList>('/api/v1/notifications/schema', undefined, undefined, true);

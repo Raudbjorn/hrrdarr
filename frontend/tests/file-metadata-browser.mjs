@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict';
 import {mkdir, readFile, realpath, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
-import {pathToFileURL} from 'node:url';
 
 const origin = process.env.UI_URL;
 assert.equal(new URL(origin).hostname, '127.0.0.1');
@@ -16,8 +15,8 @@ if (artifacts) {
   assert.ok(isAbsolute(artifacts) && artifacts.includes('/.do-not-commit/loop/iteration103'), 'Screenshots require an owned ignored iteration103 directory');
   await mkdir(artifacts, {recursive: true});
 }
-const {chromium} = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE || '/usr/lib/node_modules/playwright/index.mjs').href);
-const browser = await chromium.launch({headless: true, ...(process.env.PLAYWRIGHT_EXECUTABLE ? {executablePath: process.env.PLAYWRIGHT_EXECUTABLE} : {})});
+const { launchChromium } = await import('./playwright.mjs');
+const browser = await launchChromium();
 const page = await browser.newPage({viewport: {width: 1280, height: 900}});
 page.setDefaultTimeout(20000);
 const errors = [], external = [], writes = [];

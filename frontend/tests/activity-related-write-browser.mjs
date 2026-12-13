@@ -1,11 +1,10 @@
 // Owned library_ui_fixture only. Regression: Activity polling must survive a provider write that was
 // in flight when Activity became visible and then failed (so providerVersion never changed).
 import assert from 'node:assert/strict';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,remote])assert.equal(new URL(value).hostname,'127.0.0.1');
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 try {
   const page=await browser.newPage();page.setDefaultTimeout(20000);
   // Keep Fetch interception on for the whole run so route/unroute never drops an app request.

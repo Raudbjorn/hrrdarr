@@ -5,8 +5,7 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE||'/usr/lib/node_modules/playwright/index.mjs').href);
+const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');
 assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
@@ -14,7 +13,7 @@ const artifacts=process.env.UI_SCREENSHOT_DIR;
 assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration110(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration110 artifact directory');
 await mkdir(artifacts,{recursive:true});
 const ZONE='America/New_York';
-const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{})});
+const browser=await launchChromium();
 const context=await browser.newContext({timezoneId:ZONE,locale:'en-US',viewport:{width:1280,height:900}});
 const page=await context.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
