@@ -2,6 +2,7 @@ use hrrdarr::{
     db::{Database, Error},
     providers,
 };
+use libsql::params;
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -625,4 +626,322 @@ async fn provider_update_keeps_scope_tags_for_retained_domains() -> Result<(), E
     assert_eq!(tags(c.clone(), id.clone()).await, [("tv".to_owned(), 1)]);
     server.abort();
     Ok(())
+}
+
+#[tokio::test]
+async fn download_client_capacity_enforces_domain_bounds_across_implementations_and_concurrency() {
+    let scratch = Sandbox::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO tags(id,media_type,label) VALUES(1,'tv','tv-shared'),(2,'movies','movie-shared');",
+    )
+    .await
+    .unwrap();
+    // Seed 127 mixed download clients in TV (enabled + disabled, torrent + usenet implementations)
+    // all referencing TV tag 1.
+    let mut seeded_ids = Vec::new();
+    for n in 0..127usize {
+        let id = uuid::Uuid::new_v4().to_string();
+        let enabled = i64::from(n % 2 == 0);
+        let impl_name = match n % 5 {
+            0 => "qbittorrent",
+            1 => "sabnzbd",
+            2 => "nzbget",
+            3 => "transmission",
+            _ => "deluge",
+        };
+        c.execute(
+            "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,?,?,?,1,1,1,'http://127.0.0.1:1')",
+            params![id.clone(), impl_name, format!("seed-{n}"), enabled],
+        )
+        .await
+        .unwrap();
+        match impl_name {
+            "qbittorrent" => {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent','tv','tv',NULL,0,1,'started','default',0,0,0)",
+                    [id.clone()],
+                )
+                .await
+                .unwrap();
+            }
+            "sabnzbd" => {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority) VALUES(?,'sabnzbd','tv','tv',0,0)",
+                    [id.clone()],
+                )
+                .await
+                .unwrap();
+            }
+            "nzbget" => {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state) VALUES(?,'nzbget','tv','tv',0,0,'started')",
+                    [id.clone()],
+                )
+                .await
+                .unwrap();
+            }
+            "transmission" => {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state) VALUES(?,'transmission','tv','tv',0,0,'started')",
+                    [id.clone()],
+                )
+                .await
+                .unwrap();
+            }
+            _ => {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state) VALUES(?,'deluge','tv','tv',0,0,'started')",
+                    [id.clone()],
+                )
+                .await
+                .unwrap();
+            }
+        }
+        c.execute(
+            "INSERT INTO download_client_tags(provider_id,media_type,tag_id) VALUES(?,'tv',1)",
+            [id.clone()],
+        )
+        .await
+        .unwrap();
+        seeded_ids.push(id);
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = providers::router(db.clone(), None).merge(hrrdarr::tags::router(db.clone()));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    // At 127 clients, tag details stay readable.
+    let (status, detail_127) = request(address, "GET", "/api/v1/tv/tags/detail/1", "").await;
+    assert_eq!(status, 200, "{detail_127}");
+    assert_eq!(
+        detail_127["download_client_ids"].as_array().unwrap().len(),
+        127
+    );
+
+    // 128th client (disabled aria2, referencing TV tag 1) is accepted.
+    let client_128 = json!({
+        "name": "client-128",
+        "enabled": false,
+        "priority": 10,
+        "settings": {
+            "implementation": "aria2",
+            "endpoint": format!("http://{address}/jsonrpc"),
+            "tv": {
+                "category": "tv",
+                "recent_priority": "last",
+                "older_priority": "last",
+                "add_paused": false,
+                "tags": [1]
+            },
+            "movies": null
+        }
+    });
+    let (status, created_128) = request(
+        address,
+        "POST",
+        "/api/v1/providers",
+        &client_128.to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{created_128}");
+    let id_128 = created_128["id"].as_str().unwrap().to_owned();
+
+    // At 128 clients, tag details stay readable with all 128 client IDs.
+    let (status, detail_128) = request(address, "GET", "/api/v1/tv/tags/detail/1", "").await;
+    assert_eq!(status, 200, "{detail_128}");
+    assert_eq!(
+        detail_128["download_client_ids"].as_array().unwrap().len(),
+        128
+    );
+
+    // Updating an existing client in the full domain (including enabling/retagging) keeps its slot.
+    let mut update_128 = client_128.clone();
+    update_128["revision"] = json!(1);
+    update_128["enabled"] = json!(true);
+    update_128["name"] = json!("client-128-enabled");
+    let (status, updated_128) = request(
+        address,
+        "PUT",
+        &format!("/api/v1/providers/{id_128}"),
+        &update_128.to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "{updated_128}");
+    assert_eq!(updated_128["revision"], 2);
+    assert_eq!(updated_128["enabled"], true);
+
+    // 129th TV client is rejected across implementations (both torrent and usenet, enabled or disabled).
+    for (name, enabled, settings) in [
+        (
+            "overflow-qbit",
+            true,
+            json!({
+                "implementation": "qbittorrent",
+                "endpoint": format!("http://{address}/qbit"),
+                "tv": {"category": "tv", "imported_category": null, "recent_priority": 0, "older_priority": 0, "tags": [1]},
+                "movies": null
+            }),
+        ),
+        (
+            "overflow-sab-disabled",
+            false,
+            json!({
+                "implementation": "sabnzbd",
+                "endpoint": format!("http://{address}/sab"),
+                "tv": {"category": "tv", "recent_priority": "normal", "older_priority": "normal", "tags": [1]},
+                "movies": null
+            }),
+        ),
+    ] {
+        let payload = json!({
+            "name": name,
+            "enabled": enabled,
+            "priority": 1,
+            "settings": settings
+        });
+        let (status, error) =
+            request(address, "POST", "/api/v1/providers", &payload.to_string()).await;
+        assert_eq!(status, 429, "{name}: {error}");
+        assert_eq!(error["error"]["code"], "download_client_capacity");
+    }
+
+    // Indexer writes are not counted against the download-client capacity.
+    let indexer_payload = json!({
+        "name": "tv-indexer",
+        "enabled": true,
+        "priority": 1,
+        "settings": {
+            "implementation": "torznab",
+            "endpoint": format!("http://{address}/torznab"),
+            "tv": {"categories": [5030], "anime_categories": []},
+            "movies": null
+        }
+    });
+    let (status, indexer_created) = request(
+        address,
+        "POST",
+        "/api/v1/providers",
+        &indexer_payload.to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{indexer_created}");
+
+    // Movie domain is independent: creating a movie-only client succeeds when TV is at 128.
+    let movie_client = json!({
+        "name": "movie-only",
+        "enabled": true,
+        "priority": 1,
+        "settings": {
+            "implementation": "qbittorrent",
+            "endpoint": format!("http://{address}/movie"),
+            "tv": null,
+            "movies": {"category": "movies", "imported_category": null, "recent_priority": 0, "older_priority": 0, "tags": [2]}
+        }
+    });
+    let (status, movie_created) = request(
+        address,
+        "POST",
+        "/api/v1/providers",
+        &movie_client.to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{movie_created}");
+    let movie_id = movie_created["id"].as_str().unwrap().to_owned();
+
+    // Expanding that movie-only client to add a 129th TV scope fails and rolls back cleanly without
+    // losing its movie scope, revision, or tags.
+    let expand_to_tv = json!({
+        "revision": 1,
+        "name": "movie-expanded",
+        "enabled": true,
+        "priority": 2,
+        "settings": {
+            "implementation": "qbittorrent",
+            "endpoint": format!("http://{address}/movie"),
+            "tv": {"category": "tv", "imported_category": null, "recent_priority": 0, "older_priority": 0, "tags": [1]},
+            "movies": {"category": "movies", "imported_category": null, "recent_priority": 0, "older_priority": 0, "tags": [2]}
+        }
+    });
+    let (status, expand_err) = request(
+        address,
+        "PUT",
+        &format!("/api/v1/providers/{movie_id}"),
+        &expand_to_tv.to_string(),
+    )
+    .await;
+    assert_eq!(status, 429, "{expand_err}");
+    assert_eq!(expand_err["error"]["code"], "download_client_capacity");
+    let (status, movie_after) =
+        request(address, "GET", &format!("/api/v1/providers/{movie_id}"), "").await;
+    assert_eq!(status, 200, "{movie_after}");
+    assert_eq!(movie_after["revision"], 1);
+    assert_eq!(movie_after["name"], "movie-only");
+    assert!(movie_after["settings"]["tv"].is_null());
+    assert_eq!(movie_after["settings"]["movies"]["tags"], json!([2]));
+
+    // Delete client 128 to free exactly one TV slot, then race 4 concurrent creates for slot 128.
+    let (status, _) = request(
+        address,
+        "DELETE",
+        &format!("/api/v1/providers/{id_128}?revision=2"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 204);
+    let mut racers = Vec::new();
+    for i in 0..4usize {
+        let body = json!({
+            "name": format!("racer-{i}"),
+            "enabled": true,
+            "priority": 1,
+            "settings": {
+                "implementation": "sabnzbd",
+                "endpoint": format!("http://{address}/racer-{i}"),
+                "tv": {"category": "tv", "recent_priority": "normal", "older_priority": "normal", "tags": [1]},
+                "movies": null
+            }
+        })
+        .to_string();
+        racers.push(tokio::spawn(async move {
+            request(address, "POST", "/api/v1/providers", &body).await
+        }));
+    }
+    let mut created_count = 0usize;
+    let mut rejected_count = 0usize;
+    for racer in racers {
+        let (status, body) = racer.await.unwrap();
+        if status == 201 {
+            created_count += 1;
+        } else {
+            assert_eq!(status, 429, "unexpected racer response: {body}");
+            assert_eq!(body["error"]["code"], "download_client_capacity");
+            rejected_count += 1;
+        }
+    }
+    assert_eq!(
+        created_count, 1,
+        "exactly one concurrent create wins slot 128"
+    );
+    assert_eq!(rejected_count, 3);
+    let final_tv: i64 = c
+        .query(
+            "SELECT count(*) FROM provider_scopes s JOIN provider_implementations r ON r.implementation=s.implementation WHERE r.kind='download_client' AND s.media_type='tv'",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(final_tv, 128);
+    assert_eq!(seeded_ids.len(), 127);
+    server.abort();
 }

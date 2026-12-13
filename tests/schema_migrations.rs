@@ -149,7 +149,7 @@ async fn prototype_upgrade_preserves_data_backups_restore_and_rerun_is_noop() ->
     let conn = db.connect().await?;
     assert_eq!(
         scalar(&conn, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(scalar(&conn, "SELECT count(*) FROM episodes").await, 3);
     assert_eq!(scalar(&conn, "SELECT count(*) FROM episode_files").await, 1);
@@ -300,14 +300,14 @@ async fn dump(conn: &Connection) -> Result<Vec<Vec<libsql::Value>>, Error> {
 
 #[tokio::test]
 async fn unknown_or_modified_history_is_rejected_without_new_backup() -> Result<(), Error> {
-    // Reasoning: version 90 exceeds all five immutable histories (the longest ends at 89).
+    // Reasoning: version 91 exceeds all five immutable histories (the longest ends at 90).
     for sql in [
         "UPDATE schema_migrations SET checksum='tampered' WHERE version=1",
         "UPDATE schema_migrations SET sql=sql || '-- changed' WHERE version=1",
         "UPDATE schema_migrations SET name='different' WHERE version=1",
         "DELETE FROM schema_migrations WHERE version=1",
         "DELETE FROM schema_migrations",
-        "INSERT INTO schema_migrations (version,name,checksum,sql) VALUES (90,'future','unknown','unknown')",
+        "INSERT INTO schema_migrations (version,name,checksum,sql) VALUES (91,'future','unknown','unknown')",
     ] {
         let files = Sandbox::new();
         let db = Database::open_local(files.db()).await?;
@@ -469,7 +469,7 @@ async fn import_journal_upgrade_rollback_domain_history_and_reopen() -> Result<(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM operations WHERE status='preview'").await,
@@ -700,7 +700,7 @@ async fn provider_configuration_upgrade_constraints_and_atomic_replacement() -> 
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(
@@ -917,7 +917,7 @@ async fn provider_test_results_upgrade_revision_invalidation_and_reopen() -> Res
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(scalar(&c, "SELECT count(*) FROM provider_scopes").await, 1);
     assert_eq!(
@@ -1163,7 +1163,7 @@ async fn indexer_scope_options_upgrade_rollback_constraints_and_reopen() -> Resu
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(scalar(&c,"SELECT count(*) FROM providers WHERE revision=1 AND credentials=zeroblob(29) AND endpoint='https://example.test/api' AND name=implementation").await,3);
     assert_eq!(scalar(&c, "SELECT count(*) FROM provider_scopes").await, 6);
@@ -1369,7 +1369,7 @@ async fn qbittorrent_options_upgrade_ownership_rollback_and_reopen() -> Result<(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(
@@ -1556,7 +1556,7 @@ async fn provider_snapshot_mapping_upgrade_rollback_and_reopen() -> Result<(), E
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(
@@ -2091,7 +2091,7 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE path='/tv/Kept'").await,
@@ -2453,7 +2453,7 @@ async fn manual_import_commands_upgrade_rollback_ownership_and_reopen() -> Resul
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE path='/tv/Kept'").await,
@@ -2851,7 +2851,7 @@ async fn quality_reset_commands_upgrade_rollback_capacity_and_reopen() -> Result
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(
@@ -3305,7 +3305,7 @@ async fn rescan_commands_upgrade_rollback_mutual_exclusion_and_reopen() -> Resul
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE path='/tv/Kept'").await,
@@ -4367,7 +4367,7 @@ async fn command_capacity_migration33_active_only_upgrade_rollback_and_boundary(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     // A real upgrade preserves prior data: all 1024 seeded rows (and the provider they reference)
     // survive untouched.
@@ -4612,7 +4612,7 @@ async fn wanted_last_search_upgrade_preserves_rows_and_imported_facts() -> Resul
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT max(version) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     assert_eq!(
         scalar(
@@ -4669,7 +4669,187 @@ async fn wanted_last_search_upgrade_preserves_rows_and_imported_facts() -> Resul
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn download_client_capacity_triggers_enforce_writes_and_preserve_pre_upgrade_overflow()
+-> Result<(), Error> {
+    let files = Sandbox::new();
+    let reference = Database::open_local(files.0.join("reference.db")).await?;
+    let source = reference.connect().await?;
+    let raw = libsql::Builder::new_local(files.db()).build().await?;
+    let c = raw.connect()?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(files.db(), std::fs::Permissions::from_mode(0o600))?;
+    }
+    c.execute_batch("PRAGMA foreign_keys=OFF;CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,checksum TEXT NOT NULL,sql TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);").await?;
+    let tx = c.transaction().await?;
+    let mut rows = source
+        .query(
+            "SELECT version,name,checksum,sql FROM schema_migrations WHERE version<=85 ORDER BY version",
+            (),
+        )
+        .await?;
+    let mut applied = 0;
+    while let Some(r) = rows.next().await? {
+        let sql: String = r.get(3)?;
+        tx.execute_batch(&sql).await?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version,name,checksum,sql)VALUES(?,?,?,?)",
+            params![
+                r.get::<i64>(0)?,
+                r.get::<String>(1)?,
+                r.get::<String>(2)?,
+                sql
+            ],
+        )
+        .await?;
+        applied += 1;
+    }
+    drop(rows);
+    assert_eq!(applied, 85);
+    // Seed 129 TV download clients before migration 0092 so upgrade must preserve them.
+    let mut tv_ids = Vec::new();
+    for n in 0..129usize {
+        let id = uuid::Uuid::new_v4().to_string();
+        tv_ids.push(id.clone());
+        let impl_name = if n % 2 == 0 { "qbittorrent" } else { "sabnzbd" };
+        tx.execute(
+            "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,?,?,0,1,1,1,'http://127.0.0.1:1')",
+            params![id.clone(), impl_name, format!("pre-{n}")],
+        )
+        .await?;
+        if impl_name == "qbittorrent" {
+            tx.execute(
+                "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent','tv','tv',NULL,0,0,'started','default',0,0,0)",
+                [id],
+            )
+            .await?;
+        } else {
+            tx.execute(
+                "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority)VALUES(?,'sabnzbd','tv','tv',0,0)",
+                [id],
+            )
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    drop(c);
+    drop(raw);
+
+    // Upgrade succeeds non-destructively and installs both insert and update capacity triggers.
+    let db = Database::open_local(files.db()).await?;
+    assert!(db.migration_backup().is_some());
+    let c = db.connect().await?;
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM schema_migrations").await,
+        86
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name IN ('download_client_scope_capacity_insert','download_client_scope_capacity_update')"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM provider_scopes WHERE media_type='tv'"
+        )
+        .await,
+        129,
+        "pre-upgrade over-limit rows stay intact"
+    );
+
+    // Direct SQL INSERT of a 130th TV download-client scope aborts with download_client_capacity.
+    let extra = uuid::Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'deluge','extra',1,1,1,1,'http://127.0.0.1:1')",
+        [extra.clone()],
+    )
+    .await?;
+    let err = c
+        .execute(
+            "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state)VALUES(?,'deluge','tv','tv',0,0,'started')",
+            [extra.clone()],
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("download_client_capacity"),
+        "{err}"
+    );
+
+    // Movie domain stays independent; inserting into movies succeeds, then UPDATE moving it into
+    // full TV aborts with download_client_capacity.
+    c.execute(
+        "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state)VALUES(?,'deluge','movies','movies',0,0,'started')",
+        [extra.clone()],
+    )
+    .await?;
+    let update_err = c
+        .execute(
+            "UPDATE provider_scopes SET media_type='tv' WHERE provider_id=? AND media_type='movies'",
+            [extra.clone()],
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        update_err.to_string().contains("download_client_capacity"),
+        "{update_err}"
+    );
+    // Non-key UPDATE (category) still works when moving/reconciling.
+    c.execute(
+        "UPDATE provider_scopes SET category='movies-2' WHERE provider_id=? AND media_type='movies'",
+        [extra.clone()],
+    )
+    .await?;
+    let tv_scope = "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state)VALUES(?,'deluge','tv','tv',0,0,'started')";
+    // Deleting one excess TV client reconciles back to 128, which is full: a new scope still aborts.
+    c.execute("DELETE FROM providers WHERE id=?", [tv_ids[128].clone()])
+        .await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM provider_scopes WHERE media_type='tv'"
+        )
+        .await,
+        128
+    );
+    let full = c.execute(tv_scope, [extra.clone()]).await.unwrap_err();
+    assert!(
+        full.to_string().contains("download_client_capacity"),
+        "{full}"
+    );
+    // At 127 the next scope is accepted (the 128th), so every accepted state stays <= 128.
+    c.execute("DELETE FROM providers WHERE id=?", [tv_ids[127].clone()])
+        .await?;
+    c.execute(tv_scope, [extra]).await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM provider_scopes WHERE media_type='tv'"
+        )
+        .await,
+        128
+    );
+    drop(c);
+    drop(db);
+    let reopened = Database::open_local(files.db()).await?;
+    assert!(reopened.migration_backup().is_none());
+    assert_eq!(
+        scalar(
+            &reopened.connect().await?,
+            "SELECT count(*) FROM schema_migrations"
+        )
+        .await,
+        86
     );
     Ok(())
 }
