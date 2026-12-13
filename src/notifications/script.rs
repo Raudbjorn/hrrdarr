@@ -44,53 +44,73 @@ impl ScriptError {
 
 /// Deployment-owned list of the exact executable paths `custom_script` may run.
 pub const ALLOWED_SCRIPT_PATHS_ENV: &str = "HRRDARR_ALLOWED_SCRIPT_PATHS";
+const MAX_ALLOWLIST_BYTES: usize = 16 * 1024;
+const MAX_ALLOWLIST_ENTRIES: usize = 64;
 
-fn allowlist_entries(raw: &str) -> impl Iterator<Item = &str> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-}
-
-/// Comma separated, entries trimmed. Blank entries and entries `validate_path` rejects are dropped:
-/// `run_blocking` refuses such a requested path before it consults the allowlist, so they could
-/// never match.
-pub fn parse_allowlist(raw: &str) -> Vec<String> {
-    allowlist_entries(raw)
-        .filter(|path| validate_path(path).is_ok())
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Reads [`ALLOWED_SCRIPT_PATHS_ENV`]. Fail-closed: absent, empty or non-UTF-8 yields an empty
-/// allowlist, which refuses every script.
-pub fn allowlist_from_env() -> Vec<String> {
-    allowlist_from(
-        std::env::var_os(ALLOWED_SCRIPT_PATHS_ENV),
-        &mut std::io::stderr(),
-    )
-}
-
-// Paths are not logged (see `log_output`); dropped entries are reported by count only.
-fn allowlist_from(raw: Option<std::ffi::OsString>, log: &mut impl std::io::Write) -> Vec<String> {
-    let Some(raw) = raw else {
-        return Vec::new();
-    };
-    let (allowed, ignored) = match raw.to_str() {
-        Some(raw) => {
-            let allowed = parse_allowlist(raw);
-            let ignored = allowlist_entries(raw).count() - allowed.len();
-            (allowed, ignored)
-        }
-        None => (Vec::new(), 1),
-    };
-    if ignored > 0 {
-        let _ = writeln!(
-            log,
-            "{}",
-            serde_json::json!({"level":"WARN","event":"notification_script_allowlist_ignored","ignored_entries":ignored})
-        );
+/// Parses the comma-separated allowlist strictly, like the host lists: a value that is empty or
+/// only ASCII spaces is an empty allowlist (every script refused); otherwise any control byte, empty
+/// entry, path `validate_path` rejects, or entry holding whitespace or `:` rejects the whole value.
+/// A partially applied list could allow a different file than intended: a comma inside a path
+/// splits it into a shorter path, and a colon- or space-separated list would be kept as one
+/// unmatchable entry. Only ASCII spaces around entries are stripped; duplicates are removed.
+pub fn parse_allowlist(raw: &str) -> Result<Vec<String>, &'static str> {
+    if raw.len() > MAX_ALLOWLIST_BYTES {
+        return Err("script_allowlist_too_large");
     }
-    allowed
+    if raw.chars().any(char::is_control) {
+        return Err("invalid_script_allowlist");
+    }
+    if raw.trim_matches(' ').is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries: Vec<&str> = raw.split(',').map(|e| e.trim_matches(' ')).collect();
+    if entries.len() > MAX_ALLOWLIST_ENTRIES {
+        return Err("script_allowlist_too_large");
+    }
+    let mut allowed: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.is_empty()
+            || validate_path(entry).is_err()
+            || entry.contains(':')
+            || entry.chars().any(char::is_whitespace)
+        {
+            return Err("invalid_script_allowlist");
+        }
+        if !allowed.iter().any(|known| known == entry) {
+            allowed.push(entry.to_owned());
+        }
+    }
+    Ok(allowed)
+}
+
+/// Reads [`ALLOWED_SCRIPT_PATHS_ENV`] once at startup. Absent means an empty allowlist; a
+/// non-Unicode or invalid value is an error the caller must treat as fatal. Errors are class codes
+/// only and never echo the value.
+pub fn allowlist_from_env() -> Result<Vec<String>, &'static str> {
+    allowlist_from(std::env::var_os(ALLOWED_SCRIPT_PATHS_ENV))
+}
+
+fn allowlist_from(raw: Option<std::ffi::OsString>) -> Result<Vec<String>, &'static str> {
+    match raw {
+        None => Ok(Vec::new()),
+        Some(raw) => parse_allowlist(raw.to_str().ok_or("invalid_environment_value")?),
+    }
+}
+
+/// The startup record: whether the variable was set and how many paths it allows. Never paths.
+pub fn allowlist_record(configured: bool, allowed: &[String]) -> serde_json::Value {
+    serde_json::json!({"level":"INFO","event":"notification_script_allowlist","configured":configured,"allowed_entries":allowed.len()})
+}
+
+/// The checks `run_blocking` makes before touching the filesystem: a valid path, then an exact
+/// (byte-for-byte, uncanonicalized) allowlist match. Callers use it to refuse before waiting.
+pub fn check_allowed(path: &str, allowlist: &[String]) -> Result<(), ScriptError> {
+    validate_path(path)?;
+    if allowlist.iter().any(|allowed| allowed == path) {
+        Ok(())
+    } else {
+        Err(ScriptError::NotAllowed)
+    }
 }
 
 /// Splits on whitespace; double quotes group a word. No escapes, no expansion, no substitution.
@@ -214,10 +234,7 @@ pub fn run_blocking(
     env: &[(String, String)],
     allowlist: &[String],
 ) -> Result<Output, ScriptError> {
-    validate_path(path)?;
-    if !allowlist.iter().any(|allowed| allowed == path) {
-        return Err(ScriptError::NotAllowed);
-    }
+    check_allowed(path, allowlist)?;
     let args = split_arguments(arguments)?;
     let metadata = std::fs::metadata(Path::new(path)).map_err(|_| ScriptError::NotExecutable)?;
     {
@@ -428,44 +445,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
-    fn allowlist_parses_trims_and_skips_blanks() {
+    fn allowlist_parses_strictly_and_refuses_partial_lists() {
         assert_eq!(
-            parse_allowlist(" , /usr/local/bin/hook.sh ,  , /opt/notify.sh , "),
-            vec!["/usr/local/bin/hook.sh", "/opt/notify.sh"]
+            parse_allowlist(" /usr/local/bin/hook , /opt/notify,/opt/notify"),
+            Ok(vec![
+                "/usr/local/bin/hook".to_owned(),
+                "/opt/notify".to_owned()
+            ]),
+            "ASCII spaces around entries are stripped and duplicates removed"
         );
-        assert!(parse_allowlist("").is_empty());
-        assert!(parse_allowlist(" ,  , ").is_empty());
-        // Entries run_blocking would reject as a requested path can never match; they are dropped.
-        assert_eq!(parse_allowlist("hook.sh,/a/../b,/opt/ok"), vec!["/opt/ok"]);
+        assert_eq!(parse_allowlist(""), Ok(vec![]));
+        assert_eq!(parse_allowlist("   "), Ok(vec![]));
+        // Each of these would otherwise allow nothing, or a different file, without a signal.
+        for bad in [
+            "/opt/a.sh:/opt/b.sh",     // PATH-style separator kept as one entry
+            "/opt/a.sh /opt/b.sh",     // space-separated list kept as one entry
+            "/opt/hooks/notify,v2.sh", // comma inside a path splits off a shorter path
+            "relative.sh,/opt/ok",     // one bad entry refuses the whole list
+            "/a/../b",                 // not normalized
+            "/opt/ok,",                // trailing empty entry
+            "/opt/ok,,/opt/other",     // interior empty entry
+            " , ",                     // only separators
+            "/opt/ok\t,/opt/other",    // control byte
+            "\t/opt/ok",               // control byte that trim() would have stripped
+        ] {
+            assert_eq!(
+                parse_allowlist(bad),
+                Err("invalid_script_allowlist"),
+                "{bad:?}"
+            );
+        }
+        let many = vec!["/opt/hook"; MAX_ALLOWLIST_ENTRIES + 1].join(",");
+        assert_eq!(parse_allowlist(&many), Err("script_allowlist_too_large"));
+        let long = format!("/{}", "a".repeat(MAX_ALLOWLIST_BYTES));
+        assert_eq!(parse_allowlist(&long), Err("script_allowlist_too_large"));
     }
     #[test]
-    fn allowlist_source_is_fail_closed_and_reports_dropped_entries_by_count() {
-        let mut log = Vec::new();
-        assert!(allowlist_from(None, &mut log).is_empty());
-        assert!(allowlist_from(Some("".into()), &mut log).is_empty());
-        assert!(log.is_empty(), "absent or empty is not a misconfiguration");
-        assert_eq!(
-            allowlist_from(Some("relative.sh, /opt/hooks/secret-name".into()), &mut log),
-            vec!["/opt/hooks/secret-name"]
-        );
+    fn allowlist_source_is_fail_closed_and_reports_counts_only() {
+        assert_eq!(allowlist_from(None), Ok(vec![]));
+        assert_eq!(allowlist_from(Some("".into())), Ok(vec![]));
         {
             use std::os::unix::ffi::OsStringExt;
-            let non_utf8 = std::ffi::OsString::from_vec(b"/opt/\xff".to_vec());
-            assert!(allowlist_from(Some(non_utf8), &mut log).is_empty());
+            let non_utf8 = std::ffi::OsString::from_vec(b"/opt/ok,/opt/\xff".to_vec());
+            assert_eq!(
+                allowlist_from(Some(non_utf8)),
+                Err("invalid_environment_value"),
+                "one non-Unicode byte refuses the value instead of silently shrinking it"
+            );
         }
-        let text = String::from_utf8(log).unwrap();
-        let records: Vec<serde_json::Value> = text
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let allowed = allowlist_from(Some("/opt/hooks/secret-name".into())).unwrap();
+        let record = allowlist_record(true, &allowed);
         assert_eq!(
-            records,
-            vec![
-                serde_json::json!({"level":"WARN","event":"notification_script_allowlist_ignored","ignored_entries":1}),
-                serde_json::json!({"level":"WARN","event":"notification_script_allowlist_ignored","ignored_entries":1}),
-            ]
+            record,
+            serde_json::json!({"level":"INFO","event":"notification_script_allowlist","configured":true,"allowed_entries":1})
         );
-        assert!(!text.contains("relative") && !text.contains("/opt"));
+        assert!(!record.to_string().contains("/opt"));
+        assert_eq!(
+            allowlist_record(false, &[])["allowed_entries"],
+            serde_json::json!(0)
+        );
     }
     #[test]
     fn allowlist_refuses_empty_and_unlisted_paths_without_executing() {

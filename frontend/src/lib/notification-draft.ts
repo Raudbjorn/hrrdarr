@@ -1,4 +1,4 @@
-import type { MovieNotificationTriggers, Notification, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
+import type { MovieNotificationTriggers, Notification, NotificationDelivery, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
 import type { Result } from './api';
 
 export type TriggerDef<T> = { key: keyof T & string; label: string; requires?: keyof T & string };
@@ -143,17 +143,29 @@ export function buildInput(draft: NotificationDraft, impl: NotificationImplement
   };
 }
 
-/** Plain-language summary of a test outcome; never includes remote content. */
 // Failure classes whose code alone does not tell the operator what to change.
 const ERROR_HINTS: ReadonlyMap<string, string> = new Map([
   ['script_not_allowed', 'the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS'],
 ]);
 
+/** A failure class code, with a plain-language hint where the code alone is not actionable. */
 export function describeError(code: string): string {
   const hint = ERROR_HINTS.get(code);
   return hint ? `${code}: ${hint}` : code;
 }
 
+/**
+ * One delivery-journal line. A pending custom-script delivery marked `script_not_allowed` is held
+ * by the server, not retrying: it waits, without spending attempts, for a worker that lists the path.
+ */
+export function describeDelivery(d: NotificationDelivery): string {
+  const held = d.state === 'pending' && d.last_error === 'script_not_allowed';
+  const attempts = `${d.attempts} attempt${d.attempts === 1 ? '' : 's'}`;
+  const error = d.last_error ? `, ${describeError(d.last_error)}` : '';
+  return `${d.event_kind}${d.media_type ? ` (${d.media_type})` : ''}: ${held ? 'held' : d.state}, ${attempts}${error}`;
+}
+
+/** Plain-language summary of a test outcome; never includes remote content. */
 export function describeTest(result: NotificationTestResult): string {
   return result.results.map(r => {
     const domain = r.media_type === 'tv' ? 'TV' : 'Movies';

@@ -3,6 +3,8 @@
 //! permanent failure or exhausted attempts parks it as `failed` and never blocks other targets.
 //! A multi-request delivery records each acknowledged request, so a retry re-sends only the rest.
 //! Deliveries of a disabled notification are held, not failed, and resume when it is re-enabled.
+//! Likewise a custom-script delivery whose path this process's allowlist does not list is held,
+//! not failed: a process started with the path listed delivers it.
 use super::{
     catalog::{self, Build, Config},
     events::{self, EventKind, EventRow, Message, Scope},
@@ -101,6 +103,11 @@ enum Outcome {
     Done,
     /// The notification is disabled; the delivery stays pending without spending an attempt.
     Held,
+    /// The custom-script path is not in this process's allowlist. The delivery stays pending
+    /// without spending an attempt and is marked `script_not_allowed`, which `deliver_due` skips
+    /// unless the path is listed: the allowlist only changes on restart, so retrying here would
+    /// only spin.
+    ScriptNotAllowed,
 }
 
 /// The acknowledged requests of the delivery being attempted.
@@ -164,8 +171,10 @@ impl Progress<'_> {
 }
 
 impl Dispatcher {
+    /// No custom script may run: the fail-closed default. The server passes the allowlist it read
+    /// at startup to [`Self::new_with_script_allowlist`].
     pub fn new(db: Arc<Database>, key: Option<Arc<CredentialKey>>, transport: Transport) -> Self {
-        Self::new_with_script_allowlist(db, key, transport, script::allowlist_from_env())
+        Self::new_with_script_allowlist(db, key, transport, Vec::new())
     }
 
     pub fn new_with_script_allowlist(
@@ -181,6 +190,20 @@ impl Dispatcher {
             tests: Arc::new(Semaphore::new(MAX_CONCURRENT_TESTS)),
             script_allowlist: Arc::new(script_allowlist),
         }
+    }
+
+    /// Whether `rt` is a custom script this process may not run. Only an unlisted path holds; an
+    /// invalid path still fails, as it would on any process.
+    fn script_refused(&self, rt: &Runtime) -> bool {
+        let is_script = catalog::find(&rt.notification.implementation)
+            .is_some_and(|implementation| matches!(implementation.build, Build::Script));
+        let config = Config {
+            settings: &rt.notification.settings,
+            secrets: &rt.secrets,
+        };
+        is_script
+            && script::check_allowed(config.text("path"), &self.script_allowlist)
+                == Err(script::ScriptError::NotAllowed)
     }
 
     /// Performs the I/O for one message. `Ok(false)` means the implementation had nothing to send.
@@ -238,6 +261,9 @@ impl Dispatcher {
             Plan::Plex => Ok(catalog_plex(&self.transport, &config, msg).await?),
             Plan::Script => {
                 let path = config.text("path").to_owned();
+                // Refused before waiting for a script slot, so a refusal is reported as such rather
+                // than as a timeout behind running scripts. `run_blocking` checks again.
+                script::check_allowed(&path, &self.script_allowlist)?;
                 let args = config.text("arguments").to_owned();
                 let env = msg.env.clone();
                 let allowlist = self.script_allowlist.clone();
@@ -377,12 +403,17 @@ impl Dispatcher {
     pub async fn deliver_due(&self) -> Result<usize, libsql::Error> {
         let c = self.store.db.connect().await?;
         let t = now();
+        // Held script deliveries are skipped, as disabled notifications are, unless this process
+        // lists the path; so they neither spin nor fill the batch ahead of other deliveries.
+        // `IS`, not `=`: with a NULL last_error, `NOT (NULL AND ...)` would skip every row.
+        let allowlist =
+            serde_json::to_string(&*self.script_allowlist).expect("a list of strings serializes");
         let mut claimed = Vec::new();
         {
             let mut rows = c
                 .query(
-                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 ORDER BY d.next_attempt_at,d.id LIMIT ?2",
-                    params![t, DELIVERY_BATCH],
+                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT (d.last_error IS 'script_not_allowed' AND coalesce(json_extract(n.settings_json,'$.path'),'') NOT IN (SELECT value FROM json_each(?3))) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
+                    params![t, DELIVERY_BATCH, allowlist],
                 )
                 .await?;
             while let Some(r) = rows.next().await? {
@@ -476,6 +507,14 @@ impl Dispatcher {
                 "held",
                 "notification_disabled",
             ),
+            Ok(Outcome::ScriptNotAllowed) => (
+                c.execute(
+                    &format!("UPDATE notification_deliveries SET lease_until=0,lease_owner=NULL,last_error='script_not_allowed' {guard}"),
+                    params![claim.id, claim.owner.clone(), t],
+                ).await?,
+                "held",
+                "script_not_allowed",
+            ),
             Ok(Outcome::Done) => (
                 c.execute(
                     &format!("UPDATE notification_deliveries SET state='delivered',attempts=?4,completed_at=?3,lease_until=0,lease_owner=NULL,last_error=NULL {guard}"),
@@ -544,6 +583,9 @@ impl Dispatcher {
         if !rt.notification.enabled {
             // Disabled after this delivery was claimed. Unclaimed ones are not selected at all.
             return Ok(Outcome::Held);
+        }
+        if self.script_refused(&rt) {
+            return Ok(Outcome::ScriptNotAllowed);
         }
         let (domain, sent) = {
             let mut rows = c
@@ -1027,6 +1069,7 @@ mod tests {
             );
             for outcome in [
                 Ok(Outcome::Held),
+                Ok(Outcome::ScriptNotAllowed),
                 Ok(Outcome::Done),
                 Err(DeliveryError {
                     code: "storage",

@@ -2,7 +2,7 @@
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,Tag,NotificationDelivery,MediaDomain} from './api.generated';
   import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listTags,listNotificationDeliveries,type SettingsWriteState} from './api';
-  import {blankDraft,draftFromNotification,buildInput,describeError,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
 
   // The tag catalog version comes from Settings -> Tags: a tag created there must reach the
   // scope choices here without a page reload.
@@ -133,7 +133,7 @@
     </label>
     <section aria-label="Recent deliveries">
       <h3>Recent deliveries</h3>
-      <ul>{#each deliveries as d (d.id)}<li>{d.event_kind}{d.media_type?` (${d.media_type})`:''}: {d.state}, {d.attempts} attempt{d.attempts===1?'':'s'}{d.last_error?`, ${describeError(d.last_error)}`:''}</li>{:else}<li>No deliveries yet.</li>{/each}</ul>
+      <ul>{#each deliveries as d (d.id)}<li>{describeDelivery(d)}</li>{:else}<li>No deliveries yet.</li>{/each}</ul>
     </section>
   {:else if impl}
     <form onsubmit={e=>{e.preventDefault();void save();}} aria-label={editing?`Edit ${editing.name}`:`Add ${impl.label}`}>

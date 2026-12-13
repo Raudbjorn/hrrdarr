@@ -52,25 +52,39 @@ file, database migration, PUT operation or restart endpoint in this delivery.
 
 | Variable | Default | Supported values |
 | --- | --- | --- |
-| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Absent: no custom script may execute | Comma-separated exact absolute paths of executables that `custom_script` notifications may run. Entries are trimmed. |
+| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Absent: no custom script may execute | Comma-separated exact absolute paths of executables that `custom_script` notifications may run. Empty or only spaces: none. |
 
-This list is **fail-closed**, unlike the host lists above: absent, empty, blank
-or non-Unicode means every `custom_script` execution, including a draft test,
-fails with `script_not_allowed` and nothing is spawned. A requested path runs only
-when it equals an entry byte for byte; there is no canonicalization, so a symlink
-or a `//` spelling must be listed as the notification spells it. Entries that are
-not absolute normalized paths could never match; they are dropped and reported
-by count in a `notification_script_allowlist_ignored` WARN record that omits the
-paths (a non-Unicode value counts as one ignored entry).
+The list is **fail-closed**: absent, empty or only spaces means no custom script
+runs. It is read once at startup, right after the host configuration and before
+the database is opened, and it is validated as strictly as the host lists. Any of
+these stops startup with `process_failed`, phase `script_configuration`, without
+echoing the value: a non-Unicode value (`invalid_environment_value`), more than
+16,384 bytes or 64 entries (`script_allowlist_too_large`), or a control byte, an
+empty interior or trailing entry, or an entry that is not an absolute normalized
+path or contains whitespace or `:` (`invalid_script_allowlist`). A partially
+applied list is never used, because it could allow a different file: a comma inside
+a path would split off a shorter path, and a colon- or space-separated list would
+otherwise become one entry that matches nothing. **Listed paths therefore cannot
+contain commas, colons or whitespace.** Only ASCII spaces around entries are
+stripped; duplicates are removed.
 
-The value is read when the notification API and worker are constructed at
-startup, not with the host configuration above: it does not stop startup and has
-no effective-configuration API field. Restart to apply a change. List only
-purpose-built hook executables in directories the hrrdarr user cannot write. An
-interpreter such as `/bin/sh`, `bash` or `python` would let the notification's
-arguments, which anyone who can reach the API can edit, run arbitrary commands.
-See [notifications](notifications.md#custom-script-contract) for the execution
-contract.
+A requested path runs only when it equals an entry byte for byte. There is no
+canonicalization, so a symlink or a `//` spelling must be listed as the
+notification spells it. When startup succeeds, the server prints one INFO record,
+`{"event":"notification_script_allowlist","configured":<variable set>,"allowed_entries":<count>}`,
+with no paths. There is no effective-configuration API field; restart to apply a
+change.
+
+**Upgrade note:** this allowlist is new. Existing Custom Script notifications stop
+running until their paths are listed and the server is restarted. Their deliveries
+are held meanwhile, not failed, and run once after that restart; see
+[notifications](notifications.md#custom-script-contract) for the hold and its
+2048-event bound. Give every process that shares a database the same value.
+
+List only purpose-built hook executables in directories the hrrdarr user cannot
+write. An interpreter such as `/bin/sh`, `bash` or `python` would let the
+notification's arguments, which anyone who can reach the API can edit, run
+arbitrary commands.
 
 ## Effective configuration API
 
