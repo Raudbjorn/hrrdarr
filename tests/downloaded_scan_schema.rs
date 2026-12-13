@@ -206,7 +206,7 @@ async fn schema54_actual53_upgrade_backup_reopen_and_exact_admission_sql() -> Re
     // Fresh databases include later series-runtime and import-policy migrations; the upgrade witness remains53->54.
     assert_eq!(
         scalar(&c, "SELECT max(version) FROM schema_migrations").await?,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     let path = scratch.0.join("upgrade");
     let old = predecessor(&c, &path).await?;

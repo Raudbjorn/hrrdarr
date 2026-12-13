@@ -500,11 +500,12 @@ async fn indexer_client_snapshots_remap_both_domains_and_preserve_unknown_intent
             serde_json::to_value(&report.unsupported)?
         );
         // One marker for each affected class key, not once per imported indexer.
-        // Reasoning: 0053 adds one client path key; one indexer class mark advances five keys,
-        // and one client class mark advances five, for ten generations in the imported domain.
+        // Reasoning: 0053 adds one client path key (5 indexer + 5 client = 10), and 0080 adds
+        // library-root health checks (tv/root_folder, movies/root_folder,
+        // movies/collection_root_folder = +3) invalidated when a snapshot imports library items.
         assert_eq!(
             scalar(&c, "SELECT sum(generation) FROM health_checks").await,
-            before + 10
+            before + 13
         );
         let row=c.query("SELECT provider_id FROM snapshot_provider_mappings WHERE application=? AND fingerprint=? AND source_table='DownloadClients' AND source_id=1",params![if matches!(app,Application::Sonarr){"sonarr"}else{"radarr"},report.fingerprint.clone()]).await?.next().await?.unwrap();
         let client: String = row.get(0)?;
@@ -1014,6 +1015,91 @@ async fn same_endpoint_siblings_ambiguity_enabled_matches_and_dry_runs() -> Resu
             .await,
             2,
             "{label}: no guessed mapping and no third copy"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn snapshot_import_enforces_download_client_capacity_and_rolls_back_overflow()
+-> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"cd".repeat(32)).unwrap();
+    for (app, label) in [(Application::Sonarr, "tv"), (Application::Radarr, "movies")] {
+        let path = scratch.0.join(format!("cap-{label}.db"));
+        fixture(&path, app, false).await;
+        let first_bytes = std::fs::read(&path)?;
+        let db = destination(&scratch.0.join(format!("cap-{label}-dest.db"))).await;
+        let c = db.connect().await?;
+        // Pre-populate 127 mixed download clients (torrent + usenet, enabled + disabled).
+        for n in 0..127usize {
+            let id = uuid::Uuid::new_v4().to_string();
+            let impl_name = if n % 2 == 0 { "qbittorrent" } else { "sabnzbd" };
+            let enabled = i64::from(n % 3 != 0);
+            c.execute(
+                "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,?,?,?,1,1,1,'http://127.0.0.1:1')",
+                libsql::params![id.clone(), impl_name, format!("pre-{n}"), enabled],
+            )
+            .await?;
+            if impl_name == "qbittorrent" {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,'pre',NULL,0,0,'started','default',0,0,0)",
+                    libsql::params![id, label],
+                )
+                .await?;
+            } else {
+                c.execute(
+                    "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority) VALUES(?,'sabnzbd',?,'pre',0,0)",
+                    libsql::params![id, label],
+                )
+                .await?;
+            }
+        }
+        // Snapshot import adding the 128th client succeeds.
+        let at_128 =
+            snapshots::import_with_providers(&db, app, first_bytes.clone(), false, Some(&key))
+                .await?;
+        assert!(at_128.applied, "{label}: {at_128:?}");
+        let count_sql = format!(
+            "SELECT count(*) FROM provider_scopes s JOIN provider_implementations r ON r.implementation=s.implementation WHERE r.kind='download_client' AND s.media_type='{label}'"
+        );
+        assert_eq!(scalar(&c, &count_sql).await, 128, "{label}");
+        // Re-running the same snapshot at 128 stays idempotent (deduplicated, no extra slot).
+        let rerun =
+            snapshots::import_with_providers(&db, app, first_bytes, false, Some(&key)).await?;
+        assert!(
+            rerun.applied && rerun.mapped == 0 && rerun.conflicts == 0,
+            "{label}: {rerun:?}"
+        );
+        assert_eq!(scalar(&c, &count_sql).await, 128, "{label}");
+
+        // A second distinct snapshot trying to add a 129th download client fails and rolls back
+        // completely without committing partial providers or snapshot provenance.
+        let imports_before = scalar(&c, "SELECT count(*) FROM snapshot_imports").await;
+        let providers_before = scalar(&c, "SELECT count(*) FROM providers").await;
+        let overflow_bytes = edit(
+            &path,
+            "UPDATE DownloadClients SET Name='Overflow Client', Settings=replace(Settings,'\"port\":8080','\"port\":8081');",
+        )
+        .await;
+        let err = snapshots::import_with_providers(&db, app, overflow_bytes, false, Some(&key))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("download client capacity"),
+            "{label}: unexpected error: {err}"
+        );
+        assert_eq!(scalar(&c, &count_sql).await, 128, "{label}");
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM providers").await,
+            providers_before,
+            "{label}: rollback preserved provider count"
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM snapshot_imports").await,
+            imports_before,
+            "{label}: rollback preserved snapshot_imports"
         );
     }
     Ok(())

@@ -589,15 +589,40 @@ async fn unreadable_credentials_invalid_configuration_and_provider_bound_are_une
     .await
     .unwrap();
     let tx = c.transaction().await.unwrap();
-    for _ in 0..256 {
+    // Migration 0012 requires explicit client options; unlike the API,
+    // raw fixture inserts do not apply the validated scope defaults.
+    let scope_sql = "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)";
+    // Migration 0092 refuses a 129th download-client scope per domain on every write, so
+    // this registry can exceed the 256-provider health bound only when its scopes predate
+    // 0092 (the migration never rejects existing rows). The fixture client plus 127 rows
+    // fill both domains and the 129th scope is refused; the remaining rows are written with
+    // 0092's two capacity triggers absent, which are reinstalled from the migration text in
+    // the same transaction, so the committed state equals an upgraded over-limit database.
+    for n in 0..256 {
         let key = uuid::Uuid::new_v4().to_string();
         tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent','Bound fixture',1,1,1,1,?)",libsql::params![key.clone(),endpoint.clone()]).await.unwrap();
+        if n == 127 {
+            for domain in ["tv", "movies"] {
+                let refused = tx
+                    .execute(scope_sql, libsql::params![key.clone(), domain, domain])
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(refused.contains("download_client_capacity"), "{refused}");
+            }
+            tx.execute_batch("DROP TRIGGER download_client_scope_capacity_insert; DROP TRIGGER download_client_scope_capacity_update;").await.unwrap();
+        }
         for (domain, category) in [("tv", "tv"), ("movies", "movies")] {
-            // Migration 0012 requires explicit client options; unlike the API,
-            // raw fixture inserts do not apply the validated scope defaults.
-            tx.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",libsql::params![key.clone(),domain,category]).await.unwrap();
+            tx.execute(scope_sql, libsql::params![key.clone(), domain, category])
+                .await
+                .unwrap();
         }
     }
+    tx.execute_batch(include_str!(
+        "../migrations/0092_download_client_capacity.sql"
+    ))
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     for domain in [MediaDomain::Tv, MediaDomain::Movies] {
         assert_eq!(

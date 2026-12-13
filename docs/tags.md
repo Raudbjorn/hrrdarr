@@ -11,7 +11,13 @@ Renaming to an occupied label returns 409; deleting an assigned tag returns 409
 GET `/detail` and `/detail/{id}` return `{tag, in_use, owner_count}`. GET
 `/{id}/owners?limit=100&offset=0` returns `{ids,total,limit,offset}`, where IDs
 identify series or movies according to the route. Limits are 1–200. Only actual
-implemented library references contribute to usage today.
+implemented library references contribute to usage today. Eligibility-tag
+details can reference at most 128 download clients per media domain (matching
+the download-client scope write bound in migration `0092_download_client_capacity.sql`),
+so every accepted configuration up to 128 clients stays readable instead of
+failing with `503 tag_reference_invariant`. Pre-upgrade databases that already
+exceed 128 references keep their rows intact and return `503 tag_reference_invariant`
+until excess download clients or scopes are removed.
 
 Library create `settings` and the existing update, bulk, and editor patches accept:
 

@@ -56,17 +56,25 @@ file, database migration, PUT operation or restart endpoint in this delivery.
 
 The list is **fail-closed**: absent, empty or only spaces means no custom script
 runs. It is read once at startup, right after the host configuration and before
-the database is opened, and it is validated as strictly as the host lists. Any of
-these stops startup with `process_failed`, phase `script_configuration`, without
-echoing the value: a non-Unicode value (`invalid_environment_value`), more than
-16,384 bytes or 64 entries (`script_allowlist_too_large`), or a control byte, an
-empty interior or trailing entry, or an entry that is not an absolute normalized
-path or contains whitespace or `:` (`invalid_script_allowlist`). A partially
-applied list is never used, because it could allow a different file: a comma inside
-a path would split off a shorter path, and a colon- or space-separated list would
-otherwise become one entry that matches nothing. **Listed paths therefore cannot
-contain commas, colons or whitespace.** Only ASCII spaces around entries are
-stripped; duplicates are removed.
+the database is opened, and it is validated as strictly as the host lists. A
+refused value stops startup with one `process_failed` record, phase
+`script_configuration`, whose `error_class` names the reason without echoing the
+value:
+
+| `error_class` | Cause |
+| --- | --- |
+| `script_allowlist_non_unicode` | The value is not valid Unicode. |
+| `script_allowlist_too_large` | More than 16,384 bytes or 64 entries. |
+| `script_allowlist_control_byte` | A control byte (tab, CR, LF, NUL, DEL, ...) anywhere. |
+| `script_allowlist_empty_entry` | An empty interior or trailing entry, such as `/opt/a.sh,,/opt/b.sh` or `/opt/a.sh,` (entries are checked in order, so an earlier invalid entry such as a relative path is reported first). |
+| `script_allowlist_separator_in_entry` | Whitespace or `:` inside an entry: usually a space- or colon-separated list. |
+| `script_allowlist_invalid_path` | An entry that is not an absolute normalized path, including the tail of a path that contained a comma. |
+
+A partially applied list is never used, because it could allow a different file:
+a comma inside a path would split off a shorter path, and a colon- or
+space-separated list would otherwise become one entry that matches nothing.
+**Listed paths therefore cannot contain commas, colons or whitespace.** Only ASCII
+spaces around entries are stripped; duplicates are removed.
 
 A requested path runs only when it equals an entry byte for byte. There is no
 canonicalization, so a symlink or a `//` spelling must be listed as the

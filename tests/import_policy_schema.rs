@@ -156,7 +156,7 @@ async fn schema56_actual55_rollback_backup_reopen_and_constraints() -> Result<()
     let fc = fresh.connect().await?;
     assert_eq!(
         scalar(&fc, "SELECT max(version) FROM schema_migrations").await?,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     let defaults = dump(&fc, "SELECT * FROM import_policies ORDER BY media_type").await?;
     assert_eq!(defaults.len(), 2);

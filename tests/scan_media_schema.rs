@@ -184,7 +184,7 @@ async fn schema57_actual56_preserves_published_rows_rollback_backup_and_reopen()
     let fc = fresh.connect().await?;
     assert_eq!(
         scalar(&fc, "SELECT max(version) FROM schema_migrations").await?,
-        85 // Reasoning: preserved main histories append tracker breadth and Wanted receipts; fresh history is 85.
+        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
     );
     let path = s.0.join("old.db");
     let old = predecessor(&fc, &path).await?;

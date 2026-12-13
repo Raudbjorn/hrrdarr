@@ -659,6 +659,14 @@ fn quarantine(paths: &Paths, reason: &'static str) -> Result<RestoreOutcome, cra
 
 fn apply(db_path: &Path) -> Result<RestoreOutcome, crate::db::Error> {
     let paths = Paths::new(db_path)?;
+    // A missing database directory cannot hold pending restore state or a live database to
+    // replace. Leave it to the database open, which reports the misconfigured path in its own
+    // startup phase, instead of failing here while trying to create the lock file.
+    match fs::symlink_metadata(&paths.dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RestoreOutcome::None),
+        Err(e) => return Err(e.into()),
+        Ok(_) => {}
+    }
     // Lock before even looking for pending state. Another startup may temporarily have no
     // live database, or may have just consumed pending state but not yet released ownership.
     // This guard stays in the blocking task even if its async caller times out.
@@ -926,6 +934,16 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn missing_database_directory_has_no_pending_restore_and_creates_nothing() {
+        let fixture = RecoveryFixture::new();
+        let missing = fixture.0.join("missing-directory");
+        let outcome = apply(&missing.join("custom.db")).unwrap();
+        assert!(matches!(outcome, RestoreOutcome::None));
+        // No lock file or directory is created: the database open owns that failure.
+        assert!(!missing.exists());
     }
 
     #[test]

@@ -366,4 +366,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "wanted_search_receipts",
         include_str!("../../migrations/0091_wanted_search_receipts.sql"),
     ),
+    (
+        "download_client_capacity",
+        include_str!("../../migrations/0092_download_client_capacity.sql"),
+    ),
 ];
