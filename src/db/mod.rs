@@ -20,7 +20,9 @@ pub mod collection_policy_recovery;
 mod convert;
 pub mod custom_formats;
 pub mod draft_conversion;
+mod remote;
 pub use convert::{ConversionReport, convert_premerge_pr32, premerge_ledger};
+pub use remote::{RemoteConnector, RemoteStream};
 
 const MIGRATIONS: &[(&str, &str)] = &[
     (
@@ -581,8 +583,21 @@ impl Database {
         Ok(db)
     }
 
+    /// Remote libSQL over HTTP(S), verifying TLS with the platform verifier.
     pub async fn open_remote(url: String, token: String) -> Result<Self, Error> {
-        let inner = libsql::Builder::new_remote(url, token).build().await?;
+        Self::open_remote_with_connector(url, token, RemoteConnector::platform()?).await
+    }
+
+    /// Remote libSQL through an explicit connector, for example one trusting a private root.
+    pub async fn open_remote_with_connector(
+        url: String,
+        token: String,
+        connector: RemoteConnector,
+    ) -> Result<Self, Error> {
+        let inner = libsql::Builder::new_remote(url, token)
+            .connector(connector)
+            .build()
+            .await?;
         let engine = storage_engine(&inner.connect()?).await?;
         let db = Self {
             inner,

@@ -8,51 +8,123 @@ movies modelled as separate domains rather than movies-as-episodes.
 Stack: Rust (Axum, tokio), libSQL (embedded or Turso), Svelte 5 + Vite frontend.
 
 > **Status: work in progress, not usable as a Sonarr/Radarr replacement.**
-> The parity ledger tracked locally (not published) had 278 rows on 2026-10-03:
-> 45 Verified, 68 Partial, 136 Missing, 29 Blocked. A passing build is not parity;
-> see "What is and is not claimed" below.
+> Row-level TV/movie scope, status, evidence and deferred work are tracked in the public
+> [parity and deferred-work ledger](docs/parity-ledger.md), last reconciled against the source
+> on 2026-12-13. A passing build is not parity; see "What is and is not claimed" below.
 
 ## What exists
 
+Summary of the current source; each linked contract under `docs/` states its own evidence
+and what it does not claim.
+
 - Separate TV (series, season, episode, episode file) and movie (movie, metadata,
-  movie file, credits) schemas with typed media targets, so a movie and an episode with
-  the same numeric ID never collide. 49 ordered, checksummed migrations.
+  movie file, collection, credits) schemas with typed media targets, so a movie and an
+  episode with the same numeric ID never collide. Ordered, checksummed migrations are
+  registered in `MIGRATIONS` in [src/db/mod.rs](src/db/mod.rs) (SQL under `migrations/`).
 - Sonarr and Radarr snapshot importers (separate readers, namespaced source IDs,
-  dry-run reconciliation, idempotent replay).
-- Providers: Torznab/Newznab indexers and qBittorrent, with encrypted credentials.
-- Persistent command queue, scheduler, RSS sync and download polling with restart recovery.
+  dry-run reconciliation, idempotent replay); see [docs/snapshot-import.md](docs/snapshot-import.md).
+- Indexers: Newznab, Torznab, a generic torrent RSS feed and nine tracker indexers
+  (BroadcasTheNet, Fanzub, FileList, HDBits, IPTorrents, Nyaa, PassThePopcorn,
+  TorrentLeech, TorrentPotato). Download clients: qBittorrent, Transmission, Deluge,
+  rTorrent, uTorrent, Aria2, Flood, Synology Download Station, SABnzbd and NZBGet.
+  Provider credentials are encrypted with `HRRDARR_PROVIDER_KEY`. Every provider
+  protocol is tested only against in-process fake servers; see
+  [docs/provider-config.md](docs/provider-config.md) and [docs/indexer-breadth.md](docs/indexer-breadth.md).
+- Notifications (22 provider types, [docs/notifications.md](docs/notifications.md)) and
+  import lists with exclusions (12 list types, [docs/import-lists.md](docs/import-lists.md)).
+- Persistent command queue and scheduler: RSS sync, download polling, health checks,
+  backups, recycle-bin cleanup, housekeeping, import-list sync and collection refresh,
+  with restart recovery.
 - Search, decision engine and grab for both domains, including the user-invoked-search
-  availability exception; quality/release/delay profiles, custom formats, tags.
-- Import pipeline: copy/move/hardlink, naming, same-path replacement with recovery.
-- Health checks, a read-only movie credits API, and a Svelte UI covering library,
-  activity, provider, profile, tag and health screens.
+  availability exception; wanted (missing/cutoff-unmet) lists and a calendar with an iCal
+  feed; quality/release/delay profiles, custom formats, tags and auto-tagging.
+- Import pipeline: manual import, downloaded-folder scans, completed-download handling,
+  copy/move/hardlink, naming and rename, same-path replacement with recovery, recycle bin.
+- Health checks, backup/restore, movie collections and credits, and a Svelte UI whose
+  views are listed in [docs/frontend-routes.md](docs/frontend-routes.md).
 
-Many areas are partial (for example collections, notifications, remaining indexer and
-download-client providers, metadata consumers, wanted/calendar, system/backup) or blocked
-on verification; those are tracked as work, not hidden.
+Many areas are partial or missing: for example metadata consumers (NFO/artwork files),
+authentication and API keys, logs, updates and system status, several download-client and
+notification providers, movie discovery, advanced TV numbering and season packs, and
+deeper failed-download handling. Each gap is a row in the
+[ledger](docs/parity-ledger.md), linked to an issue where one exists.
 
-## Build and run
+## Development quickstart
 
-Requires the pinned toolchain in `rust-toolchain.toml` (Rust 1.98.1) and Node for the frontend.
+Prerequisites, all reproducible from checked-in files:
+
+- Rust: the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) (Rust 1.98.1 with
+  rustfmt); `rustup` installs it on first use. Builds use the checked-in `Cargo.lock` (`--locked`).
+- Node.js: the major version in [.nvmrc](.nvmrc) (26, LTS). The pinned Vite/Svelte tooling
+  accepts `^20.19 || ^22.12 || >=24`; CI and the observation below used Node 26. Frontend
+  dependencies install from `frontend/package-lock.json` with `npm ci`.
+- `ffprobe` on `PATH` is not needed to start the backend, which logs the media-probe
+  capability at startup; probe-dependent import and scan behavior is described in
+  [docs/downloaded-scan.md](docs/downloaded-scan.md). Two library tests require a working
+  installed `ffprobe` (issue #39).
+
+The development setup runs two loopback listeners:
+
+| Process | Default address | Change with |
+| --- | --- | --- |
+| Backend API (`cargo run`) | `http://127.0.0.1:8760` | `HRRDARR_BIND` |
+| Vite dev server (`npm run dev`) | `http://127.0.0.1:5173` | `npm --prefix frontend run dev -- --port <port>` |
+
+Terminal 1, the backend on a scratch database (any writable path works):
 
 ```sh
-HRRDARR_DATABASE_PATH=/tmp/hrrdarr.db cargo run
+scratch=$(mktemp -d) && env -u TURSO_DATABASE_URL -u TURSO_AUTH_TOKEN \
+  HRRDARR_DATABASE_PATH="$scratch/hrrdarr.db" cargo run --locked
 ```
+
+Wait for `hrrdarr listening on http://127.0.0.1:8760`.
+
+Terminal 2, the frontend with its development API proxy:
+
+```sh
+npm --prefix frontend ci
+HRRDARR_API_ORIGIN=http://127.0.0.1:8760 npm --prefix frontend run dev
+```
+
+Open `http://127.0.0.1:5173/`. Vite proxies `/api` and `/feed` to `HRRDARR_API_ORIGIN`, which
+must be the backend's HTTP(S) origin without credentials, path, query or fragment; if you
+changed `HRRDARR_BIND`, use the same address here. Check that API requests reach the backend
+through the frontend origin:
+
+```sh
+curl -s http://127.0.0.1:5173/api/v1/tv/series   # {"items":[],"total":0,"limit":100,"offset":0}
+curl -s http://127.0.0.1:5173/api/v1/movies      # same shape, movie domain
+```
+
+Without `HRRDARR_API_ORIGIN`, Vite configures no proxy: the same requests return the HTML app
+shell (`200 text/html`) instead of JSON, and the UI cannot load data.
+
+Observed on 2026-12-13 at commit `91e9e77` (Linux, Rust 1.98.1, Node 26.12): these exact steps
+served the UI (rendered in headless Chromium, showing the empty TV library) and returned JSON for
+both requests through the Vite origin; without the variable both returned `text/html`. The
+quickstart leaves `HRRDARR_ALLOWED_HOSTS` unset; the proxy was not checked with host filtering
+enabled.
+
+This is a development arrangement only. The backend does not serve the built frontend
+(`npm --prefix frontend run build` writes `frontend/dist/`), and no production or static-serving
+deployment is implemented or verified in this repository. The API has no authentication
+(`GET /api/v1/config/host` reports `"authentication":"none"`); keep both listeners on loopback or
+behind your own network controls. See [docs/host-api.md](docs/host-api.md).
 
 | Variable | Purpose |
 | --- | --- |
-| `HRRDARR_DATABASE_PATH` | Embedded database file (default `hrrdarr.db`). |
-| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Use a Turso/libSQL endpoint instead. |
+| `HRRDARR_DATABASE_PATH` | Embedded database file (default `hrrdarr.db` in the working directory). |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Use a Turso/libSQL endpoint instead (both required). |
 | `HRRDARR_BIND` | Listen address (default `127.0.0.1:8760`). |
-| `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host and network allow-lists. |
-| `HRRDARR_PROVIDER_KEY` | Hex key used to encrypt provider credentials. |
+| `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host and network allow-lists (unset: disabled). |
+| `HRRDARR_PROVIDER_KEY` | 64 hex characters (AES-256 key) used to encrypt provider, notification and list credentials. |
 | `HRRDARR_ALLOWED_SCRIPT_PATHS` | Exact executables Custom Script notifications may run; absent means none ([details](docs/host-api.md#custom-script-executable-allowlist)). |
-
-Frontend: `cd frontend && npm install && npm run dev`.
+| `HRRDARR_API_ORIGIN` | Frontend development only: backend origin for the Vite proxy. |
 
 ## Verify
 
 ```sh
+npm --prefix frontend ci
 cargo fmt --check
 cargo check --locked
 cargo test --locked
@@ -62,11 +134,49 @@ npm --prefix frontend run build
 git diff --check
 ```
 
+On Linux, run the Rust suite with `TMPDIR` on an executable tmpfs separate from `/dev/shm`
+(used as the second device in recycle tests). CI mounts a private 2 GiB tmpfs for this step.
+The scan-cleanup and rename replacement tests assume that recreating a path immediately
+gives it a different inode. Both failed on the [runner's default filesystem](https://github.com/Raudbjorn/hrrdarr/actions/runs/49112201628/job/151074448258).
+Passing on tmpfs does not establish that replacements are safe when an inode is reused.
+
 Some test suites are timing-sensitive; run them serially (`-- --test-threads=1`) on a
 loaded machine. Browser workflows use the Playwright version locked in
 `frontend/package-lock.json` against a fixture server; `npm --prefix frontend run browser:install`
 downloads its matching Chromium and `npm --prefix frontend run browser:smoke` runs a self-contained
 browser regression (see [browser toolchain](docs/library-ui.md#browser-toolchain)).
+
+## Continuous integration
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the commands above on every pull
+request (including dependency-only updates), on pushes to `main`, and on manual dispatch. It
+installs Rust from `rust-toolchain.toml`, Node from `.nvmrc`, and dependencies from
+`Cargo.lock` and `frontend/package-lock.json`; it uses no private services, credentials or
+ignored research files.
+
+| Check (job name) | Commands | Time bound |
+| --- | --- | --- |
+| Rust format, locked build and whitespace | `cargo fmt --check`, `cargo check --locked --all-targets`, `git diff --check` over the changed commits | 30 min |
+| Rust tests | Four parallel groups with `npm ci` and `ffprobe`: `cargo test --locked` for library, binaries and doctests on one runner, integration targets on three others | 120 min per group, 5 min for the final check |
+| Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
+
+CI sorts the integration test names from `cargo metadata` and assigns every third target to
+each integration runner. The groups run independently so one failure does not cancel the
+others. Require the single **Rust tests** check, which waits for all four groups to pass.
+
+CI checks whitespace against the PR merge's first parent, the previous `main` tip on a push,
+or the last commit's parent on manual dispatch. If a push's previous tip is unavailable
+(for example, after a force push) or a manual run has no parent, CI checks the entire tree.
+
+All three should be required before merge. Configuring branch protection is a separate
+repository-administration step; the workflow does not do it.
+
+Not run in CI: the `#[ignore]`d Rust tests (two real case-insensitive filesystem rename tests
+need `tests/support/with-casefold-dir.sh`, which requires tmpfs casefold on Linux 6.13 or later
+in an unprivileged user namespace; one manual browser fixture) and the opt-in Playwright scripts
+`frontend/tests/*-browser.mjs`. Each Rust group reports ignored tests from its test output.
+Known failing or timing-sensitive tests (for example #39, #40, #41, #60) are not skipped, so
+their failures stay visible in the checks.
 
 ## Repository layout
 
@@ -78,10 +188,9 @@ browser regression (see [browser toolchain](docs/library-ui.md#browser-toolchain
 
 ## Branches
 
-`main` is the accepted line of work (the `parity/loop` branch). The other `parity/*`
-branches are per-iteration worktree branches pushed for provenance: some are integrated
-into `main`, some are superseded, and some (for example `parity/iteration87-collections`)
-are stopped or blocked attempts preserved as-is. Do not assume any of them is mergeable.
+`main` is the accepted line of work. Other branches are short-lived working branches for
+pull requests; do not assume any of them is mergeable. Earlier per-iteration `parity/*`
+branches mentioned in older documents are no longer published.
 
 ## What is and is not claimed
 
@@ -90,6 +199,10 @@ databases only. Not claimed: compatibility with real Sonarr/Radarr instances, re
 indexers, download clients or metadata services, power-loss durability, multi-node
 operation, or wire compatibility with the Sonarr/Radarr V3 APIs. Upstream projects are
 requirements references only; no upstream code is copied or translated.
+
+Open dependency advisories that cannot yet be fixed, with their reachability assessment,
+mitigation and review conditions, are recorded in
+[docs/security-advisories.md](docs/security-advisories.md).
 
 ## License
 

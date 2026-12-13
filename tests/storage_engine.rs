@@ -249,3 +249,176 @@ async fn engine_preflight_local_and_remote_rejection_before_migration() {
     drop(local);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// Loopback-only TLS material for the remote-transport test: a private CA (its key was discarded
+// after signing) and a leaf for `localhost` / 127.0.0.1, valid until 2046. Regenerate with
+// openssl as described in tests/fixtures/remote-tls/README.md. No system trusts this CA.
+const TLS_CA: &[u8] = include_bytes!("fixtures/remote-tls/ca.cert.der");
+const TLS_LEAF: &[u8] = include_bytes!("fixtures/remote-tls/leaf.cert.der");
+const TLS_LEAF_KEY: &[u8] = include_bytes!("fixtures/remote-tls/leaf.key.der");
+
+fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+/// TLS-terminating loopback front for the plain Hrana fixture. Counts completed handshakes so
+/// the test can tell TLS sessions from plain HTTP and from rejected handshakes.
+async fn tls_front(
+    backend: std::net::SocketAddr,
+) -> (
+    std::net::SocketAddr,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    let config = rustls::ServerConfig::builder_with_provider(crypto())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(TLS_LEAF.to_vec())],
+            PrivatePkcs8KeyDer::from(TLS_LEAF_KEY.to_vec()).into(),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handshakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = handshakes.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (acceptor, counted) = (acceptor.clone(), counted.clone());
+            tokio::spawn(async move {
+                // A client that rejects the certificate aborts the handshake; drop the socket.
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Ok(mut upstream) = tokio::net::TcpStream::connect(backend).await else {
+                    return;
+                };
+                let _ = tokio::io::copy_bidirectional(&mut tls, &mut upstream).await;
+            });
+        }
+    });
+    (addr, handshakes, task)
+}
+
+/// libsql's own `tls` feature (legacy rustls 0.22 stack) is disabled; remote databases dial
+/// through `RemoteConnector`. This proves `https://` and `libsql://` URLs complete a verified
+/// rustls 0.23 handshake and run the real remote open path, `http://` stays plain, and the
+/// production verifier rejects a certificate from an untrusted CA before any SQL is sent.
+#[tokio::test]
+async fn remote_transport_verifies_tls_for_https_and_libsql_urls_and_keeps_plain_http() {
+    use hrrdarr::db::RemoteConnector;
+    use std::sync::atomic::Ordering;
+    let dir = std::env::temp_dir().join(format!("hrrdarr-remote-tls-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let local = Database::open_local(dir.join("db")).await.unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let fixture = Fixture {
+        conn: local.connect().await.unwrap(),
+        version: "3.45.1",
+        source_id: "abcdef",
+        reject_json: false,
+        requests: requests.clone(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let plain = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/v3/cursor", post(respond))
+        .route("/v3/pipeline", post(respond))
+        .with_state(fixture);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (tls, handshakes, front) = tls_front(plain).await;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(TLS_CA.to_vec()))
+        .unwrap();
+    let trusted = Arc::new(
+        rustls::ClientConfig::builder_with_provider(crypto())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    );
+    let open = |url: String, connector: RemoteConnector| {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            Database::open_remote_with_connector(url, "fixture-token".into(), connector),
+        )
+    };
+
+    // https:// by IP SAN, then libsql:// (libsql maps it to https://) by DNS SAN.
+    for url in [
+        format!("https://127.0.0.1:{}", tls.port()),
+        format!("libsql://localhost:{}", tls.port()),
+    ] {
+        let before = handshakes.load(Ordering::SeqCst);
+        requests.lock().unwrap().clear();
+        let remote = open(
+            url.clone(),
+            RemoteConnector::with_tls_config(trusted.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{url}: {e}"));
+        assert_eq!(remote.storage_engine().sqlite_version, "3.45.1");
+        assert!(!remote.permits_local_imports());
+        assert!(
+            handshakes.load(Ordering::SeqCst) > before,
+            "{url} did not use TLS"
+        );
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("schema_migrations")),
+            "{url} did not reach the migration path"
+        );
+    }
+
+    // Plain http:// through the same connector: works and performs no TLS handshake.
+    let before = handshakes.load(Ordering::SeqCst);
+    let remote = open(
+        format!("http://{plain}"),
+        RemoteConnector::with_tls_config(trusted.clone()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(remote.storage_engine().sqlite_version, "3.45.1");
+    assert_eq!(handshakes.load(Ordering::SeqCst), before);
+
+    // Production configuration (platform verifier) must refuse the private CA: the engine
+    // preflight fails before any statement reaches the fixture.
+    requests.lock().unwrap().clear();
+    let before = handshakes.load(Ordering::SeqCst);
+    let error = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        Database::open_remote(
+            format!("https://127.0.0.1:{}", tls.port()),
+            "fixture-token".into(),
+        ),
+    )
+    .await
+    .unwrap()
+    {
+        Ok(_) => panic!("untrusted certificate accepted"),
+        Err(e) => e,
+    };
+    let error = error.downcast_ref::<StorageCompatibilityError>().unwrap();
+    assert_eq!(error.capability, "engine identity");
+    assert!(error.engine.is_none());
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(handshakes.load(Ordering::SeqCst), before);
+
+    front.abort();
+    server.abort();
+    let _ = (front.await, server.await);
+    drop(remote);
+    drop(local);
+    std::fs::remove_dir_all(dir).unwrap();
+}
