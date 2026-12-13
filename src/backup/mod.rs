@@ -10,6 +10,7 @@
 //! A restore validates an archive completely, stages its database beside the live database and
 //! leaves a pending marker; the next startup consumes the marker before opening the database and
 //! retains the replaced database as a recoverable original. See `docs/backup.md`.
+mod aliases;
 pub(crate) mod archive;
 mod engine;
 mod restore;
@@ -360,7 +361,7 @@ pub(crate) fn resolve_folder(
 }
 
 /// Component-boundary overlap with any library declaration or recycle bin in either domain.
-/// Lexical only: bind mounts and symlink aliases are not detected.
+/// Lexical only; [`aliases_media`] adds symlink-resolved ancestry. Bind mounts are not detected.
 pub(crate) async fn overlaps_media(c: &libsql::Connection, folder: &str) -> Result<bool> {
     Ok(c.query(
         "SELECT EXISTS(SELECT 1 FROM (SELECT path p FROM root_folders UNION ALL SELECT path FROM series UNION ALL SELECT path FROM movies UNION ALL SELECT path FROM recycle_bin_settings WHERE path IS NOT NULL) WHERE rtrim(p,'/')=?1 OR substr(rtrim(p,'/'),1,length(?1)+1)=?1||'/' OR substr(?1,1,length(rtrim(p,'/'))+1)=rtrim(p,'/')||'/')",
@@ -372,6 +373,76 @@ pub(crate) async fn overlaps_media(c: &libsql::Connection, folder: &str) -> Resu
     .ok_or(storage())?
     .get::<i64>(0)?
         == 1)
+}
+
+/// Every library declaration and recycle bin in either domain, as stored.
+async fn protected_paths(c: &libsql::Connection) -> Result<Vec<String>> {
+    let mut rows = c
+        .query(
+            "SELECT path FROM root_folders UNION SELECT path FROM series UNION SELECT path FROM movies UNION SELECT path FROM recycle_bin_settings WHERE path IS NOT NULL",
+            (),
+        )
+        .await?;
+    let mut paths = Vec::new();
+    while let Some(row) = rows.next().await? {
+        paths.push(row.get::<String>(0)?);
+    }
+    Ok(paths)
+}
+/// Why a folder failed the resolved-ancestry check.
+pub(crate) enum AliasRefusal {
+    Overlap,
+    /// The folder itself could not be resolved (so it could not be created or written either).
+    Unresolvable,
+    TimedOut,
+    Storage,
+}
+/// Resolved-ancestry overlap: the folder and every protected path are compared lexically and
+/// after following symlinks, including through a nonexistent suffix. The filesystem work runs off
+/// the executor against `deadline`; `check` keeps the paths it has already resolved.
+pub(crate) async fn aliases_media(
+    c: &libsql::Connection,
+    check: aliases::FolderAliases,
+    deadline: Instant,
+) -> std::result::Result<aliases::FolderAliases, AliasRefusal> {
+    let protected = protected_paths(c)
+        .await
+        .map_err(|_| AliasRefusal::Storage)?;
+    let (check, outcome) = tokio::task::spawn_blocking(move || {
+        let mut check = check;
+        let outcome = check.overlaps(&protected, deadline);
+        (check, outcome)
+    })
+    .await
+    .map_err(|_| AliasRefusal::Storage)?;
+    match outcome {
+        Ok(false) => Ok(check),
+        Ok(true) => Err(AliasRefusal::Overlap),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Err(AliasRefusal::TimedOut),
+        Err(_) => Err(AliasRefusal::Unresolvable),
+    }
+}
+fn overlap_error() -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        "backup_folder_overlaps_library",
+        "The backup folder cannot be, contain, or be inside a root folder, library path or recycle bin",
+    )
+}
+fn unwritable() -> Error {
+    Error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "backup_folder_unwritable",
+        "The backup folder could not be created or written",
+    )
+}
+fn alias_error(refusal: AliasRefusal) -> Error {
+    match refusal {
+        AliasRefusal::Overlap => overlap_error(),
+        AliasRefusal::Unresolvable => unwritable(),
+        AliasRefusal::TimedOut => timeout(),
+        AliasRefusal::Storage => storage(),
+    }
 }
 
 fn settings_view(db: &Database, stored: Stored) -> BackupSettings {
@@ -708,41 +779,41 @@ async fn update_settings(
     })?;
     let folder = validate(&input)?;
     let now = crate::commands::now().map_err(|_| timeout())?;
+    let deadline = Instant::now() + Duration::from_secs(REQUEST_SECONDS);
     bounded(async {
         db_path(&state.db)?;
         let c = state.db.connect().await?;
+        let mut check = folder
+            .as_ref()
+            .map(|f| aliases::FolderAliases::new(std::path::PathBuf::from(f)));
         if let Some(folder) = &folder {
             if overlaps_media(&c, folder).await? {
-                return Err(Error(
-                    StatusCode::CONFLICT,
-                    "backup_folder_overlaps_library",
-                    "The backup folder cannot be, contain, or be inside a root folder, library path or recycle bin",
-                ));
+                return Err(overlap_error());
+            }
+            // Resolved ancestry is checked before the probe creates or writes anything.
+            if let Some(pending) = check.take() {
+                check = Some(aliases_media(&c, pending, deadline).await.map_err(alias_error)?);
             }
             let probe = std::path::PathBuf::from(folder);
             tokio::task::spawn_blocking(move || engine::probe_writable(&probe))
                 .await
                 .map_err(|_| io_error())?
-                .map_err(|_| {
-                    Error(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "backup_folder_unwritable",
-                        "The backup folder could not be created or written",
-                    )
-                })?;
+                .map_err(|_| unwritable())?;
         }
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
         let result = async {
-            // Recheck under the write lock so a concurrent library change cannot slip in.
+            // Recheck under the write lock so a concurrent library change cannot slip in; only
+            // protected paths not resolved above are resolved here.
             if let Some(folder) = &folder {
                 if overlaps_media(&tx, folder).await? {
-                    return Err(Error(
-                        StatusCode::CONFLICT,
-                        "backup_folder_overlaps_library",
-                        "The backup folder cannot be, contain, or be inside a root folder, library path or recycle bin",
-                    ));
+                    return Err(overlap_error());
+                }
+                if let Some(pending) = check.take() {
+                    aliases_media(&tx, pending, deadline)
+                        .await
+                        .map_err(alias_error)?;
                 }
             }
             let changed = tx

@@ -746,6 +746,146 @@ async fn settings_validate_folder_paths_and_move_publication() -> Result<(), Err
     Ok(())
 }
 
+/// Every entry below `dir`, relative and sorted, without following symlinks.
+fn tree(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            out.push(path.strip_prefix(dir).unwrap().display().to_string());
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused()
+-> Result<(), Error> {
+    use std::os::unix::fs::symlink;
+    let files = Sandbox::new();
+    let a = Instance::start(&files.db(), ApiLimits::default()).await;
+    // Compare against resolved locations even if the temp directory is itself a symlink.
+    let base = std::fs::canonicalize(&files.0)?;
+    let media = base.join("media");
+    std::fs::create_dir_all(media.join("Show"))?;
+    let real_movies = base.join("real-movies");
+    std::fs::create_dir(&real_movies)?;
+    // A root registered through a symlink: lexically unrelated to its real location.
+    symlink(&real_movies, base.join("movies-link"))?;
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin)?;
+    let text = |p: &Path| p.to_str().unwrap().to_owned();
+    let c = a.db.connect().await?;
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('tv',?1),('movies',?2)",
+        [text(&media), text(&base.join("movies-link"))],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(1,4401,'Alias Show',?1,1)",
+        [text(&media.join("Show"))],
+    )
+    .await?;
+    assert_eq!(
+        c.execute(
+            "UPDATE recycle_bin_settings SET path=?1 WHERE media_type='movies'",
+            [text(&bin)],
+        )
+        .await?,
+        1
+    );
+    symlink(&media, base.join("alias-root"))?;
+    symlink(media.join("Show"), base.join("alias-child"))?;
+    symlink(&media, base.join("alias-parent"))?;
+    std::fs::create_dir(base.join("links"))?;
+    symlink(&base, base.join("links/top"))?;
+    symlink(&bin, base.join("alias-bin"))?;
+    symlink(media.join("future"), base.join("dangling"))?;
+    let protected = || vec![tree(&media), tree(&real_movies), tree(&bin)];
+    let before = protected();
+    let update = |folder: &Path| json!({"revision":1,"folder":text(folder),"interval_days":3,"retention_days":10});
+    for (folder, case) in [
+        (base.join("alias-root"), "symlink to a root folder"),
+        (
+            base.join("alias-child"),
+            "symlink to a series folder below a root",
+        ),
+        (
+            base.join("alias-parent/new/backups"),
+            "symlinked parent with a nonexistent suffix",
+        ),
+        (
+            base.join("links/top"),
+            "symlink to an ancestor of every root",
+        ),
+        (base.join("alias-bin"), "symlink to a recycle bin"),
+        (
+            base.join("real-movies/backups"),
+            "real path below a root registered through a symlink",
+        ),
+        (base.join("dangling/x"), "dangling symlink into a root"),
+    ] {
+        let (got, body) = call(
+            &a.origin(),
+            "PUT",
+            "/api/v1/system/backup-settings",
+            Some(update(&folder)),
+        )
+        .await;
+        assert_eq!(
+            (got, body["error"]["code"].as_str().unwrap_or("")),
+            (409, "backup_folder_overlaps_library"),
+            "{case}"
+        );
+    }
+    assert_eq!(
+        protected(),
+        before,
+        "no probe, folder or archive was written into a protected tree"
+    );
+    assert!(!media.join("new").exists() && !media.join("future").exists());
+    assert_eq!(
+        scalar(&a.db, "SELECT revision FROM backup_settings").await,
+        1,
+        "rejections change nothing"
+    );
+
+    // A symlinked backup folder pointing outside every protected path remains supported.
+    let external = base.join("external/archives");
+    std::fs::create_dir_all(&external)?;
+    let link = base.join("external-link");
+    symlink(&external, &link)?;
+    let (got, saved) = call(
+        &a.origin(),
+        "PUT",
+        "/api/v1/system/backup-settings",
+        Some(update(&link)),
+    )
+    .await;
+    assert_eq!(got, 200, "{saved}");
+    let done = manual_backup(&a).await;
+    assert_eq!(
+        names_in(&external.join("manual")),
+        [done["backup_name"].as_str().unwrap().to_owned()]
+    );
+    // The same setting re-pointed into the library is refused before anything is created.
+    std::fs::remove_file(&link)?;
+    symlink(&media, &link)?;
+    let failure = backup::create_backup(&a.db, BackupType::Manual, BackupLimits::command())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.0, "backup_folder_unsafe");
+    assert_eq!(protected(), before);
+    a.stop().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restore_refuses_corrupt_tampered_newer_and_traversal_inputs_without_live_change()
 -> Result<(), Error> {

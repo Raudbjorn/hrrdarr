@@ -1,8 +1,9 @@
 //! Backup creation: private staging, consistent snapshot, manifest, archive verification,
 //! no-clobber publication, then retention pruning of the same type only after success.
 use super::{
-    BackupFile, BackupManifest, BackupType, DATABASE_NAME, MANIFEST_FORMAT, MANIFEST_NAME,
-    ManifestFile, ManifestMigration, ManifestSecrets, archive,
+    AliasRefusal, BackupFile, BackupManifest, BackupType, DATABASE_NAME, MANIFEST_FORMAT,
+    MANIFEST_NAME, ManifestFile, ManifestMigration, ManifestSecrets, aliases::FolderAliases,
+    archive,
 };
 use crate::db::{self, Database, SnapshotOpen};
 use std::{
@@ -583,8 +584,12 @@ async fn encrypted_credentials(path: PathBuf) -> u64 {
     count.await.unwrap_or(0)
 }
 
-/// Settings and the resolved folder, with the media-overlap guard.
-async fn destination(db: &Database) -> Result<(PathBuf, i64), BackupFailure> {
+/// Settings and the resolved folder, with the media-overlap guard (lexical, then resolved
+/// ancestry). Runs before anything is created in the folder.
+async fn destination(
+    db: &Database,
+    deadline: Instant,
+) -> Result<(PathBuf, i64, FolderAliases), BackupFailure> {
     let path = db.local_path().ok_or(LOCAL_ONLY)?.to_path_buf();
     let c = db.connect().await.map_err(|_| STORAGE)?;
     let stored = super::read_settings(&c).await.map_err(|_| STORAGE)?;
@@ -596,7 +601,15 @@ async fn destination(db: &Database) -> Result<(PathBuf, i64), BackupFailure> {
     {
         return Err(UNSAFE);
     }
-    Ok((folder, stored.retention_days))
+    let aliases = super::aliases_media(&c, FolderAliases::new(folder.clone()), deadline)
+        .await
+        .map_err(|refusal| match refusal {
+            AliasRefusal::Overlap => UNSAFE,
+            AliasRefusal::Unresolvable => FOLDER,
+            AliasRefusal::TimedOut => TIMEOUT,
+            AliasRefusal::Storage => STORAGE,
+        })?;
+    Ok((folder, stored.retention_days, aliases))
 }
 
 enum Source {
@@ -614,7 +627,7 @@ async fn run(
     let started = Instant::now();
     let deadline = started + limits.budget;
     let created_at = now();
-    let (folder, retention_days) = destination(db).await?;
+    let (folder, retention_days, mut aliases) = destination(db, deadline).await?;
     let prepare_folder = folder.clone();
     let (type_dir, staging) =
         tokio::task::spawn_blocking(move || prepare(&prepare_folder, backup_type))
@@ -709,6 +722,14 @@ async fn run(
         )?;
         if Instant::now() > deadline {
             return Err(TIMEOUT);
+        }
+        // A symlink swapped onto a protected path since `destination` is refused here, just
+        // before publication (a swap after this point is not detected).
+        match aliases.recheck(deadline) {
+            Ok(false) => {}
+            Ok(true) => return Err(UNSAFE),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(TIMEOUT),
+            Err(_) => return Err(FOLDER),
         }
         let name = publish(&partial, &type_dir, created_at)?;
         let backup = BackupFile {
