@@ -187,17 +187,6 @@ fn invalid_environment_values_have_safe_phase_diagnostics() {
             "https://sentinel-invalid-host",
             "host_configuration",
         ),
-        // A partial script allowlist could allow a different file; it stops startup instead.
-        (
-            "HRRDARR_ALLOWED_SCRIPT_PATHS",
-            "/opt/sentinel/hook,relative-sentinel",
-            "script_configuration",
-        ),
-        (
-            "HRRDARR_ALLOWED_SCRIPT_PATHS",
-            "/opt/sentinel/a.sh:/opt/sentinel/b.sh",
-            "script_configuration",
-        ),
         (
             "HRRDARR_DATABASE_PATH",
             "sentinel-missing-directory/db",
@@ -211,6 +200,35 @@ fn invalid_environment_values_have_safe_phase_diagnostics() {
         assert_eq!(event["phase"], phase);
         assert!(event["error_class"].is_string());
         assert!(!output.contains("sentinel"));
+    }
+}
+
+#[test]
+fn invalid_script_allowlists_stop_startup_with_their_reason_and_no_value() {
+    // A partial list could allow a different file (a comma inside a path) or nothing at all
+    // (a space- or colon-separated list), so each stops startup and says why.
+    for (value, reason) in [
+        (
+            "/opt/sentinel/notify,v2-sentinel.sh",
+            "script_allowlist_invalid_path",
+        ),
+        (
+            "/opt/sentinel/a.sh:/opt/sentinel/b.sh",
+            "script_allowlist_separator_in_entry",
+        ),
+        (
+            "/opt/sentinel/a.sh /opt/sentinel/b.sh",
+            "script_allowlist_separator_in_entry",
+        ),
+        ("/opt/sentinel/a.sh,,/opt/b", "script_allowlist_empty_entry"),
+    ] {
+        let (status, output) = run(&[("HRRDARR_ALLOWED_SCRIPT_PATHS", value)]);
+        assert!(!status.success());
+        let event: Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["event"], "process_failed");
+        assert_eq!(event["phase"], "script_configuration");
+        assert_eq!(event["error_class"], reason, "{value:?}");
+        assert!(!output.contains("sentinel"), "{output}");
     }
 }
 

@@ -47,34 +47,68 @@ pub const ALLOWED_SCRIPT_PATHS_ENV: &str = "HRRDARR_ALLOWED_SCRIPT_PATHS";
 const MAX_ALLOWLIST_BYTES: usize = 16 * 1024;
 const MAX_ALLOWLIST_ENTRIES: usize = 64;
 
+/// Why an allowlist value was refused. The startup failure reports [`Self::code`] as its class so
+/// the operator can tell the cases apart; the value itself is never echoed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowlistError {
+    NonUnicode,
+    TooLarge,
+    ControlByte,
+    EmptyEntry,
+    /// Not an absolute normalized path (`validate_path`).
+    InvalidPath,
+    /// Whitespace or `:` inside an entry: almost always a space- or PATH-style list.
+    SeparatorInEntry,
+}
+impl AllowlistError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NonUnicode => "script_allowlist_non_unicode",
+            Self::TooLarge => "script_allowlist_too_large",
+            Self::ControlByte => "script_allowlist_control_byte",
+            Self::EmptyEntry => "script_allowlist_empty_entry",
+            Self::InvalidPath => "script_allowlist_invalid_path",
+            Self::SeparatorInEntry => "script_allowlist_separator_in_entry",
+        }
+    }
+}
+impl std::fmt::Display for AllowlistError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+impl std::error::Error for AllowlistError {}
+
 /// Parses the comma-separated allowlist strictly, like the host lists: a value that is empty or
 /// only ASCII spaces is an empty allowlist (every script refused); otherwise any control byte, empty
 /// entry, path `validate_path` rejects, or entry holding whitespace or `:` rejects the whole value.
 /// A partially applied list could allow a different file than intended: a comma inside a path
 /// splits it into a shorter path, and a colon- or space-separated list would be kept as one
 /// unmatchable entry. Only ASCII spaces around entries are stripped; duplicates are removed.
-pub fn parse_allowlist(raw: &str) -> Result<Vec<String>, &'static str> {
+pub fn parse_allowlist(raw: &str) -> Result<Vec<String>, AllowlistError> {
     if raw.len() > MAX_ALLOWLIST_BYTES {
-        return Err("script_allowlist_too_large");
+        return Err(AllowlistError::TooLarge);
     }
     if raw.chars().any(char::is_control) {
-        return Err("invalid_script_allowlist");
+        return Err(AllowlistError::ControlByte);
     }
     if raw.trim_matches(' ').is_empty() {
         return Ok(Vec::new());
     }
     let entries: Vec<&str> = raw.split(',').map(|e| e.trim_matches(' ')).collect();
     if entries.len() > MAX_ALLOWLIST_ENTRIES {
-        return Err("script_allowlist_too_large");
+        return Err(AllowlistError::TooLarge);
     }
     let mut allowed: Vec<String> = Vec::with_capacity(entries.len());
     for entry in entries {
-        if entry.is_empty()
-            || validate_path(entry).is_err()
-            || entry.contains(':')
-            || entry.chars().any(char::is_whitespace)
-        {
-            return Err("invalid_script_allowlist");
+        if entry.is_empty() {
+            return Err(AllowlistError::EmptyEntry);
+        }
+        if entry.contains(':') || entry.chars().any(char::is_whitespace) {
+            return Err(AllowlistError::SeparatorInEntry);
+        }
+        if validate_path(entry).is_err() {
+            return Err(AllowlistError::InvalidPath);
         }
         if !allowed.iter().any(|known| known == entry) {
             allowed.push(entry.to_owned());
@@ -84,16 +118,15 @@ pub fn parse_allowlist(raw: &str) -> Result<Vec<String>, &'static str> {
 }
 
 /// Reads [`ALLOWED_SCRIPT_PATHS_ENV`] once at startup. Absent means an empty allowlist; a
-/// non-Unicode or invalid value is an error the caller must treat as fatal. Errors are class codes
-/// only and never echo the value.
-pub fn allowlist_from_env() -> Result<Vec<String>, &'static str> {
+/// non-Unicode or invalid value is an error the caller must treat as fatal.
+pub fn allowlist_from_env() -> Result<Vec<String>, AllowlistError> {
     allowlist_from(std::env::var_os(ALLOWED_SCRIPT_PATHS_ENV))
 }
 
-fn allowlist_from(raw: Option<std::ffi::OsString>) -> Result<Vec<String>, &'static str> {
+fn allowlist_from(raw: Option<std::ffi::OsString>) -> Result<Vec<String>, AllowlistError> {
     match raw {
         None => Ok(Vec::new()),
-        Some(raw) => parse_allowlist(raw.to_str().ok_or("invalid_environment_value")?),
+        Some(raw) => parse_allowlist(raw.to_str().ok_or(AllowlistError::NonUnicode)?),
     }
 }
 
@@ -456,29 +489,41 @@ mod tests {
         );
         assert_eq!(parse_allowlist(""), Ok(vec![]));
         assert_eq!(parse_allowlist("   "), Ok(vec![]));
-        // Each of these would otherwise allow nothing, or a different file, without a signal.
-        for bad in [
-            "/opt/a.sh:/opt/b.sh",     // PATH-style separator kept as one entry
-            "/opt/a.sh /opt/b.sh",     // space-separated list kept as one entry
-            "/opt/hooks/notify,v2.sh", // comma inside a path splits off a shorter path
-            "relative.sh,/opt/ok",     // one bad entry refuses the whole list
-            "/a/../b",                 // not normalized
-            "/opt/ok,",                // trailing empty entry
-            "/opt/ok,,/opt/other",     // interior empty entry
-            " , ",                     // only separators
-            "/opt/ok\t,/opt/other",    // control byte
-            "\t/opt/ok",               // control byte that trim() would have stripped
+        // Each of these would otherwise allow nothing, or a different file, without a signal. The
+        // whole value is refused, with a reason the startup failure reports.
+        use AllowlistError::*;
+        for (bad, reason) in [
+            ("/opt/a.sh:/opt/b.sh", SeparatorInEntry), // PATH-style list kept as one entry
+            ("/opt/a.sh /opt/b.sh", SeparatorInEntry), // space-separated list kept as one entry
+            ("/opt/hooks/notify,v2.sh", InvalidPath),  // a comma would allow /opt/hooks/notify
+            ("relative.sh,/opt/ok", InvalidPath),      // one bad entry refuses the whole list
+            ("/a/../b", InvalidPath),                  // not normalized
+            ("/opt/ok,", EmptyEntry),                  // trailing empty entry
+            ("/opt/ok,,/opt/other", EmptyEntry),       // interior empty entry
+            (" , ", EmptyEntry),                       // only separators
+            ("/opt/ok\t,/opt/other", ControlByte),     // control byte
+            ("\t/opt/ok", ControlByte),                // one that trim() would have stripped
         ] {
-            assert_eq!(
-                parse_allowlist(bad),
-                Err("invalid_script_allowlist"),
-                "{bad:?}"
-            );
+            assert_eq!(parse_allowlist(bad), Err(reason), "{bad:?}");
         }
         let many = vec!["/opt/hook"; MAX_ALLOWLIST_ENTRIES + 1].join(",");
-        assert_eq!(parse_allowlist(&many), Err("script_allowlist_too_large"));
+        assert_eq!(parse_allowlist(&many), Err(TooLarge));
         let long = format!("/{}", "a".repeat(MAX_ALLOWLIST_BYTES));
-        assert_eq!(parse_allowlist(&long), Err("script_allowlist_too_large"));
+        assert_eq!(parse_allowlist(&long), Err(TooLarge));
+        // Distinct, value-free codes for the startup failure.
+        let codes: std::collections::BTreeSet<_> = [
+            NonUnicode,
+            TooLarge,
+            ControlByte,
+            EmptyEntry,
+            InvalidPath,
+            SeparatorInEntry,
+        ]
+        .map(AllowlistError::code)
+        .into_iter()
+        .collect();
+        assert_eq!(codes.len(), 6);
+        assert_eq!(NonUnicode.to_string(), "script_allowlist_non_unicode");
     }
     #[test]
     fn allowlist_source_is_fail_closed_and_reports_counts_only() {
@@ -489,7 +534,7 @@ mod tests {
             let non_utf8 = std::ffi::OsString::from_vec(b"/opt/ok,/opt/\xff".to_vec());
             assert_eq!(
                 allowlist_from(Some(non_utf8)),
-                Err("invalid_environment_value"),
+                Err(AllowlistError::NonUnicode),
                 "one non-Unicode byte refuses the value instead of silently shrinking it"
             );
         }

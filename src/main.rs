@@ -78,6 +78,11 @@ impl ProcessFailure {
             .into()
         } else if error.is::<hrrdarr::db::StorageCompatibilityError>() {
             "storage_compatibility".into()
+        } else if let Some(error) =
+            error.downcast_ref::<hrrdarr::notifications::script::AllowlistError>()
+        {
+            // A fixed code naming why the list was refused; it never contains the value.
+            error.code().into()
         } else {
             "configuration_or_operation".into()
         };
