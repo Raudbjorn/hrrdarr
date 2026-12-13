@@ -513,9 +513,6 @@ fn display_name(rpc: &Rpc<'_, '_>, raw: &str) -> String {
 
 struct Active {
     id: i64,
-    raw_name: String,
-    filename: String,
-    category: String,
     item: DownloadItem,
 }
 /// Queue groups in server order; `ahead` accumulates remaining bytes ahead of each job across
@@ -593,8 +590,9 @@ fn queue_item(
     progress: QueueProgress,
 ) -> Result<Active> {
     let id = nzb_id(group, "NZBID")?;
-    let raw_name = text(group, "NZBName", 2048)?.to_owned();
-    let filename = optional_text(group, "NZBFilename", 2048)?.to_owned();
+    let raw_name = text(group, "NZBName", 2048)?;
+    // Validated like every other queue field; NZBGet's own file name is not retained.
+    optional_text(group, "NZBFilename", 2048)?;
     let category = optional_text(group, "Category", 256)?.to_owned();
     let eta = if progress.paused || global.rate == 0 {
         None
@@ -605,8 +603,8 @@ fn queue_item(
     let item = DownloadItem {
         hash: remote_id(id),
         domain,
-        name: display_name(rpc, &raw_name),
-        category: category.clone(),
+        name: display_name(rpc, raw_name),
+        category,
         status: progress.status,
         diagnostic: progress.diagnostic,
         progress: if progress.size == 0 {
@@ -623,19 +621,12 @@ fn queue_item(
         seeding_seconds: None,
         completed: false,
     };
-    Ok(Active {
-        id,
-        raw_name,
-        filename,
-        category,
-        item,
-    })
+    Ok(Active { id, item })
 }
 
 struct Finished {
     id: i64,
     raw_name: String,
-    category: String,
     item: DownloadItem,
     storage: String,
     deleted: bool,
@@ -757,7 +748,7 @@ fn history_item(rpc: &Rpc<'_, '_>, entry: &Value, domain: MediaDomain) -> Result
         hash: remote_id(id),
         domain,
         name: display_name(rpc, &name),
-        category: category.clone(),
+        category,
         status,
         diagnostic,
         progress: if completed { 1.0 } else { 0.0 },
@@ -773,7 +764,6 @@ fn history_item(rpc: &Rpc<'_, '_>, entry: &Value, domain: MediaDomain) -> Result
     Ok(Finished {
         id,
         raw_name: name,
-        category,
         item,
         storage,
         deleted: deleted_by_user,

@@ -88,25 +88,6 @@ pub enum Condition {
     Collection(IntegerValues),
 }
 impl Condition {
-    fn implementation(&self) -> &'static str {
-        match self {
-            Self::Genre(_) => "genre",
-            Self::Keyword(_) => "keyword",
-            Self::Network(_) => "network",
-            Self::Studio(_) => "studio",
-            Self::OriginalCountry(_) => "original_country",
-            Self::Year(_) => "year",
-            Self::Runtime(_) => "runtime",
-            Self::RootFolder(_) => "root_folder",
-            Self::OriginalLanguage(_) => "original_language",
-            Self::QualityProfile(_) => "quality_profile",
-            Self::SeriesType(_) => "series_type",
-            Self::Status(_) => "status",
-            Self::MinimumAvailability(_) => "minimum_availability",
-            Self::Monitored(_) => "monitored",
-            Self::Collection(_) => "collection",
-        }
-    }
     fn allowed(&self, d: MediaDomain) -> bool {
         match self {
             Self::Network(_) | Self::OriginalCountry(_) | Self::SeriesType(_) => {

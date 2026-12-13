@@ -137,6 +137,10 @@ impl Inventory {
 
     /// Read-only restore. Callers must supply the command's independently scoped domain/path.
     /// Missing completed siblings are allowed; open_file verifies the selected historical source.
+    #[allow(
+        dead_code,
+        reason = "durable recovery reader; only tests call it until resume uses it"
+    )]
     pub fn restore(
         media: MediaDomain,
         source_path: &str,
