@@ -4924,6 +4924,13 @@ async fn rejected_delete_mode_histories_keep_exact_bytes_journal_mode_and_no_bac
         c.execute_batch(change).await?;
         Ok(())
     }
+    // Reasoning: one past the longest supported published history is, by construction, a ledger
+    // from a newer build that this build cannot support. Derived rather than hard-coded so a new
+    // migration cannot turn the fixture into a duplicate of a real ledger row.
+    let future = format!(
+        "INSERT INTO schema_migrations (version,name,checksum,sql) VALUES ({},'future','unknown','unknown')",
+        hrrdarr::db::max_schema_version() + 1
+    );
     let cases: [(&str, &str); 5] = [
         // Issue #75's reproduction: an unrecognized single-row ledger.
         (
@@ -4934,12 +4941,7 @@ async fn rejected_delete_mode_histories_keep_exact_bytes_journal_mode_and_no_bac
             "tampered",
             "UPDATE schema_migrations SET checksum='tampered' WHERE version=1",
         ),
-        // Reasoning: version 90 exceeds all five immutable histories (the longest ends at 89),
-        // so this is a ledger from a newer build that this build cannot support.
-        (
-            "future",
-            "INSERT INTO schema_migrations (version,name,checksum,sql) VALUES (90,'future','unknown','unknown')",
-        ),
+        ("future", &future),
         ("empty", "DELETE FROM schema_migrations"),
         (
             "unversioned",
