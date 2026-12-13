@@ -145,8 +145,15 @@ unverified.
 
 ## Custom script contract
 
-`custom_script` runs `path` (absolute, normalized, an executable regular file) with `arguments`
-split on whitespace (double quotes group; no escapes, expansion or shell). Environment is cleared
+`custom_script` runs `path` only when it equals, byte for byte, an entry of the deployment-owned
+`HRRDARR_ALLOWED_SCRIPT_PATHS` comma-separated allowlist (trimmed entries, no canonicalization; read
+at startup, see [host settings](host-api.md#custom-script-executable-allowlist)). The allowlist is
+fail-closed: absent or empty means no custom script may execute. A path outside it fails the
+delivery or test permanently with `script_not_allowed` before anything is spawned; saving such a
+notification still succeeds. List only purpose-built hook executables; do not list interpreters
+such as `/bin/sh`, `python` or `bash`, because `arguments` are API-editable configuration.
+`path` must also be absolute, normalized and an executable regular file; `arguments`
+are split on whitespace (double quotes group; no escapes, expansion or shell). Environment is cleared
 to `PATH=/usr/local/bin:/usr/bin:/bin` plus the event variables; cwd `/`, stdin closed, 30 s
 timeout, output capped at 8 KiB per stream. Exit status 0 is success. When the script exits or
 times out its whole process group is killed, so work it backgrounds (`cmd &`) does not outlive the

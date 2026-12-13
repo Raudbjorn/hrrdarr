@@ -133,10 +133,14 @@ async fn harness() -> Harness {
         .iter()
         .map(|o| ((*o).to_owned(), fake_base.clone()))
         .collect();
-    let dispatcher = Arc::new(Dispatcher::new(
+    let dispatcher = Arc::new(Dispatcher::new_with_script_allowlist(
         db.clone(),
         Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
         Transport::new().unwrap().with_origin_map(map),
+        ["hook.sh", "plain.sh", "health.sh", "system-hook.sh"]
+            .into_iter()
+            .map(|name| dir.join(name).to_string_lossy().into_owned())
+            .collect(),
     ));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_base = format!("http://{}", l.local_addr().unwrap());
@@ -1279,6 +1283,30 @@ async fn custom_script_receives_domain_environment_without_a_shell() {
         .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
         .await;
     assert_eq!(result["results"][0]["error"], "script_failed");
+
+    let denied = h._dir.join("denied.sh");
+    let denied_marker = h._dir.join("denied-ran");
+    std::fs::write(
+        &denied,
+        format!("#!/bin/sh\ntouch \"{}\"\n", denied_marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let draft = input(
+        "Denied",
+        "custom_script",
+        json!({"path":denied.to_str().unwrap()}),
+        json!({}),
+        tv_only(json!({})),
+    );
+    let (_, result) = h
+        .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+        .await;
+    assert_eq!(result["results"][0]["error"], "script_not_allowed");
+    assert!(
+        !denied_marker.exists(),
+        "non-allowlisted script must not execute"
+    );
 }
 
 #[tokio::test]
@@ -1786,7 +1814,7 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
     );
     // Editing filters after fan-out must not change the durable choice on delivery or retry.
     h.sql("UPDATE notification_scopes SET on_health_issue=(media_type='tv'),include_health_warnings=(media_type='tv');").await;
-    let restarted = Dispatcher::new(
+    let restarted = Dispatcher::new_with_script_allowlist(
         h.db.clone(),
         Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
         Transport::new().unwrap().with_origin_map(
@@ -1795,6 +1823,7 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
                 .map(|o| ((*o).to_owned(), h.fake_base.clone()))
                 .collect(),
         ),
+        vec![script.to_string_lossy().into_owned()],
     );
     assert_eq!(restarted.deliver_due().await.unwrap(), 3);
     let seen = h.seen();
@@ -1817,5 +1846,56 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
         h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
             .await,
         3
+    );
+}
+
+#[tokio::test]
+async fn default_dispatcher_refuses_custom_script_delivery_when_allowlist_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    // `Dispatcher::new` reads the deployment variable; this test covers its absent default.
+    assert!(
+        std::env::var_os(hrrdarr::notifications::script::ALLOWED_SCRIPT_PATHS_ENV).is_none(),
+        "unset HRRDARR_ALLOWED_SCRIPT_PATHS to run this test"
+    );
+    let h = harness().await;
+    let script = h._dir.join("default-denied.sh");
+    let marker = h._dir.join("default-denied-ran");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch \"{}\"\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, n) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Default Denied Script",
+                "custom_script",
+                json!({"path":script.to_str().unwrap()}),
+                json!({}),
+                tv_only(json!({"on_series_add":true})),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{n}");
+    h.sql("INSERT INTO series(id,title,path)VALUES(1,'S','/tv/s');")
+        .await;
+    let default_dispatcher = Dispatcher::new(
+        h.db.clone(),
+        Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
+        Transport::new().unwrap(),
+    );
+    assert_eq!(default_dispatcher.fan_out().await.unwrap(), 1);
+    assert_eq!(default_dispatcher.deliver_due().await.unwrap(), 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='failed' AND attempts=1 AND last_error='script_not_allowed'")
+            .await,
+        1
+    );
+    assert!(
+        !marker.exists(),
+        "default Dispatcher::new with empty allowlist must not execute custom scripts"
     );
 }

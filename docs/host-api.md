@@ -1,10 +1,12 @@
 # Host startup and authority settings
 
-The process has no credential authentication. Its default bind address remains
-`127.0.0.1:8760`; port 8760 avoids the Readarr 8787 collision. Deployment bind,
-firewall and VPN configuration control network reachability. **Allowed hosts
-validate the HTTP authority; they do not restrict client IP addresses.** Anyone
-who can reach the listener can send an allowed Host value.
+The process has no credential authentication (`HostAuthentication::None`).
+Host allowlists and script executable allowlists do not provide user
+authentication. Its default bind address remains `127.0.0.1:8760`; port 8760
+avoids the Readarr 8787 collision. Deployment bind, firewall and VPN
+configuration control network reachability. **Allowed hosts validate the HTTP
+authority; they do not restrict client IP addresses.** Anyone who can reach the
+listener can send an allowed Host value.
 
 ## Deployment configuration
 
@@ -45,6 +47,30 @@ Configured lists have these bounds and rules:
 The configuration is immutable for the life of the process. Change deployment
 values and restart the process externally to apply them. There is no host-settings
 file, database migration, PUT operation or restart endpoint in this delivery.
+
+## Custom script executable allowlist
+
+| Variable | Default | Supported values |
+| --- | --- | --- |
+| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Absent: no custom script may execute | Comma-separated exact absolute paths of executables that `custom_script` notifications may run. Entries are trimmed. |
+
+This list is **fail-closed**, unlike the host lists above: absent, empty, blank
+or non-Unicode means every `custom_script` execution, including a draft test,
+fails with `script_not_allowed` and nothing is spawned. A requested path runs only
+when it equals an entry byte for byte; there is no canonicalization, so a symlink
+or a `//` spelling must be listed as the notification spells it. Entries that are
+not absolute normalized paths could never match; they are dropped and reported
+by count in a `notification_script_allowlist_ignored` WARN record that omits the
+paths (a non-Unicode value counts as one ignored entry).
+
+The value is read when the notification API and worker are constructed at
+startup, not with the host configuration above: it does not stop startup and has
+no effective-configuration API field. Restart to apply a change. List only
+purpose-built hook executables in directories the hrrdarr user cannot write. An
+interpreter such as `/bin/sh`, `bash` or `python` would let the notification's
+arguments, which anyone who can reach the API can edit, run arbitrary commands.
+See [notifications](notifications.md#custom-script-contract) for the execution
+contract.
 
 ## Effective configuration API
 

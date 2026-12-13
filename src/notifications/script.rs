@@ -23,6 +23,7 @@ pub enum ScriptError {
     InvalidPath,
     InvalidArguments,
     NotExecutable,
+    NotAllowed,
     Spawn,
     Timeout,
     Failed,
@@ -33,11 +34,63 @@ impl ScriptError {
             Self::InvalidPath => "script_path_invalid",
             Self::InvalidArguments => "script_arguments_invalid",
             Self::NotExecutable => "script_not_executable",
+            Self::NotAllowed => "script_not_allowed",
             Self::Spawn => "script_spawn_failed",
             Self::Timeout => "script_timeout",
             Self::Failed => "script_failed",
         }
     }
+}
+
+/// Deployment-owned list of the exact executable paths `custom_script` may run.
+pub const ALLOWED_SCRIPT_PATHS_ENV: &str = "HRRDARR_ALLOWED_SCRIPT_PATHS";
+
+fn allowlist_entries(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+}
+
+/// Comma separated, entries trimmed. Blank entries and entries `validate_path` rejects are dropped:
+/// `run_blocking` refuses such a requested path before it consults the allowlist, so they could
+/// never match.
+pub fn parse_allowlist(raw: &str) -> Vec<String> {
+    allowlist_entries(raw)
+        .filter(|path| validate_path(path).is_ok())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Reads [`ALLOWED_SCRIPT_PATHS_ENV`]. Fail-closed: absent, empty or non-UTF-8 yields an empty
+/// allowlist, which refuses every script.
+pub fn allowlist_from_env() -> Vec<String> {
+    allowlist_from(
+        std::env::var_os(ALLOWED_SCRIPT_PATHS_ENV),
+        &mut std::io::stderr(),
+    )
+}
+
+// Paths are not logged (see `log_output`); dropped entries are reported by count only.
+fn allowlist_from(raw: Option<std::ffi::OsString>, log: &mut impl std::io::Write) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let (allowed, ignored) = match raw.to_str() {
+        Some(raw) => {
+            let allowed = parse_allowlist(raw);
+            let ignored = allowlist_entries(raw).count() - allowed.len();
+            (allowed, ignored)
+        }
+        None => (Vec::new(), 1),
+    };
+    if ignored > 0 {
+        let _ = writeln!(
+            log,
+            "{}",
+            serde_json::json!({"level":"WARN","event":"notification_script_allowlist_ignored","ignored_entries":ignored})
+        );
+    }
+    allowed
 }
 
 /// Splits on whitespace; double quotes group a word. No escapes, no expansion, no substitution.
@@ -153,13 +206,18 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// Blocking; call from `spawn_blocking`.
+/// Blocking; call from `spawn_blocking`. `path` runs only when it is byte-for-byte one of the
+/// `allowlist` entries (no canonicalization); an empty allowlist refuses every script.
 pub fn run_blocking(
     path: &str,
     arguments: &str,
     env: &[(String, String)],
+    allowlist: &[String],
 ) -> Result<Output, ScriptError> {
     validate_path(path)?;
+    if !allowlist.iter().any(|allowed| allowed == path) {
+        return Err(ScriptError::NotAllowed);
+    }
     let args = split_arguments(arguments)?;
     let metadata = std::fs::metadata(Path::new(path)).map_err(|_| ScriptError::NotExecutable)?;
     {
@@ -328,6 +386,7 @@ mod tests {
             script.to_str().unwrap(),
             &format!("\"{}\"", pid_file.display()),
             &[],
+            &[script.to_str().unwrap().to_owned()],
         )
         .unwrap();
         assert!(
@@ -357,9 +416,85 @@ mod tests {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert_eq!(
-            run_blocking(script.to_str().unwrap(), "", &[]).err(),
+            run_blocking(
+                script.to_str().unwrap(),
+                "",
+                &[],
+                &[script.to_str().unwrap().to_owned()],
+            )
+            .err(),
             Some(ScriptError::Failed)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn allowlist_parses_trims_and_skips_blanks() {
+        assert_eq!(
+            parse_allowlist(" , /usr/local/bin/hook.sh ,  , /opt/notify.sh , "),
+            vec!["/usr/local/bin/hook.sh", "/opt/notify.sh"]
+        );
+        assert!(parse_allowlist("").is_empty());
+        assert!(parse_allowlist(" ,  , ").is_empty());
+        // Entries run_blocking would reject as a requested path can never match; they are dropped.
+        assert_eq!(parse_allowlist("hook.sh,/a/../b,/opt/ok"), vec!["/opt/ok"]);
+    }
+    #[test]
+    fn allowlist_source_is_fail_closed_and_reports_dropped_entries_by_count() {
+        let mut log = Vec::new();
+        assert!(allowlist_from(None, &mut log).is_empty());
+        assert!(allowlist_from(Some("".into()), &mut log).is_empty());
+        assert!(log.is_empty(), "absent or empty is not a misconfiguration");
+        assert_eq!(
+            allowlist_from(Some("relative.sh, /opt/hooks/secret-name".into()), &mut log),
+            vec!["/opt/hooks/secret-name"]
+        );
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let non_utf8 = std::ffi::OsString::from_vec(b"/opt/\xff".to_vec());
+            assert!(allowlist_from(Some(non_utf8), &mut log).is_empty());
+        }
+        let text = String::from_utf8(log).unwrap();
+        let records: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            records,
+            vec![
+                serde_json::json!({"level":"WARN","event":"notification_script_allowlist_ignored","ignored_entries":1}),
+                serde_json::json!({"level":"WARN","event":"notification_script_allowlist_ignored","ignored_entries":1}),
+            ]
+        );
+        assert!(!text.contains("relative") && !text.contains("/opt"));
+    }
+    #[test]
+    fn allowlist_refuses_empty_and_unlisted_paths_without_executing() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-script-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("hook.sh");
+        let marker = dir.join("executed");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch \"{}\"\n", marker.display()),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = script.to_str().unwrap();
+        assert_eq!(
+            run_blocking(path, "", &[], &[]).err(),
+            Some(ScriptError::NotAllowed)
+        );
+        assert!(!marker.exists(), "empty allowlist must not execute script");
+        assert_eq!(
+            run_blocking(path, "", &[], &["/other/hook.sh".to_owned()]).err(),
+            Some(ScriptError::NotAllowed)
+        );
+        assert!(!marker.exists(), "unlisted path must not execute script");
+        assert!(run_blocking(path, "", &[], &[path.to_owned()]).is_ok());
+        assert!(marker.exists(), "listed path must execute");
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

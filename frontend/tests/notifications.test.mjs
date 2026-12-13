@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {blankDraft,buildInput,describeTest,draftFromNotification,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
+import {blankDraft,buildInput,describeError,describeTest,draftFromNotification,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
 import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS} from '../src/lib/routes.ts';
 
@@ -19,6 +19,13 @@ test('trigger tables are domain specific',()=>{
   assert.ok(tv.includes('on_series_add')&&!tv.includes('on_movie_added'));
   assert.ok(movie.includes('on_movie_added')&&!movie.includes('on_series_add'));
   assert.ok(tv.includes('on_import_complete')&&!movie.includes('on_import_complete'));
+});
+
+test('rename triggers are labelled without a missing-executor caveat',()=>{
+  // The rename command executor now settles rename_commands, which emits rename events.
+  for(const table of [TV_TRIGGERS,MOVIE_TRIGGERS]){
+    assert.equal(table.find(t=>t.key==='on_rename')?.label,'On rename');
+  }
 });
 
 test('blank drafts start in a supported domain with defaults',()=>{
@@ -92,6 +99,9 @@ test('drafts from saved notifications never receive secret values',()=>{
 
 test('test outcomes are summarised without remote content',()=>{
   assert.equal(describeTest({id:null,name:'x',results:[{media_type:'tv',status:'delivered',error:null},{media_type:'movies',status:'failed',error:'authentication'}]}),'TV: delivered; Movies: failed (authentication)');
+  assert.equal(describeTest({id:null,name:'x',results:[{media_type:'tv',status:'failed',error:'script_not_allowed'}]}),'TV: failed (script_not_allowed: the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS)');
+  assert.equal(describeError('script_failed'),'script_failed');
+  assert.equal(describeError('constructor'),'constructor','unknown codes, including prototype names, pass through');
 });
 
 test('client stubs use the documented routes and validate ids',async()=>{

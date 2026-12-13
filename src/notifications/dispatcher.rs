@@ -92,6 +92,7 @@ pub struct Dispatcher {
     pub transport: Arc<Transport>,
     scripts: Arc<Semaphore>,
     tests: Arc<Semaphore>,
+    script_allowlist: Arc<Vec<String>>,
 }
 
 /// What an attempt did with a claimed delivery.
@@ -164,11 +165,21 @@ impl Progress<'_> {
 
 impl Dispatcher {
     pub fn new(db: Arc<Database>, key: Option<Arc<CredentialKey>>, transport: Transport) -> Self {
+        Self::new_with_script_allowlist(db, key, transport, script::allowlist_from_env())
+    }
+
+    pub fn new_with_script_allowlist(
+        db: Arc<Database>,
+        key: Option<Arc<CredentialKey>>,
+        transport: Transport,
+        script_allowlist: Vec<String>,
+    ) -> Self {
         Self {
             store: Arc::new(Store { db, key }),
             transport: Arc::new(transport),
             scripts: Arc::new(Semaphore::new(MAX_CONCURRENT_SCRIPTS)),
             tests: Arc::new(Semaphore::new(MAX_CONCURRENT_TESTS)),
+            script_allowlist: Arc::new(script_allowlist),
         }
     }
 
@@ -229,6 +240,7 @@ impl Dispatcher {
                 let path = config.text("path").to_owned();
                 let args = config.text("arguments").to_owned();
                 let env = msg.env.clone();
+                let allowlist = self.script_allowlist.clone();
                 let permit = self
                     .scripts
                     .clone()
@@ -239,7 +251,7 @@ impl Dispatcher {
                 // but cannot stop the script, so the slot stays taken until the script exits.
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    script::run_blocking(&path, &args, &env)
+                    script::run_blocking(&path, &args, &env, &allowlist)
                 })
                 .await
                 .map_err(|_| permanent("script_failed"))?

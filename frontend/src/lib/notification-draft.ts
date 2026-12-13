@@ -9,7 +9,7 @@ export const TV_TRIGGERS: readonly TriggerDef<TvNotificationTriggers>[] = [
   { key: 'on_import', label: 'On import' },
   { key: 'on_upgrade', label: 'On upgrade', requires: 'on_import' },
   { key: 'on_import_complete', label: 'On import complete (stored, not yet emitted)' },
-  { key: 'on_rename', label: 'On rename (no rename executor yet)' },
+  { key: 'on_rename', label: 'On rename' },
   { key: 'on_series_add', label: 'On series add' },
   { key: 'on_series_delete', label: 'On series delete' },
   { key: 'on_episode_file_delete', label: 'On episode file delete' },
@@ -25,7 +25,7 @@ export const MOVIE_TRIGGERS: readonly TriggerDef<MovieNotificationTriggers>[] = 
   { key: 'on_grab', label: 'On grab' },
   { key: 'on_import', label: 'On import' },
   { key: 'on_upgrade', label: 'On upgrade', requires: 'on_import' },
-  { key: 'on_rename', label: 'On rename (no rename executor yet)' },
+  { key: 'on_rename', label: 'On rename' },
   { key: 'on_movie_added', label: 'On movie added' },
   { key: 'on_movie_delete', label: 'On movie delete' },
   { key: 'on_movie_file_delete', label: 'On movie file delete' },
@@ -144,12 +144,22 @@ export function buildInput(draft: NotificationDraft, impl: NotificationImplement
 }
 
 /** Plain-language summary of a test outcome; never includes remote content. */
+// Failure classes whose code alone does not tell the operator what to change.
+const ERROR_HINTS: ReadonlyMap<string, string> = new Map([
+  ['script_not_allowed', 'the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS'],
+]);
+
+export function describeError(code: string): string {
+  const hint = ERROR_HINTS.get(code);
+  return hint ? `${code}: ${hint}` : code;
+}
+
 export function describeTest(result: NotificationTestResult): string {
   return result.results.map(r => {
     const domain = r.media_type === 'tv' ? 'TV' : 'Movies';
     return r.status === 'delivered' ? `${domain}: delivered`
       : r.status === 'skipped' ? `${domain}: nothing to send for a test event`
-      : `${domain}: failed (${r.error ?? 'unknown'})`;
+      : `${domain}: failed (${describeError(r.error ?? 'unknown')})`;
   }).join('; ');
 }
 
