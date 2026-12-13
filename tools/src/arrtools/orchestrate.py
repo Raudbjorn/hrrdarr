@@ -3,7 +3,7 @@
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from rrtools.cli import _log
 from rrtools.issues import Issue
@@ -13,11 +13,14 @@ from arrtools.inventory import CHARS_PER_TOKEN
 from arrtools.runner import Runner, RunRequest, RunResult
 
 Kind = Literal["file", "directory"]
+TIERS: tuple[str, ...] = get_args(Kind)
 TERMINAL_PREFIXES = ("run.", "cap.")  # issues that end a repair loop at once; retrying cannot help
+TERMINAL_CODES = ("runner.missing-exe", "runner.bad-request-schema", "runner.crash")  # exact codes; no retry helps
 
 
 def estimate_tokens(text: str) -> int:
-    return math.ceil(len(text) / CHARS_PER_TOKEN)
+    """An estimate: UTF-8 bytes over CHARS_PER_TOKEN, the inventory's basis. Not a tokenizer count."""
+    return math.ceil(len(text.encode("utf-8", errors="replace")) / CHARS_PER_TOKEN)
 
 
 @dataclass
@@ -34,18 +37,24 @@ class Budget:
         return cls(caps.file_calls, caps.directory_calls, caps.max_input_tokens_per_call, execute)
 
     def used(self, kind: Kind) -> int:
-        return self.used_file if kind == "file" else self.used_directory
+        if kind == "file":
+            return self.used_file
+        if kind == "directory":
+            return self.used_directory
+        return 0
 
     def charge(self, kind: Kind) -> bool:
-        """Count one call if the tier still has room; return False (and count nothing) at the cap."""
+        """Count one call if the tier has room; False and nothing counted at the cap or for an unknown tier."""
         if kind == "file":
             if self.used_file >= self.file_calls:
                 return False
             self.used_file += 1
-        else:
+        elif kind == "directory":
             if self.used_directory >= self.directory_calls:
                 return False
             self.used_directory += 1
+        else:
+            return False
         return True
 
 
@@ -54,6 +63,8 @@ def _refuse(code: str, message: str) -> RunResult:
 
 
 def guarded_call(runner: Runner, kind: Kind, request: RunRequest, budget: Budget, run_id: str) -> RunResult:
+    if kind not in TIERS:
+        return _refuse("cap.unknown-tier", f"unknown tier: {kind!r}")
     if not budget.execute:
         return _refuse("run.dry-run", "dry run: pass --execute to call a model")
     tokens = estimate_tokens(request.prompt)
@@ -62,7 +73,10 @@ def guarded_call(runner: Runner, kind: Kind, request: RunRequest, budget: Budget
     if not budget.charge(kind):
         return _refuse("cap.exceeded", f"{kind} tier call cap reached")
     _log(run_id, "call.start", kind=kind, tokens=tokens, used=budget.used(kind))
-    result = runner.run(request)
+    try:
+        result = runner.run(request)
+    except Exception as exc:  # runners return Issues; a stray exception must not end an unattended run
+        result = RunResult(None, (Issue("runner.crash", f"{type(exc).__name__}: {exc}"),))
     _log(run_id, "call.done", kind=kind, ok=result.output is not None, issues=len(result.issues))
     return result
 
@@ -87,7 +101,7 @@ def run_with_repair(
     for round_number in range(1, max_rounds + 1):
         result = guarded_call(runner, kind, build_request(list(prior)), budget, run_id)
         if result.output is None:
-            if any(issue.code.startswith(TERMINAL_PREFIXES) for issue in result.issues):
+            if any(issue.code.startswith(TERMINAL_PREFIXES) or issue.code in TERMINAL_CODES for issue in result.issues):
                 return Outcome(None, result.issues, round_number)
             prior = list(result.issues)
             continue

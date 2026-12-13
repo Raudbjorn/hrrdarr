@@ -95,7 +95,7 @@ def _check_output(value: object, schema: dict[str, Any]) -> RunResult:
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as exc:
-        return _fail(Issue("runner.schema", f"the request schema is invalid: {exc.message}"))
+        return _fail(Issue("runner.bad-request-schema", f"the request schema is invalid: {exc.message}"))
     errors = sorted(Draft202012Validator(schema).iter_errors(value), key=lambda e: [str(p) for p in e.absolute_path])
     if errors:
         return _fail(
@@ -116,7 +116,7 @@ class CodexRunner:
         try:
             Draft202012Validator.check_schema(request.schema)
         except SchemaError as exc:
-            return _fail(Issue("runner.schema", f"the request schema is invalid: {exc.message}"))
+            return _fail(Issue("runner.bad-request-schema", f"the request schema is invalid: {exc.message}"))
         with tempfile.TemporaryDirectory(prefix="arr-codex-") as tmp:
             base = Path(tmp)
             workdir = base / "work"
@@ -151,7 +151,7 @@ class ClaudeRunner:
         try:
             Draft202012Validator.check_schema(request.schema)
         except SchemaError as exc:
-            return _fail(Issue("runner.schema", f"the request schema is invalid: {exc.message}"))
+            return _fail(Issue("runner.bad-request-schema", f"the request schema is invalid: {exc.message}"))
         argv = [
             self.executable, "-p", "--model", self.model, "--json-schema", json.dumps(request.schema),
             "--no-session-persistence", "--output-format", "json", "--strict-mcp-config",

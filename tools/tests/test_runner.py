@@ -121,8 +121,11 @@ def test_a_missing_executable_is_an_issue(tmp_path: Path) -> None:
 
 def test_an_invalid_request_schema_is_an_issue_not_a_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bad = RunRequest(prompt=PROMPT, schema={"type": 5}, timeout_s=30)
-    result = CodexRunner("m", make_stub(tmp_path, monkeypatch, "codex", CODEX_STUB)).run(bad)
-    assert result.output is None and [i.code for i in result.issues] == ["runner.schema"]
+    codex = CodexRunner("m", make_stub(tmp_path, monkeypatch, "codex", CODEX_STUB))
+    claude = ClaudeRunner("m", make_stub(tmp_path, monkeypatch, "claude", CLAUDE_STUB))
+    for runner in (codex, claude):
+        result = runner.run(bad)
+        assert result.output is None and [i.code for i in result.issues] == ["runner.bad-request-schema"]
 
 
 def test_claude_returns_the_structured_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
