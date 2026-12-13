@@ -171,6 +171,8 @@ fn observe(j: &Journal) -> (LegacyLayout, Option<&'static str>) {
         match fsops::pair_state(&old, &new, kind, ident) {
             Ok(PairState::Source) => source += 1,
             Ok(PairState::Moved) => moved += 1,
+            // Parked case-only entry: neither at source nor moved; roll_forward settles it via settle_transit.
+            Ok(PairState::Transit) => {}
             Ok(PairState::Anomaly) => return (LegacyLayout::Conflict, None),
             Err(e) => return (LegacyLayout::Unreadable, Some(e.code())),
         }
