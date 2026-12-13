@@ -118,6 +118,7 @@ behind your own network controls. See [docs/host-api.md](docs/host-api.md).
 | `HRRDARR_BIND` | Listen address (default `127.0.0.1:8760`). |
 | `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host and network allow-lists (unset: disabled). |
 | `HRRDARR_PROVIDER_KEY` | 64 hex characters (AES-256 key) used to encrypt provider, notification and list credentials. |
+| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Exact executables Custom Script notifications may run; absent means none ([details](docs/host-api.md#custom-script-executable-allowlist)). |
 | `HRRDARR_API_ORIGIN` | Frontend development only: backend origin for the Vite proxy. |
 
 ## Verify
