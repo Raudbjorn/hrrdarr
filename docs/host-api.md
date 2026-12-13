@@ -66,7 +66,7 @@ value:
 | `script_allowlist_non_unicode` | The value is not valid Unicode. |
 | `script_allowlist_too_large` | More than 16,384 bytes or 64 entries. |
 | `script_allowlist_control_byte` | A control byte (tab, CR, LF, NUL, DEL, ...) anywhere. |
-| `script_allowlist_empty_entry` | An empty interior or trailing entry, such as `a,,b` or `a,`. |
+| `script_allowlist_empty_entry` | An empty interior or trailing entry, such as `/opt/a.sh,,/opt/b.sh` or `/opt/a.sh,` (entries are checked in order, so an earlier invalid entry such as a relative path is reported first). |
 | `script_allowlist_separator_in_entry` | Whitespace or `:` inside an entry: usually a space- or colon-separated list. |
 | `script_allowlist_invalid_path` | An entry that is not an absolute normalized path, including the tail of a path that contained a comma. |
 
