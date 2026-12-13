@@ -14,9 +14,9 @@ export type PendingWrite =
 export type SavedRecord = { id: string; name: string; revision: number; media_type?: MediaDomain };
 
 export type Readback<T extends SavedRecord> =
-  /** A matching record exists, but a stale snapshot cannot establish who created it. */
+  /** A matching record or new revision cannot establish which writer saved it. */
   | { kind: 'unconfirmed'; item: T }
-  /** The saved collection shows the write's effect (or, for an update, a newer revision). */
+  /** The delete target is gone. */
   | { kind: 'applied'; item: T | null }
   /** The saved collection shows no effect: the draft can be reviewed and saved again. */
   | { kind: 'not_applied'; item: T | null }
@@ -37,7 +37,7 @@ export function readback<T extends SavedRecord>(pending: PendingWrite, saved: re
     case 'update': {
       const item = saved.find(s => s.id === pending.id);
       if (!item) return { kind: 'missing' };
-      return item.revision === pending.revision ? { kind: 'not_applied', item } : { kind: 'applied', item };
+      return item.revision === pending.revision ? { kind: 'not_applied', item } : { kind: 'unconfirmed', item };
     }
     case 'delete': {
       const item = saved.find(s => s.id === pending.id);

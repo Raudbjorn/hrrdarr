@@ -225,8 +225,9 @@ nav button and is mounted lazily.
   delay recovery. For creates, Reload checks the case-insensitive name within the media domain.
   A known ID means the name was taken. An unfamiliar ID could belong to another writer, so
   Reload never discards a create draft or its credentials. Choose Cancel to discard the draft
-  and review the saved list. Updates use ID plus expected revision and close stale drafts;
-  deletes use ID. A failed readback keeps both the lock and the draft;
+  and review the saved list. If an update target is missing or its revision changed, the draft
+  stays open for copying, but Save and Test are disabled. Cancel and reopen the current list
+  before editing it. Deletes use ID. A failed readback keeps both the lock and the draft;
   navigating away does not unlock. Definite 4xx rejections stay editable. No write is retried
   automatically. `frontend/tests/ux-recovery-browser.mjs` covers these paths with transport
   faults injected against an in-process mock API;

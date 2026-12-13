@@ -238,6 +238,36 @@ try {
     await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
   }
 
+  async function checkLostRevisionConflict(panel, edit, reload, key, record, secretLabel) {
+    await edit.click();
+    const url = panel.getByLabel('URL *');
+    const secret = panel.getByLabel(secretLabel, { exact: true });
+    const save = panel.getByRole('button', { name: 'Save', exact: true });
+    await url.fill('https://draft.example.invalid/update');
+    await secret.fill('unsaved-update');
+    // A concurrent save wins. Drop the mock store's revision conflict, not a successful PUT.
+    record.revision++;
+    record.settings.url = 'https://other.example.invalid/update';
+    fault(key, { kind: 'lose-conflict' });
+    await save.click();
+    await reload.click();
+    await panel.getByText(/has a newer saved revision/).waitFor();
+    assert.equal(await url.inputValue(), 'https://draft.example.invalid/update');
+    assert.equal(await secret.inputValue(), 'unsaved-update');
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await panel.getByRole('button', { name: 'Test', exact: true }).isDisabled(), true);
+    const before = writes.length;
+    await save.evaluate(button => button.form.requestSubmit());
+    await settle();
+    assert.equal(writes.length, before, 'a stale draft must not submit over the other writer');
+    const cancel = panel.getByRole('button', { name: 'Cancel', exact: true });
+    await cancel.click();
+    await edit.click();
+    assert.equal(await url.inputValue(), 'https://other.example.invalid/update');
+    assert.equal(await save.isEnabled(), true);
+    await cancel.click();
+  }
+
   // A server may return fewer rows than requested. Lookups must not assume a stride of 50.
   function shortRootPage(domain) {
     const roots = api.roots[domain], limit = 25;
@@ -352,8 +382,14 @@ try {
   await unknownOutcome.waitFor();
   await reloadNotif.click();
   await notif.getByText('Notification "Hook One" has a newer saved revision.', { exact: false }).waitFor();
-  assert.equal(await notifSave.count(), 0, 'the stale draft is closed');
+  assert.equal(await notifSave.isDisabled(), true, 'keep unconfirmed edits without rebasing them');
+  assert.equal(await notif.getByLabel('URL *').inputValue(), 'https://hook.example.invalid/v3');
+  await notif.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(api.notifications[0].revision, 3);
+
+  step('#53 a lost revision conflict keeps the password and protects the other writer');
+  await checkLostRevisionConflict(notif, notif.getByRole('button', { name: 'Edit Hook One' }),
+    reloadNotif, 'PUT notification', api.notifications[0], 'Password');
 
   step('#53 uncertain delete locks every write until readback');
   fault('DELETE notification', { kind: 'lose-after-commit' });
@@ -526,7 +562,7 @@ try {
   assert.equal(writeCount('POST /api/v1/importlist'), 5);
 
   for (const [revision, kind] of [[2, 'commit-then-502'], [3, 'lose-after-commit']]) {
-    step(`#72 a committed update (${kind}) closes the stale draft without a second PUT`);
+    step(`#72 a committed update (${kind}) preserves the unconfirmed draft without a second PUT`);
     await tvItem.getByRole('button', { name: 'Edit Shared feed', exact: true }).click();
     const url = `https://feeds.example.invalid/tv-v${revision}.xml`;
     await lists.getByLabel('URL *').fill(url);
@@ -536,12 +572,18 @@ try {
     assert.equal(await listSave.isDisabled(), true);
     await reloadLists.click();
     await lists.getByText('Import list "Shared feed" has a newer saved revision.').waitFor();
-    assert.equal(await listSave.count(), 0);
+    assert.equal(await listSave.isDisabled(), true, 'a newer revision does not identify its writer');
+    assert.equal(await lists.getByLabel('URL *').inputValue(), url);
+    await lists.getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.equal(writeCount('PUT /api/v1/importlist/'), revision - 1);
     await tvItem.getByRole('button', { name: 'Edit Shared feed', exact: true }).click();
     assert.equal(await lists.getByLabel('URL *').inputValue(), url, 'reopening shows the committed update');
     await lists.getByRole('button', { name: 'Cancel', exact: true }).click();
   }
+
+  step('#72 a lost revision conflict keeps the token and protects the other writer');
+  await checkLostRevisionConflict(lists, tvItem.getByRole('button', { name: 'Edit Shared feed' }),
+    reloadLists, 'PUT list', api.lists.find(l => l.media_type === 'tv'), 'Bearer token');
 
   step('#72 an uncertain delete locks list actions until readback');
   fault('DELETE list', { kind: 'lose-after-commit' });

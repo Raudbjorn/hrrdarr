@@ -26,6 +26,7 @@
   const pollTokens=new Map<string,number>(),paused=new Set<string>();
   const inFlight=$derived(write==='busy'||testing);
   const writeLocked=$derived(loading||inFlight||write==='uncertain');
+  const staleEdit=$derived(editing!==null&&!lists.some(l=>l.id===editing!.id&&l.revision===editing!.revision));
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
   const pickable=$derived(schema.find(s=>s.implementation===pickImpl)??null);
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
@@ -115,7 +116,7 @@
       else notice=`No saved ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
       if(found.kind==='not_applied'){editing=found.item;notice=`Saved import list "${target.name}" is unchanged. Your edits are kept; review them and save again.`;}
-      else{draft=null;editing=null;notice=found.kind==='missing'?`Import list "${target.name}" no longer exists. The draft was closed.`:`Import list "${found.item?.name??target.name}" has a newer saved revision. The draft was closed; reopen it to review the saved settings.`;}
+      else notice=found.kind==='missing'?`Import list "${target.name}" no longer exists.`:`Import list "${found.item?.name??target.name}" has a newer saved revision. We can’t confirm your changes were saved.`;
     }else if(found.kind==='applied'){forget(target.id);notice=`Import list "${target.name}" was deleted.`;}
     else notice=`Import list "${target.name}" still exists; it was not deleted.`;
   }
@@ -151,7 +152,7 @@
     return input.data;
   }
   async function save() {
-    if(!draft||writeLocked)return;
+    if(!draft||writeLocked||staleEdit)return;
     const input=built();
     if(!input)return;
     const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,media:input.media_type,existingIds:lists.map(l=>l.id)};
@@ -168,7 +169,7 @@
     draft=null;editing=null;testNote='';await loadLists();write='idle';
   }
   async function runTest() {
-    if(!draft||writeLocked)return;
+    if(!draft||writeLocked||staleEdit)return;
     const input=built();
     if(!input)return;
     testing=true;error='';testNote='';
@@ -347,6 +348,7 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if lookupError}<p role="alert">{lookupError}</p>{/if}
   {#if notice}<p role="status" aria-label="Notice">{notice}</p>{/if}
+  {#if staleEdit}<p role="alert">This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved import lists.</p>{/if}
   {#if write==='uncertain'}
     <div role="alert">
       <p>Write outcome unknown. Reload before another write.{draft?' Your draft is kept.':''}</p>
@@ -505,8 +507,8 @@
           </div>
         </fieldset>
         <div class="actions">
-          <button type="submit">Save</button>
-          <button type="button" onclick={runTest}>Test</button>
+          <button type="submit" disabled={staleEdit}>Save</button>
+          <button type="button" disabled={staleEdit} onclick={runTest}>Test</button>
           <button type="button" onclick={cancel}>Cancel</button>
         </div>
         {#if testing}<p role="status">Testing the list…</p>{/if}

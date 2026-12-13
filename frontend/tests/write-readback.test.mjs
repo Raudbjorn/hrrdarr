@@ -44,7 +44,8 @@ test('a known ID rules out a create, but a replacement ID cannot prove who creat
 
 test('update readback compares the expected revision of the same id', () => {
   assert.deepEqual(readback({kind:'update',id:A.id,name:A.name,revision:3},[A]),{kind:'not_applied',item:A});
-  assert.deepEqual(readback({kind:'update',id:A.id,name:A.name,revision:2},[A]),{kind:'applied',item:A});
+  // A different writer can advance the revision before a lost 409.
+  assert.deepEqual(readback({kind:'update',id:A.id,name:A.name,revision:2},[A]),{kind:'unconfirmed',item:A});
   assert.deepEqual(readback({kind:'update',id:A.id,name:A.name,revision:3},[tvList]),{kind:'missing'});
 });
 

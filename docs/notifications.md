@@ -151,8 +151,9 @@ update or delete, every write and test control (and its handler) stays locked un
 notifications" reads the complete saved list. For creates, Reload checks the case-insensitive
 name. A known ID means the name was taken. Even a new ID could belong to another writer, so
 the draft and typed secrets stay open. Choose Cancel to discard the draft and review the
-saved notification. Updates use ID plus expected revision
-and deletes use ID. A failed readback keeps the lock and the draft. Navigation and tag-catalog
+saved notification. If an update target is missing or its revision changed, the draft stays
+open for copying, but Save and Test are disabled. Cancel and reopen the current notification
+before editing it. Deletes use ID. A failed readback keeps the lock and the draft. Navigation and tag-catalog
 refreshes do not unlock or interrupt readback. Definite 4xx rejections stay editable; nothing
 is retried automatically.
 

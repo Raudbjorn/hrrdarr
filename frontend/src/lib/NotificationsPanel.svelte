@@ -23,6 +23,7 @@
   let pending=$state.raw<PendingWrite|null>(null);
   const inFlight=$derived(write==='busy'||testing);
   const writeLocked=$derived(loading||inFlight||write==='uncertain');
+  const staleEdit=$derived(editing!==null&&!items.some(n=>n.id===editing!.id&&n.revision===editing!.revision));
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
 
   const validList=(v:unknown):v is NotificationList=>!!v&&typeof v==='object'&&Array.isArray((v as NotificationList).items);
@@ -65,7 +66,7 @@
       else notice=`No saved notification is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
       if(found.kind==='not_applied'){editing=found.item;notice=`Saved notification "${target.name}" is unchanged. Your edits are kept; review them and save again.`;}
-      else{draft=null;editing=null;notice=found.kind==='missing'?`Notification "${target.name}" no longer exists. The draft was closed.`:`Notification "${found.item?.name??target.name}" has a newer saved revision. The draft was closed; reopen it to review the saved settings.`;}
+      else notice=found.kind==='missing'?`Notification "${target.name}" no longer exists.`:`Notification "${found.item?.name??target.name}" has a newer saved revision. We can’t confirm your changes were saved.`;
     }else notice=found.kind==='applied'?`Notification "${target.name}" was deleted.`:`Notification "${target.name}" still exists; it was not deleted.`;
   }
   // A catalog refresh must not replace a pending readback or clear its error.
@@ -95,7 +96,7 @@
     return input.data;
   }
   async function save() {
-    if(!draft||writeLocked)return;
+    if(!draft||writeLocked||staleEdit)return;
     const input=built();
     if(!input)return;
     const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,existingIds:items.map(n=>n.id)};
@@ -110,7 +111,7 @@
     write='idle';notice=`Notification "${result.data.name}" saved.`;draft=null;editing=null;await load();
   }
   async function runTest() {
-    if(!draft||writeLocked)return;
+    if(!draft||writeLocked||staleEdit)return;
     const input=built();
     if(!input)return;
     testing=true;error='';testNote='';
@@ -156,6 +157,7 @@
   {#if loading}<p role="status">Loading notifications…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
+  {#if staleEdit}<p role="alert">This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved notifications.</p>{/if}
   {#if write==='uncertain'}
     <div role="alert">
       <p>Write outcome unknown. Reload before another write.{draft?' Your draft is kept.':''}</p>
@@ -249,8 +251,8 @@
           {/if}
         {/each}
         <div class="actions">
-          <button type="submit">Save</button>
-          <button type="button" onclick={runTest}>Test</button>
+          <button type="submit" disabled={staleEdit}>Save</button>
+          <button type="button" disabled={staleEdit} onclick={runTest}>Test</button>
           <button type="button" onclick={cancel}>Cancel</button>
         </div>
         {#if testing}<p role="status">Sending test…</p>{/if}
