@@ -15,6 +15,8 @@ struct AppState {
     metadata: Arc<hrrdarr::metadata::MetadataClient>,
     db: Arc<Database>,
     provider_key: Option<Arc<hrrdarr::providers::CredentialKey>>,
+    /// Exact executables custom-script notifications may run; empty refuses all.
+    script_allowlist: Vec<String>,
 }
 
 use hrrdarr::api::{LegacyError, SnapshotOptions};
@@ -133,6 +135,12 @@ async fn run() -> Result<(), ProcessFailure> {
     // Validate host inputs before database migration or worker side effects.
     let host = hrrdarr::host::HostConfig::from_env()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
+    // Read once: a refused or partial list must stop startup rather than silently allow a
+    // different file. The value itself is never echoed.
+    let scripts_configured =
+        env::var_os(hrrdarr::notifications::script::ALLOWED_SCRIPT_PATHS_ENV).is_some();
+    let script_allowlist = hrrdarr::notifications::script::allowlist_from_env()
+        .map_err(|e| ProcessFailure::at("script_configuration", e))?;
     let db = if let (Ok(url), Ok(token)) =
         (env::var("TURSO_DATABASE_URL"), env::var("TURSO_AUTH_TOKEN"))
     {
@@ -198,6 +206,7 @@ async fn run() -> Result<(), ProcessFailure> {
         db,
         provider_key,
         metadata,
+        script_allowlist,
     });
     let (app, refresh) = router_parts(state.clone());
     let listener = tokio::net::TcpListener::bind(host.bind_address())
@@ -229,7 +238,18 @@ async fn run() -> Result<(), ProcessFailure> {
     // is idempotent (one delivery row per event and notification) and a delivery is claimed under
     // a lease, so several processes over one remote database do not duplicate a send. The command
     // worker stays gated on local ownership because it moves media files.
-    let notifier = hrrdarr::notifications::start(state.db.clone(), state.provider_key.clone());
+    let notifier = hrrdarr::notifications::start(
+        state.db.clone(),
+        state.provider_key.clone(),
+        state.script_allowlist.clone(),
+    );
+    println!(
+        "{}",
+        hrrdarr::notifications::script::allowlist_record(
+            scripts_configured,
+            &state.script_allowlist
+        )
+    );
     let list_sync = state.db.permits_local_imports().then(|| {
         hrrdarr::import_lists::start(
             state.db.clone(),
@@ -300,6 +320,7 @@ fn router_parts(state: Arc<AppState>) -> (Router, hrrdarr::providers::RefreshCli
         .merge(hrrdarr::notifications::router(
             state.db.clone(),
             state.provider_key.clone(),
+            state.script_allowlist.clone(),
         ))
         .merge(hrrdarr::import_lists::router(
             state.db.clone(),
@@ -450,6 +471,7 @@ mod tests {
             metadata: Arc::new(hrrdarr::metadata::MetadataClient::new().unwrap()),
             db: Arc::new(db),
             provider_key: None,
+            script_allowlist: Vec::new(),
         });
         // Retain malformed snapshot rejection independently of the replaced import503 check.
         assert_eq!(
@@ -538,6 +560,7 @@ mod tests {
             provider_key: Some(Arc::new(
                 hrrdarr::providers::CredentialKey::from_hex(&"ab".repeat(32)).unwrap(),
             )),
+            script_allowlist: Vec::new(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -603,6 +626,7 @@ mod tests {
             metadata: Arc::new(hrrdarr::metadata::MetadataClient::new().unwrap()),
             db: Arc::new(Database::open_local(directory.join("db")).await.unwrap()),
             provider_key: None,
+            script_allowlist: Vec::new(),
         });
         let _routes = router(state.clone());
         drop(_routes);
