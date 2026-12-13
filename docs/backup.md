@@ -16,8 +16,8 @@ backup/restore endpoint returns 503 `backup_local_only`; use the provider's own 
 
 | Included | Not included |
 | --- | --- |
-| The whole database: TV and movie libraries, files, history, commands, profiles, settings, provider and notification configuration | Media files, subtitles, sidecars, recycle-bin contents |
-| Provider/notification credentials **as AEAD ciphertext**, exactly as stored | The credential key (`HRRDARR_PROVIDER_KEY`) or any other key material |
+| The whole database: TV and movie libraries, files, history, commands, profiles, settings, provider, notification and import-list configuration | Media files, subtitles, sidecars, recycle-bin contents |
+| Provider, notification and import-list credentials **as AEAD ciphertext**, exactly as stored | The credential key (`HRRDARR_PROVIDER_KEY`) or any other key material |
 | `manifest.json` describing the archive | Environment configuration (bind address, allowed hosts, trusted networks, database path) |
 | | External service state (download clients, indexers, notification targets), browser preferences |
 
@@ -34,7 +34,13 @@ a standard stored (uncompressed) ZIP that ordinary tools list and extract, holdi
   `created_at`, `backend` (`local-libsql`), `sqlite_version`, `schema_version`, the full
   `migrations` prefix (`version`, `name`, SHA-256 `checksum` of each migration's SQL),
   `files` (`database.db` size and SHA-256), `includes`, `excludes`, and `secrets`
-  (`encrypted_credentials` count, `key_included: false`, `key_source`).
+  (`encrypted_credentials`, `key_included: false`, `key_source`).
+  `encrypted_credentials` is the number of `providers`, `notifications` and `import_lists` rows
+  whose `credentials` column is non-NULL in the archived snapshot. A table absent from an older
+  accepted history counts as zero; any other failure to read the count fails the backup
+  (`snapshot_invalid`, logged as `event=backup_credential_inventory_failed`) instead of publishing
+  a manifest that claims zero. Only counts are read; no credential value enters the manifest or
+  the logs.
 - `database.db`: a self-contained rollback-journal SQLite file.
 
 The reader accepts only this strict layout: the two allow-listed entry names once each,
@@ -67,7 +73,8 @@ The worker runs each backup inside one iteration:
    transaction, so the copy is consistent while WAL writers continue. The SQL runs on a blocking
    thread and is interrupted at the run's time budget (35 s, below the worker's 45 s iteration).
 4. Convert the copy to `journal_mode=DELETE`, then `integrity_check`, `foreign_key_check` and a
-   migration-history check against this build. Any failure discards it (`snapshot_invalid`).
+   migration-history check against this build, then count sealed credentials. Any failure
+   discards it (`snapshot_invalid`).
 5. Hash it, write the manifest and the archive into staging (`0600`), `fsync`, then re-read the
    archive through the same validator restores use (structure, CRCs, manifest, SHA-256).
 6. Re-resolve the folder against the protected paths read in step 1 and refuse
@@ -220,7 +227,9 @@ Limits:
 `tests/backup_restore.rs` (real HTTP, scratch directories): manual and scheduled backups of a
 database whose series/episode/movie and file IDs collide, manifest checksums checked with an
 independent ZIP reader, ciphertext present and plaintext/key (hex and raw bytes) absent from the
-archive bytes; retention pruning only after success and never of manual or foreign files; a mid-archive failure publishes and prunes nothing; settings path
+archive bytes; import-list-only and mixed credential counts, and a snapshot whose list credentials
+cannot be read failing without publishing; retention pruning only after success and never of
+manual or foreign files; a mid-archive failure publishes and prunes nothing; settings path
 validation, including symlink aliases of roots, series folders, recycle bins and ancestors,
 symlinked parents with nonexistent suffixes, dangling symlinks and roots registered through a
 symlink (nothing written into them), a legitimate external symlinked folder, and a backup refusing
@@ -233,7 +242,7 @@ instance** with a fresh data directory, read back over HTTP (series, movie, epis
 and an upgrade that publishes an `update` backup which restores and re-migrates. Unit tests cover
 the ZIP container, CRC-32, names, manifest prefix rules, the streamed upload bound, symlink
 resolution (relative, absolute, dangling, loops, missing suffixes, a swap seen by the
-pre-publication recheck).
+pre-publication recheck) and the credential inventory on older schemas and unreadable tables.
 `frontend/tests/backup.test.mjs` covers pure helpers and client request shapes;
 `frontend/tests/backup-browser.mjs` drives the page against the owned UI fixture.
 

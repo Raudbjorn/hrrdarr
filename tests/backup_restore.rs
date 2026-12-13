@@ -6,7 +6,9 @@ use hrrdarr::{
     backup::{self, ApiLimits, BackupLimits, BackupType, RestoreOutcome},
     commands,
     db::{Database, Error},
-    episodes, library, providers,
+    episodes, import_lists, library,
+    metadata::MetadataClient,
+    providers,
 };
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +21,7 @@ use std::{
 
 const KEY_HEX: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 const SECRET: &str = "BACKUP_PROVIDER_SECRET_SENTINEL_4417";
+const LIST_SECRET: &str = "BACKUP_IMPORT_LIST_SECRET_SENTINEL_8812";
 
 struct Sandbox(PathBuf);
 impl Sandbox {
@@ -149,12 +152,18 @@ impl Instance {
     async fn start(path: &Path, limits: ApiLimits) -> Self {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let key = Arc::new(providers::CredentialKey::from_hex(KEY_HEX).unwrap());
+        let lists = import_lists::router(
+            db.clone(),
+            Some(key.clone()),
+            import_lists::Deps::production(Arc::new(MetadataClient::new().unwrap())),
+        );
         let (provider_routes, refresh) = providers::router_with_refresh(db.clone(), Some(key));
         let app: Router = library::router(db.clone())
             .merge(episodes::router(db.clone()))
             .merge(commands::router(db.clone()))
             .merge(backup::router_with_limits(db.clone(), limits))
-            .merge(provider_routes);
+            .merge(provider_routes)
+            .merge(lists);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -882,6 +891,132 @@ async fn backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused(
         .unwrap_err();
     assert_eq!(failure.0, "backup_folder_unsafe");
     assert_eq!(protected(), before);
+    a.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_counts_import_list_credentials_and_refuses_a_failed_inventory()
+-> Result<(), Error> {
+    let files = Sandbox::new();
+    let a = Instance::start(&files.db(), ApiLimits::default()).await;
+    hrrdarr::quality_profiles::initialize_defaults(&a.db).await?;
+    let list_root = files.0.join("list-root");
+    std::fs::create_dir(&list_root)?;
+    let c = a.db.connect().await?;
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('tv',?1)",
+        [list_root.to_str().unwrap()],
+    )
+    .await?;
+    let root = scalar(&a.db, "SELECT id FROM root_folders WHERE media_type='tv'").await;
+    let profile = scalar(
+        &a.db,
+        "SELECT min(id) FROM quality_profiles WHERE media_type='tv'",
+    )
+    .await;
+    let (status, created) = call(
+        &a.origin(),
+        "POST",
+        "/api/v1/importlist",
+        Some(
+            json!({"name":"Backup list","implementation":"custom","media_type":"tv",
+            "quality_profile_id":profile,"root_folder_id":root,
+            "settings":{"url":"http://127.0.0.1:9/not-contacted.json"},
+            "secrets":{"bearer_token":LIST_SECRET},"tag_ids":[]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 201, "list created");
+    let list = created["id"].as_str().unwrap().to_owned();
+    let sealed: Vec<u8> = c
+        .query("SELECT credentials FROM import_lists WHERE id=?1", [list])
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert!(
+        !contains(&sealed, LIST_SECRET.as_bytes()),
+        "list secrets are sealed at the source"
+    );
+    assert_eq!(
+        scalar(
+            &a.db,
+            "SELECT (SELECT count(*) FROM providers WHERE credentials IS NOT NULL)+(SELECT count(*) FROM notifications WHERE credentials IS NOT NULL)"
+        )
+        .await,
+        0,
+        "an import-list-only installation"
+    );
+    let archived = |done: Value| {
+        let origin = a.origin();
+        async move {
+            let bytes = download(&origin, done["backup_id"].as_str().unwrap()).await;
+            let manifest: Value = serde_json::from_slice(&unzip(&bytes)[0].1).unwrap();
+            (bytes, manifest)
+        }
+    };
+    let (bytes, manifest) = archived(manual_backup(&a).await).await;
+    assert_eq!(manifest["secrets"]["encrypted_credentials"], 1);
+    assert!(contains(&bytes, &sealed), "list ciphertext retained");
+    assert!(!contains(&bytes, LIST_SECRET.as_bytes()));
+    assert!(!contains(&bytes, KEY_HEX.as_bytes()));
+    // Mixed: a provider credential is counted alongside the list.
+    let provider = add_provider(&a.origin()).await;
+    let (bytes, manifest) = archived(manual_backup(&a).await).await;
+    assert_eq!(manifest["secrets"]["encrypted_credentials"], 2);
+    assert!(contains(&bytes, &sealed) && contains(&bytes, &ciphertext(&a.db, &provider).await));
+    assert!(!contains(&bytes, LIST_SECRET.as_bytes()) && !contains(&bytes, SECRET.as_bytes()));
+
+    // Injected inventory failure: a snapshot that passes integrity and history checks but whose
+    // list credentials cannot be read must not publish a manifest claiming any count.
+    let crafted = files.0.join("crafted");
+    std::fs::create_dir(&crafted)?;
+    let snapshot = crafted.join("database.db");
+    c.execute(
+        &format!(
+            "VACUUM INTO '{}'",
+            snapshot.to_str().unwrap().replace('\'', "''")
+        ),
+        (),
+    )
+    .await?;
+    let rename = |from: &'static str, to: &'static str| {
+        let snapshot = snapshot.clone();
+        async move {
+            let raw = libsql::Builder::new_local(&snapshot).build().await.unwrap();
+            raw.connect()
+                .unwrap()
+                .execute(
+                    &format!("ALTER TABLE import_lists RENAME COLUMN {from} TO {to}"),
+                    (),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    rename("credentials", "sealed_elsewhere").await;
+    let failure = backup::publish_update(&a.db, &crafted).await.unwrap_err();
+    assert_eq!(failure.0, "snapshot_invalid");
+    let updates = files.0.join("Backups/update");
+    assert_eq!(
+        names_in(&updates),
+        Vec::<String>::new(),
+        "nothing published"
+    );
+    // Control: the same snapshot with a readable column publishes with the full count.
+    rename("sealed_elsewhere", "credentials").await;
+    let published = backup::publish_update(&a.db, &crafted).await.unwrap();
+    assert_eq!(names_in(&updates), [published.backup.name.clone()]);
+    let (_, detail) = call(
+        &a.origin(),
+        "GET",
+        &format!("/api/v1/system/backups/{}", published.backup.id),
+        None,
+    )
+    .await;
+    assert_eq!(detail["manifest"]["secrets"]["encrypted_credentials"], 2);
     a.stop().await;
     Ok(())
 }

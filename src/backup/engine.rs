@@ -269,7 +269,7 @@ fn manifest(
             sha256: file.sha256.clone(),
         }],
         includes: vec![
-            "database: library, settings, history, commands and provider/notification configuration".into(),
+            "database: library, settings, history, commands and provider/notification/import-list configuration".into(),
             "credentials: AEAD ciphertext only, as stored".into(),
         ],
         excludes: vec![
@@ -546,42 +546,44 @@ async fn off_executor<T: Send + 'static>(
         .map_err(|_| SNAPSHOT)
 }
 
-async fn encrypted_credentials(path: PathBuf) -> u64 {
-    let count = async move {
-        let copy = libsql::Builder::new_local(&path)
-            .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .build()
-            .await?;
-        let c = copy.connect()?;
-        let mut total = 0u64;
-        for table in ["providers", "notifications"] {
-            let exists: i64 = c
+/// Every table whose `credentials` column holds sealed (AEAD) secrets.
+const CREDENTIAL_TABLES: [&str; 3] = ["providers", "notifications", "import_lists"];
+/// Sealed credential rows in the snapshot. A table absent from an older accepted history counts as
+/// zero; any other read failure is an error, so a manifest never claims zero after a failed
+/// inventory. Only counts are read; no credential value leaves the database.
+async fn encrypted_credentials(path: PathBuf) -> Result<u64, libsql::Error> {
+    let copy = libsql::Builder::new_local(&path)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await?;
+    let c = copy.connect()?;
+    let mut total = 0u64;
+    for table in CREDENTIAL_TABLES {
+        let exists: i64 = c
+            .query(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",
+                [table],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or(libsql::Error::QueryReturnedNoRows)?
+            .get(0)?;
+        if exists == 1 {
+            let n: i64 = c
                 .query(
-                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",
-                    [table],
+                    &format!("SELECT count(*) FROM {table} WHERE credentials IS NOT NULL"),
+                    (),
                 )
                 .await?
                 .next()
                 .await?
                 .ok_or(libsql::Error::QueryReturnedNoRows)?
                 .get(0)?;
-            if exists == 1 {
-                let n: i64 = c
-                    .query(
-                        &format!("SELECT count(*) FROM {table} WHERE credentials IS NOT NULL"),
-                        (),
-                    )
-                    .await?
-                    .next()
-                    .await?
-                    .ok_or(libsql::Error::QueryReturnedNoRows)?
-                    .get(0)?;
-                total += n.max(0) as u64;
-            }
+            total += n.max(0) as u64;
         }
-        Ok::<u64, libsql::Error>(total)
-    };
-    count.await.unwrap_or(0)
+    }
+    Ok(total)
 }
 
 /// Settings and the resolved folder, with the media-overlap guard (lexical, then resolved
@@ -699,8 +701,16 @@ async fn run(
     .await?
     .map_err(|_| INVALID)?;
     let count_path = snapshot.clone();
-    let encrypted =
-        off_executor(move |handle| handle.block_on(encrypted_credentials(count_path))).await?;
+    let encrypted = off_executor(move |handle| handle.block_on(encrypted_credentials(count_path)))
+        .await?
+        .map_err(|error| {
+            // The stored failure codes are a closed set; this event names the failed step.
+            eprintln!(
+                "event=backup_credential_inventory_failed kind={:?}",
+                std::mem::discriminant(&error)
+            );
+            INVALID
+        })?;
     let work_snapshot = snapshot.clone();
     let staging_dir = staging.0.clone();
     let publish_folder = folder.clone();
@@ -833,6 +843,51 @@ mod tests {
             backup_id(BackupType::Manual, &name),
             backup_id(BackupType::Scheduled, &name)
         );
+    }
+    /// Builds a scratch SQLite file from `sql`; values are opaque stand-ins for ciphertext.
+    async fn inventory_fixture(dir: &Path, name: &str, sql: &str) -> PathBuf {
+        let path = dir.join(name);
+        let db = libsql::Builder::new_local(&path).build().await.unwrap();
+        db.connect().unwrap().execute_batch(sql).await.unwrap();
+        path
+    }
+    #[tokio::test]
+    async fn credential_inventory_counts_import_lists_and_fails_visibly() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-credcount-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        const PROVIDERS: &str = "CREATE TABLE providers(id TEXT, credentials BLOB); INSERT INTO providers VALUES('p1',x'01'),('p2',NULL);";
+        const NOTIFICATIONS: &str = "CREATE TABLE notifications(id TEXT, credentials BLOB); INSERT INTO notifications VALUES('n1',x'02');";
+        const LISTS: &str = "CREATE TABLE import_lists(id TEXT, credentials BLOB); INSERT INTO import_lists VALUES('l1',x'03'),('l2',NULL),('l3',x'04');";
+        for (name, sql, expected) in [
+            // An older accepted history without the import-list table still counts what it has.
+            ("older.db", format!("{PROVIDERS}{NOTIFICATIONS}"), 2),
+            ("lists-only.db", LISTS.to_owned(), 2),
+            ("mixed.db", format!("{PROVIDERS}{NOTIFICATIONS}{LISTS}"), 4),
+            ("none.db", "CREATE TABLE unrelated(x);".to_owned(), 0),
+        ] {
+            let path = inventory_fixture(&dir, name, &sql).await;
+            assert_eq!(
+                encrypted_credentials(path).await.unwrap(),
+                expected,
+                "{name}"
+            );
+        }
+        // Present but unreadable as an inventory, or an unopenable file: an error, never zero.
+        let broken = inventory_fixture(
+            &dir,
+            "broken.db",
+            &format!("{PROVIDERS}CREATE TABLE import_lists(id TEXT, sealed BLOB);"),
+        )
+        .await;
+        assert!(encrypted_credentials(broken).await.is_err());
+        assert!(encrypted_credentials(dir.join("absent.db")).await.is_err());
     }
     #[test]
     fn expired_inventory_never_reports_a_missing_backup_or_empty_list() {

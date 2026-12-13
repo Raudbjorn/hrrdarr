@@ -87,7 +87,8 @@ pub struct ManifestFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct ManifestSecrets {
-    // Provider and notification rows whose credentials are stored as AEAD ciphertext.
+    // Provider, notification and import-list rows whose credentials are stored as AEAD
+    // ciphertext. Counted from the archived snapshot; a failed count fails the backup.
     pub encrypted_credentials: u64,
     pub key_included: bool,
     pub key_source: String,
