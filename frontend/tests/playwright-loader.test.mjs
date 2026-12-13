@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { readFile, readdir } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadPlaywright, launchChromium, lockedPlaywright } from './playwright.mjs';
@@ -50,11 +51,45 @@ test('lockedPlaywright reports the cause when browser metadata cannot be read', 
   syncBuiltinESMExports();
   try {
     assert.equal(await lockedPlaywright(), null);
-    assert.match(warn.mock.calls.flatMap((call) => call.arguments).join(' '), /Playwright.*metadata read denied/);
+    const warning = warn.mock.calls.flatMap((call) => call.arguments).join(' ');
+    assert.match(warning, /Playwright.*metadata read denied/);
+    assert.match(warning, /npm --prefix frontend ci/);
   } finally {
     read.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+async function overrideModule(t) {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'playwright-override-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, 'index.mjs');
+  await fs.writeFile(entry, `export const chromium = { launch: async () => ({ version: () => '123.4.5.6' }) };`);
+  return entry;
+}
+
+test('launchChromium distinguishes the override version and browser from the locked baseline', async (t) => {
+  const entry = await overrideModule(t);
+  await fs.writeFile(join(dirname(entry), 'package.json'), '{"name":"playwright","version":"9.8.7"}');
+  const locked = await lockedPlaywright();
+  const log = t.mock.method(console, 'error', () => {});
+  await withEnv({ PLAYWRIGHT_MODULE: entry, PLAYWRIGHT_EXECUTABLE: '/custom/chromium' }, () => launchChromium());
+  const report = log.mock.calls.flatMap((call) => call.arguments).join(' ');
+  assert.ok(report.includes(`playwright 9.8.7 (PLAYWRIGHT_MODULE ${entry})`), report);
+  assert.ok(report.includes(`locked playwright ${locked.version}`), report);
+  assert.ok(report.includes(`expects Chromium ${locked.chromium}`), report);
+  assert.match(report, /Chromium 123\.4\.5\.6 from PLAYWRIGHT_EXECUTABLE \/custom\/chromium/);
+});
+
+test('an override without package metadata still launches and warns instead of claiming the locked version', async (t) => {
+  const entry = await overrideModule(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const log = t.mock.method(console, 'error', () => {});
+  await withEnv({ PLAYWRIGHT_MODULE: entry, PLAYWRIGHT_EXECUTABLE: undefined }, () => launchChromium());
+  assert.match(warn.mock.calls.flatMap((call) => call.arguments).join(' '), /PLAYWRIGHT_MODULE.*package\.json.*ENOENT/);
+  const report = log.mock.calls.flatMap((call) => call.arguments).join(' ');
+  assert.ok(report.includes(`playwright unknown (PLAYWRIGHT_MODULE ${entry})`), report);
+  assert.match(report, /Chromium 123\.4\.5\.6 from the Playwright-managed install/);
 });
 
 test('loadPlaywright fails with an actionable error for an invalid PLAYWRIGHT_MODULE override', async () => {

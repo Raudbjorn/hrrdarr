@@ -16,6 +16,7 @@ export type SavedRecord = { id: string; name: string; revision: number; media_ty
 export type Readback<T extends SavedRecord> =
   /** A matching record or new revision cannot establish which writer saved it. */
   | { kind: 'unconfirmed'; item: T }
+  | { kind: 'possible_rename'; item: null }
   /** The delete target is gone. */
   | { kind: 'applied'; item: T | null }
   /** The saved collection shows no effect: the draft can be reviewed and saved again. */
@@ -30,8 +31,12 @@ export function readback<T extends SavedRecord>(pending: PendingWrite, saved: re
   switch (pending.kind) {
     case 'create': {
       const key = nameKey(pending.name);
-      const item = saved.find(s => nameKey(s.name) === key && (pending.media === undefined || s.media_type === pending.media));
-      if (!item) return { kind: 'not_applied', item: null };
+      const inScope = (s: T) => pending.media === undefined || s.media_type === pending.media;
+      const item = saved.find(s => inScope(s) && nameKey(s.name) === key);
+      if (!item) {
+        const unfamiliar = saved.some(s => inScope(s) && !pending.existingIds.includes(s.id));
+        return { kind: unfamiliar ? 'possible_rename' : 'not_applied', item: null };
+      }
       return pending.existingIds.includes(item.id) ? { kind: 'not_applied', item } : { kind: 'unconfirmed', item };
     }
     case 'update': {

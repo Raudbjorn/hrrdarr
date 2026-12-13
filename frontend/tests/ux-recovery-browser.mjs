@@ -156,7 +156,15 @@ async function handle(route) {
   if (p === '/api/v1/importlist/schema') return json(route, LIST_SCHEMA);
   if (p === '/api/v1/importlist' && m === 'GET') return serveRead(route, 'GET lists', () => ({ items: api.lists }));
   if (p === '/api/v1/importlist' && m === 'POST') return serveWrite(route, 'POST list', () => createList(req.postDataJSON()));
-  if (p === '/api/v1/importlist/exclusions') return json(route, { items: [], total: 0, limit: Number(url.searchParams.get('limit') ?? 50), offset: 0 });
+  if (p === '/api/v1/importlist/exclusions') return serveRead(route, 'GET exclusions', () => ({ items: [], total: 0, limit: Number(url.searchParams.get('limit')), offset: Number(url.searchParams.get('offset')) }));
+  if (m === 'POST' && (match = p.match(/^\/api\/v1\/importlist\/([0-9a-f-]{36})\/sync$/))) {
+    return serveWrite(route, 'POST sync', () => {
+      const list = api.lists.find(l => l.id === match[1]);
+      list.last_sync_at = list.last_success_at = 1700000000;
+      return { status: 200, body: { id: uuid(++seq), list_id: list.id, status: 'succeeded', items_fetched: 0,
+        added: 0, existing: 0, excluded: 0, unresolved: 0, failed: 0, pending: 0 } };
+    });
+  }
   if (/^\/api\/v1\/importlist\/[0-9a-f-]{36}\/runs$/.test(p)) return serveRead(route, 'GET runs', () => ({ items: [] }));
   if ((match = p.match(/^\/api\/v1\/importlist\/([0-9a-f-]{36})$/))) {
     if (m === 'PUT') return serveWrite(route, 'PUT list', () => updateList(match[1], req.postDataJSON()));
@@ -238,18 +246,25 @@ try {
     await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
   }
 
-  async function checkLostRevisionConflict(panel, edit, reload, key, record, secretLabel) {
+  async function checkRevisionConflict(panel, edit, reload, key, record, secretLabel, lost) {
     await edit.click();
     const url = panel.getByLabel('URL *');
     const secret = panel.getByLabel(secretLabel, { exact: true });
     const save = panel.getByRole('button', { name: 'Save', exact: true });
     await url.fill('https://draft.example.invalid/update');
     await secret.fill('unsaved-update');
-    // A concurrent save wins. Drop the mock store's revision conflict, not a successful PUT.
+    // A concurrent save wins. Both returned and dropped conflicts must protect the stale draft.
     record.revision++;
-    record.settings.url = 'https://other.example.invalid/update';
-    fault(key, { kind: 'lose-conflict' });
+    record.settings.url = `https://other.example.invalid/update-${record.revision}`;
+    if (lost) fault(key, { kind: 'lose-conflict' });
+    else fault(key === 'PUT list' ? 'GET lists' : 'GET notifications', { status: 503, message: 'Conflict refresh failed.' });
     await save.click();
+    if (!lost) {
+      await panel.getByText('Conflict refresh failed.').waitFor();
+      assert.equal(await save.isDisabled(), true);
+      assert.equal(await panel.getByRole('button', { name: 'Test', exact: true }).isDisabled(), true);
+      assert.equal(await secret.inputValue(), 'unsaved-update');
+    }
     await reload.click();
     await panel.getByText(/has a newer saved revision/).waitFor();
     assert.equal(await url.inputValue(), 'https://draft.example.invalid/update');
@@ -263,9 +278,38 @@ try {
     const cancel = panel.getByRole('button', { name: 'Cancel', exact: true });
     await cancel.click();
     await edit.click();
-    assert.equal(await url.inputValue(), 'https://other.example.invalid/update');
+    assert.equal(await url.inputValue(), record.settings.url);
     assert.equal(await save.isEnabled(), true);
     await cancel.click();
+  }
+
+  async function rejectMalformedReadback(panel, reload, key, rows) {
+    for (const items of [[{}], [rows[0], rows[0]], [{ ...rows[0], revision: 0 }], [{ ...rows[0], name: null }]]) {
+      fault(key, { body: { items } });
+      await reload.click();
+      await panel.getByText(/could not be read: invalid API response/).waitFor();
+      assert.equal(await panel.getByRole('button', { name: 'Save', exact: true }).isDisabled(), true);
+    }
+  }
+
+  async function checkRenamedCreate(panel, reload, key, records) {
+    const name = panel.getByLabel('Name', { exact: true });
+    await name.fill('Original name');
+    await panel.getByLabel('URL *').fill('https://draft.example.invalid/renamed');
+    fault(key, { kind: 'lose-after-commit' });
+    const save = panel.getByRole('button', { name: 'Save', exact: true });
+    await save.click();
+    await reload.waitFor();
+    const created = records.find(r => r.name === 'Original name');
+    created.name = 'Renamed elsewhere';
+    created.revision++;
+    await reload.click();
+    await panel.getByText(/under another name/).waitFor();
+    assert.equal(await name.inputValue(), 'Original name');
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await panel.getByRole('button', { name: 'Test', exact: true }).isDisabled(), true);
+    await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await panel.getByRole('button', { name: 'Edit Renamed elsewhere' }).waitFor();
   }
 
   // A server may return fewer rows than requested. Lookups must not assume a stride of 50.
@@ -320,6 +364,7 @@ try {
   assert.equal(await notif.getByLabel('Name', { exact: true }).inputValue(), 'Hook One');
 
   step('#53 failed readback keeps the lock and the draft');
+  await rejectMalformedReadback(notif, reloadNotif, 'GET notifications', api.notifications);
   fault('GET notifications', { status: 503, code: 'storage_unavailable', message: 'Notification store unavailable.' });
   await reloadNotif.click();
   await notif.getByText('Notification store unavailable.').waitFor();
@@ -387,9 +432,11 @@ try {
   await notif.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(api.notifications[0].revision, 3);
 
-  step('#53 a lost revision conflict keeps the password and protects the other writer');
-  await checkLostRevisionConflict(notif, notif.getByRole('button', { name: 'Edit Hook One' }),
-    reloadNotif, 'PUT notification', api.notifications[0], 'Password');
+  for (const lost of [true, false]) {
+    step(`#53 ${lost ? 'lost' : 'returned'} revision conflict keeps the password and protects the other writer`);
+    await checkRevisionConflict(notif, notif.getByRole('button', { name: 'Edit Hook One' }),
+      reloadNotif, 'PUT notification', api.notifications[0], 'Password', lost);
+  }
 
   step('#53 uncertain delete locks every write until readback');
   fault('DELETE notification', { kind: 'lose-after-commit' });
@@ -401,6 +448,10 @@ try {
   await notif.getByText('Notification "Hook One" was deleted.').waitFor();
   await notif.getByText('No notifications are configured.').waitFor();
   assert.equal(writeCount('DELETE /api/v1/notifications/'), 1);
+
+  step('#53 a renamed create cannot be duplicated after Reload');
+  await notif.getByLabel('Add notification').selectOption('webhook');
+  await checkRenamedCreate(notif, reloadNotif, 'POST notification', api.notifications);
 
   // ===== #54: failed tag/delivery reads are errors, not empty states =====
   step('#54 independent TV-tag and delivery failures with retries');
@@ -533,6 +584,10 @@ try {
   await go('Import lists');
   await listUnknown.waitFor();
   assert.equal(await listSave.isDisabled(), true);
+  await rejectMalformedReadback(lists, reloadLists, 'GET lists', api.lists);
+  fault('GET lists', { body: { items: [{ ...api.lists[0], media_type: 'invalid' }] } });
+  await reloadLists.click();
+  await lists.getByText(/Saved import lists could not be read: invalid API response/).waitFor();
   const heldLists = deferred();
   fault('GET lists', { hold: heldLists.promise, status: 503, code: 'storage_unavailable', message: 'List store unavailable.' });
   await Promise.all([page.waitForRequest('**/api/v1/importlist'), reloadLists.click()]);
@@ -581,9 +636,11 @@ try {
     await lists.getByRole('button', { name: 'Cancel', exact: true }).click();
   }
 
-  step('#72 a lost revision conflict keeps the token and protects the other writer');
-  await checkLostRevisionConflict(lists, tvItem.getByRole('button', { name: 'Edit Shared feed' }),
-    reloadLists, 'PUT list', api.lists.find(l => l.media_type === 'tv'), 'Bearer token');
+  for (const lost of [true, false]) {
+    step(`#72 ${lost ? 'lost' : 'returned'} revision conflict keeps the token and protects the other writer`);
+    await checkRevisionConflict(lists, tvItem.getByRole('button', { name: 'Edit Shared feed' }),
+      reloadLists, 'PUT list', api.lists.find(l => l.media_type === 'tv'), 'Bearer token', lost);
+  }
 
   step('#72 an uncertain delete locks list actions until readback');
   fault('DELETE list', { kind: 'lose-after-commit' });
@@ -598,6 +655,43 @@ try {
   await lists.getByText('Import list "Shared feed" was deleted.').waitFor();
   assert.equal(await tvItem.count(), 0);
   assert.deepEqual(api.lists.map((l) => [l.media_type, l.revision]), [['movies', 1]], 'the movie list is untouched');
+
+  step('#72 sync completion during a rejected save refreshes the summary after settlement');
+  const syncGate = deferred(), saveGate = deferred();
+  fault('POST sync', { hold: syncGate.promise });
+  await Promise.all([page.waitForRequest('**/api/v1/importlist/*/sync'), lists.getByRole('button', { name: 'Sync now Shared feed' }).click()]);
+  await lists.getByRole('button', { name: 'Edit Shared feed' }).click();
+  fault('PUT list', { hold: saveGate.promise, status: 422, message: 'Rejected during sync.' });
+  await Promise.all([page.waitForRequest(r => r.method() === 'PUT'), listSave.click()]);
+  const syncDone = page.waitForResponse('**/api/v1/importlist/*/sync');
+  syncGate.release();
+  await syncDone;
+  await settle();
+  const summary = page.waitForResponse('**/api/v1/importlist');
+  saveGate.release();
+  await lists.getByText('Rejected during sync.').waitFor();
+  await summary;
+  await lists.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await lists.getByText(/Last sync .* succeeded/).waitFor();
+
+  step('#72 failed exclusion filters do not display stale totals or false empty states');
+  const exclusions = lists.getByRole('region', { name: 'Import list exclusions' });
+  const filter = exclusions.getByLabel('Exclusion media type filter');
+  fault('GET exclusions', { body: { items: [{ id: 1, media_type: 'movies', title: 'Movie', external_id: 9, year: null }], total: 1, offset: 0 } });
+  await filter.selectOption('movies');
+  await exclusions.getByText('Page 1 of 1 (1 exclusion)').waitFor();
+  fault('GET exclusions', { status: 503, message: 'Exclusions unavailable.' });
+  await filter.selectOption('tv');
+  await exclusions.getByText('Exclusions unavailable.').waitFor();
+  assert.equal(await exclusions.getByText(/No exclusions\.|Page 1 of/).count(), 0);
+  await exclusions.getByRole('button', { name: 'Retry loading exclusions' }).click();
+  await exclusions.getByText('No exclusions.').waitFor();
+  assert.equal(await filter.inputValue(), 'tv');
+
+  step('#72 a renamed list cannot be duplicated after Reload');
+  await lists.getByRole('button', { name: 'Add list', exact: true }).click();
+  await lists.getByLabel('Enable automatic add').uncheck();
+  await checkRenamedCreate(lists, reloadLists, 'POST list', api.lists);
 
   // ===== #74: root folders are paginated through the backend page contract =====
   await go('Import existing');
@@ -696,6 +790,23 @@ try {
   assert.equal(await addRoot.isEnabled(), true);
   assert.equal(writeCount('POST /api/v1/tv/root-folders'), 1, 'exactly one root write');
   assert.equal(writeCount('POST /api/v1/movies/root-folders'), 1, 'no write leaked into the other domain');
+  step('#74 a busy page observation keeps the usable root returned by Add selectable');
+  const direct = importer.getByRole('button', { name: 'Select /library/tv-66', exact: true });
+  assert.equal(await direct.count(), 0, 'no duplicate action when the page has usable folders');
+  await previous.click();
+  await importer.getByText('Page 1 of 2 (66 root folders)').waitFor();
+  const busyPage = api.roots.tv.slice(50);
+  busyPage[busyPage.length - 1] = { ...busyPage.at(-1), observation: 'busy', unmapped_folders: null };
+  fault('GET roots:tv', { body: { items: busyPage, total: 66, offset: 50, limit: 50 } });
+  await next.click();
+  await importer.getByText('Page 2 of 2 (66 root folders)').waitFor();
+  assert.equal(await rootItems.filter({ hasText: '/library/tv-66' }).getByRole('button').isDisabled(), true);
+  assert.equal(await direct.isEnabled(), true);
+  await previous.click();
+  await importer.getByText('Page 1 of 2 (66 root folders)').waitFor();
+  await next.click();
+  await importer.getByText('Page 2 of 2 (66 root folders)').waitFor();
+  assert.equal(await direct.count(), 0);
   await rootItems.filter({ hasText: '/library/tv-66' }).getByRole('button').click();
   await importer.getByRole('heading', { name: '/library/tv-66' }).waitFor();
 

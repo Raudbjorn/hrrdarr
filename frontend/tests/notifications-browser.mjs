@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir } from "node:fs/promises";
-const { launchChromium, REQUEST_SETTLE_MS } = await import('./playwright.mjs');
+import { lostWrite } from './lost-write.mjs';
+const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL,
 	scratch = process.env.UI_SCRATCH,
 	shots = process.env.UI_SCREENSHOT_DIR;
@@ -174,40 +175,47 @@ try {
 	);
 	await panel.getByRole("button", { name: "Cancel", exact: true }).click();
 	await panel.getByText("No notifications are configured.").waitFor();
-	// A create the real server commits but whose response is lost locks every write until an
-	// explicit readback finds the saved record by name; nothing is retried automatically.
-	let probePosts = 0;
-	const loseFirstPost = async (route) => {
-		if (route.request().method() !== "POST" || probePosts++ > 0) return route.fallback();
-		await route.fetch(); // the real fixture commits the create
-		await route.abort("failed"); // the browser never receives the response
-	};
-	await page.route("**/api/v1/notifications", loseFirstPost);
+	// Each committed write loses its response, then the first explicit Reload fails.
+	const collection = "/api/v1/notifications";
+	const probe = (write) => lostWrite(page, panel, collection, write);
+	const name = "Lost response probe", renamed = "Updated response probe";
+	const url = panel.getByLabel(/^URL/);
+	const password = panel.getByLabel("Password", { exact: true });
+	const cancel = panel.getByRole("button", { name: "Cancel", exact: true });
 	await panel.getByLabel("Add notification").selectOption({ label: "Webhook" });
-	await panel.getByLabel("Name", { exact: true }).fill("Lost response probe");
-	await panel.getByLabel(/^URL/).fill(`${hook}/lost`);
+	await panel.getByLabel("Name", { exact: true }).fill(name);
+	await url.fill(`${hook}/lost`);
+	await panel.getByLabel("Username", { exact: true }).fill("user");
+	await password.fill("create-probe-secret");
 	await tv.getByLabel("On series add", { exact: true }).check();
-	await panel.getByRole("button", { name: "Save", exact: true }).click();
-	await panel.getByText("Write outcome unknown. Reload before another write.", { exact: false }).waitFor();
-	assert.equal(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled(), true, "Save is locked");
-	await panel.locator("form").evaluate((form) => form.requestSubmit());
-	await page.waitForTimeout(REQUEST_SETTLE_MS); // Keep the POST counter installed for a delayed duplicate.
-	await page.unroute("**/api/v1/notifications", loseFirstPost);
-	assert.equal(probePosts, 1, "no second POST while the outcome is unknown");
-	const probeCount = async () => (await api("/api/v1/notifications")).items.filter((n) => n.name === "Lost response probe").length;
-	assert.equal(await probeCount(), 1, "the lost POST committed on the real server");
-	await panel.getByRole("button", { name: "Reload notifications", exact: true }).click();
-	// The browser cannot attribute the matching record to this POST without its response.
-	await panel.getByText('Notification "Lost response probe" exists.', { exact: false }).waitFor();
-	assert.equal(await panel.getByLabel(/^URL/).inputValue(), `${hook}/lost`);
-	await panel.getByRole("button", { name: "Cancel", exact: true }).click();
-	assert.equal(await probeCount(), 1, "readback does not create a duplicate");
+	await probe({
+		method: "POST", name, draft: [[url, `${hook}/lost`], [password, "create-probe-secret"]],
+		notice: `Notification "${name}" exists.`,
+	});
+	await cancel.click();
+	const created = (await api(collection)).items;
+	assert.equal(created.length, 1, "the lost POST committed exactly once");
+	assert.equal(created[0].name, name);
+	const { id, revision } = created[0];
+
+	await panel.getByRole("button", { name: `Edit ${name}`, exact: true }).click();
+	await panel.getByLabel("Name", { exact: true }).fill(renamed);
+	await password.fill("updated-probe-secret");
+	await probe({
+		method: "PUT", id, name: renamed, draft: [[password, "updated-probe-secret"]],
+		notice: `Notification "${renamed}" has a newer saved revision.`,
+	});
+	await cancel.click();
+	const updated = (await api(collection)).items;
+	assert.deepEqual(updated.map(n => [n.id, n.revision, n.name]), [[id, revision + 1, renamed]]);
+	assert.deepEqual(updated[0].secrets_configured, ["password"]);
 	page.once("dialog", (d) => d.accept());
-	await panel.getByRole("button", { name: "Delete Lost response probe", exact: true }).click();
+	await probe({ method: "DELETE", id, name: renamed, notice: `Notification "${renamed}" was deleted.` });
 	await panel.getByText("No notifications are configured.").waitFor();
+	assert.deepEqual((await api(collection)).items, [], "the deleted notification is absent");
 	assert.deepEqual(errors, []);
 	console.log(
-		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create with a lost response locked until readback.",
+		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload.",
 	);
 } catch (error) {
 	await page

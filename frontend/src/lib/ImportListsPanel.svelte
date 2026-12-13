@@ -4,7 +4,7 @@
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,type SettingsWriteState,type Result} from './api';
   import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
-  import {createTagSections} from './settings-reads';
+  import {createTagSections,validImportLists} from './settings-reads';
 
   const PAGE=25,LOOKUP_MAX_PAGES=20,RUN_HISTORY=10;
   type Lookups={profiles:Record<MediaDomain,QualityProfileSummary[]>;roots:Record<MediaDomain,RootFolder[]>};
@@ -13,20 +13,22 @@
   let lookups=$state<Lookups>({profiles:{tv:[],movies:[]},roots:{tv:[],movies:[]}});
   let draft=$state<ImportListDraft|null>(null),editing=$state<ImportList|null>(null);
   let pickImpl=$state(''),pickMedia=$state<MediaDomain>('tv');
-  let lookupsReady=$state(false),loading=$state(false),write=$state<SettingsWriteState>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state(''),lookupError=$state('');
+  let lookupsReady=$state(false),loading=$state(false),write=$state<SettingsWriteState|'conflict'|'review'>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state(''),lookupError=$state('');
   let runs=$state<Record<string,ImportListRun>>({}),runErrors=$state<Record<string,string>>({});
   let historyFor=$state<string|null>(null),history=$state<ImportListRun[]>([]),historyError=$state('');
   let itemsFor=$state<ImportList|null>(null),itemState=$state(''),itemPage=$state(0),itemRows=$state<ImportListItem[]>([]),itemTotal=$state(0),itemsLoading=$state(false),itemsError=$state('');
   let exFilter=$state<''|MediaDomain>(''),exPage=$state(0),exRows=$state<ImportListExclusion[]>([]),exTotal=$state(0),exLoading=$state(false),exError=$state(''),exNotice=$state(''),exSelected=$state<number[]>([]),exBusy=$state(false);
   let exAdd=$state({media:'tv' as MediaDomain,id:'',title:'',year:''});
-  // Identity of the write whose outcome is unknown; only an explicit successful readback clears it.
+  let exLoaded=$state(false),refreshPending=$state(false);
+  // A revision conflict requires a fresh snapshot even though the rejection is definite.
   let pending=$state.raw<PendingWrite|null>(null);
   let alive=true,itemVersion=0,exVersion=0,listVersion=0,lookupVersion=0;
   let tagSections=$state(createTagSections(()=>alive));
   const pollTokens=new Map<string,number>(),paused=new Set<string>();
   const inFlight=$derived(write==='busy'||testing);
-  const writeLocked=$derived(loading||inFlight||write==='uncertain');
+  const writeLocked=$derived(loading||inFlight||pending!==null);
   const staleEdit=$derived(editing!==null&&!lists.some(l=>l.id===editing!.id&&l.revision===editing!.revision));
+  const draftBlocked=$derived(staleEdit||write==='review');
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
   const pickable=$derived(schema.find(s=>s.implementation===pickImpl)??null);
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
@@ -65,11 +67,12 @@
     };
   }
   async function loadLists():Promise<boolean> {
+    refreshPending=false;
     const version=++listVersion;
     const l=await listImportLists();
     if(!alive||version!==listVersion)return false;
     if(!l.ok){error=l.error;return false;}
-    if(!l.data||!Array.isArray(l.data.items)){error='Saved import lists could not be read: invalid API response.';return false;}
+    if(!validImportLists(l.data?.items)){error='Saved import lists could not be read: invalid API response.';return false;}
     lists=l.data.items;
     return true;
   }
@@ -86,7 +89,7 @@
     const ok=await loadLists();
     loading=false;
     if(!ok)return;
-    if(target&&write==='uncertain'&&pending===target)reconcile(target);
+    if(target&&pending===target)reconcile(target);
     void tagSections.tv.load();
     void tagSections.movies.load();
     void loadLookups();
@@ -109,9 +112,11 @@
   // a complete saved list decides, by stable identity, whether the pending write took effect.
   function reconcile(target:PendingWrite) {
     const found=readback(target,lists);
+    if(write==='conflict'&&found.kind==='not_applied'){error='The saved revision is still out of date. Reload import lists again.';return;}
     pending=null;write='idle';error='';testNote='';
     if(target.kind==='create'){
       if(found.kind==='unconfirmed')notice=`Import list "${found.item.name}" exists for ${DOMAIN_LABELS[found.item.media_type]}. We can’t confirm this draft created it. Your draft is kept. Choose Cancel to discard it and review the saved list.`;
+      else if(found.kind==='possible_rename'){write='review';notice=`A new list may be "${target.name}" under another name. Copy any edits you need, then choose Cancel to review the saved lists before adding another.`;}
       else if(found.kind==='not_applied'&&found.item)notice=`The ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
       else notice=`No saved ${target.media?DOMAIN_LABELS[target.media]+' ':''}import list is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
@@ -144,7 +149,7 @@
     if(!found||writeLocked||!lookupsReady)return;
     editing=l;draft=draftFromList(l,found);notice='';error='';testNote='';
   }
-  function cancel() {if(writeLocked)return;draft=null;editing=null;notice='';error='';testNote='';}
+  function cancel() {if(writeLocked)return;write='idle';draft=null;editing=null;notice='';error='';testNote='';}
   function built() {
     if(!draft||!impl)return null;
     const input=buildInput(draft,impl,editing?.secrets_configured??[]);
@@ -152,7 +157,7 @@
     return input.data;
   }
   async function save() {
-    if(!draft||writeLocked||staleEdit)return;
+    if(!draft||writeLocked||draftBlocked)return;
     const input=built();
     if(!input)return;
     const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,media:input.media_type,existingIds:lists.map(l=>l.id)};
@@ -160,7 +165,9 @@
     const result=editing?await updateImportList(editing.id,input):await createImportList(input);
     if(!alive)return;
     if(!result.ok){
-      // A definite rejection (4xx) stays recoverable; a lost response or 5xx may follow a commit.
+      if(target.kind==='update'&&result.code==='import_list_revision_conflict'){
+        pending=target;write='conflict';await load(target);return;
+      }
       if(uncertainFailure(result)){pending=target;write='uncertain';}else write='idle';
       error=result.error;return;
     }
@@ -169,7 +176,7 @@
     draft=null;editing=null;testNote='';await loadLists();write='idle';
   }
   async function runTest() {
-    if(!draft||writeLocked||staleEdit)return;
+    if(!draft||writeLocked||draftBlocked)return;
     const input=built();
     if(!input)return;
     testing=true;error='';testNote='';
@@ -221,8 +228,11 @@
     }
     runErrors[id]='Stopped watching this run. Reload to check it again.';
   }
+  // A terminal run can arrive after a write's list request started. Coalesce those refreshes
+  // until the foreground read settles; an explicit read started later already includes the run.
+  $effect(()=>{if(refreshPending&&!writeLocked)void loadLists();});
   async function finishRun(id:string) {
-    if(!loading&&write==='idle')await loadLists();
+    if(writeLocked)refreshPending=true;else await loadLists();
     if(!alive)return;
     if(historyFor===id)await loadHistory(id);
     if(itemsFor?.id===id){itemsFor=lists.find(l=>l.id===id)??itemsFor;await loadItems();}
@@ -282,17 +292,20 @@
 
   async function loadExclusions(canClamp=true):Promise<void> {
     const version=++exVersion;
-    exLoading=true;exError='';
+    exLoading=true;exLoaded=false;exError='';
     const r=await listImportListExclusions({...(exFilter?{media_type:exFilter}:{}),limit:PAGE,offset:exPage*PAGE});
     if(!alive||version!==exVersion)return;
     exLoading=false;
     if(!r.ok){exError=r.error;return;}
+    if(!Array.isArray(r.data?.items)||!Number.isSafeInteger(r.data.total)||r.data.total<0||r.data.offset!==exPage*PAGE){
+      exError='Exclusions could not be read: invalid API response.';return;
+    }
     if(r.data.items.length===0&&r.data.total>0){
       const last=pageCount(r.data.total,PAGE)-1;
       if(canClamp&&exPage>last){exPage=last;return loadExclusions(false);}
       exError='Exclusions could not be read: inconsistent page.';return;
     }
-    exRows=r.data.items;exTotal=r.data.total;
+    exRows=r.data.items;exTotal=r.data.total;exLoaded=true;
     const visible=new Set(exRows.map(e=>e.id));
     exSelected=exSelected.filter(id=>visible.has(id));
   }
@@ -349,9 +362,9 @@
   {#if lookupError}<p role="alert">{lookupError}</p>{/if}
   {#if notice}<p role="status" aria-label="Notice">{notice}</p>{/if}
   {#if staleEdit}<p role="alert">This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved import lists.</p>{/if}
-  {#if write==='uncertain'}
+  {#if pending}
     <div role="alert">
-      <p>Write outcome unknown. Reload before another write.{draft?' Your draft is kept.':''}</p>
+      <p>{write==='conflict'?'The import list changed elsewhere. Reload to get the current revision.':'Write outcome unknown. Reload before another write.'}{draft?' Your draft is kept.':''}</p>
       <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>Reload import lists</button>
     </div>
   {/if}
@@ -507,8 +520,8 @@
           </div>
         </fieldset>
         <div class="actions">
-          <button type="submit" disabled={staleEdit}>Save</button>
-          <button type="button" disabled={staleEdit} onclick={runTest}>Test</button>
+          <button type="submit" disabled={draftBlocked}>Save</button>
+          <button type="button" disabled={draftBlocked} onclick={runTest}>Test</button>
           <button type="button" onclick={cancel}>Cancel</button>
         </div>
         {#if testing}<p role="status">Testing the list…</p>{/if}
@@ -536,7 +549,9 @@
         <option value="">All</option><option value="tv">TV</option><option value="movies">Movies</option>
       </select>
     </label>
-    {#if exLoading}<p role="status">Loading exclusions…</p>{/if}
+    {#if exLoading}<p role="status">Loading exclusions…</p>
+    {:else if !exLoaded}<button type="button" onclick={()=>gotoExPage(exPage)}>Retry loading exclusions</button>
+    {:else}
     {#if exRows.length>0}
       <label class="inline"><input type="checkbox" disabled={exLoading||exBusy} checked={allSelected} onchange={e=>exSelected=e.currentTarget.checked?exRows.map(r=>r.id):[]}/> Select all on this page</label>
       <button type="button" disabled={exLoading||exBusy||exSelected.length===0||exSelected.length>IMPORT_LIST_MAX_BULK_DELETE} onclick={removeSelected}>Delete selected ({exSelected.length})</button>
@@ -549,13 +564,14 @@
           <span class="meta">{e.media_type==='tv'?'TVDB':'TMDb'} {e.external_id}{e.year?`, ${e.year}`:''}</span>
           <button type="button" disabled={exLoading||exBusy} onclick={()=>removeExclusion(e)} aria-label={`Remove exclusion ${e.title}`}>Remove</button>
         </li>
-      {:else}{#if !exLoading}<li>No exclusions.</li>{/if}{/each}
+      {:else}<li>No exclusions.</li>{/each}
     </ul>
     <div class="actions">
       <button type="button" disabled={exPage===0||exLoading} onclick={()=>gotoExPage(exPage-1)}>Previous exclusions</button>
       <span>Page {exPage+1} of {pageCount(exTotal,PAGE)} ({exTotal} exclusion{exTotal===1?'':'s'})</span>
       <button type="button" disabled={exPage+1>=pageCount(exTotal,PAGE)||exLoading} onclick={()=>gotoExPage(exPage+1)}>Next exclusions</button>
     </div>
+    {/if}
   </section>
 </section>
 <style>

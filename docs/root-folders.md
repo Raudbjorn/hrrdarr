@@ -86,7 +86,7 @@ back to the new last page at most once. An inconsistent empty page shows an erro
 reloading indefinitely. While a root is being created the TV/Movies switch is disabled,
 so the request always settles in the domain that sent it. After creation the panel opens the page
 that holds the new root (roots are listed by ascending ID) and keeps a direct Select button for it
-if it is not on that page.
+if it is not on that page or a follow-up scan temporarily cannot list its folders.
 
 ## Evidence and remaining scope
 

@@ -3,7 +3,7 @@
 // Chromium, records which module/browser build actually ran, and turns missing prerequisites
 // into setup instructions instead of bare module or executable errors.
 import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -34,25 +34,43 @@ export async function loadPlaywright() {
   }
 }
 
+async function packageVersion(path) {
+  const { version } = JSON.parse(await readFile(path, 'utf8'));
+  if (typeof version !== 'string' || !version.trim()) throw new Error(`Missing version in ${path}`);
+  return version;
+}
+
+async function overrideVersion(entry) {
+  try {
+    return await packageVersion(join(dirname(await realpath(entry)), 'package.json'));
+  } catch (error) {
+    console.warn(`[browser] Could not read PLAYWRIGHT_MODULE metadata (${entry}). Check the package.json beside index.mjs. Cause: ${error?.message ?? error}`);
+    return 'unknown';
+  }
+}
+
 /** Version of the locked package and the Chromium build it was released against, or null. */
 export async function lockedPlaywright() {
   try {
     const playwrightPkg = require.resolve('playwright/package.json');
     const corePkg = createRequire(playwrightPkg).resolve('playwright-core/package.json');
-    const { version } = JSON.parse(await readFile(playwrightPkg, 'utf8'));
+    const version = await packageVersion(playwrightPkg);
     const { browsers } = JSON.parse(await readFile(join(dirname(corePkg), 'browsers.json'), 'utf8'));
-    return { version, chromium: browsers.find((b) => b.name === 'chromium')?.browserVersion ?? null };
+    const chromium = browsers.find((b) => b.name === 'chromium')?.browserVersion;
+    if (typeof chromium !== 'string' || !chromium.trim()) throw new Error('Missing Chromium browserVersion in playwright-core/browsers.json');
+    return { version, chromium };
   } catch (error) {
-    console.warn(`[browser] Could not read locked Playwright metadata: ${error?.message ?? error}`);
+    console.warn(`[browser] Could not read locked Playwright metadata: ${error?.message ?? error}. Run "npm --prefix frontend ci".`);
     return null;
   }
 }
 
 /**
  * Launches headless Chromium from PLAYWRIGHT_EXECUTABLE when set, otherwise the
- * Playwright-managed build matching the locked package. Logs browser provenance to stderr.
+ * Playwright-managed build matching the loaded package. Logs browser provenance to stderr.
  */
 export async function launchChromium(options = {}) {
+  const override = process.env.PLAYWRIGHT_MODULE;
   const { chromium } = await loadPlaywright();
   const executablePath = process.env.PLAYWRIGHT_EXECUTABLE || undefined;
   let browser;
@@ -62,11 +80,10 @@ export async function launchChromium(options = {}) {
     const from = executablePath ? ` from PLAYWRIGHT_EXECUTABLE (${executablePath})` : '';
     throw new Error(`Failed to launch Chromium${from}. ${SETUP_HINT} Cause: ${error?.message ?? error}`);
   }
-  const override = process.env.PLAYWRIGHT_MODULE;
-  const locked = override ? null : await lockedPlaywright();
-  const module = override ? `PLAYWRIGHT_MODULE ${override}` : `playwright ${locked?.version ?? 'unknown'} (frontend lockfile)`;
+  const locked = await lockedPlaywright();
+  const module = override ? `playwright ${await overrideVersion(override)} (PLAYWRIGHT_MODULE ${override}); ` : '';
+  const baseline = `locked playwright ${locked?.version ?? 'unknown'} (frontend lockfile) expects Chromium ${locked?.chromium ?? 'unknown'}`;
   const source = executablePath ? `PLAYWRIGHT_EXECUTABLE ${executablePath}` : 'the Playwright-managed install';
-  const expected = locked?.chromium ? `; the locked package expects Chromium ${locked.chromium}` : '';
-  console.error(`[browser] ${module}; Chromium ${browser.version()} from ${source}${expected}`);
+  console.error(`[browser] ${module}${baseline}; Chromium ${browser.version()} from ${source}`);
   return browser;
 }

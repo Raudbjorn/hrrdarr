@@ -1,10 +1,10 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {Notification,NotificationImplementation,NotificationDelivery,NotificationList,MediaDomain} from './api.generated';
+  import type {Notification,NotificationImplementation,NotificationDelivery,MediaDomain} from './api.generated';
   import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,type SettingsWriteState} from './api';
   import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
-  import {createTagSections,validDeliveries} from './settings-reads';
+  import {createTagSections,validDeliveries,validNotifications} from './settings-reads';
 
   // The tag catalog version comes from Settings -> Tags: a tag created there must reach the
   // scope choices here without a page reload.
@@ -18,15 +18,15 @@
   let tagSections=$state(createTagSections(()=>alive));
   let deliveries=$state({items:[] as NotificationDelivery[],loaded:false,loading:false,error:''});
   let draft=$state<NotificationDraft|null>(null),editing=$state<Notification|null>(null);
-  let loading=$state(false),write=$state<SettingsWriteState>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state('');
-  // Identity of the write whose outcome is unknown; only an explicit successful readback clears it.
+  let loading=$state(false),write=$state<SettingsWriteState|'conflict'|'review'>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state('');
+  // A revision conflict requires a fresh snapshot even though the rejection is definite.
   let pending=$state.raw<PendingWrite|null>(null);
   const inFlight=$derived(write==='busy'||testing);
-  const writeLocked=$derived(loading||inFlight||write==='uncertain');
+  const writeLocked=$derived(loading||inFlight||pending!==null);
   const staleEdit=$derived(editing!==null&&!items.some(n=>n.id===editing!.id&&n.revision===editing!.revision));
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
 
-  const validList=(v:unknown):v is NotificationList=>!!v&&typeof v==='object'&&Array.isArray((v as NotificationList).items);
+  const draftBlocked=$derived(staleEdit||write==='review');
 
   async function loadDeliveries() {
     const token=++deliveryEpoch;
@@ -50,18 +50,20 @@
     loading=false;
     if(s&&!s.ok){error=s.error;return;}
     if(!l.ok){error=l.error;return;}
-    if(!validList(l.data)){error='Saved notifications could not be read: invalid API response.';return;}
+    if(!validNotifications(l.data?.items)){error='Saved notifications could not be read: invalid API response.';return;}
     if(s)schema=s.data.items;
     items=l.data.items;
-    if(target&&write==='uncertain'&&pending===target)reconcile(target);
+    if(target&&pending===target)reconcile(target);
   }
   // Explicit readback after an unknown write outcome. A failed read keeps the lock and the draft;
   // a complete saved list decides, by stable identity, whether the pending write took effect.
   function reconcile(target:PendingWrite) {
     const found=readback(target,items);
+    if(write==='conflict'&&found.kind==='not_applied'){error='The saved revision is still out of date. Reload notifications again.';return;}
     pending=null;write='idle';error='';testNote='';
     if(target.kind==='create'){
       if(found.kind==='unconfirmed')notice=`Notification "${found.item.name}" exists. We can’t confirm this draft created it. Your draft is kept. Choose Cancel to discard it and review the saved notification.`;
+      else if(found.kind==='possible_rename'){write='review';notice=`A new notification may be "${target.name}" under another name. Copy any edits you need, then choose Cancel to review the saved notifications before adding another.`;}
       else if(found.kind==='not_applied'&&found.item)notice=`The notification name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
       else notice=`No saved notification is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
@@ -88,7 +90,7 @@
     if(!found||writeLocked)return;
     editing=n;draft=draftFromNotification(n,found);notice='';error='';testNote='';
   }
-  function cancel() {if(writeLocked)return;draft=null;editing=null;notice='';error='';testNote='';}
+  function cancel() {if(writeLocked)return;write='idle';draft=null;editing=null;notice='';error='';testNote='';}
   function built() {
     if(!draft||!impl)return null;
     const input=buildInput(draft,impl,editing?.secrets_configured??[]);
@@ -96,7 +98,7 @@
     return input.data;
   }
   async function save() {
-    if(!draft||writeLocked||staleEdit)return;
+    if(!draft||writeLocked||draftBlocked)return;
     const input=built();
     if(!input)return;
     const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,existingIds:items.map(n=>n.id)};
@@ -104,14 +106,16 @@
     const result=editing?await updateNotification(editing.id,input):await createNotification(input);
     if(!alive)return;
     if(!result.ok){
-      // A definite rejection (4xx) stays recoverable; a lost response or 5xx may follow a commit.
+      if(target.kind==='update'&&result.code==='notification_revision_conflict'){
+        pending=target;write='conflict';await load(target);return;
+      }
       if(uncertainFailure(result)){pending=target;write='uncertain';}else write='idle';
       error=result.error;return;
     }
     write='idle';notice=`Notification "${result.data.name}" saved.`;draft=null;editing=null;await load();
   }
   async function runTest() {
-    if(!draft||writeLocked||staleEdit)return;
+    if(!draft||writeLocked||draftBlocked)return;
     const input=built();
     if(!input)return;
     testing=true;error='';testNote='';
@@ -158,9 +162,9 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if staleEdit}<p role="alert">This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved notifications.</p>{/if}
-  {#if write==='uncertain'}
+  {#if pending}
     <div role="alert">
-      <p>Write outcome unknown. Reload before another write.{draft?' Your draft is kept.':''}</p>
+      <p>{write==='conflict'?'The notification changed elsewhere. Reload to get the current revision.':'Write outcome unknown. Reload before another write.'}{draft?' Your draft is kept.':''}</p>
       <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>Reload notifications</button>
     </div>
   {/if}
@@ -251,8 +255,8 @@
           {/if}
         {/each}
         <div class="actions">
-          <button type="submit" disabled={staleEdit}>Save</button>
-          <button type="button" disabled={staleEdit} onclick={runTest}>Test</button>
+          <button type="submit" disabled={draftBlocked}>Save</button>
+          <button type="button" disabled={draftBlocked} onclick={runTest}>Test</button>
           <button type="button" onclick={cancel}>Cancel</button>
         </div>
         {#if testing}<p role="status">Sending test…</p>{/if}

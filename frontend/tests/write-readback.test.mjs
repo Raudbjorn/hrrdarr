@@ -19,10 +19,10 @@ test('only definite rejections stay recoverable', () => {
 test('create readback matches the server name rule (ASCII case folding only)', () => {
   // Another writer can claim the same name after the last list read, even with identical settings.
   assert.deepEqual(readback({kind:'create',name:'hook one',existingIds:[]},[A]),{kind:'unconfirmed',item:A});
-  assert.deepEqual(readback({kind:'create',name:'Hook Two',existingIds:[]},[A]),{kind:'not_applied',item:null});
+  assert.deepEqual(readback({kind:'create',name:'Hook Two',existingIds:[A.id]},[A]),{kind:'not_applied',item:null});
   assert.equal(nameKey('ÉCOLE Hook'),'École hook');
   // SQLite lower() leaves non-ASCII letters alone, so these are distinct names server-side.
-  assert.deepEqual(readback({kind:'create',name:'École',existingIds:[]},[{...A,name:'école'}]),{kind:'not_applied',item:null});
+  assert.deepEqual(readback({kind:'create',name:'École',existingIds:[A.id]},[{...A,name:'école'}]),{kind:'not_applied',item:null});
 });
 
 test('create readback is scoped to the media domain when one is given', () => {
@@ -31,6 +31,13 @@ test('create readback is scoped to the media domain when one is given', () => {
   assert.deepEqual(readback(pending,[movieList]),{kind:'not_applied',item:null});
   assert.deepEqual(readback(pending,[movieList,tvList]),{kind:'unconfirmed',item:tvList});
   assert.deepEqual(readback({kind:'create',name:'Shared',media:'movies',existingIds:[]},[tvList]),{kind:'not_applied',item:null});
+});
+
+test('a new same-domain ID could be the lost create under a different name', () => {
+  const pending={kind:'create',name:'Original',existingIds:[]};
+  assert.equal(readback(pending,[A]).kind,'possible_rename');
+  assert.equal(readback({...pending,media:'tv'},[tvList]).kind,'possible_rename');
+  assert.equal(readback({...pending,media:'tv'},[movieList]).kind,'not_applied');
 });
 
 test('a known ID rules out a create, but a replacement ID cannot prove who created it', () => {

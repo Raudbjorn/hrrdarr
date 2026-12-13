@@ -154,8 +154,9 @@ the draft and typed secrets stay open. Choose Cancel to discard the draft and re
 saved notification. If an update target is missing or its revision changed, the draft stays
 open for copying, but Save and Test are disabled. Cancel and reopen the current notification
 before editing it. Deletes use ID. A failed readback keeps the lock and the draft. Navigation and tag-catalog
-refreshes do not unlock or interrupt readback. Definite 4xx rejections stay editable; nothing
-is retried automatically.
+refreshes do not unlock or interrupt readback. Revision conflicts refresh the saved list;
+other validation errors stay editable. If an unfamiliar ID could be a renamed create, copy
+your edits and cancel to review saved notifications first. No write is retried automatically.
 
 TV tags, movie tags and recent deliveries load independently without delaying recovery. A failed
 read or malformed entry shows an alert with its own Retry button instead of "No ... tags exist"
@@ -163,7 +164,7 @@ or "No deliveries yet". Earlier data stays visible and is marked as loaded earli
 IDs without labels remain visible and unchanged in the draft.
 `frontend/tests/ux-recovery-browser.mjs` covers both behaviours with transport faults injected
 against an in-process mock API; `frontend/tests/notifications-browser.mjs` also lets the real
-fixture commit a create, drops its response, and checks the lock holds until Reload finds it.
+fixture commit creates, updates and deletes, drops their responses, and checks recovery by ID.
 
 ## Custom script contract
 

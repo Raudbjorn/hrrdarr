@@ -366,7 +366,7 @@
       {/if}
       {#if addedRoot}
         <p role="status">Added root folder {addedRoot.path}.</p>
-        {#if !roots.some(root => root.id === addedRoot!.id)}
+        {#if !roots.some(root => root.id === addedRoot!.id && root.unmapped_folders !== null)}
           <button disabled={batchRunning || addedRoot.unmapped_folders === null} onclick={() => chooseRoot(addedRoot!)}>Select {addedRoot.path}</button>
         {/if}
       {/if}
