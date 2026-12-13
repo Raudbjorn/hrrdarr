@@ -18,9 +18,10 @@ renumbered or rewritten. Unknown or mixed histories are refused.
 
 The supported histories converge to compatible application schemas while keeping
 their own ledger identities. The normal transactional runner validates a backup
-before applying pending migrations. The two PR #32 histories now upgrade normally;
-there is no need to rewrite their ledger or use the older offline converter
-([#68](https://github.com/Raudbjorn/hrrdarr/issues/68)).
+before applying pending migrations. The two PR #32 histories upgrade normally
+through `Database::open_local`, and the 79–80 `3987479` history can also be
+converted offline into a fresh canonical `MIGRATIONS` database via
+`hrrdarr convert-premerge-pr32` ([#68](https://github.com/Raudbjorn/hrrdarr/issues/68)).
 
 Before the legacy notification alignment runs, pending system deliveries without a
 recorded historical domain cause an explicit refusal. The migration transaction
@@ -60,8 +61,9 @@ deliveries). It refuses, writes nothing and leaves no partial file when:
 - the destination exists (it never overwrites);
 - the source ownership lock is held by another application instance or cannot be acquired;
 - the source has a nonempty write-ahead log or rollback journal, or either sidecar cannot be safely inspected;
-- the source ledger is not exactly the pinned pre-merge ledger (63–76 entries,
-  name, checksum and SQL byte for byte), including a tampered or main-lineage ledger;
+- the source ledger is not exactly one of the pinned PR #32 ledgers (pre-merge
+  `eb08c2b` 63–76 entries, or early PR #32 `3987479` 79–80 entries; name,
+  checksum and SQL byte for byte), including a tampered or main-lineage ledger;
 - the source has a table the destination has no home for, or a table whose shape
   differs without an explicit mapping;
 - a pending system notification delivery has no recorded fan-out domain (current
@@ -107,8 +109,9 @@ AUTOINCREMENT counters never move backwards past ids the source issued.
   Broader path support is tracked in [#66](https://github.com/Raudbjorn/hrrdarr/issues/66).
 - A multi-request notification that was partly sent before conversion may be
   re-sent in full; the source holds no evidence of which parts succeeded.
-- This command accepts only its pinned pre-merge PR #32 source. Other supported
-  histories upgrade through the normal runner; unknown histories remain refused.
+- This command accepts only its pinned pre-merge `eb08c2b` (63–76) and early
+  PR #32 `3987479` (79–80) sources. Other supported histories upgrade through
+  the normal runner; unknown histories remain refused.
 - The converter does not verify filesystem or media state, and was not run
   against a remote (Turso) database; it is local-file only.
 
@@ -147,7 +150,9 @@ cargo test --locked --test premerge_conversion_cli
 
 Original-main compatibility is covered by `db::published_prefix_tests` and the
 pinned version-50 fixture in `db::indexer_backoff_tests`. The PR #32 history tests
-in `db::indexer_breadth_tests` cover both earlier migration orders, populated
+in `db::indexer_breadth_tests` cover both earlier migration orders, offline
+conversion of the 79-only and 80-entry histories into the canonical ledger
+(including destination-publication races and expired-receipt reuse), populated
 tracker scopes, equal TV/movie IDs, empty and nonempty receipts, receipt replay,
 changed-body refusal, reopen and tampered-history rejection.
 

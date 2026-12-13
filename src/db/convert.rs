@@ -1,17 +1,21 @@
-//! Explicit offline conversion of databases created by pre-merge PR #32 (#47).
+//! Explicit offline conversion of databases created by earlier PR #32 histories (#47, #68).
 //!
-//! Pre-merge PR #32 (`eb08c2ba9adf0df14dd7be2fb6d933f26ffb3889`) shipped its own migration history:
-//! `notifications` (63), `rename_commands` (65), the collection snapshot (69), the label clients
-//! (70-75) and `indexer_breadth` (76) differ from the selected main history, so the history
-//! validator refuses such a database at startup and must keep doing so. Nothing here relaxes it and
-//! no history row is rewritten.
+//! Two pinned PR #32 source lineages are supported:
+//! - Pre-merge PR #32 (`eb08c2ba9adf0df14dd7be2fb6d933f26ffb3889`, versions 63..=76): `notifications`
+//!   (63), `rename_commands` (65), `collection_snapshot` (69), label clients (70-75) and
+//!   `indexer_breadth` (76) differ from main, so startup refuses them and must keep doing so.
+//! - Published early PR #32 (`3987479d1326d003cb39e7f35a2df5b20cbde61a`, versions 79..=80): main's
+//!   1..=78 plus `indexer_breadth` (79) and optional `wanted_search_receipts` (80). While normal
+//!   startup also upgrades that lineage in place, offline conversion builds a fresh canonical
+//!   `MIGRATIONS` destination database without modifying the source.
 //!
-//! The conversion never opens the source for writing. It copies the (cleanly stopped) database,
-//! proves the copy's ledger is byte-for-byte the pinned pre-merge ledger, builds a new database
-//! through the normal migration runner, moves the data over inside one transaction and renames the
-//! result into place only after the integrity checks and a reopen pass. A failure leaves no
-//! destination and an untouched source.
-use super::{Database, Error, MIGRATIONS, checksum};
+//! Nothing here relaxes startup validation and no history row is rewritten. The conversion never
+//! opens the source for writing. It copies the (cleanly stopped) database, proves the copy's ledger
+//! matches one of the pinned PR #32 ledgers byte-for-byte, builds a new database through the normal
+//! migration runner, moves the data over inside one transaction and renames the result into place
+//! only after the integrity checks and a reopen pass. A failure leaves no destination and an
+//! untouched source.
+use super::{Database, Error, INDEXER_EARLY_MIGRATIONS, MIGRATIONS, checksum};
 use libsql::{Connection, TransactionBehavior};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -62,6 +66,17 @@ const PREMERGE_ENTRIES: [(usize, &str, &str); 10] = [
     ),
 ];
 const PREMERGE_LEN: usize = 76;
+const INDEXER_EARLY_MIN_LEN: usize = 79;
+const INDEXER_EARLY_MAX_LEN: usize = 80;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceLineage {
+    /// Pre-merge PR #32 (`eb08c2b`): 63..=76 entries.
+    Premerge,
+    /// Published early PR #32 (`3987479`): 79-only or 80-entry ledger (`indexer_breadth` at 79,
+    /// optional `wanted_search_receipts` at 80).
+    IndexerEarly,
+}
 
 /// Tables whose shape differs between the lineages; each has an explicit mapping below.
 const MAPPED_TABLES: [&str; 5] = [
@@ -87,7 +102,8 @@ pub fn premerge_ledger() -> Vec<(&'static str, &'static str)> {
 /// What a finished conversion moved. Counts are rows in the converted database.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ConversionReport {
-    /// Last ledger version of the source (63..=76).
+    /// Last ledger version of the source (63..=76 for pre-merge `eb08c2b`, or 79..=80 for early
+    /// PR #32 `3987479`).
     pub source_version: usize,
     pub destination_version: usize,
     pub tables: BTreeMap<String, u64>,
@@ -138,8 +154,12 @@ async fn tables(conn: &Connection, schema: &str) -> Result<Vec<String>, Error> {
     .await
 }
 
-/// The source ledger must be exactly a prefix (63..=76 entries) of the pinned pre-merge ledger.
-async fn verify_source_ledger(conn: &Connection, schema: &str) -> Result<usize, Error> {
+/// The source ledger must match either a prefix (63..=76 entries) of the pinned pre-merge ledger
+/// (`eb08c2b`) or the 79-only / 80-entry early PR #32 ledger (`3987479`) byte for byte.
+async fn verify_source_ledger(
+    conn: &Connection,
+    schema: &str,
+) -> Result<(SourceLineage, usize), Error> {
     if scalar(
         conn,
         &format!("SELECT count(*) FROM {schema}.sqlite_schema WHERE type='table' AND name='schema_migrations'"),
@@ -149,33 +169,62 @@ async fn verify_source_ledger(conn: &Connection, schema: &str) -> Result<usize, 
     {
         return Err("source has no migration history; it is not a pre-merge PR #32 database".into());
     }
-    let pinned = premerge_ledger();
     let mut rows = conn
         .query(
             &format!("SELECT version, name, checksum, sql FROM {schema}.schema_migrations ORDER BY version"),
             (),
         )
         .await?;
-    let mut count = 0;
+    let mut recorded = Vec::new();
     while let Some(row) = rows.next().await? {
-        let version: i64 = row.get(0)?;
-        let Some(&(name, sql)) = pinned.get(count) else {
+        recorded.push((
+            row.get::<i64>(0)?,
+            row.get::<String>(1)?,
+            row.get::<String>(2)?,
+            row.get::<String>(3)?,
+        ));
+    }
+    let count = recorded.len();
+    let matches_entry = |(version, name, sum, sql): &(i64, String, String, String),
+                         index: usize,
+                         expected: (&str, &str)| {
+        *version == (index + 1) as i64
+            && name == expected.0
+            && *sum == checksum(expected.1)
+            && sql == expected.1
+    };
+    // Early PR #32 (`3987479`) matches main through version 78 (including 63) and has 79 or 80
+    // entries. When count is 79 or 80 and version 63 is main's entry, validate against that lineage.
+    if (INDEXER_EARLY_MIN_LEN..=INDEXER_EARLY_MAX_LEN).contains(&count)
+        && matches_entry(&recorded[62], 62, INDEXER_EARLY_MIGRATIONS[62])
+    {
+        for (index, row) in recorded.iter().enumerate() {
+            if !matches_entry(row, index, INDEXER_EARLY_MIGRATIONS[index]) {
+                return Err(format!(
+                    "source history differs from the pinned 79-80 PR #32 ledger at version {}; refusing to convert an unrecognized or modified history",
+                    row.0
+                )
+                .into());
+            }
+        }
+        return Ok((SourceLineage::IndexerEarly, count));
+    }
+    let pinned = premerge_ledger();
+    for (index, row) in recorded.iter().enumerate() {
+        let Some(&expected) = pinned.get(index) else {
             return Err(format!(
-                "source history has version {version} beyond the pinned pre-merge ledger of {PREMERGE_LEN}; use the matching application version"
+                "source history has version {} beyond the pinned pre-merge ledger of {PREMERGE_LEN}; use the matching application version",
+                row.0
             )
             .into());
         };
-        if version != (count + 1) as i64
-            || row.get::<String>(1)? != name
-            || row.get::<String>(2)? != checksum(sql)
-            || row.get::<String>(3)? != sql
-        {
+        if !matches_entry(row, index, expected) {
             return Err(format!(
-                "source history differs from the pinned pre-merge PR #32 ledger at version {version}; refusing to convert an unrecognized or modified history"
+                "source history differs from the pinned pre-merge PR #32 ledger at version {}; refusing to convert an unrecognized or modified history",
+                row.0
             )
             .into());
         }
-        count += 1;
     }
     if count < FIRST_DIVERGENT_VERSION {
         return Err(format!(
@@ -183,18 +232,19 @@ async fn verify_source_ledger(conn: &Connection, schema: &str) -> Result<usize, 
         )
         .into());
     }
-    Ok(count)
+    Ok((SourceLineage::Premerge, count))
 }
 
-/// A shorter pre-merge ledger is first brought to the pre-merge head the way the pre-merge runner
-/// would have: its own pinned entries, applied in order to the copy. One conversion path then covers
-/// every supported prefix, and no pre-merge data transformation is skipped or re-derived.
-async fn replay_to_premerge_head(copy: &Path) -> Result<usize, Error> {
+/// Validate the copied source and, for a shorter pre-merge ledger, bring it to the pre-merge head
+/// the way the pre-merge runner would have: its own pinned entries, applied in order to the copy.
+/// One conversion path then covers every supported prefix, and no pre-merge data transformation is
+/// skipped or re-derived. Early 79/80 ledgers already have main's 1..=78 schema and need no replay.
+async fn prepare_source(copy: &Path) -> Result<(SourceLineage, usize), Error> {
     let raw = libsql::Builder::new_local(copy).build().await?;
     let conn = raw.connect()?;
     check(&conn, "main").await?;
-    let version = verify_source_ledger(&conn, "main").await?;
-    if version < PREMERGE_LEN {
+    let (lineage, version) = verify_source_ledger(&conn, "main").await?;
+    if lineage == SourceLineage::Premerge && version < PREMERGE_LEN {
         conn.execute("PRAGMA foreign_keys = OFF", ()).await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -225,11 +275,11 @@ async fn replay_to_premerge_head(copy: &Path) -> Result<usize, Error> {
         check(&tx, "main").await?;
         tx.commit().await?;
     }
-    Ok(version)
+    Ok((lineage, version))
 }
 
 /// Verify source/destination schemas line up table by table so nothing is silently dropped.
-async fn plan(conn: &Connection) -> Result<Vec<String>, Error> {
+async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, Error> {
     let source = tables(conn, "old").await?;
     let target = tables(conn, "main").await?;
     let mut straight = Vec::new();
@@ -239,7 +289,7 @@ async fn plan(conn: &Connection) -> Result<Vec<String>, Error> {
                 format!("source table {table} has no destination; refusing to drop data").into(),
             );
         }
-        if MAPPED_TABLES.contains(&table.as_str()) {
+        if lineage == SourceLineage::Premerge && MAPPED_TABLES.contains(&table.as_str()) {
             continue;
         }
         let (old, new) = (
@@ -564,7 +614,7 @@ async fn convert_in(
         std::io::copy(&mut from, &mut to)
     })
     .await??;
-    let source_version = replay_to_premerge_head(&copy).await?;
+    let (lineage, source_version) = prepare_source(&copy).await?;
     let db = Database::open_local(&target).await?;
     let conn = db.connect().await?;
     conn.execute("PRAGMA foreign_keys = OFF", ()).await?;
@@ -576,8 +626,11 @@ async fn convert_in(
     )
     .await?;
     check(&conn, "old").await?;
-    verify_source_ledger(&conn, "old").await?;
-    let straight = plan(&conn).await?;
+    let (attached_lineage, _) = verify_source_ledger(&conn, "old").await?;
+    if attached_lineage != lineage {
+        return Err("source lineage changed during conversion preparation".into());
+    }
+    let straight = plan(&conn, lineage).await?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -602,9 +655,30 @@ async fn convert_in(
     for table in &straight {
         copy_straight(&tx, table).await?;
     }
-    let mapped = copy_collections(&tx).await?;
-    let pending = copy_deliveries(&tx).await?;
-    copy_snapshot_imports(&tx).await?;
+    let (mapped, pending) = match lineage {
+        SourceLineage::Premerge => {
+            let mapped = copy_collections(&tx).await?;
+            let pending = copy_deliveries(&tx).await?;
+            copy_snapshot_imports(&tx).await?;
+            (mapped, pending)
+        }
+        SourceLineage::IndexerEarly => {
+            let settings =
+                scalar(&tx, "SELECT count(*) FROM main.movie_collection_settings").await? as u64;
+            let pending = scalar(
+                &tx,
+                "SELECT count(*) FROM main.notification_deliveries WHERE state='pending'",
+            )
+            .await? as u64;
+            (
+                Mapped {
+                    settings,
+                    unmonitored: 0,
+                },
+                pending,
+            )
+        }
+    };
     copy_sequences(&tx).await?;
     for (name, sql) in &triggers {
         tx.execute(sql, ())
@@ -656,11 +730,20 @@ async fn convert_in(
     ))
 }
 
-/// Convert the cleanly stopped pre-merge PR #32 database at `source` into a new database at
-/// `destination`. Never overwrites, never modifies `source`, and never publishes a partial destination.
+/// Convert the cleanly stopped pre-merge PR #32 (`eb08c2b`, 63..=76) or early PR #32 (`3987479`,
+/// 79..=80) database at `source` into a new canonical database at `destination`. Never overwrites,
+/// never modifies `source`, and never publishes a partial destination.
 pub async fn convert_premerge_pr32(
     source: &Path,
     destination: &Path,
+) -> Result<ConversionReport, Error> {
+    convert_premerge_pr32_with_hook(source, destination, || {}).await
+}
+
+pub(super) async fn convert_premerge_pr32_with_hook<F: FnOnce()>(
+    source: &Path,
+    destination: &Path,
+    before_publish: F,
 ) -> Result<ConversionReport, Error> {
     if std::fs::symlink_metadata(destination).is_ok() {
         return Err("destination already exists; conversion never overwrites a database".into());
@@ -692,6 +775,7 @@ pub async fn convert_premerge_pr32(
         }
         // A converted database must open under the normal runner, with the current history intact.
         drop(Database::open_local(&built).await?);
+        before_publish();
         publish(&built, destination)?;
         Ok::<_, Error>(report)
     }

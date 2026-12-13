@@ -524,3 +524,442 @@ async fn published_pr32_histories_upgrade_preserving_trackers_receipts_and_repla
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_state_and_races()
+-> Result<(), Error> {
+    use super::convert::{convert_premerge_pr32, convert_premerge_pr32_with_hook};
+    use crate::{
+        api::MediaDomain,
+        commands::{CommandPriority, rss::RssTargetInput, search::admit_wanted},
+        providers,
+    };
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    let file_digest = |path: &std::path::Path| -> Result<String, Error> {
+        Ok(hex(ring::digest::digest(
+            &ring::digest::SHA256,
+            &std::fs::read(path)?,
+        )
+        .as_ref()))
+    };
+    let assert_clean = |scratch: &Scratch, keep: &[&str]| {
+        let mut names: Vec<_> = std::fs::read_dir(&scratch.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut expected: Vec<_> = keep.iter().map(|s| (*s).to_owned()).collect();
+        expected.sort();
+        assert_eq!(names, expected, "no work dir or partial file may remain");
+    };
+
+    for (prefix, has_receipts) in [(79usize, false), (80usize, true)] {
+        let scratch = Scratch::new();
+        let source = scratch.0.join("old.db");
+        let dest = scratch.0.join("new.db");
+        let raw = libsql::Builder::new_local(&source).build().await?;
+        let c = raw.connect()?;
+        c.execute("PRAGMA foreign_keys=OFF", ()).await?;
+        c.execute(HISTORY_SQL, ()).await?;
+        for (i, (name, sql)) in INDEXER_EARLY_MIGRATIONS.iter().take(prefix).enumerate() {
+            c.execute_batch(sql).await?;
+            c.execute(
+                "INSERT INTO schema_migrations(version,name,checksum,sql)VALUES(?,?,?,?)",
+                params![i as i64 + 1, *name, checksum(sql), *sql],
+            )
+            .await?;
+        }
+        c.execute("PRAGMA foreign_keys=ON", ()).await?;
+        let tracker_id = tracker(&c, "nyaa", &[("tv", 1), ("movies", 1)]).await?;
+        let native_id = Uuid::new_v4().to_string();
+        c.execute(
+            "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)
+             VALUES(?,'torznab','Native',1,2,1,1,'http://127.0.0.1:9/native')",
+            [native_id.clone()],
+        )
+        .await?;
+        c.execute(
+            "INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search)
+             VALUES(?,'torznab','tv','[5000]','[]',0)",
+            [native_id.clone()],
+        )
+        .await?;
+        c.execute_batch(
+            "INSERT INTO series(id,title,path) VALUES(1,'Converted TV','/owned/tv');
+             INSERT INTO seasons(series_id,number) VALUES(1,1);
+             INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Converted Ep');
+             INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,101,'Converted Movie');
+             INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/owned/movie');
+             INSERT INTO root_folders(id,media_type,path) VALUES(1,'movies','/owned/movies');
+             INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'movies','HD');
+             INSERT INTO tags(id,media_type,label) VALUES(1,'tv','anime');
+             INSERT INTO movie_collections(id,tmdb_id,title,metadata_revision) VALUES(1,900,'Saga',2);
+             INSERT INTO movie_collection_settings(collection_id,monitored,root_folder_id,quality_profile_id,minimum_availability,search_on_add,local_edit,snapshot_owned)
+               VALUES(1,1,1,1,'released',1,1,0);
+             INSERT INTO movie_collection_intents(tmdb_id,local_edit,removed,removal_reason) VALUES(901,1,1,'user');
+             INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at)
+               VALUES('00000000-0000-4000-8000-0000000000a1','Hook','webhook','{}',10,10);
+             INSERT INTO notification_scopes(notification_id,media_type,on_add)
+               VALUES('00000000-0000-4000-8000-0000000000a1','movies',1);
+             INSERT INTO notification_events(sequence,kind,scope,subject_id,payload_json,created_at)
+               VALUES(1,'add','movies',1,'{}',10);
+             INSERT INTO notification_deliveries(id,event_sequence,notification_id,media_type,state,attempts,next_attempt_at,lease_until,sent_parts,created_at)
+               VALUES(1,1,'00000000-0000-4000-8000-0000000000a1','movies','pending',1,20,0,'[\"part1\"]',10);",
+        )
+        .await?;
+        assert_eq!(
+            c.execute(
+                "UPDATE health_checks SET generation=1, observed_generation=1, observed_epoch='00000000-0000-4000-8000-0000000000e1', checked_at=555, severity=0 WHERE scope='tv' AND check_key='completed_download_handling'",
+                (),
+            )
+            .await?,
+            1
+        );
+        c.execute(
+            "INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) VALUES(?,'tv',1)",
+            [tracker_id.clone()],
+        )
+        .await?;
+        c.execute(
+            "INSERT INTO indexer_status(provider_id,media_type,config_revision,failure_count,initial_failure_at,last_failure_at,disabled_until,next_health_at)
+             VALUES(?,'tv',1,2,1000,1060,1360,1360)",
+            [tracker_id.clone()],
+        )
+        .await?;
+        c.execute(
+            "INSERT INTO provider_status(provider_id,escalation_level,status_version,last_observed_config_revision,initial_failure,most_recent_failure,disabled_until)
+             VALUES(?,1,1,1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:05:00Z')",
+            [native_id],
+        )
+        .await?;
+        // Receipts: [0] active TV target 1, [1] active Movie target 1 (equal numeric ID),
+        // [2] active empty receipt, [3] already-expired receipt (expires_at < now).
+        let request = [
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ];
+        let command = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        if has_receipts {
+            for (i, (media, expires_at)) in [
+                ("tv", 9_007_199_254_740_991_i64),
+                ("movies", 9_007_199_254_740_991_i64),
+                ("tv", 9_007_199_254_740_991_i64),
+                ("tv", 200_i64),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let admitted = i64::from(i != 2);
+                let created_at = if i == 3 { 100_i64 } else { 1000_i64 };
+                c.execute(
+                    "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at)
+                     VALUES(?,?,zeroblob(32),?,0,?,?,?)",
+                    params![
+                        request[i].to_string(),
+                        *media,
+                        admitted,
+                        admitted,
+                        created_at,
+                        *expires_at
+                    ],
+                )
+                .await?;
+                if admitted == 1 {
+                    let cmd_idx = if i == 3 { 2 } else { i };
+                    c.execute(
+                        "INSERT INTO wanted_search_receipt_targets(request_id,target_id,command_id) VALUES(?,1,?)",
+                        params![request[i].to_string(), command[cmd_idx].to_string()],
+                    )
+                    .await?;
+                }
+            }
+        }
+        drop(c);
+        drop(raw);
+        let source_before = file_digest(&source)?;
+
+        // Destination publication race: destination appears after preflight and conversion succeed.
+        let raced = scratch.0.join("raced.db");
+        let raced_hook = raced.clone();
+        let race_err = convert_premerge_pr32_with_hook(&source, &raced, move || {
+            std::fs::write(&raced_hook, b"raced-destination").unwrap();
+        })
+        .await
+        .expect_err("publication race must fail without replacing destination");
+        assert!(!race_err.to_string().is_empty());
+        assert_eq!(std::fs::read(&raced)?, b"raced-destination");
+        assert_eq!(file_digest(&source)?, source_before);
+        assert_clean(&scratch, &["old.db", "raced.db"]);
+        std::fs::remove_file(&raced)?;
+
+        // Successful conversion builds a canonical MIGRATIONS database and leaves source untouched.
+        let report = convert_premerge_pr32(&source, &dest).await?;
+        assert_eq!(report.source_version, prefix);
+        assert_eq!(report.destination_version, MIGRATIONS.len());
+        assert_eq!(report.collection_settings, 1);
+        assert_eq!(report.collections_unmonitored, 0);
+        assert_eq!(report.pending_deliveries, 1);
+        assert_eq!(file_digest(&source)?, source_before);
+        assert_clean(&scratch, &["old.db", "new.db"]);
+
+        // Reopen twice under the normal runner: canonical ledger, zero migration backups needed.
+        for _ in 0..2 {
+            let db = Arc::new(Database::open_local(&dest).await?);
+            assert!(db.migration_backup().is_none());
+            let c = db.connect().await?;
+            assert_eq!(migration_history(&c).await?, (MIGRATIONS.len(), MIGRATIONS));
+            integrity(&c).await?;
+            // Schema and ledger match a fresh install byte for byte.
+            let fresh_path = scratch.0.join("fresh.db");
+            let fresh = Database::open_local(&fresh_path).await?;
+            let fc = fresh.connect().await?;
+            let schema_q = "SELECT group_concat(type||name||sql,char(10)) FROM (SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name)";
+            let ledger_q = "SELECT group_concat(version||name||checksum||sql,char(10)) FROM (SELECT * FROM schema_migrations ORDER BY version)";
+            assert_eq!(
+                c.query(schema_q, ())
+                    .await?
+                    .next()
+                    .await?
+                    .unwrap()
+                    .get::<String>(0)?,
+                fc.query(schema_q, ())
+                    .await?
+                    .next()
+                    .await?
+                    .unwrap()
+                    .get::<String>(0)?
+            );
+            assert_eq!(
+                c.query(ledger_q, ())
+                    .await?
+                    .next()
+                    .await?
+                    .unwrap()
+                    .get::<String>(0)?,
+                fc.query(ledger_q, ())
+                    .await?
+                    .next()
+                    .await?
+                    .unwrap()
+                    .get::<String>(0)?
+            );
+            drop((fc, fresh));
+            std::fs::remove_file(&fresh_path)?;
+
+            // Preserved tracker, tags, backoff, collection authority, notifications, and health.
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM tracker_scope_options WHERE implementation='nyaa'"
+                )
+                .await?,
+                2
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM provider_scope_tags WHERE media_type='tv' AND tag_id=1"
+                )
+                .await?,
+                1
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM indexer_status WHERE media_type='tv' AND failure_count=2 AND disabled_until=1360"
+                )
+                .await?,
+                1
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM provider_status WHERE escalation_level=1"
+                )
+                .await?,
+                1
+            );
+            assert_eq!(count(&c, "SELECT count(*) FROM movie_collection_settings WHERE collection_id=1 AND monitored=1 AND search_on_add=1 AND local_edit=1").await?, 1);
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM movie_collection_intents WHERE tmdb_id=901 AND removed=1"
+                )
+                .await?,
+                1
+            );
+            assert_eq!(count(&c, "SELECT count(*) FROM notification_deliveries WHERE id=1 AND media_type='movies' AND state='pending' AND sent_parts='[\"part1\"]'").await?, 1);
+            assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='completed_download_handling' AND checked_at=555").await?, 1);
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM health_checks WHERE check_key='root_folder'"
+                )
+                .await?,
+                2
+            );
+            assert_eq!(
+                count(&c, "SELECT count(*) FROM backup_settings WHERE id=1").await?,
+                1
+            );
+            assert_eq!(count(&c, "SELECT count(*) FROM backup_commands").await?, 0);
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM episodes WHERE id=1 AND native_last_search_at IS NULL"
+                )
+                .await?,
+                1
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM movies WHERE id=1 AND native_last_search_at IS NULL"
+                )
+                .await?,
+                1
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM search_commands WHERE dispatch_completed_at IS NOT NULL"
+                )
+                .await?,
+                0
+            );
+        }
+
+        // Verify receipt replay, changed-body refusal, and expired-receipt replacement on version 80.
+        if has_receipts {
+            let db = Arc::new(Database::open_local(&dest).await?);
+            let key = Arc::new(
+                providers::CredentialKey::from_hex(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                )
+                .unwrap(),
+            );
+            let (_router, client) = providers::router_with_refresh(db.clone(), Some(key));
+            for (i, media) in [MediaDomain::Tv, MediaDomain::Movies, MediaDomain::Tv]
+                .iter()
+                .enumerate()
+            {
+                let source_in = RssTargetInput {
+                    media_type: *media,
+                    indexer_id: Uuid::parse_str(&tracker_id)?,
+                    indexer_revision: 1,
+                    client_selection: Some(providers::ClientSelection::Default {}),
+                    client_id: None,
+                    client_revision: None,
+                };
+                let replay = admit_wanted(
+                    &db,
+                    &client,
+                    request[i],
+                    [0; 32],
+                    source_in,
+                    CommandPriority::Normal,
+                    true,
+                    async |_, _| {
+                        panic!("unexpired receipt must replay without recapturing targets")
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(replay.replayed);
+                assert_eq!(replay.matched, Some(u32::from(i < 2)));
+                assert_eq!(replay.children.len(), usize::from(i < 2));
+                if i < 2 {
+                    assert_eq!(replay.children[0].command_id, command[i]);
+                    assert_eq!(
+                        replay.children[0].target,
+                        if i == 0 {
+                            MediaTarget::Episode(1)
+                        } else {
+                            MediaTarget::Movie(1)
+                        }
+                    );
+                }
+                let changed = admit_wanted(
+                    &db,
+                    &client,
+                    request[i],
+                    [1; 32],
+                    source_in,
+                    CommandPriority::Normal,
+                    true,
+                    async |_, _| panic!("changed receipt digest must conflict"),
+                )
+                .await;
+                assert!(changed.is_err());
+            }
+            // The expired receipt survived conversion without error and is swept & re-admitted on reuse.
+            let c = db.connect().await?;
+            assert_eq!(
+                count(
+                    &c,
+                    &format!(
+                        "SELECT count(*) FROM wanted_search_receipts WHERE request_id='{}'",
+                        request[3]
+                    )
+                )
+                .await?,
+                1,
+                "conversion preserves expired receipts verbatim"
+            );
+            drop(c);
+            let source_in = RssTargetInput {
+                media_type: MediaDomain::Tv,
+                indexer_id: Uuid::parse_str(&tracker_id)?,
+                indexer_revision: 1,
+                client_selection: Some(providers::ClientSelection::Default {}),
+                client_id: None,
+                client_revision: None,
+            };
+            let fresh_admit = admit_wanted(
+                &db,
+                &client,
+                request[3],
+                [2; 32],
+                source_in,
+                CommandPriority::Normal,
+                true,
+                async |_, _| Ok(vec![1]),
+            )
+            .await
+            .unwrap();
+            assert!(!fresh_admit.replayed, "expired receipt must not replay");
+            assert_eq!(fresh_admit.matched, Some(1));
+            assert_eq!(fresh_admit.children.len(), 1);
+            assert_eq!(fresh_admit.children[0].target, MediaTarget::Episode(1));
+            assert_ne!(fresh_admit.children[0].command_id, command[2]);
+        }
+
+        // Tampering with the 79/80 ledger is refused without touching source or writing output.
+        let tampered = scratch.0.join("tampered.db");
+        std::fs::copy(&source, &tampered)?;
+        let raw = libsql::Builder::new_local(&tampered).build().await?;
+        raw.connect()?
+            .execute(
+                "UPDATE schema_migrations SET sql=sql||' ' WHERE version=?",
+                [prefix as i64],
+            )
+            .await?;
+        drop(raw);
+        let tampered_before = file_digest(&tampered)?;
+        let err = convert_premerge_pr32(&tampered, &scratch.0.join("tampered-out.db"))
+            .await
+            .expect_err("tampered 79/80 ledger must be refused");
+        assert!(
+            err.to_string()
+                .contains(&format!("pinned 79-80 PR #32 ledger at version {prefix}")),
+            "{err}"
+        );
+        assert_eq!(file_digest(&tampered)?, tampered_before);
+        assert!(!scratch.0.join("tampered-out.db").exists());
+    }
+    Ok(())
+}
