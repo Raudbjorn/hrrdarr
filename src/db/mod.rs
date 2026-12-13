@@ -568,7 +568,6 @@ impl Database {
         })
         .await??;
         let inner = libsql::Builder::new_local(&path).build().await?;
-        write_ahead_log(&inner.connect()?).await?;
         let engine = storage_engine(&inner.connect()?).await?;
         let mut db = Self {
             inner,
@@ -579,7 +578,10 @@ impl Database {
             path: Some(path.clone()),
         };
         let conn = db.connect().await?;
+        // Integrity and history validation (and any accepted migration) run before the persistent
+        // journal-mode change, so a rejected database keeps its exact bytes (issue #75).
         db.backup = migrate(conn, Some(&path)).await?;
+        write_ahead_log(&db.inner.connect()?).await?;
         Ok(db)
     }
 
@@ -663,8 +665,10 @@ impl Database {
 /// Readers must never hold off a writer's commit. In rollback-journal mode an open read
 /// cursor keeps a SHARED lock, and SQLite's busy handler then sleeps synchronously on the
 /// async executor until it times out. WAL lets reads and the single writer proceed
-/// concurrently; the mode is persistent in the file. Filesystems without shared-memory
-/// support keep the previous mode, which is reported rather than treated as fatal.
+/// concurrently; the mode is persistent in the file, so it is switched only after the existing
+/// history has been accepted (and any migration committed) by the exclusive owner. Filesystems
+/// without shared-memory support keep the previous mode, which is reported rather than treated as
+/// fatal.
 async fn write_ahead_log(conn: &Connection) -> Result<(), libsql::Error> {
     let mode: String = conn
         .query("PRAGMA journal_mode=WAL", ())
