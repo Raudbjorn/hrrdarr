@@ -55,8 +55,10 @@ That preview still enforces source identity, no-follow traversal, target ownersh
 and destination constraints. Translation alone grants no filesystem authority.
 This endpoint does not bypass durable client submissions. Automatic download processing
 now consumes these mappings separately: it resolves each completed download's client path
-remote-to-local and blocks with `path_mapping_missing` or `path_mapping_changed` when no
-current mapping applies (`src/commands/processing.rs`; see `docs/download-processing.md`).
+remote-to-local. `path_mapping_missing` means no usable mapping was found.
+`path_mapping_changed` means the captured mapping failed revalidation while recording
+a preparation failure. A newer revision can still match the same host and remote path
+(`src/commands/processing.rs`; see `docs/download-processing.md`).
 When this document was first written, that consumption was still pending.
 
 ## Snapshot reconstruction

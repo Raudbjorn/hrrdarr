@@ -73,8 +73,8 @@ The development setup runs two loopback listeners:
 Terminal 1, the backend on a scratch database (any writable path works):
 
 ```sh
-mkdir -p /tmp/hrrdarr-dev
-HRRDARR_DATABASE_PATH=/tmp/hrrdarr-dev/hrrdarr.db cargo run --locked
+scratch=$(mktemp -d) && env -u TURSO_DATABASE_URL -u TURSO_AUTH_TOKEN \
+  HRRDARR_DATABASE_PATH="$scratch/hrrdarr.db" cargo run --locked
 ```
 
 Wait for `hrrdarr listening on http://127.0.0.1:8760`.
