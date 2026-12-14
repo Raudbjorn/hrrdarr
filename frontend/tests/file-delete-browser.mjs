@@ -3,17 +3,14 @@
 import assert from 'node:assert/strict';
 import {mkdir, readFile, realpath, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join, relative} from 'node:path';
+import {optionalScreenshotDir} from './screenshots.mjs';
 
 const origin = process.env.UI_URL;
 assert.equal(new URL(origin).hostname, '127.0.0.1');
 assert.ok(process.env.UI_SCRATCH && isAbsolute(process.env.UI_SCRATCH));
 const scratch = await realpath(process.env.UI_SCRATCH);
 assert.ok(basename(scratch).startsWith('hrrdarr-library-ui-'));
-const artifacts = process.env.UI_SCREENSHOT_DIR;
-if (artifacts) {
-  assert.ok(isAbsolute(artifacts) && /\/\.do-not-commit\/loop\/iteration\d+/.test(artifacts), 'Screenshots require an owned ignored loop iteration directory');
-  await mkdir(artifacts, {recursive: true});
-}
+const artifacts = await optionalScreenshotDir();
 const { launchChromium } = await import('./playwright.mjs');
 const browser = await launchChromium();
 const page = await browser.newPage({viewport: {width: 1280, height: 900}});

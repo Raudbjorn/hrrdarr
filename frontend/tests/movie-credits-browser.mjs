@@ -2,12 +2,14 @@
 import assert from 'node:assert/strict';
 import {realpath, readFile} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL, metadata = process.env.UI_METADATA_ORIGIN;
 for (const value of [origin, metadata]) assert.equal(new URL(value).hostname, '127.0.0.1');
 assert.ok(process.env.UI_SCRATCH && isAbsolute(process.env.UI_SCRATCH));
 const scratch = await realpath(process.env.UI_SCRATCH);
 assert.ok(basename(scratch).startsWith('hrrdarr-library-ui-'));
+const artifacts = await screenshotDir('movie-credits');
 const browser = await launchChromium();
 const page = await browser.newPage();
 page.setDefaultTimeout(20000);
@@ -109,11 +111,11 @@ try {
   assert.equal(links.length, 105);
   for (const link of links) {assert.match(link.href, /^https:\/\/www\.themoviedb\.org\/person\/[1-9][0-9]*$/); if (link.target === '_blank') assert.match(link.rel, /noopener/);}
   await panel.getByRole('heading', {name: 'Cast and crew', exact: true}).scrollIntoViewIfNeeded();
-  await page.screenshot({path: '.do-not-commit/loop/iteration100-credits-desktop.png'});
+  await page.screenshot({path: join(artifacts, 'movie-credits-desktop.png')});
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true, 'Credits panel overflows mobile width');
   await panel.getByRole('heading', {name: 'Cast and crew', exact: true}).scrollIntoViewIfNeeded();
-  await page.screenshot({path: '.do-not-commit/loop/iteration100-credits-mobile.png'});
+  await page.screenshot({path: join(artifacts, 'movie-credits-mobile.png')});
   await page.setViewportSize({width: 1280, height: 900});
   await reloadCredits(); await cardCount(105);
   // Explicit read-error overlay, followed by the actual backend response on retry.

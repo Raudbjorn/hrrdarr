@@ -14,6 +14,7 @@ import {mkdir} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {isAbsolute,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 const scratch=process.env.UI_SCRATCH,tvRoot=process.env.UI_TV_ROOT,movieRoot=process.env.UI_MOVIE_ROOT;
@@ -21,9 +22,7 @@ assert.equal(new URL(origin).hostname,'127.0.0.1');
 assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
 assert.equal(new URL(fixture.provider_origin).hostname,'127.0.0.1');
 assert.ok(scratch&&isAbsolute(scratch)&&tvRoot&&movieRoot,'Fixture scratch roots are required');
-const artifacts=process.env.UI_SCREENSHOT_DIR;
-assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration118(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration118 artifact directory');
-await mkdir(artifacts,{recursive:true});
+const artifacts=await screenshotDir('scn007');
 
 // ---- Owned Torznab mock: caps plus empty result pages; search replies can be held. ----
 const INDEXER_KEY='scn007-owned-indexer-key';

@@ -1,6 +1,9 @@
 // Owned temporary API/worker + browser. Response overlays below test UI rendering, not detector truth.
 import assert from 'node:assert/strict';
+import {join} from 'node:path';
+import {optionalScreenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
+const shots = await optionalScreenshotDir();
 const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(remote).hostname,'127.0.0.1');
 const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(20000);
@@ -119,7 +122,7 @@ try{
  await health.getByRole('button',{name:'Run all health checks',exact:true}).click();await health.getByText('Outcome unknown; inspect recorded work before requesting again. No automatic mutation retry is performed.',{exact:true}).waitFor();await page.unroute('**/api/v1/health/commands');await refresh();assert.equal(admissionWrites,1);assert.equal(await health.getByRole('button',{name:'Run all health checks',exact:true}).isDisabled(),true);await health.getByRole('button',{name:'I reviewed recorded work; allow a new request',exact:true}).click();
  // Changed status must be serialized in the first request, before binding effects.
  const filtered=page.waitForRequest(request=>request.url().includes('/health/commands?')&&new URL(request.url()).searchParams.get('status')==='failed');await health.getByLabel('Health command status').selectOption('failed');await filtered;await idle(health);await health.getByLabel('Health command status').selectOption('');await idle(health);
- if(process.env.UI_SCREENSHOT_DIR){await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/health-desktop.png',fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/health-mobile.png',fullPage:true});await page.setViewportSize({width:1280,height:720});}
+ if(shots){await page.screenshot({path:join(shots,'health-desktop.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:join(shots,'health-mobile.png'),fullPage:true});await page.setViewportSize({width:1280,height:720});}
  console.log('PASS actual API: both-domain observations/settings, equal true save, dirty/busy/unknown navigation, running/pending/cancel, lost admission');
  // Controlled response overlays: these establish rendering/race behavior only.
  // Keep the tracked request within this page while testing epoch mismatch/restoration overlays.

@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir } from "node:fs/promises";
 import { lostWrite } from './lost-write.mjs';
+import { screenshotDir } from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL,
 	scratch = process.env.UI_SCRATCH,
-	shots = process.env.UI_SCREENSHOT_DIR;
+	shots = await screenshotDir("notifications");
 assert.ok(origin && scratch);
 assert.equal(new URL(origin).hostname, "127.0.0.1");
 const received = [];

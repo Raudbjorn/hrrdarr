@@ -2,15 +2,13 @@
 // stopped before any search is admitted, so Wanted searches stay queued and never reach a
 // provider; assertions read the durable commands back through the production API.
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
-import {isAbsolute,join} from 'node:path';
+import {join} from 'node:path';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');
 assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
-const artifacts=process.env.UI_SCREENSHOT_DIR;
-assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration108(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration108 artifact directory');
-await mkdir(artifacts,{recursive:true});
+const artifacts=await screenshotDir('wanted');
 const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));

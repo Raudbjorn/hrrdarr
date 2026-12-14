@@ -3,15 +3,13 @@
 // non-UTC zone so TV air times must move to the viewer's local day while all-day movie release
 // dates must not; every visible claim is read back through the production calendar/feed APIs.
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
-import {isAbsolute,join} from 'node:path';
+import {join} from 'node:path';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');
 assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
-const artifacts=process.env.UI_SCREENSHOT_DIR;
-assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration110(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration110 artifact directory');
-await mkdir(artifacts,{recursive:true});
+const artifacts=await screenshotDir('calendar');
 const ZONE='America/New_York';
 const browser=await launchChromium();
 const context=await browser.newContext({timezoneId:ZONE,locale:'en-US',viewport:{width:1280,height:900}});
