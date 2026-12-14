@@ -9,6 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 struct Scratch(std::path::PathBuf);
 impl Scratch {
     fn new() -> Self {
+        progress();
         let path = std::env::temp_dir().join(format!("hrrdarr-import-recovery-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         for p in ["tv", "movies", "downloads"] {
@@ -20,6 +21,7 @@ impl Scratch {
         self.0.join(p).to_str().unwrap().to_owned()
     }
     async fn database(&self) -> Arc<Database> {
+        progress();
         Arc::new(Database::open_local(self.0.join("db")).await.unwrap())
     }
     async fn setup(&self, db: &Database) {
@@ -93,6 +95,7 @@ fn phase(name: &'static str) {
         }
         *current = (name, Some(std::time::Instant::now()));
     });
+    progress();
 }
 fn current_phase() -> &'static str {
     PHASE.with(|phase| phase.borrow().0)
@@ -157,6 +160,178 @@ async fn wait_permit_released(permit_id: u64, db: Option<&Arc<Database>>, operat
         tokio::time::sleep(PERMIT_POLL).await;
     }
 }
+/// Asserts that a finished (successful or failed) execute left no lease behind. `execute` awaits
+/// its worker task, whose future (and permit) tokio drops before waking the joiner, so this is
+/// checked immediately: a lease still held here is a leak, not a race (issue #40).
+async fn assert_released(db: &Arc<Database>, operation: &str) {
+    if permit_held(db.permit_id()) {
+        panic!(
+            "{}",
+            permit_diagnostics(
+                "lease leaked after execute returned",
+                db.permit_id(),
+                Some(db),
+                Some(operation),
+                std::time::Duration::ZERO
+            )
+            .await
+        );
+    }
+}
+/// Longest a recovery test may go without fixture progress (a scratch directory or database
+/// opened, or a phase started) before it is declared stalled. The bound is on progress, not total
+/// runtime: in a full parallel library run at host load 50-125 three of these suites legitimately
+/// exceeded a 600 s total deadline while still opening databases, so a total budget either fails
+/// slow-but-healthy runs or is too loose to catch a stall. Each step takes seconds even then.
+const STALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
+/// Extra time the OS-thread watchdog allows before aborting the process. Synchronous filesystem
+/// calls in a test body (or runtime teardown waiting on a started blocking job) keep the runtime
+/// from polling its own timer, so only a thread that does not depend on the runtime can end such
+/// a stall. Aborting takes the whole test binary down, which a hang would do anyway, but with the
+/// phase named instead of an outer harness timeout.
+const ABORT_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+/// Fixture progress of one bounded test, shared with its OS-thread watchdog.
+struct Progress {
+    epoch: std::time::Instant,
+    steps: std::sync::atomic::AtomicU64,
+    last_ms: std::sync::atomic::AtomicU64,
+    phase: std::sync::Mutex<&'static str>,
+}
+impl Progress {
+    fn idle(&self) -> std::time::Duration {
+        let last = self.last_ms.load(std::sync::atomic::Ordering::Acquire);
+        self.epoch
+            .elapsed()
+            .saturating_sub(std::time::Duration::from_millis(last))
+    }
+    fn steps(&self) -> u64 {
+        self.steps.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn phase(&self) -> &'static str {
+        self.phase.lock().map_or("poisoned", |p| *p)
+    }
+}
+thread_local! {
+    // The bounded test running on this runtime thread, if any.
+    static PROGRESS: std::cell::RefCell<Option<Arc<Progress>>> =
+        const { std::cell::RefCell::new(None) };
+}
+fn progress() {
+    PROGRESS.with(|p| {
+        if let Some(p) = &*p.borrow() {
+            p.steps.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            p.last_ms.store(
+                p.epoch.elapsed().as_millis() as u64,
+                std::sync::atomic::Ordering::Release,
+            );
+            if let Ok(mut phase) = p.phase.lock() {
+                *phase = current_phase();
+            }
+        }
+    });
+}
+/// Longest runtime teardown may take after a test ends. Teardown waits for started blocking
+/// jobs, so a stalled `spawn_blocking` job (the `blocking`/`leased` case) would otherwise hang
+/// the test after its progress panic. Shorter than ABORT_GRACE, so a bounded teardown reports the
+/// original failure before the OS-thread watchdog would abort.
+const TEARDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+/// Disarms the OS-thread watchdog. It is dropped only after runtime teardown has returned, so the
+/// abort deadline stays armed through teardown on every path, including a progress panic.
+struct Watchdog {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        PROGRESS.with(|p| *p.borrow_mut() = None);
+    }
+}
+/// Runs a test body on its own current-thread runtime so that every wait, including ones without
+/// their own bound (database busy handlers, blocking filesystem jobs, awaited workers), ends with
+/// the phase named once the test stops making fixture progress (issue #40):
+/// * a yielding stall panics at STALL_BUDGET;
+/// * teardown then gets TEARDOWN_BUDGET, after which started blocking jobs are abandoned;
+/// * if the runtime thread itself is stuck (synchronous work in the body, or teardown not
+///   returning), an OS thread prints a diagnostic and aborts at STALL_BUDGET + ABORT_GRACE.
+fn run_bounded(test: &str, body: impl std::future::Future<Output = ()>) {
+    let shared = Arc::new(Progress {
+        epoch: std::time::Instant::now(),
+        steps: std::sync::atomic::AtomicU64::new(0),
+        last_ms: std::sync::atomic::AtomicU64::new(0),
+        phase: std::sync::Mutex::new(current_phase()),
+    });
+    PROGRESS.with(|p| *p.borrow_mut() = Some(shared.clone()));
+    progress();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (watched, stopping, name) = (shared.clone(), stop.clone(), test.to_owned());
+    let watchdog = Watchdog {
+        stop,
+        thread: Some(std::thread::spawn(move || {
+            while !stopping.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if watched.idle() >= STALL_BUDGET + ABORT_GRACE {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({"event":"import_test_stall_abort","test":name,
+                        "phase":watched.phase(),"idle_s":watched.idle().as_secs(),
+                        "steps":watched.steps(),"elapsed_s":watched.epoch.elapsed().as_secs()})
+                    );
+                    std::process::abort();
+                }
+            }
+        })),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(bounded(test, &shared, body))
+    }));
+    let teardown = std::time::Instant::now();
+    runtime.shutdown_timeout(TEARDOWN_BUDGET);
+    if teardown.elapsed() >= TEARDOWN_BUDGET {
+        eprintln!(
+            "{}",
+            serde_json::json!({"event":"import_test_teardown_abandoned","test":test,
+            "phase":shared.phase(),"teardown_s":teardown.elapsed().as_secs()})
+        );
+    }
+    drop(watchdog);
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+async fn bounded(test: &str, shared: &Progress, body: impl std::future::Future<Output = ()>) {
+    let mut body = std::pin::pin!(body);
+    let mut check = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            () = &mut body => break,
+            _ = check.tick() => {
+                let idle = shared.idle();
+                if idle >= STALL_BUDGET {
+                    panic!(
+                        "{test}: no fixture progress for {} s after {} steps ({} s total); test_phase={}",
+                        idle.as_secs(),
+                        shared.steps(),
+                        shared.epoch.elapsed().as_secs(),
+                        current_phase()
+                    );
+                }
+            }
+        }
+    }
+    phase("done");
+    eprintln!(
+        "{}",
+        serde_json::json!({"event":"import_test_done","test":test,"elapsed_ms":shared.epoch.elapsed().as_millis(),"steps":shared.steps()})
+    );
+}
 /// Waits for an owned background import to report `complete` and then release the permit.
 async fn wait_owned_complete(db: &Arc<Database>, operation: &str) {
     let started = std::time::Instant::now();
@@ -202,30 +377,53 @@ async fn count(db: &Database, table: &str) -> i64 {
 // 215 s of it: durable_path_diagnostics 42 s, owned 67 s, same_path 72 s, recycle 33 s, observed
 // serially at load ~20; each opens dozens of freshly migrated databases). Each is now its own
 // test so libtest reports progress per suite. Each scratch database has its own permit. Budget: each suite < 120 s on an idle
-// host, < 300 s under heavy host load; the permit waits inside have their own 30 s deadlines.
-#[tokio::test]
-async fn durable_path_diagnostics_persist_each_failure_boundary() {
-    phase("durable_path_diagnostics");
-    durable_path_diagnostics().await;
+// host, < 300 s under heavy host load; the permit waits inside have their own 30 s deadlines,
+// and `run_bounded` fails any of them after STALL_BUDGET without progress. Re-observed on 2026-12-14
+// at load 26-37: the restart test alone took 22-28 s (10 isolated runs) and all 35 `import::`
+// tests together took 231-304 s with one test thread (3 runs).
+#[test]
+fn durable_path_diagnostics_persist_each_failure_boundary() {
+    run_bounded(
+        "durable_path_diagnostics_persist_each_failure_boundary",
+        async {
+            phase("durable_path_diagnostics");
+            durable_path_diagnostics().await;
+        },
+    );
 }
-#[tokio::test]
-async fn owned_replacements_preserve_originals_and_recover() {
-    phase("owned_replacements");
-    owned_cases::replacements().await;
+#[test]
+fn owned_replacements_preserve_originals_and_recover() {
+    run_bounded("owned_replacements_preserve_originals_and_recover", async {
+        phase("owned_replacements");
+        owned_cases::replacements().await;
+    });
 }
-#[tokio::test]
-async fn same_path_replacements_preserve_originals_and_recover() {
-    phase("same_path_replacements");
-    same_path_cases::replacements().await;
+#[test]
+fn same_path_replacements_preserve_originals_and_recover() {
+    run_bounded(
+        "same_path_replacements_preserve_originals_and_recover",
+        async {
+            phase("same_path_replacements");
+            same_path_cases::replacements().await;
+        },
+    );
 }
-#[tokio::test]
-async fn recycle_upgrades_retire_originals_after_commit() {
-    phase("recycle_upgrades");
-    recycle_cases::upgrades().await;
+#[test]
+fn recycle_upgrades_retire_originals_after_commit() {
+    run_bounded("recycle_upgrades_retire_originals_after_commit", async {
+        phase("recycle_upgrades");
+        recycle_cases::upgrades().await;
+    });
 }
 
-#[tokio::test]
-async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources() {
+#[test]
+fn restart_recovers_publication_commit_and_cleanup_without_losing_sources() {
+    run_bounded(
+        "restart_recovers_publication_commit_and_cleanup_without_losing_sources",
+        restart_recovery(),
+    );
+}
+async fn restart_recovery() {
     phase("manual_hidden_extension_mapping");
     manual_hidden_extension_filename_preserves_explicit_mapping().await;
     phase("restart_after_publication");
@@ -252,6 +450,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
         assert_eq!(count(&db, "import_history").await, 1);
         assert_eq!(stage.size(), 22);
+        assert_released(&db, &id).await;
         drop(db);
     }
     phase("interrupted_copy");
@@ -278,6 +477,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         std::fs::read(dir.path("tv/media.mkv")).unwrap(),
         b"verified-media-content"
     );
+    assert_released(&db, &id).await;
     drop(db);
     phase("publication_transaction_failure");
     // Transaction failure after physical publication retains both files and no partial DB rows.
@@ -297,11 +497,15 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         .execute_batch("DROP TRIGGER injected_import_failure")
         .await
         .unwrap();
+    // The injected failure must not strand the lease: an unrelated file operation proceeds.
+    assert_released(&db, &id).await;
+    drop(acquire_deletion_guard(&db, "after-injected-failure").unwrap());
     drop(db);
     let db = dir.database().await;
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
     assert!(!std::path::Path::new(&dir.path("downloads/media")).exists());
     assert_eq!(count(&db, "import_history").await, 1);
+    assert_released(&db, &id).await;
     drop(db);
     phase("changed_source_after_commit");
     // A changed source after DB commit is retained. Restoring the exact inode/content permits retry.
@@ -332,6 +536,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
     std::fs::remove_file(dir.path("downloads/media")).unwrap();
     std::fs::rename(dir.path("downloads/original"), dir.path("downloads/media")).unwrap();
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
+    assert_released(&db, &id).await;
     drop(db);
     phase("quarantine_without_checkpoint");
     // Quarantine rename completed, but source_retired was not checkpointed. Recovery finds the
@@ -360,6 +565,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         b"unrelated recreated source"
     );
     assert_eq!(count(&db, "import_history").await, 1);
+    assert_released(&db, &id).await;
     drop(db);
     phase("retired_without_completion");
     // Source unlink and stage cleanup happened, but the completion checkpoint did not.
@@ -391,6 +597,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         b"new download at old path"
     );
     assert_eq!(count(&db, "import_history").await, 1);
+    assert_released(&db, &id).await;
     drop(db);
     phase("abort_keeps_lease");
     // Aborting the async waiter does not release the database owner or execution permit while
@@ -468,7 +675,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
     .unwrap();
     drop(c);
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
-    phase("done");
+    assert_released(&db, &id).await;
 }
 
 #[tokio::test]
@@ -584,7 +791,7 @@ async fn durable_path_diagnostics() {
                 }
                 "denied" => std::fs::set_permissions(
                     dir.path("downloads/media"),
-                    std::fs::Permissions::from_mode(0),
+                    std::fs::Permissions::from_mode(0o000),
                 )
                 .unwrap(),
                 "root" => std::fs::rename(

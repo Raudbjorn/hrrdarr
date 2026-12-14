@@ -192,7 +192,7 @@ async fn read(c: &Connection, id: Uuid) -> Result<SearchCommand> {
         .ok_or(Error(StatusCode::NOT_FOUND, "search_command_not_found"))?,
     )
 }
-async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
+pub(super) async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
     let value = match target {
         MediaTarget::Episode(id) => {
             let r=c.query("SELECT s.id,s.tvdb_id,s.title,e.season,e.number,l.series_type,l.use_scene_numbering FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(Error(StatusCode::CONFLICT,"target_changed"))?;
@@ -242,12 +242,12 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
         }
     }
 }
-/// Provenance is independent of list/library lifetime: deleting either cannot promote a
-/// background command (or its candidate) into the explicit user-search policy exception.
+/// Provenance is independent of list/collection/library lifetime: deleting any of them cannot
+/// promote a background command (or its candidate) into the explicit user-search exception.
 async fn decision_context(c: &Connection, id: Uuid) -> Result<SearchContext> {
     Ok(
         if c.query(
-            "SELECT 1 FROM import_list_search_commands WHERE command_id=?",
+            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1",
             [id.to_string()],
         )
         .await?
@@ -476,7 +476,7 @@ async fn preflight(
     Ok(())
 }
 #[allow(clippy::too_many_arguments)]
-async fn insert(
+pub(super) async fn insert(
     c: &Connection,
     id: Uuid,
     mode: SearchMode,
@@ -504,9 +504,22 @@ pub(crate) const WANTED_RECEIPT_MAX_TARGETS: i64 = 65536;
 /// Expired receipts removed per sweep; the rest wait for the next admission or housekeeping run.
 pub(crate) const WANTED_RECEIPT_SWEEP: i64 = 256;
 
+/// A list request whose whole capture fits the shared pool is still admitted at once. A larger
+/// capture is admitted in whole-target chunks of at most this many commands.
+pub(crate) const LIST_SEARCH_CHUNK: i64 = 256;
+/// A chunk is admitted only while fewer active commands (of every kind) exist, so an oversized
+/// capture never holds more than half of the shared pool and other work keeps its capacity.
+pub(crate) const LIST_SEARCH_POOL_SHARE: i64 = MAX_COMMANDS / 2;
+/// Retry delay recorded on a chunked request that waits for capacity, a key or an indexer.
+const LIST_SEARCH_WAIT_SECONDS: i64 = 60;
+
 /// Admit one durable list-add intent using ordinary search commands and the existing worker.
-/// Capture all currently monitored targets and automatic-search indexers in one transaction.
-/// The outbox marker prevents re-admission even after completed command history is removed.
+/// A capture of at most [`MAX_COMMANDS`] target×indexer commands is admitted all-or-nothing in one
+/// transaction, as before. A larger capture is fixed (monitored targets whose IDs do not exceed the
+/// largest at capture time) and admitted in whole-target chunks; every chunk commits its commands,
+/// authority markers and the advanced cursor together, so a crash, retry or pruned command history
+/// can neither repeat nor lose one. The outbox marker prevents re-admission even after completed
+/// command history is removed.
 pub(crate) async fn admit_import_list(
     db: &Database,
     key_available: bool,
@@ -518,81 +531,234 @@ pub(crate) async fn admit_import_list(
         .await?;
     let outcome = async {
         let Some(row) = tx.query(
-            "SELECT a.media_type,a.series_id,a.movie_id FROM import_list_search_requests r JOIN import_list_additions a ON a.id=r.addition_id WHERE r.addition_id=? AND r.status='pending'",
+            "SELECT a.media_type,coalesce(a.series_id,a.movie_id),r.capture_max_target,r.cursor_target FROM import_list_search_requests r JOIN import_list_additions a ON a.id=r.addition_id WHERE r.addition_id=? AND r.status='pending'",
             [addition_id],
         ).await?.next().await? else { return Ok(()) };
         let media = MediaDomain::parse(&row.get::<String>(0)?).map_err(|_| bad())?;
-        let mut targets = Vec::new();
-        match media {
-            MediaDomain::Tv => {
-                let mut rows = tx.query(
-                    "SELECT e.id FROM episodes e JOIN series s ON s.id=e.series_id JOIN seasons se ON se.series_id=e.series_id AND se.number=e.season WHERE s.id=? AND s.monitored=1 AND se.monitored=1 AND e.monitored=1 ORDER BY e.id LIMIT ?",
-                    params![row.get::<i64>(1)?, MAX_COMMANDS + 1],
-                ).await?;
-                while let Some(row) = rows.next().await? {
-                    targets.push(MediaTarget::Episode(row.get(0)?));
-                }
-            }
-            MediaDomain::Movies => {
-                let id: i64 = row.get(2)?;
-                if tx.query("SELECT 1 FROM movies WHERE id=? AND monitored=1", [id]).await?.next().await?.is_some() {
-                    targets.push(MediaTarget::Movie(id));
-                }
-            }
-        }
+        let owner: i64 = row.get(1)?;
         let timestamp = now()?;
+        if let Some(capture) = row.get::<Option<i64>>(2)? {
+            let cursor: i64 = row.get(3)?;
+            return admit_list_chunk(&tx, addition_id, media, owner, cursor, capture, key_available, timestamp).await;
+        }
+        let targets = list_targets(&tx, media, owner, 0, MAX_REVISION, MAX_COMMANDS + 1).await?;
+        let mut count = 0;
         if !targets.is_empty() {
             if !key_available {
                 return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "key_unavailable"));
             }
-            let mut rows = tx.query(
-                "SELECT p.id,p.revision FROM providers p JOIN provider_scopes s ON s.provider_id=p.id JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.enabled=1 AND i.kind='indexer' AND s.media_type=? AND s.enable_automatic_search=1 ORDER BY p.priority,p.id LIMIT ?",
-                params![domain(media), MAX_COMMANDS + 1],
-            ).await?;
-            let mut sources = Vec::new();
-            while let Some(row) = rows.next().await? {
-                sources.push(rss::RssTarget {
-                    media_type: media,
-                    indexer_id: uuid(row.get(0)?)?,
-                    indexer_revision: row.get(1)?,
-                    selection_kind: rss::SelectionKind::Default,
-                    client_id: None,
-                    client_revision: None,
-                });
-            }
-            drop(rows);
+            let sources = list_sources(&tx, media, MAX_COMMANDS + 1).await?;
             if sources.is_empty() {
                 return Err(Error(StatusCode::CONFLICT, "no_search_indexer"));
             }
-            let count = targets.len().saturating_mul(sources.len());
+            count = targets.len().saturating_mul(sources.len());
             if count > MAX_COMMANDS as usize {
-                return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_on_add_target_limit"));
+                // Fix the capture once; it commits with the first chunk or with a recorded wait.
+                let (total, capture) = list_capture(&tx, media, owner).await?;
+                tx.execute(
+                    "UPDATE import_list_search_requests SET chunked_at=?,capture_max_target=?,targets_total=? WHERE addition_id=? AND status='pending'",
+                    params![timestamp, capture, total, addition_id],
+                ).await?;
+                return admit_list_chunk(&tx, addition_id, media, owner, 0, capture, key_available, timestamp).await;
             }
             if command_capacity(&tx).await? + count as i64 > MAX_COMMANDS {
                 return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
             }
-            for target in targets {
-                let captured = identity(&tx, &target).await?;
-                for source in &sources {
-                    if !rss::valid_target(&tx, *source, crate::providers::IndexerOperation::Automatic).await? {
-                        return Err(Error(StatusCode::CONFLICT, "provider_changed"));
-                    }
-                    let id = Uuid::new_v4();
-                    insert(&tx, id, SearchMode::Automatic, &target, &captured, *source, CommandPriority::Normal, timestamp).await?;
-                    tx.execute(
-                        "INSERT INTO import_list_search_commands(command_id,addition_id) VALUES(?,?)",
-                        params![id.to_string(), addition_id],
-                    ).await?;
-                }
+            for target in &targets {
+                insert_list_search(&tx, addition_id, target, &sources, timestamp).await?;
             }
         }
         tx.execute(
-            "UPDATE import_list_search_requests SET status='admitted',admitted_at=?,error_code=NULL WHERE addition_id=? AND status='pending'",
-            params![timestamp, addition_id],
+            "UPDATE import_list_search_requests SET status='admitted',admitted_at=?,error_code=NULL,targets_total=?,targets_admitted=?,commands_admitted=? WHERE addition_id=? AND status='pending'",
+            params![timestamp, targets.len() as i64, targets.len() as i64, count as i64, addition_id],
         ).await?;
         Ok(())
     }.await;
     finish(tx, outcome).await
+}
+/// Currently monitored targets of one addition with `after < id <= upto`, in ID order. TV targets
+/// are episodes of monitored seasons of the monitored series; a movie is its own single target.
+async fn list_targets(
+    c: &Connection,
+    media: MediaDomain,
+    owner: i64,
+    after: i64,
+    upto: i64,
+    limit: i64,
+) -> Result<Vec<MediaTarget>> {
+    let sql = match media {
+        MediaDomain::Tv => {
+            "SELECT e.id FROM episodes e JOIN series s ON s.id=e.series_id JOIN seasons se ON se.series_id=e.series_id AND se.number=e.season WHERE s.id=? AND s.monitored=1 AND se.monitored=1 AND e.monitored=1 AND e.id>? AND e.id<=? ORDER BY e.id LIMIT ?"
+        }
+        MediaDomain::Movies => {
+            "SELECT id FROM movies WHERE id=? AND monitored=1 AND id>? AND id<=? LIMIT ?"
+        }
+    };
+    let mut rows = c.query(sql, params![owner, after, upto, limit]).await?;
+    let mut targets = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let id: i64 = row.get(0)?;
+        targets.push(match media {
+            MediaDomain::Tv => MediaTarget::Episode(id),
+            MediaDomain::Movies => MediaTarget::Movie(id),
+        });
+    }
+    Ok(targets)
+}
+/// Count and largest ID of the monitored targets, fixed when a capture becomes chunked.
+async fn list_capture(c: &Connection, media: MediaDomain, owner: i64) -> Result<(i64, i64)> {
+    let sql = match media {
+        MediaDomain::Tv => {
+            "SELECT count(*),coalesce(max(e.id),0) FROM episodes e JOIN series s ON s.id=e.series_id JOIN seasons se ON se.series_id=e.series_id AND se.number=e.season WHERE s.id=? AND s.monitored=1 AND se.monitored=1 AND e.monitored=1"
+        }
+        MediaDomain::Movies => {
+            "SELECT count(*),coalesce(max(id),0) FROM movies WHERE id=? AND monitored=1"
+        }
+    };
+    let row = c.query(sql, [owner]).await?.next().await?.ok_or_else(bad)?;
+    Ok((row.get(0)?, row.get(1)?))
+}
+/// Enabled automatic-search indexers of the domain at their current revisions, in priority order.
+async fn list_sources(
+    c: &Connection,
+    media: MediaDomain,
+    limit: i64,
+) -> Result<Vec<rss::RssTarget>> {
+    let mut rows = c.query(
+        "SELECT p.id,p.revision FROM providers p JOIN provider_scopes s ON s.provider_id=p.id JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.enabled=1 AND i.kind='indexer' AND s.media_type=? AND s.enable_automatic_search=1 ORDER BY p.priority,p.id LIMIT ?",
+        params![domain(media), limit],
+    ).await?;
+    let mut sources = Vec::new();
+    while let Some(row) = rows.next().await? {
+        sources.push(rss::RssTarget {
+            media_type: media,
+            indexer_id: uuid(row.get(0)?)?,
+            indexer_revision: row.get(1)?,
+            selection_kind: rss::SelectionKind::Default,
+            client_id: None,
+            client_revision: None,
+        });
+    }
+    Ok(sources)
+}
+/// One automatic background search per source for `target`, each with its authority marker.
+async fn insert_list_search(
+    c: &Connection,
+    addition_id: i64,
+    target: &MediaTarget,
+    sources: &[rss::RssTarget],
+    timestamp: i64,
+) -> Result<()> {
+    let captured = identity(c, target).await?;
+    for source in sources {
+        if !rss::valid_target(c, *source, crate::providers::IndexerOperation::Automatic).await? {
+            return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+        }
+        let id = Uuid::new_v4();
+        insert(
+            c,
+            id,
+            SearchMode::Automatic,
+            target,
+            &captured,
+            *source,
+            CommandPriority::Normal,
+            timestamp,
+        )
+        .await?;
+        c.execute(
+            "INSERT INTO import_list_search_commands(command_id,addition_id) VALUES(?,?)",
+            params![id.to_string(), addition_id],
+        )
+        .await?;
+    }
+    Ok(())
+}
+/// Records why a chunked request cannot advance now; it is retried after the wait.
+async fn list_search_wait(
+    c: &Connection,
+    addition_id: i64,
+    code: &str,
+    timestamp: i64,
+) -> Result<()> {
+    c.execute(
+        "UPDATE import_list_search_requests SET error_code=?,next_attempt_at=? WHERE addition_id=? AND status='pending'",
+        params![code, timestamp + LIST_SEARCH_WAIT_SECONDS, addition_id],
+    ).await?;
+    Ok(())
+}
+/// One bounded step of a chunked capture: the next whole targets after the cursor, each searched
+/// on the indexers enabled for automatic search now. Waits are recorded on the request instead of
+/// rolling back, so a capture fixed in the same transaction is kept.
+#[allow(clippy::too_many_arguments)]
+async fn admit_list_chunk(
+    c: &Connection,
+    addition_id: i64,
+    media: MediaDomain,
+    owner: i64,
+    cursor: i64,
+    capture: i64,
+    key_available: bool,
+    timestamp: i64,
+) -> Result<()> {
+    // An exhausted capture (every remaining target deleted or unmonitored) completes without
+    // queueing anything, whatever the key, indexer or capacity state; it never waits on them.
+    if list_targets(c, media, owner, cursor, capture, 1)
+        .await?
+        .is_empty()
+    {
+        c.execute(
+            "UPDATE import_list_search_requests SET status='admitted',admitted_at=?,error_code=NULL WHERE addition_id=? AND status='pending'",
+            params![timestamp, addition_id],
+        )
+        .await?;
+        return Ok(());
+    }
+    if !key_available {
+        return list_search_wait(c, addition_id, "key_unavailable", timestamp).await;
+    }
+    let sources = list_sources(c, media, LIST_SEARCH_CHUNK + 1).await?;
+    if sources.is_empty() {
+        return list_search_wait(c, addition_id, "no_search_indexer", timestamp).await;
+    }
+    let per_target = sources.len() as i64;
+    if per_target > LIST_SEARCH_CHUNK {
+        return list_search_wait(c, addition_id, "search_on_add_target_limit", timestamp).await;
+    }
+    // A request admitted all-or-nothing that is waiting for capacity goes first: a chunked capture
+    // must not keep taking the slots it needs.
+    if c.query(
+        "SELECT 1 FROM import_list_search_requests WHERE status='pending' AND chunked_at IS NULL AND error_code='command_history_full' LIMIT 1",
+        (),
+    ).await?.next().await?.is_some() {
+        return list_search_wait(c, addition_id, "command_history_full", timestamp).await;
+    }
+    let room = LIST_SEARCH_CHUNK.min(LIST_SEARCH_POOL_SHARE - command_capacity(c).await?);
+    let fit = room / per_target;
+    if fit < 1 {
+        return list_search_wait(c, addition_id, "command_history_full", timestamp).await;
+    }
+    let mut targets = list_targets(c, media, owner, cursor, capture, fit + 1).await?;
+    let more = targets.len() as i64 > fit;
+    targets.truncate(fit as usize);
+    for target in &targets {
+        insert_list_search(c, addition_id, target, &sources, timestamp).await?;
+    }
+    let last = targets.last().map_or(cursor, target_id);
+    let admitted = targets.len() as i64;
+    if more {
+        // Move behind other due requests so one capture cannot monopolise admission.
+        c.execute(
+            "UPDATE import_list_search_requests SET cursor_target=?,targets_admitted=targets_admitted+?,commands_admitted=commands_admitted+?,error_code=NULL,next_attempt_at=max(next_attempt_at+1,?) WHERE addition_id=? AND status='pending'",
+            params![last, admitted, admitted * per_target, timestamp, addition_id],
+        ).await?;
+    } else {
+        c.execute(
+            "UPDATE import_list_search_requests SET cursor_target=?,targets_admitted=targets_admitted+?,commands_admitted=commands_admitted+?,status='admitted',admitted_at=?,error_code=NULL WHERE addition_id=? AND status='pending'",
+            params![last, admitted, admitted * per_target, timestamp, addition_id],
+        ).await?;
+    }
+    Ok(())
 }
 
 pub(crate) struct WantedChild {

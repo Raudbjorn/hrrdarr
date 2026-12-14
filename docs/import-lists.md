@@ -20,6 +20,7 @@ All routes are under `/api/v1/importlist` (generated types: `ImportList*` in
 | `POST /test`, `POST /{id}/test` | Fetch exactly as a sync does, write nothing; returns `{ok,item_count,error}` |
 | `POST /{id}/sync`, `POST /sync` | "Sync now" for one list / every enabled list; `202` with the run(s) |
 | `GET /{id}/runs?limit=` | Recent sync runs (at most 32 retained per list) |
+| `POST /{id}/runs/{run_id}/resume` | Re-queue the list's newest run when it stopped as `interrupted`; `202` with the run |
 | `GET /{id}/items?state=&limit=&offset=` | The list's membership snapshot and what happened to each item |
 | `GET/POST /exclusions`, `GET/DELETE /exclusions/{id}`, `DELETE /exclusions/bulk` | Exclusions |
 | `GET /{id}/authorization` | Device-authorization status of a list (no network); see [Trakt authorization](#trakt-authorization) |
@@ -63,8 +64,9 @@ URLs, tokens or response bodies.
 A sync is a durable run (`import_list_runs`): `queued -> running -> succeeded | failed`. Scheduled
 runs are queued by the background worker (`import_lists::start`, a 5 s tick) when
 `last_sync_at + interval` has elapsed (after a failed run a list is retried after at most 30
-minutes); "Sync now" queues a manual run and is idempotent while a run is active (the active run is
-returned). A disabled list is not scheduled and a manual sync of it is refused (`409`).
+minutes, except after an `interrupted` run; see below); "Sync now" queues a manual run and is
+idempotent while a run is active (the active run is returned). A disabled list is not scheduled and
+a manual sync of it is refused (`409`).
 
 A claimed run does this, with no database transaction held across any network call:
 
@@ -85,10 +87,37 @@ A claimed run does this, with no database transaction held across any network ca
 Crash recovery: a claim sets a lease; a `running` run whose lease expired is reclaimed and resumes
 from the stored snapshot and item states without refetching (tested with the source taken away). An
 add that committed just before a crash may be recorded as `existing` instead of `added` on resume;
-the provenance row is written in the add transaction and is never lost. Fetch failures that can
-succeed later (`timeout`, `transport`, `server_error`, `rate_limited`) are retried with 1/4/16 min
-backoff for three attempts; configuration, authentication, redirect and malformed-document
-failures are not retried.
+the provenance row and any search-on-add request are written in the add transaction, are never
+lost, and are never created twice (the resumed item finds the committed library record). Fetch
+failures that can succeed later (`timeout`, `transport`, `server_error`, `rate_limited`) are retried
+with 1/4/16 min backoff for three attempts; configuration, authentication, redirect and
+malformed-document failures are not retried.
+
+Repeated interruptions are bounded. Each reclaim of an expired lease increments the run's
+`interruptions` in the claim transaction. The count returns to zero whenever the run makes
+persisted progress: its snapshot is recorded, an item settles, or a pass completes. Ordinary
+25-item continuations re-queue the run, so they are never reclaims and never consume the budget;
+caught fetch failures use `attempts` instead. The third consecutive reclaim without progress fails
+the run with the static `error_code` `interrupted` (also the list's `last_error`), and the same
+claim moves on to the next runnable list. The failed run keeps its fetched snapshot, settled item
+states, counters and provenance; pending items stay pending. Scheduled syncs of that list are
+paused, because rescheduling would restart the same crash loop. Recovery is explicit:
+
+* **Resume** (`POST /{id}/runs/{run_id}/resume`) re-queues the same run with its interruption
+  count reset. When the run had already recorded its snapshot, it continues from that snapshot
+  without refetching and keeps its counters. A run interrupted before its snapshot was recorded
+  has nothing to continue from, so Resume fetches the list like its first attempt (and can meet
+  the same source failure or changed contents).
+  Only the list's newest run can be resumed, only when it failed as `interrupted`, and only while
+  the list is enabled (`409` with `import_list_run_not_resumable`, `import_list_run_superseded` or
+  `import_list_disabled` otherwise).
+* **Retry** ("Sync now" / "Sync all") starts a new run that refetches the list. The snapshot
+  merge keeps finished items, so nothing is added twice. The older interrupted run can then no
+  longer be resumed.
+
+A successful run (either way) clears `last_error` and scheduling resumes. If the item that stops
+the process is still pending, either path can reach the bound again; the bound limits each run,
+not the number of explicit retries.
 
 With automatic add off (or the list disabled/unconfigured) the list is still fetched and its
 membership recorded, but nothing is added.
@@ -110,22 +139,60 @@ reports (specials are never monitored by `first_season` / `last_season`).
 ### Search on add
 
 For a monitored add with `search_on_add=true`, the library transaction also records a durable
-search request. The list scheduler admits at most four requests per tick into the existing command
-worker: one automatic search per monitored episode/movie and enabled automatic-search indexer,
+search request. The list scheduler visits at most four requests per tick and admits them into the
+existing command worker: one automatic search per monitored episode/movie and enabled automatic-search indexer,
 using the normal download-client selection rules. A TV request includes only currently monitored
 series, seasons and episodes. An unmonitored add or a disabled search flag creates no request.
 
-Admission is atomic for the whole target/indexer capture. A missing provider key, no eligible
-indexer, or a full command pool leaves the request pending and retries after 60 seconds, including
-after process restart or deletion of the source list. A capture larger than the shared **1024
-command** bound remains pending with `search_on_add_target_limit`; chunked admission is tracked in [issue #67](https://github.com/Raudbjorn/hrrdarr/issues/67). It currently requires fewer monitored
-targets/indexers before it can be admitted. There is no partial admission or discarded tail.
+Admission of a capture of at most the shared **1024 command** bound is atomic for the whole
+target/indexer capture, as before. A missing provider key, no eligible indexer, or a full command
+pool leaves the request pending and retries after 60 seconds, including after process restart or
+deletion of the source list.
+
+A larger capture (for example a long-running monitored series multiplied by several indexers) is
+admitted in bounded durable chunks instead of being refused:
+
+* **Capture.** The first admission attempt that finds more than 1024 commands fixes the capture:
+  the number of monitored targets and the largest target ID at that moment (episode IDs for TV,
+  the movie ID for movies; the request's domain decides which, so equal numbers never mix). It is
+  stored on the request (`chunked_at`, `capture_max_target`, `targets_total`), not as one row per
+  target, so retained state is constant per request however large the capture. Requests, like
+  all search-on-add intent, are retained with their addition.
+* **Chunks.** Each step admits the next whole targets after the cursor, in ID order, with one
+  automatic search per target and enabled automatic-search indexer: at most 256 commands per
+  chunk, and only while fewer than 512 commands (half of the shared pool, of every kind) are
+  active. The commands, their background-authority markers and the advanced cursor
+  (`cursor_target`, `targets_admitted`, `commands_admitted`) commit in one transaction. A crash or
+  failure inside a chunk rolls the whole chunk back; a crash after it keeps it. A database trigger
+  only lets the cursor and counters advance.
+* **Fairness.** At most four requests are visited per scheduler tick. After a chunk the request
+  moves behind other due requests. While an all-at-once request waits for command capacity, a
+  chunked request does not admit and records `command_history_full`, so it cannot keep taking the
+  slots the smaller request needs.
+* **Changes between chunks.** Targets are re-checked when their chunk is admitted. A target that
+  was deleted or unmonitored is skipped; one monitored again, or added with an ID within the
+  captured bound, is included (so the admitted count can differ from `targets_total`). Each chunk
+  uses the indexers enabled for automatic search at that moment, at their current revision: an
+  edited indexer continues at its new revision, a disabled or deleted one is not used for the
+  remaining targets, and an indexer added later is used for them. With no usable indexer, no key,
+  or more than 256 automatic-search indexers in the domain, the request waits with
+  `no_search_indexer`, `key_unavailable` or `search_on_add_target_limit` and continues once that
+  is fixed. Deleting the source list keeps the request (the provenance link is nulled); deleting the
+  series or movie removes the request with its addition. Pruning terminal command history removes
+  command rows only; the cursor, not the history, prevents re-admission.
+
 The request's durable admitted marker prevents repeated syncs, restart, or pruning completed
 command history from submitting the same add's searches again.
 
-The membership API exposes `search_status` (`pending`, `admitted`, or null when no request exists)
-and `search_error_code`. `admitted` means commands were queued; it does not claim a successful
-search or download. Command progress and results use the existing search command API.
+The membership API exposes `search_status` (`pending` until every chunk is queued, then
+`admitted`, or null when no request exists), `search_error_code` and the progress fields
+`search_progress` (`pending`: nothing queued yet; `partial`: some chunks queued and more remain;
+`admitted`: everything queued; `blocked`: waiting for a configuration change, i.e.
+`key_unavailable`, `no_search_indexer` or `search_on_add_target_limit`), `search_targets_total`,
+`search_targets_admitted` and `search_commands_admitted`. Waiting for capacity is `pending` or
+`partial`, not `blocked`. Requests admitted before this migration report admitted without counts.
+`admitted` means commands were queued; it does not claim a successful search or download. Command
+progress and results use the existing search command API.
 
 List searches retain background movie availability, monitoring and delay policies. A delayed
 selected offer becomes a durable pending candidate, whose normal submission pipeline rechecks
@@ -260,9 +327,9 @@ names, not execution ordinals. The three histories published by main are retaine
   Wanted timestamps, library-root health and backups through **87**.
 
 Tracker breadth and durable Wanted receipts now append to these histories, finishing at
-85 or 89. Download-client capacity (`0092_download_client_capacity.sql`) and then Trakt
-authorization (`0096_import_list_authorization.sql`) append after them: ordinals 86 and 87 on the
-fresh and main-derived histories, 90 and 91 on the legacy ones. Two earlier PR #32 histories are
+85 or 89. Download-client capacity (`0092`), import-list admission (`0094`), collection
+search-on-add (`0093`) and then Trakt authorization (`0096_import_list_authorization.sql`) append
+after them: ordinals 86–89 on the fresh and main-derived histories, 90–93 on the legacy ones. Two earlier PR #32 histories are
 also recognized without changing their existing tracker/receipt ordinals; see [migration compatibility](migration-compatibility.md).
 
 Histories sharing a version number are distinguished by every recorded migration, not by
@@ -271,6 +338,13 @@ that number alone. Common prefixes follow the fresh-database path.
 The new append-only file `0084_import_list_search.sql` adds the search admission outbox and
 background-command authority markers. Existing provenance rows with `search_requested=1` are
 backfilled as pending requests, including rows whose source list was deleted.
+
+The append-only file `0094_import_list_admission.sql` appends to every accepted history. It adds
+the bounded `interruptions` counter to `import_list_runs`, with a trigger that only lets it advance by one or reset. Existing runs start at
+zero. It also adds the chunked-admission capture and progress columns to
+`import_list_search_requests`, guarded by a trigger that lets progress only advance within a fixed
+capture and keeps an admitted request final. Existing requests keep a null capture and zero
+counters (admitted ones report no counts).
 
 `src/db/mod.rs` and `src/db/legacy_migrations.rs` define the accepted execution histories.
 Every recorded name, SQL body and checksum must match one complete prefix; mixed or tampered
@@ -330,8 +404,12 @@ nav button and is mounted lazily.
 * Sync status: after "Sync now" the panel polls the runs endpoint sequentially (1 s backing off to
   5 s, at most 600 polls, paused while the tab is hidden, stopped on unmount or a terminal run) and
   shows Queued / Running / Succeeded / Failed with the fetched, added, existing, excluded,
-  unresolved, failed and pending counters. "Recent syncs" shows the last 10 runs with their origin;
-  "Items" shows the snapshot (state filter, 25 per page).
+  unresolved, failed and pending counters. When the newest run failed as `interrupted`, the row
+  explains that scheduled syncs are paused and offers **Resume** next to Sync now. "Recent syncs"
+  shows the last 10 runs with their origin; "Items" shows the snapshot (state filter, 25 per page).
+* Search on add: each item shows whether its search is waiting, partly submitted (targets of the
+  capture and searches queued so far, with the current wait reason), submitted, or blocked by
+  configuration. A partly submitted search is never shown as submitted.
 * Authorization (Trakt lists only, from the implementation schema's `authorization: device`): an
   "Authorization" toggle per list opens a group with the connection state (`role=status`), a
   `role=alert` when a reconnect is required, Connect / Reconnect, Disconnect (confirm), and while a
@@ -379,9 +457,15 @@ are exercised in the browser only through Custom.
   account authorize separately), polling needs the settings panel open, and Disconnect does not
   revoke the grant at Trakt. MyAnimeList / AniList / Plex / Simkl still use static credentials; no
   OAuth flow of those providers is exercised.
-* **Search-on-add has a bounded admission limit.** Captures beyond 1024 target/indexer combinations
-  remain visibly pending until configuration or monitoring reduces the capture. Chunked admission
-  is not implemented. Fixture worker tests do not establish live indexer/download-client behavior.
+* **Chunked search-on-add is verified with fixtures only.** Chunking, its crash/rollback
+  boundaries, provider edits, target removal, list deletion, history pruning and fairness are
+  tested against an owned database and a fixture indexer. Chunk failures are simulated by a
+  trigger, and crashes between chunks by restarting the engine. Fixture worker tests do not
+  establish live indexer or download-client behaviour, or throughput with a busy worker. Fairness
+  is between list requests only: other command sources (user, Wanted, RSS) do not wait for a list
+  request, and an all-at-once request that never finds enough free capacity also holds back
+  chunked ones. A request with more than 256 automatic-search indexers in its domain waits as
+  `search_on_add_target_limit`.
 * **Not the whole Sonarr/Radarr surface.** Not built: CouchPotato (`lst.009`), RadarrList /
   RadarrList2 curated lists (`lst.011`), the Radarr discovery feed `GET /importlist/movie`
   (`api.050`), per-season monitoring copied from a source Sonarr, "tag existing items", list
@@ -394,8 +478,12 @@ are exercised in the browser only through Custom.
   match.
 * **Not part of the shared command pool.** Runs are their own durable journal with their own
   bounds (one active run per list, 32 retained, 5000 snapshot rows), not rows in the shared
-  1024-slot command capacity; they do not appear in `/api/v1/commands`. A crash-looping process
-  that dies inside the same add repeatedly has no attempt cap on lease reclaim.
+  1024-slot command capacity; they do not appear in `/api/v1/commands`.
+* **Interruption bound evidence is simulated.** The tests stop the engine by aborting its task
+  while a metadata lookup is held, or by failing the settle write after the library transaction.
+  No real process kill, power loss or partially written database page is exercised. The bound
+  counts reclaims, not their causes; a run interrupted by three unrelated restarts at the same item
+  also ends `interrupted`.
 * **Metadata outages** during processing mark the affected items `failed` (retried after an hour)
   rather than failing the run; the metadata client's own cool-downs are not re-tested here.
 * **Exclusion cleanup interplay:** there is no library delete API yet, so "add to exclusions on

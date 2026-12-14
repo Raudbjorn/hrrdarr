@@ -371,6 +371,15 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0092_download_client_capacity.sql"),
     ),
     (
+        "import_list_admission",
+        include_str!("../../migrations/0094_import_list_admission.sql"),
+    ),
+    (
+        "collection_search",
+        include_str!("../../migrations/0093_collection_search.sql"),
+    ),
+    // Trakt device authorization, file 0096; registered after 0093, so it is version 89 (legacy 93).
+    (
         "import_list_authorization",
         include_str!("../../migrations/0096_import_list_authorization.sql"),
     ),

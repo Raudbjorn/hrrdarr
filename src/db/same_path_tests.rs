@@ -70,7 +70,7 @@ async fn same_path_schema27_upgrade_rollback_exchange_and_commit_guards() -> Res
     drop(raw);
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 87); // Reasoning: preserved main histories append download-client capacity (0092) and Trakt authorization (0096); fresh history is 87.
+    assert_eq!(version(&c).await?, 89); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) then Trakt authorization (0096); fresh history is 89.
     for op in &operations {
         let r = c
             .query(

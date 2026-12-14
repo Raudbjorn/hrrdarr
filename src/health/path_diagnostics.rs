@@ -856,7 +856,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("hrrdarr-path-denied-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let observed = directory(path.to_str().unwrap());
         if observed == Access::Accessible {
             // Privileged test runners must actually drop privilege; chmod alone proves nothing.

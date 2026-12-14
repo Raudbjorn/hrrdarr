@@ -309,6 +309,10 @@ pub(crate) async fn resolve_owned_destination(
 #[derive(Debug)]
 pub(crate) struct EpisodeSetDestination {
     pub destination: String,
+    #[allow(
+        dead_code,
+        reason = "captured for the producer's prepare-time comparison; tests assert it"
+    )]
     pub naming_revision: i64,
 }
 fn scan_failure(field: TemplateField, class: &'static str) -> DestinationError {

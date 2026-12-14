@@ -16,11 +16,12 @@ renumbered or rewritten. Unknown or mixed histories are refused.
 | PR #32 `3987479`, tracker/receipts at 79–80 | Existing entries retained; Wanted timestamps, root health, backups, import lists and search-on-add appended through 85 | 85 |
 | PR #32 `8032213`, tracker/receipts at 82–83 | Existing entries retained; import lists and search-on-add appended at 84–85 | 85 |
 
-Every history then appends download-client capacity
-(`0092_download_client_capacity.sql`) and Trakt authorization
-(`0096_import_list_authorization.sql`), in that order: final version **87**, or
-**91** for the original-main/legacy PR #31 history. The table's final versions are
-the points those two appends start from.
+Download-client capacity (`0092_download_client_capacity.sql`), import-list admission
+(`0094_import_list_admission.sql`) and then collection search-on-add (`0093_collection_search.sql`,
+registered after 0094) each append one entry to every supported history, so final versions are 88,
+or 92 for the original-main/legacy history.
+Trakt authorization (`0096_import_list_authorization.sql`) then appends after 0093: final
+versions 89, or 93 for the original-main/legacy history.
 
 The supported histories converge to compatible application schemas while keeping
 their own ledger identities. The normal transactional runner validates a backup

@@ -115,8 +115,34 @@ pub struct Meta {
     movies: Arc<Mutex<BTreeMap<i64, (String, Option<i64>, Option<String>)>>>,
     pub down: Arc<std::sync::atomic::AtomicBool>,
     pub lookups: Arc<Mutex<Vec<String>>>,
+    /// Show/movie ids whose detail lookup is recorded and then held until released, so a test can
+    /// stop the engine while it is inside that item's add (before the library transaction).
+    held: Arc<Mutex<std::collections::BTreeSet<i64>>>,
 }
 impl Meta {
+    pub fn hold(&self, id: i64) {
+        self.held.lock().unwrap().insert(id);
+    }
+    pub fn release(&self, id: i64) {
+        self.held.lock().unwrap().remove(&id);
+    }
+    fn is_held(&self, id: i64) -> bool {
+        self.held.lock().unwrap().contains(&id)
+    }
+    async fn wait_released(&self, id: i64) {
+        while self.is_held(id) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    /// Times `entry` (e.g. `show:7`) has been requested.
+    pub fn seen(&self, entry: &str) -> usize {
+        self.lookups
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == entry)
+            .count()
+    }
     pub fn show(&self, tvdb: i64, title: &str, year: Option<i64>) {
         self.shows
             .lock()
@@ -149,6 +175,7 @@ fn movie_json(id: i64, title: &str, year: Option<i64>, imdb: &Option<String>) ->
 }
 async fn meta_show(State(m): State<Meta>, Path(id): Path<i64>) -> Response {
     m.lookups.lock().unwrap().push(format!("show:{id}"));
+    m.wait_released(id).await;
     if m.down.load(std::sync::atomic::Ordering::SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -159,6 +186,7 @@ async fn meta_show(State(m): State<Meta>, Path(id): Path<i64>) -> Response {
 }
 async fn meta_movie(State(m): State<Meta>, Path(id): Path<i64>) -> Response {
     m.lookups.lock().unwrap().push(format!("movie:{id}"));
+    m.wait_released(id).await;
     if m.down.load(std::sync::atomic::Ordering::SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -261,6 +289,35 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     )
 }
 impl Harness {
+    /// A fresh engine over the same database and fixtures, as after a process restart.
+    pub fn restarted(&self) -> Engine {
+        import_lists::engine(
+            self.db.clone(),
+            Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
+            self.deps.clone(),
+        )
+    }
+    /// Starts one engine pass in its own task and aborts it once `entry` has been requested
+    /// `times` times (the pass is then inside a held lookup), modelling a process that stops
+    /// mid-item. The run is left `running` with its lease; nothing after that point executes.
+    pub async fn interrupt_at(&self, entry: &str, times: usize) {
+        let engine = self.restarted();
+        let task = tokio::spawn(async move {
+            let _ = engine.tick(1).await;
+        });
+        for _ in 0..2000 {
+            if self.meta.seen(entry) >= times {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            self.meta.seen(entry) >= times,
+            "engine never reached {entry}"
+        );
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
     pub async fn new() -> Self {
         Self::with_origins(Vec::new()).await
     }

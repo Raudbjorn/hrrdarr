@@ -87,7 +87,7 @@ async fn import_lists_upgrade_from_previous_schema_is_atomic_and_preserves_rows(
     drop(raw);
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 87); // Reasoning: download-client capacity (0092) and Trakt authorization (0096) append to the preserved main history; fresh history is 87.
+    assert_eq!(version(&c).await?, 89); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) then Trakt authorization (0096); fresh history is 89.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE tvdb_id=9").await,
         1
@@ -98,7 +98,7 @@ async fn import_lists_upgrade_from_previous_schema_is_atomic_and_preserves_rows(
     drop(db);
     // Reopening is a no-op.
     let db = Database::open_local(&path).await?;
-    assert_eq!(version(&db.connect().await?).await?, 87); // Reasoning: download-client capacity (0092) and Trakt authorization (0096) append to the preserved main history; fresh history is 87.
+    assert_eq!(version(&db.connect().await?).await?, 89); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) then Trakt authorization (0096); fresh history is 89.
     Ok(())
 }
 
@@ -369,5 +369,121 @@ async fn import_list_constraints_triggers_and_cascades() -> Result<(), Error> {
     c.execute("DELETE FROM series_tags", ()).await?;
     c.execute("DELETE FROM library_settings", ()).await.ok();
     c.execute("DELETE FROM series WHERE id=1", ()).await.ok();
+    Ok(())
+}
+
+/// Migration 0094 (`import_list_admission`) appends to every published history: an in-flight run
+/// keeps its row and starts with a full interruption budget, existing search requests keep their
+/// state with no capture, the upgrade is atomic, the interruption counter can only advance by one
+/// or reset, and chunk progress only advances within a fixed capture.
+#[tokio::test]
+async fn admission_migration_upgrades_every_history_and_guards_progress() -> Result<(), Error> {
+    use super::published_prefix_tests::{Scratch, seed_lineage};
+    for history in HISTORIES {
+        // Reasoning: 0093 (collection_search) is registered after 0094, so 0094 is located by name
+        // instead of being the last entry; the upgrade still applies 0094 and everything after it.
+        let prefix = history
+            .iter()
+            .position(|m| m.0 == "import_list_admission")
+            .unwrap();
+        let files = Scratch::new();
+        let path = files.0.join("db");
+        let (raw, c) = seed_lineage(&path, history, prefix).await?;
+        c.execute(&list_sql(LIST, "tv", "A", false), ()).await?;
+        c.execute(&format!("INSERT INTO import_list_runs(id,list_id,media_type,origin,status,next_attempt_at,lease_until,created_at,fetched_at,added) VALUES('c0000000-0000-4000-8000-000000000000','{LIST}','tv','manual','running',5,7,5,6,3)"), ()).await?;
+        c.execute_batch(
+            "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Done','/tv/done'),(2,102,'Waiting','/tv/waiting');
+             INSERT INTO import_list_additions(id,media_type,series_id,list_name,external_id,search_requested,added_at) VALUES(1,'tv',1,'L',101,1,100),(2,'tv',2,'L',102,1,100);
+             INSERT INTO import_list_search_requests(addition_id,status,next_attempt_at,created_at,admitted_at) VALUES(1,'admitted',0,100,150),(2,'pending',0,100,NULL);",
+        )
+        .await?;
+        c.execute(&format!("CREATE TRIGGER fail_admission BEFORE INSERT ON schema_migrations WHEN NEW.version={} BEGIN SELECT RAISE(ABORT,'admission fixture rollback'); END", prefix + 1), ()).await?;
+        drop(c);
+        drop(raw);
+        assert!(
+            Database::open_local(&path)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("rolled back")
+        );
+        let raw = libsql::Builder::new_local(&path).build().await?;
+        let c = raw.connect()?;
+        assert_eq!(version(&c).await?, prefix);
+        assert!(
+            c.query("SELECT interruptions FROM import_list_runs", ())
+                .await
+                .is_err(),
+            "a failed upgrade leaves the previous schema"
+        );
+        c.execute("DROP TRIGGER fail_admission", ()).await?;
+        drop(c);
+        drop(raw);
+        let db = Database::open_local(&path).await?;
+        let c = db.connect().await?;
+        assert_eq!(version(&c).await?, history.len());
+        assert_eq!(scalar(&c, "SELECT count(*) FROM import_list_runs WHERE status='running' AND lease_until=7 AND fetched_at=6 AND added=3 AND interruptions=0").await, 1);
+        for sql in [
+            "UPDATE import_list_runs SET interruptions=2",
+            "UPDATE import_list_runs SET interruptions=-1",
+        ] {
+            assert!(c.execute(sql, ()).await.is_err(), "{sql}");
+        }
+        for step in 1..=64 {
+            c.execute("UPDATE import_list_runs SET interruptions=?", [step as i64])
+                .await?;
+        }
+        assert!(
+            c.execute("UPDATE import_list_runs SET interruptions=65", ())
+                .await
+                .is_err(),
+            "bounded column"
+        );
+        c.execute("UPDATE import_list_runs SET interruptions=0", ())
+            .await?;
+        assert_eq!(scalar(&c, "SELECT count(*) FROM import_list_search_requests WHERE chunked_at IS NULL AND capture_max_target IS NULL AND targets_total IS NULL AND cursor_target=0 AND targets_admitted=0 AND commands_admitted=0 AND ((addition_id=1 AND status='admitted' AND admitted_at=150) OR (addition_id=2 AND status='pending'))").await, 2);
+        let waiting = "UPDATE import_list_search_requests SET";
+        for sql in [
+            "UPDATE import_list_search_requests SET status='pending',admitted_at=NULL WHERE addition_id=1",
+            "UPDATE import_list_search_requests SET commands_admitted=1 WHERE addition_id=1",
+            "UPDATE import_list_search_requests SET cursor_target=3 WHERE addition_id=2",
+            "UPDATE import_list_search_requests SET chunked_at=1 WHERE addition_id=2",
+        ] {
+            assert!(c.execute(sql, ()).await.is_err(), "{sql}");
+        }
+        c.execute(
+            &format!(
+                "{waiting} chunked_at=1,capture_max_target=50,targets_total=60 WHERE addition_id=2"
+            ),
+            (),
+        )
+        .await?;
+        c.execute(&format!("{waiting} cursor_target=10,targets_admitted=10,commands_admitted=20 WHERE addition_id=2"), ()).await?;
+        for change in [
+            "cursor_target=5",
+            "cursor_target=51",
+            "targets_admitted=9",
+            "commands_admitted=19",
+            "capture_max_target=60",
+            "targets_total=61",
+            "chunked_at=2",
+            "chunked_at=NULL,capture_max_target=NULL",
+        ] {
+            assert!(
+                c.execute(&format!("{waiting} {change} WHERE addition_id=2"), ())
+                    .await
+                    .is_err(),
+                "{change}"
+            );
+        }
+        c.execute(&format!("{waiting} cursor_target=50,targets_admitted=40,commands_admitted=80,status='admitted',admitted_at=200 WHERE addition_id=2"), ()).await?;
+        assert!(
+            c.execute(&format!("{waiting} cursor_target=50,status='pending',admitted_at=NULL WHERE addition_id=2"), ())
+                .await
+                .is_err()
+        );
+        integrity(&c).await?;
+    }
     Ok(())
 }

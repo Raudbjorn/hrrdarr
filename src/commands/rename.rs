@@ -61,9 +61,6 @@ impl RenameName {
             _ => return Err(bad()),
         })
     }
-    fn folder(self) -> bool {
-        matches!(self, Self::RenameSeriesFolder | Self::RenameMovieFolder)
-    }
 }
 /// Typed target. TV targets carry `series_ids`, movie targets `movie_ids`; `file_ids` are
 /// episode-file or movie-file IDs of the single owner and are required for `rename_files` only.

@@ -128,7 +128,11 @@ export type CollectionMovie = { metadata_id: number, tmdb_id: number | null, tit
 /**
  * Library movie id when the movie is in the library; null for catalog-only members.
  */
-movie_id: number | null, monitored: boolean | null, };
+movie_id: number | null, monitored: boolean | null,
+/**
+ * Present when a collection added this movie with search-on-add enabled.
+ */
+search_request: CollectionSearchRequest | null, };
 
 export type CollectionPatch = { monitored?: boolean, search_on_add?: boolean, quality_profile_id?: number | null, root_folder_id?: number | null, minimum_availability?: MinimumAvailability | null,
 /**
@@ -146,7 +150,13 @@ export type CollectionRef = { tmdb_id: number, title: string, };
 
 export type CollectionRefreshCommand = { id: string, name: CollectionRefreshName, origin: CollectionRefreshOrigin, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, collections_checked: number, collections_failed: number, movies_added: number,
 /**
- * Added movies whose collection requested search-on-add. Counted, not submitted here.
+ * Added movies whose collection requested search-on-add; each committed a durable search
+ * intent together with the addition.
+ */
+searches_requested: number,
+/**
+ * Of those intents, how many still await admission or have an admitted search that has not
+ * finished. Derived from durable intents and search commands; settles to zero.
  */
 searches_pending: number, };
 
@@ -157,6 +167,21 @@ export type CollectionRefreshName = "refresh_collections";
 export type CollectionRefreshOrigin = "manual" | "automatic";
 
 export type CollectionRefreshQuery = { limit?: number, offset?: number, };
+
+export type CollectionSearchRequest = { status: CollectionSearchStatus, skip_reason: CollectionSearchSkipReason | null,
+/**
+ * Last admission failure while pending, e.g. `no_search_indexer`, `command_history_full`
+ * or `key_unavailable`; admission is retried at `next_attempt_at` (Unix seconds).
+ */
+error_code: string | null, next_attempt_at: number | null,
+/**
+ * Admitted searches that are still queued, running or waiting to retry.
+ */
+active_searches: number, };
+
+export type CollectionSearchSkipReason = "not_monitored" | "excluded" | "metadata_unavailable";
+
+export type CollectionSearchStatus = "pending" | "admitted" | "skipped";
 
 export type ColonReplacement = "delete" | "dash" | "space_dash" | "space_dash_space" | "smart" | "custom";
 
@@ -507,9 +532,29 @@ export type ImportListItem = { key: string, title: string, year: number | null, 
  */
 state: string, error_code: string | null, library_id: number | null,
 /**
- * pending or admitted; admission queues durable commands, not a claim of search success.
+ * pending (until every chunk is queued) or admitted; admission queues durable commands, not
+ * a claim of search success.
  */
-search_status: string | null, search_error_code: string | null, };
+search_status: string | null, search_error_code: string | null,
+/**
+ * pending (nothing queued yet), partial (some chunks queued, more remain), admitted (all
+ * queued) or blocked (waiting for a key or indexer configuration; see `search_error_code`).
+ * Waiting for command capacity is pending or partial, never blocked.
+ */
+search_progress: string | null,
+/**
+ * Monitored targets when the capture was fixed (episodes for TV, the movie for movies); null
+ * for requests not yet captured or admitted before progress was recorded.
+ */
+search_targets_total: number | null,
+/**
+ * Targets whose searches are queued so far; null when `search_targets_total` is null.
+ */
+search_targets_admitted: number | null,
+/**
+ * Search commands queued so far; null when `search_targets_total` is null.
+ */
+search_commands_admitted: number | null, };
 
 export type ImportListItemPage = { items: Array<ImportListItem>, total: number, limit: number, offset: number, };
 
@@ -527,7 +572,12 @@ fetched: boolean, attempts: number, items_fetched: number, added: number, existi
 /**
  * Items of the snapshot still waiting to be processed.
  */
-pending: number, error_code: string | null, created_at: number, started_at: number | null, completed_at: number | null, };
+pending: number, error_code: string | null, created_at: number, started_at: number | null, completed_at: number | null,
+/**
+ * Consecutive reclaims after the claiming process stopped mid-pass, since the run last made
+ * persisted progress. At the engine bound the run fails with `interrupted` and can be resumed.
+ */
+interruptions: number, };
 
 export type ImportListRunCollection = { items: Array<ImportListRun>, };
 
@@ -724,6 +774,11 @@ export type MonitorNewItems = "all" | "none";
 export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
 export type MovieCollection = { id: number, tmdb_id: number | null, title: string, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, movie_count: number, library_movie_count: number, missing_movie_count: number,
+/**
+ * Search-on-add intents this collection committed that are still awaiting admission or whose
+ * admitted searches have not finished.
+ */
+searches_pending: number,
 /**
  * Members are listed by the detail endpoint only; list responses carry an empty array.
  */

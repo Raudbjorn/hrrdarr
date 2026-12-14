@@ -7,6 +7,13 @@
 //! [`PASS_ITEMS`] items and re-queues the run if more remain, so one large list never monopolises
 //! the worker and memory stays bounded by the snapshot cap. No database transaction is held across
 //! a network call: fetches and metadata lookups complete first, then short writes follow.
+//!
+//! Reclaiming an expired lease is counted (`interruptions`) in the claim transaction. The count
+//! resets whenever the run makes persisted progress (snapshot recorded, item settled, pass
+//! completed), so only a process that keeps stopping at the same point exhausts it. A run that
+//! reaches [`MAX_INTERRUPTIONS`] fails with the static code [`INTERRUPTED`], keeps its snapshot,
+//! item states and provenance, pauses that list's scheduled syncs, and can be resumed explicitly
+//! ([`Engine::resume`]) or replaced by an ordinary "Sync now".
 use super::{
     error::{ApiError, Result},
     model::*,
@@ -29,6 +36,13 @@ const LEASE_SECONDS: i64 = 180;
 /// Items added or settled per claim; the run is re-queued while more remain.
 pub const PASS_ITEMS: i64 = 25;
 const MAX_ATTEMPTS: i64 = 3;
+/// Consecutive expired-lease reclaims without persisted progress that fail a run instead of
+/// resuming it again. Mirrored only as an upper bound by the `interruptions` column check.
+pub const MAX_INTERRUPTIONS: i64 = 3;
+/// Static terminal error of a run that repeatedly stopped mid-pass.
+pub const INTERRUPTED: &str = "interrupted";
+/// Expired runs examined per claim; terminal ones do not cost another list its pass.
+const CLAIM_SCAN: usize = 16;
 const SEARCH_REQUESTS_PER_TICK: i64 = 4;
 const SEARCH_RETRY_SECONDS: i64 = 60;
 const BACKOFF_BASE_SECONDS: i64 = 60;
@@ -171,10 +185,12 @@ impl Engine {
         let mut due = Vec::new();
         let mut rows = c
             .query(
+                // A list whose last run ended `interrupted` waits for an explicit Sync now or
+                // resume: rescheduling it would restart the crash loop that ended the run.
                 &format!(
-                    "SELECT id FROM import_lists l WHERE enabled=1 AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running')) AND coalesce(last_sync_at,0)+(CASE WHEN last_error IS NULL THEN interval_minutes*60 ELSE min(interval_minutes*60,{FAILURE_RESYNC_CAP_SECONDS}) END)<=? ORDER BY coalesce(last_sync_at,0),id LIMIT 16"
+                    "SELECT id FROM import_lists l WHERE enabled=1 AND coalesce(last_error,'')!=?2 AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running')) AND coalesce(last_sync_at,0)+(CASE WHEN last_error IS NULL THEN interval_minutes*60 ELSE min(interval_minutes*60,{FAILURE_RESYNC_CAP_SECONDS}) END)<=?1 ORDER BY coalesce(last_sync_at,0),id LIMIT 16"
                 ),
-                [t],
+                params![t, INTERRUPTED],
             )
             .await?;
         while let Some(r) = rows.next().await? {
@@ -191,37 +207,161 @@ impl Engine {
     }
 
     /// Claims one runnable run: queued and due, or running with an expired lease (a crashed claim).
+    /// Reclaiming an expired lease counts one interruption in the same transaction; a run that
+    /// reaches [`MAX_INTERRUPTIONS`] is failed here instead of being resumed, and the scan moves on
+    /// so other lists keep their pass.
     async fn claim(&self) -> Result<Option<(String, String, bool)>> {
         let c = self.store.db.connect().await?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
         let t = now();
-        let found = {
-            let mut rows = tx
-                .query(
-                    "SELECT id,list_id,fetched_at FROM import_list_runs WHERE (status='queued' AND next_attempt_at<=?1) OR (status='running' AND lease_until<?1) ORDER BY next_attempt_at,created_at,rowid LIMIT 1",
-                    [t],
+        let mut found = None;
+        let mut reclaimed = None;
+        let mut stopped = Vec::new();
+        for _ in 0..CLAIM_SCAN {
+            let next = {
+                let mut rows = tx
+                    .query(
+                        "SELECT id,list_id,fetched_at,status,interruptions FROM import_list_runs WHERE (status='queued' AND next_attempt_at<=?1) OR (status='running' AND lease_until<?1) ORDER BY next_attempt_at,created_at,rowid LIMIT 1",
+                        [t],
+                    )
+                    .await?;
+                match rows.next().await? {
+                    Some(r) => Some((
+                        r.get::<String>(0)?,
+                        r.get::<String>(1)?,
+                        r.get::<Option<i64>>(2)?.is_some(),
+                        r.get::<String>(3)? == "running",
+                        r.get::<i64>(4)?,
+                    )),
+                    None => None,
+                }
+            };
+            let Some((id, list_id, fetched, expired, interruptions)) = next else {
+                break;
+            };
+            if !expired {
+                tx.execute(
+                    "UPDATE import_list_runs SET status='running',lease_until=?,started_at=coalesce(started_at,?) WHERE id=?",
+                    params![t + LEASE_SECONDS, t, id.clone()],
                 )
                 .await?;
-            match rows.next().await? {
-                Some(r) => Some((
-                    r.get::<String>(0)?,
-                    r.get::<String>(1)?,
-                    r.get::<Option<i64>>(2)?.is_some(),
-                )),
-                None => None,
+                found = Some((id, list_id, fetched));
+                break;
             }
-        };
-        if let Some((id, _, _)) = &found {
+            let interruptions = interruptions + 1;
+            if interruptions < MAX_INTERRUPTIONS {
+                tx.execute(
+                    "UPDATE import_list_runs SET lease_until=?,interruptions=? WHERE id=?",
+                    params![t + LEASE_SECONDS, interruptions, id.clone()],
+                )
+                .await?;
+                reclaimed = Some(interruptions);
+                found = Some((id, list_id, fetched));
+                break;
+            }
             tx.execute(
-                "UPDATE import_list_runs SET status='running',lease_until=?,started_at=coalesce(started_at,?) WHERE id=?",
-                params![t + LEASE_SECONDS, t, id.clone()],
+                "UPDATE import_list_runs SET status='failed',completed_at=?,lease_until=0,interruptions=?,error_code=? WHERE id=?",
+                params![t, interruptions, INTERRUPTED, id.clone()],
             )
             .await?;
+            tx.execute(
+                "UPDATE import_lists SET last_sync_at=?,last_error=? WHERE id=?",
+                params![t, INTERRUPTED, list_id.clone()],
+            )
+            .await?;
+            stopped.push((id, list_id, interruptions));
         }
         tx.commit().await?;
+        for (run, list, count) in stopped {
+            eprintln!(
+                "event=import_list_run_interrupted run_id={run} list_id={list} interruptions={count} code={INTERRUPTED}"
+            );
+        }
+        if let (Some((run, list, _)), Some(count)) = (&found, reclaimed) {
+            eprintln!(
+                "event=import_list_run_reclaimed run_id={run} list_id={list} interruptions={count}"
+            );
+        }
         Ok(found)
+    }
+
+    /// Explicitly resumes a run that failed with [`INTERRUPTED`]: the same run is re-queued with
+    /// its snapshot, counters and settled items, and its interruption budget restored, so nothing
+    /// is refetched or redone. Only the list's newest run can be resumed (a later sync has replaced
+    /// the snapshot it describes); a disabled list is refused like "Sync now".
+    pub async fn resume(&self, list_id: &str, run_id: &str) -> Result<Run> {
+        let list = Uuid::parse_str(list_id)
+            .map_err(|_| ApiError::invalid("Import list ID must be a UUID"))?
+            .to_string();
+        let run = Uuid::parse_str(run_id)
+            .map_err(|_| ApiError::invalid("Import list run ID must be a UUID"))?
+            .to_string();
+        let c = self.store.db.connect().await?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let enabled = {
+            let mut rows = tx
+                .query(
+                    "SELECT enabled FROM import_lists WHERE id=?",
+                    [list.clone()],
+                )
+                .await?;
+            rows.next()
+                .await?
+                .ok_or_else(ApiError::not_found)?
+                .get::<i64>(0)?
+                == 1
+        };
+        let (status, error, newest) = {
+            let mut rows = tx
+                .query(
+                    "SELECT r.status,r.error_code,NOT EXISTS(SELECT 1 FROM import_list_runs n WHERE n.list_id=r.list_id AND (n.created_at>r.created_at OR (n.created_at=r.created_at AND n.rowid>r.rowid))) FROM import_list_runs r WHERE r.id=? AND r.list_id=?",
+                    params![run.clone(), list.clone()],
+                )
+                .await?;
+            let row = rows.next().await?.ok_or_else(|| {
+                ApiError::new(
+                    axum::http::StatusCode::NOT_FOUND,
+                    "import_list_run_not_found",
+                    "Import list run does not exist",
+                )
+            })?;
+            (
+                row.get::<String>(0)?,
+                row.get::<Option<String>>(1)?,
+                row.get::<i64>(2)? == 1,
+            )
+        };
+        if status != "failed" || error.as_deref() != Some(INTERRUPTED) {
+            return Err(ApiError::conflict(
+                "import_list_run_not_resumable",
+                "Only a sync that stopped after repeated interruptions can be resumed",
+            ));
+        }
+        if !newest || active_run(&tx, &list).await?.is_some() {
+            return Err(ApiError::conflict(
+                "import_list_run_superseded",
+                "A newer sync of this list exists; use Sync now instead",
+            ));
+        }
+        if !enabled {
+            return Err(ApiError::conflict(
+                "import_list_disabled",
+                "Enable the import list before syncing it",
+            ));
+        }
+        tx.execute(
+            "UPDATE import_list_runs SET status='queued',completed_at=NULL,lease_until=0,next_attempt_at=?,interruptions=0,error_code=NULL WHERE id=?",
+            params![now(), run.clone()],
+        )
+        .await?;
+        let resumed = read_run(&tx, &run).await?.ok_or_else(ApiError::not_found)?;
+        tx.commit().await?;
+        eprintln!("event=import_list_run_resumed run_id={run} list_id={list}");
+        Ok(resumed)
     }
 
     /// One scheduler step: queue due lists, then run at most `limit` claimed passes.
@@ -239,8 +379,12 @@ impl Engine {
         Ok(done)
     }
 
-    /// Admission has no network side effects. Each request is committed all-or-nothing, and
-    /// a capacity/configuration failure stays pending across restarts instead of losing a tail.
+    /// Admission has no network side effects. A request that fits the shared pool is committed
+    /// all-or-nothing; a larger one advances by one bounded durable chunk per visit (see
+    /// `commands::search::admit_import_list`). A capacity/configuration failure stays pending
+    /// across restarts instead of losing a tail. At most [`SEARCH_REQUESTS_PER_TICK`] requests are
+    /// visited per tick, oldest readiness first; a chunked request moves behind others after each
+    /// chunk.
     async fn admit_searches(&self) -> Result<()> {
         let c = self.store.db.connect().await?;
         let mut rows = c.query(
@@ -326,9 +470,10 @@ impl Engine {
             settle(&c, run_id, list_id, &item.key, &outcome).await?;
         }
         if count_pending(&c, list_id).await? > 0 {
-            // Advance readiness even within the same second so other queued lists get a pass.
+            // Advance readiness even within the same second so other queued lists get a pass. A
+            // completed pass is persisted progress, so the interruption budget is restored.
             c.execute(
-                "UPDATE import_list_runs SET status='queued',lease_until=0,next_attempt_at=max(next_attempt_at+1,?) WHERE id=?",
+                "UPDATE import_list_runs SET status='queued',lease_until=0,interruptions=0,next_attempt_at=max(next_attempt_at+1,?) WHERE id=?",
                 params![now(), run_id],
             )
             .await?;
@@ -651,8 +796,9 @@ async fn persist_snapshot(
             }
         }
     }
+    // A recorded snapshot is persisted progress: the interruption budget is restored with it.
     tx.execute(
-        "UPDATE import_list_runs SET fetched_at=?,items_fetched=? WHERE id=?",
+        "UPDATE import_list_runs SET fetched_at=?,items_fetched=?,interruptions=0 WHERE id=?",
         params![t, i64::try_from(keyed.len()).unwrap_or(0), run_id],
     )
     .await?;
@@ -682,8 +828,9 @@ async fn settle(
         params![state, error, library, now(), list_id, key],
     )
     .await?;
+    // A settled item is never redone, so it restores the interruption budget in the same commit.
     tx.execute(
-        &format!("UPDATE import_list_runs SET {counter}={counter}+1 WHERE id=?"),
+        &format!("UPDATE import_list_runs SET {counter}={counter}+1,interruptions=0 WHERE id=?"),
         [run_id],
     )
     .await?;
@@ -773,7 +920,7 @@ async fn active_run(c: &Connection, list_id: &str) -> Result<Option<String>> {
     })
 }
 
-const RUN_COLUMNS: &str = "r.id,r.list_id,r.media_type,r.origin,r.status,r.fetched_at,r.attempts,r.items_fetched,r.added,r.existing,r.excluded,r.unresolved,r.failed,(SELECT count(*) FROM import_list_items i WHERE i.list_id=r.list_id AND i.state='pending'),r.error_code,r.created_at,r.started_at,r.completed_at";
+const RUN_COLUMNS: &str = "r.id,r.list_id,r.media_type,r.origin,r.status,r.fetched_at,r.attempts,r.items_fetched,r.added,r.existing,r.excluded,r.unresolved,r.failed,(SELECT count(*) FROM import_list_items i WHERE i.list_id=r.list_id AND i.state='pending'),r.error_code,r.created_at,r.started_at,r.completed_at,r.interruptions";
 
 fn run_from(r: &libsql::Row) -> Result<Run> {
     Ok(Run {
@@ -795,6 +942,7 @@ fn run_from(r: &libsql::Row) -> Result<Run> {
         created_at: r.get(15)?,
         started_at: r.get(16)?,
         completed_at: r.get(17)?,
+        interruptions: r.get(18)?,
     })
 }
 pub async fn read_run(c: &Connection, run_id: &str) -> Result<Option<Run>> {

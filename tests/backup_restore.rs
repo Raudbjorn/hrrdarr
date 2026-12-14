@@ -1401,17 +1401,58 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 .unwrap();
             (row.get(0)?, row.get(1)?)
         };
-        // Reasoning: receipts are now the last migration; removing only their empty tables
-        // reconstructs the preceding schema while retaining the backup engine under test.
-        assert_eq!(
-            name, "wanted_search_receipts",
-            "the receipt migration must be the latest for this fixture"
-        );
+        // Reasoning: undoing only the latest migration reconstructs the preceding schema while
+        // retaining the backup engine under test. The fixture used to hard-code the receipt
+        // migration as latest, so 0092 (download_client_capacity) broke it; each new migration
+        // now adds the SQL that removes its own objects here.
+        let undo = match name.as_str() {
+            "download_client_capacity" => {
+                "DROP TRIGGER download_client_scope_capacity_insert; \
+                 DROP TRIGGER download_client_scope_capacity_update;"
+            }
+            // 0094 adds columns and triggers only: drop the triggers first (they reference the
+            // columns), then the columns; each CHECK is a column constraint, so DROP COLUMN works.
+            "import_list_admission" => {
+                "DROP TRIGGER import_list_search_requests_progress; \
+                 DROP TRIGGER import_list_runs_interruptions; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN commands_admitted; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN targets_admitted; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN cursor_target; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN targets_total; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN capture_max_target; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN chunked_at; \
+                 ALTER TABLE import_list_runs DROP COLUMN interruptions;"
+            }
+            // 0093 creates two tables with their indexes and triggers. Drop the triggers first:
+            // with foreign keys on, DROP TABLE runs an implicit DELETE that the marker table's
+            // delete guard would refuse. Indexes go with their tables; markers before intents.
+            "collection_search" => {
+                "DROP TRIGGER collection_search_commands_delete; \
+                 DROP TRIGGER collection_search_commands_update; \
+                 DROP TRIGGER collection_search_commands_insert; \
+                 DROP TABLE collection_search_commands; \
+                 DROP TRIGGER collection_search_requests_update; \
+                 DROP TRIGGER collection_search_requests_insert; \
+                 DROP TABLE collection_search_requests;"
+            }
+            // 0096 creates two tables and five triggers; no other table references them and the
+            // triggers guard inserts/updates only, but they are dropped first to mirror 0093.
+            "import_list_authorization" => {
+                "DROP TRIGGER import_list_oauth_sessions_identity; \
+                 DROP TRIGGER import_list_oauth_sessions_implementation; \
+                 DROP TABLE import_list_oauth_sessions; \
+                 DROP TRIGGER import_list_oauth_connections_implementation; \
+                 DROP TRIGGER import_list_oauth_connections_identity; \
+                 DROP TRIGGER import_list_oauth_connections_revision; \
+                 DROP TABLE import_list_oauth_connections;"
+            }
+            other => panic!(
+                "latest migration {other:?} has no undo SQL in this fixture; add the statements \
+                 that remove the objects it creates"
+            ),
+        };
         assert_eq!(version as usize, hrrdarr::db::latest_schema_version());
-        c.execute_batch(
-            "DROP TABLE wanted_search_receipt_targets; DROP TABLE wanted_search_receipts;",
-        )
-        .await?;
+        c.execute_batch(undo).await?;
         c.execute("DELETE FROM schema_migrations WHERE version=?1", [version])
             .await?;
     }

@@ -207,9 +207,14 @@ struct TvSettings {
     standard: Option<Template>,
     daily: Option<Template>,
     anime: Option<Template>,
+    #[allow(
+        dead_code,
+        reason = "parsed so invalid stored settings fail closed; not planned on yet"
+    )]
     series_folder: Option<Template>,
     season_folder: Option<Template>,
     specials_folder: Option<Template>,
+    #[allow(dead_code, reason = "stored series folder text; not planned on yet")]
     series_folder_text: Option<String>,
     style: Option<MultiEpisodeStyle>,
 }

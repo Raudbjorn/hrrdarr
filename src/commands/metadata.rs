@@ -163,6 +163,32 @@ pub(super) fn router(db: Arc<Database>) -> Router {
         .layer(DefaultBodyLimit::max(8192))
         .with_state(db)
 }
+/// Admits one metadata refresh of `target`, or returns the active refresh of the same target.
+/// Runs in the caller's transaction; shared with collection search-on-add admission.
+pub(super) async fn enqueue(
+    tx: &Connection,
+    target: MetadataRefreshTarget,
+    priority: CommandPriority,
+    timestamp: i64,
+) -> Result<MetadataCommand> {
+    let (media, series, movie, name) = target.parts();
+    let captured = refresh::capture(tx, target.writer())
+        .await
+        .map_err(capture_error)?;
+    if let Some(r)=tx.query(&format!("SELECT {COLUMNS} FROM metadata_refresh_commands WHERE media_type=? AND series_id IS ? AND movie_id IS ? AND status IN ('queued','running','retry_wait')"),params![media,series,movie]).await?.next().await? {
+        let existing = row(r)?;
+        if existing.captured() != captured {
+            return Err(conflict());
+        }
+        return Ok(existing);
+    }
+    if command_capacity(tx).await? >= MAX_COMMANDS {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+    }
+    let id = Uuid::new_v4();
+    tx.execute("INSERT INTO metadata_refresh_commands(id,name,media_type,series_id,movie_id,external_id,metadata_id,priority,status,attempts,next_attempt_at,created_at,records_updated)VALUES(?,?,?,?,?,?,?,?,'queued',0,?,?,0)",params![id.to_string(),name,media,series,movie,captured.external_id,captured.metadata_id,priority.number(),timestamp,timestamp]).await?;
+    read(tx, id).await
+}
 async fn create(
     State(db): State<Arc<Database>>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
@@ -170,26 +196,18 @@ async fn create(
 ) -> Result<(StatusCode, Json<MetadataCommand>)> {
     q.map_err(|_| bad())?;
     let input = input.map_err(|_| bad())?.0;
-    let (media, series, movie, name) = input.target.parts();
-    if !(1..=MAX_REVISION).contains(&series.or(movie).ok_or_else(bad)?) {
+    if !(1..=MAX_REVISION).contains(&match input.target {
+        MetadataRefreshTarget::Tv { series_id } => series_id,
+        MetadataRefreshTarget::Movies { movie_id } => movie_id,
+    }) {
         return Err(bad());
     }
     let c = connection(&db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome=async {
-        let captured=refresh::capture(&tx,input.target.writer()).await.map_err(capture_error)?;
-        if let Some(r)=tx.query(&format!("SELECT {COLUMNS} FROM metadata_refresh_commands WHERE media_type=? AND series_id IS ? AND movie_id IS ? AND status IN ('queued','running','retry_wait')"),params![media,series,movie]).await?.next().await? {
-            let existing=row(r)?;
-            if existing.captured()!=captured {return Err(conflict())}
-            return bounded(existing)
-        }
-        if command_capacity(&tx).await? >=MAX_COMMANDS {return Err(Error(StatusCode::TOO_MANY_REQUESTS,"command_history_full"))}
-        let id=Uuid::new_v4();let timestamp=now()?;
-        tx.execute("INSERT INTO metadata_refresh_commands(id,name,media_type,series_id,movie_id,external_id,metadata_id,priority,status,attempts,next_attempt_at,created_at,records_updated)VALUES(?,?,?,?,?,?,?,?,'queued',0,?,?,0)",params![id.to_string(),name,media,series,movie,captured.external_id,captured.metadata_id,input.priority.number(),timestamp,timestamp]).await?;
-        bounded(read(&tx,id).await?)
-    }.await;
+    let outcome =
+        async { bounded(enqueue(&tx, input.target, input.priority, now()?).await?) }.await;
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
 async fn list(

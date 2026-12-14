@@ -313,6 +313,10 @@ impl Observed {
 
 /// Read retained metadata without probing moved source bytes. The immutable
 /// descriptor supplies the expected digest; a sidecar never supplies authority.
+#[allow(
+    dead_code,
+    reason = "durable recovery reader; only tests call it until resume uses it"
+)]
 pub(crate) async fn retained_media(
     c: &Connection,
     child: uuid::Uuid,
