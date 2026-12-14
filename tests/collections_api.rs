@@ -126,7 +126,10 @@ async fn harness_with(key: Option<&str>) -> Result<H, Error> {
         refresh: refresh_client,
         api,
         http: reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
+            // Reasoning: 5s was raised to 30s when the search-on-add tests joined this binary.
+            // Run in parallel on an oversubscribed host, local requests exceeded 5s while the
+            // same tests passed serially; the timeout only bounds a hung request.
+            .timeout(std::time::Duration::from_secs(30))
             .build()?,
         worker: Some(worker),
         tasks: vec![up, app],
