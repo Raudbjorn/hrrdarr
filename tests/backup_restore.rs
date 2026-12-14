@@ -1423,6 +1423,18 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE import_list_search_requests DROP COLUMN chunked_at; \
                  ALTER TABLE import_list_runs DROP COLUMN interruptions;"
             }
+            // 0093 creates two tables with their indexes and triggers. Drop the triggers first:
+            // with foreign keys on, DROP TABLE runs an implicit DELETE that the marker table's
+            // delete guard would refuse. Indexes go with their tables; markers before intents.
+            "collection_search" => {
+                "DROP TRIGGER collection_search_commands_delete; \
+                 DROP TRIGGER collection_search_commands_update; \
+                 DROP TRIGGER collection_search_commands_insert; \
+                 DROP TABLE collection_search_commands; \
+                 DROP TRIGGER collection_search_requests_update; \
+                 DROP TRIGGER collection_search_requests_insert; \
+                 DROP TABLE collection_search_requests;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"
