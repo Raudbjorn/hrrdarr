@@ -8,6 +8,11 @@ export const POLL_MAX_MS = 5 * 60_000;
 export const SEARCH_POLL_MIN_MS = 2_000;
 export const SEARCH_POLL_MAX_MS = 30_000;
 export const nextSearchPollDelay = (ms: number): number => Math.min(Math.max(ms, SEARCH_POLL_MIN_MS) * 2, SEARCH_POLL_MAX_MS);
+/** Keeps only selected ids that are still on the visible page, so bulk actions never reach hidden rows. */
+export const visibleSelection = (selected: readonly number[], items: readonly Pick<MovieCollection, 'id'>[]): number[] => {
+  const visible = new Set(items.map(i => i.id));
+  return selected.filter(id => visible.has(id));
+};
 /** True while the open collection or any listed collection still has search-on-add work outstanding. */
 export const searchesOutstanding = (detail: Pick<MovieCollection, 'searches_pending'> | null, items: readonly Pick<MovieCollection, 'searches_pending'>[]): boolean =>
   (detail?.searches_pending ?? 0) > 0 || items.some(c => c.searches_pending > 0);
@@ -135,6 +140,8 @@ const SEARCH_DEFERRALS: Record<string, string> = {
   command_history_full: 'the command queue has no room for background searches',
   key_unavailable: 'the release key is unavailable',
   search_on_add_target_limit: 'too many indexers for one search',
+  metadata_pending: 'fetching movie details first',
+  metadata_refresh_failed: 'movie details could not be refreshed',
 };
 const SKIP_TEXT: Record<string, string> = { not_monitored: 'movie no longer monitored', excluded: 'movie excluded' };
 

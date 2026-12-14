@@ -11,7 +11,7 @@
   } from './api';
   import {
     AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, draftDirty, draftOf, isActive, lastSyncLabel,
-    libraryMonitorPatch, listQuery, monitorPatch, pageCount, nextSearchPollDelay, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, SEARCH_POLL_MIN_MS, searchesOutstanding, searchRequestText, statusText, toggleId,
+    libraryMonitorPatch, listQuery, monitorPatch, pageCount, nextSearchPollDelay, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, SEARCH_POLL_MIN_MS, searchesOutstanding, searchRequestText, visibleSelection, statusText, toggleId,
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
 
@@ -66,8 +66,7 @@
     if (!result.ok) { listError = `Collections could not be loaded: ${result.error}`; return; }
     if (result.data.items.length === 0 && result.data.total > 0 && page > 0) { page = pageCount(result.data.total) - 1; void loadList(); return; }
     items = result.data.items; total = result.data.total; loadedOnce = true;
-    const visible = new Set(items.map(i => i.id));
-    selected = selected.filter(id => visible.has(id));
+    selected = visibleSelection(selected, items);
   }
 
   async function loadDetail(id: number, resetDraft: boolean) {
@@ -186,7 +185,7 @@
     if (!alive || write !== 'idle') return;
     const failure = !list.ok ? list.error : one && !one.ok ? one.error : '';
     searchPollError = failure ? `Search progress could not be refreshed (${failure}); trying again.` : '';
-    if (list.ok && listAt === listVersion) { items = list.data.items; total = list.data.total; }
+    if (list.ok && listAt === listVersion) { items = list.data.items; total = list.data.total; selected = visibleSelection(selected, items); }
     if (one?.ok && detailAt === detailVersion && detailId === id) detail = one.data;
   }
   const outstanding = $derived(searchesOutstanding(detail, items));

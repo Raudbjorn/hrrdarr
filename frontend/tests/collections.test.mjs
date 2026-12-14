@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {policyComplete,draftOf,policyPatch,draftDirty,monitorPatch,libraryMonitorPatch,toggleId,listQuery,pageCount,countsLabel,lastSyncLabel,policySummary,isActive,isTerminal,statusText,refreshSummary,searchRequestText,pendingSearchesLabel,searchesOutstanding,nextSearchPollDelay,SEARCH_POLL_MIN_MS,SEARCH_POLL_MAX_MS,PAGE_SIZE} from '../src/lib/collections-view.ts';
+import {policyComplete,draftOf,policyPatch,draftDirty,monitorPatch,libraryMonitorPatch,toggleId,listQuery,pageCount,countsLabel,lastSyncLabel,policySummary,isActive,isTerminal,statusText,refreshSummary,searchRequestText,pendingSearchesLabel,searchesOutstanding,visibleSelection,nextSearchPollDelay,SEARCH_POLL_MIN_MS,SEARCH_POLL_MAX_MS,PAGE_SIZE} from '../src/lib/collections-view.ts';
 
 const base={id:1,tmdb_id:7,title:'Saga',overview:null,monitored:false,search_on_add:false,quality_profile_id:null,root_folder_id:null,root_folder_path:null,minimum_availability:null,tag_ids:[],last_info_sync:null,movie_count:3,library_movie_count:1,missing_movie_count:2,movies:[]};
 const full={...base,quality_profile_id:4,root_folder_id:2,root_folder_path:'/m',minimum_availability:'released',tag_ids:[5,3],search_on_add:true};
@@ -73,6 +73,8 @@ test('search-on-add intent states are explained',()=>{
   assert.equal(searchRequestText(req),'search queued');
   assert.equal(searchRequestText({...req,error_code:'no_search_indexer'}),'search waiting: no enabled movie indexer has automatic search; retrying automatically');
   assert.equal(searchRequestText({...req,error_code:'command_history_full'}),'search waiting: the command queue has no room for background searches; retrying automatically');
+  assert.equal(searchRequestText({...req,error_code:'metadata_pending'}),'search waiting: fetching movie details first; retrying automatically');
+  assert.equal(searchRequestText({...req,error_code:'metadata_refresh_failed'}),'search waiting: movie details could not be refreshed; retrying automatically');
   assert.equal(searchRequestText({...req,error_code:'something_new'}),'search waiting: something_new; retrying automatically');
   assert.equal(searchRequestText({...req,status:'admitted',next_attempt_at:null,active_searches:2}),'searching (2 indexers)');
   assert.equal(searchRequestText({...req,status:'admitted',next_attempt_at:null}),'search done');
@@ -90,4 +92,11 @@ test('search progress polling runs only while work is outstanding and backs off 
   assert.deepEqual(delays.slice(0,5),[2000,4000,8000,16000,30000]);
   assert.ok(delays.every(d=>d>=SEARCH_POLL_MIN_MS&&d<=SEARCH_POLL_MAX_MS));
   assert.equal(nextSearchPollDelay(0),4000);
+});
+test('list replacement, including search-progress polls, keeps only visible selections',()=>{
+  // A poll under the Monitored filter can drop a row another client unmonitored; its id must not
+  // stay selected, or a bulk action would re-monitor the hidden collection.
+  assert.deepEqual(visibleSelection([1,2,3],[{id:1},{id:3},{id:4}]),[1,3]);
+  assert.deepEqual(visibleSelection([2],[]),[]);
+  assert.deepEqual(visibleSelection([],[{id:1}]),[]);
 });
