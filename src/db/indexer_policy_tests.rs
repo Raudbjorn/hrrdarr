@@ -118,7 +118,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
     drop(raw);
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 89); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) then Trakt authorization (0096); fresh history is 89.
+    assert_eq!(version(&c).await?, 90); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
     // ADD COLUMN supplies logical defaults without firing scope mutation/invalidation triggers.
     for (table, expected) in tables.iter().zip(&before) {
         if !matches!(*table, "health_checks" | "schema_migrations") {
@@ -277,7 +277,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
     integrity(&c).await?;
     // The normal fresh runner traverses all migrations, not just the predecessor upgrade.
     let fresh = Database::open_local(scratch.0.join("fresh")).await?;
-    assert_eq!(version(&fresh.connect().await?).await?, 89); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) then Trakt authorization (0096); fresh history is 89.
+    assert_eq!(version(&fresh.connect().await?).await?, 90); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
     assert_eq!(
         scalar(
             &fresh.connect().await?,

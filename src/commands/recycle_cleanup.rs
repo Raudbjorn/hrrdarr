@@ -10,10 +10,13 @@ const MAX_ENTRIES: usize = 100_000;
 const MAX_REMOVALS: u64 = 10_000;
 // Keep the walk below the worker's 45 s step timeout.
 const RUN_SECONDS: u64 = 30;
-// An import can retain the effect permit for its entire multi-file transfer. Space the
-// three bounded attempts five minutes apart instead of exhausting them in ten seconds.
-// shortcut: ownership beyond ten minutes can still exhaust attempts; redesign waiting in #65.
-const BUSY_RETRY_SECONDS: i64 = 5 * 60;
+// An import can retain the effect permit for its entire multi-file transfer. A ready cleanup that
+// finds the permit busy is deferred before it is claimed, so waiting never spends one of its three
+// execution attempts: it is re-checked once a minute (one row update, no waiter task) ...
+const BUSY_RETRY_SECONDS: i64 = 60;
+// ... for at most six hours from its first deferral, then fails `import_busy` (the daily schedule
+// or an operator admits a new one). Execution failures keep their own three-attempt policy.
+const MAX_PERMIT_WAIT_SECONDS: i64 = 6 * 60 * 60;
 /// Returns the retention applied to one bin. A shared bin has no per-entry domain marker, so the
 /// longest retention wins; zero disables cleanup for the shared path.
 fn effective_cleanup_days(own: i64, other: Option<i64>, shared: bool) -> Option<i64> {
@@ -68,6 +71,11 @@ pub struct RecycleBinCleanupCommand {
     pub status: CommandStatus,
     pub attempts: u8,
     pub next_attempt_at: i64,
+    /// Times this command was deferred because the shared file-effect permit was busy; these
+    /// never count as attempts.
+    pub busy_deferrals: i64,
+    /// When the current wait for the permit began; cleared when the command is claimed.
+    pub waiting_since: Option<i64>,
     pub created_at: i64,
     pub started_at: Option<i64>,
     pub completed_at: Option<i64>,
@@ -82,7 +90,7 @@ pub struct RecycleBinCleanupCommand {
     // A run bound was reached; remaining expired entries are kept for the next run.
     pub bounded: bool,
 }
-const COLUMNS: &str = "id,media_type,origin,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,outcome,bin_path,cleanup_days,files_removed,folders_removed,entries_skipped,entries_failed,bounded";
+const COLUMNS: &str = "id,media_type,origin,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,outcome,bin_path,cleanup_days,files_removed,folders_removed,entries_skipped,entries_failed,bounded,busy_deferrals,waiting_since";
 fn row(r: libsql::Row) -> Result<RecycleBinCleanupCommand> {
     Ok(RecycleBinCleanupCommand {
         id: Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| bad())?,
@@ -121,6 +129,8 @@ fn row(r: libsql::Row) -> Result<RecycleBinCleanupCommand> {
         entries_skipped: r.get(16)?,
         entries_failed: r.get(17)?,
         bounded: r.get::<i64>(18)? == 1,
+        busy_deferrals: r.get(19)?,
+        waiting_since: r.get(20)?,
     })
 }
 async fn read(c: &Connection, id: Uuid) -> Result<RecycleBinCleanupCommand> {
@@ -354,8 +364,51 @@ pub(super) async fn claim(
     id: Uuid,
     timestamp: i64,
 ) -> Result<RecycleBinCleanupCommand> {
-    c.execute("UPDATE recycle_bin_cleanup_commands SET status='running',attempts=attempts+1,started_at=?,error_code=NULL WHERE id=?",params![timestamp,id.to_string()]).await?;
+    c.execute("UPDATE recycle_bin_cleanup_commands SET status='running',attempts=attempts+1,started_at=?,error_code=NULL,waiting_since=NULL WHERE id=?",params![timestamp,id.to_string()]).await?;
     read(c, id).await
+}
+/// Outcome of offering a ready cleanup the shared file-effect permit.
+pub(super) enum Admission {
+    /// Claimed (one execution attempt spent) with the permit held for the run.
+    Claimed(RecycleBinCleanupCommand, crate::import::DeletionGuard),
+    /// The permit was busy: deferred without an attempt, or failed after the wait bound.
+    Deferred,
+}
+/// Claims a ready cleanup only if the file-effect permit is free. Otherwise the command keeps its
+/// status and attempts, counts one deferral and becomes ready again in [`BUSY_RETRY_SECONDS`];
+/// after [`MAX_PERMIT_WAIT_SECONDS`] of continuous waiting it fails `import_busy`. Cancellation
+/// while waiting is the ordinary queued/retry-wait cancellation; restart keeps the durable state.
+pub(super) async fn admit(
+    db: &Arc<Database>,
+    c: &Connection,
+    id: Uuid,
+    timestamp: i64,
+) -> Result<Admission> {
+    // Only a command still waiting can be claimed or deferred (a cancelled one never runs).
+    let current = read(c, id).await?;
+    if !matches!(
+        current.status,
+        CommandStatus::Queued | CommandStatus::RetryWait
+    ) {
+        return Ok(Admission::Deferred);
+    }
+    // Never blocks: a busy permit is reported immediately.
+    if let Ok(guard) = crate::import::acquire_deletion_guard(db, &id.to_string()) {
+        return Ok(Admission::Claimed(claim(c, id, timestamp).await?, guard));
+    }
+    let expired = c.execute("UPDATE recycle_bin_cleanup_commands SET status='failed',completed_at=?1,error_code='import_busy' WHERE id=?2 AND status IN ('queued','retry_wait') AND waiting_since IS NOT NULL AND waiting_since<=?1-?3",params![timestamp,id.to_string(),MAX_PERMIT_WAIT_SECONDS]).await?;
+    if expired == 0 {
+        c.execute("UPDATE recycle_bin_cleanup_commands SET busy_deferrals=busy_deferrals+1,next_attempt_at=max(next_attempt_at,?1+?2),waiting_since=coalesce(waiting_since,?1) WHERE id=?3 AND status IN ('queued','retry_wait')",params![timestamp,BUSY_RETRY_SECONDS,id.to_string()]).await?;
+    }
+    eprintln!(
+        "event=recycle_bin_cleanup_deferred command_id={id} reason=import_busy state={}",
+        if expired == 0 {
+            "waiting"
+        } else {
+            "wait_expired"
+        }
+    );
+    Ok(Admission::Deferred)
 }
 async fn settle(
     db: &Database,
@@ -379,7 +432,12 @@ async fn settle(
     }
     Ok(())
 }
-pub(super) async fn run(db: &Arc<Database>, command: RecycleBinCleanupCommand) -> Result<()> {
+/// Runs a claimed cleanup; `guard` is the file-effect permit taken by [`admit`].
+pub(super) async fn run(
+    db: &Arc<Database>,
+    command: RecycleBinCleanupCommand,
+    guard: crate::import::DeletionGuard,
+) -> Result<()> {
     let id = command.id;
     let media = command.target.media_type;
     let c = connection(db).await?;
@@ -413,13 +471,8 @@ pub(super) async fn run(db: &Arc<Database>, command: RecycleBinCleanupCommand) -
     ) else {
         return settle(db, id, &format!("UPDATE recycle_bin_cleanup_commands SET status='succeeded',completed_at=?,outcome='disabled',bin_path=?,cleanup_days=0 {running}"), params![now()?, bin, id.to_string()]).await;
     };
-    // Serialize with imports and explicit deletions; never walk a bin a transfer is writing.
-    let guard = match crate::import::acquire_deletion_guard(db, &id.to_string()) {
-        Ok(guard) => guard,
-        Err(_) => {
-            return settle(db, id, &format!("UPDATE recycle_bin_cleanup_commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code='import_busy' {running}"), params![now()? + BUSY_RETRY_SECONDS, now()?, id.to_string()]).await;
-        }
-    };
+    // Serialized with imports and explicit deletions by the permit `admit` took: the bin is never
+    // walked while a transfer writes it.
     let walk_bin = bin.clone();
     let report = tokio::task::spawn_blocking(move || {
         let _guard = guard;
@@ -455,64 +508,302 @@ pub(super) async fn run(db: &Arc<Database>, command: RecycleBinCleanupCommand) -
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn busy_file_effect_defers_cleanup_then_released_permit_allows_retry() {
-        let root = std::env::temp_dir().join(format!("hrrdarr-cleanup-busy-{}", Uuid::new_v4()));
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    struct Fixture {
+        root: Scratch,
+        db: Arc<Database>,
+        c: Connection,
+    }
+    async fn fixture(name: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!("hrrdarr-cleanup-{name}-{}", Uuid::new_v4()));
+        for media in ["tv", "movies"] {
+            std::fs::create_dir_all(root.join(media)).unwrap();
+        }
         let db = Arc::new(Database::open_local(root.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
-        c.execute(
-            "UPDATE recycle_bin_settings SET path=?,cleanup_days=7 WHERE media_type='tv'",
-            [bin.to_str().unwrap()],
-        )
-        .await
-        .unwrap();
-        let timestamp = now().unwrap();
-        let command = enqueue(
-            &c,
-            MediaDomain::Tv,
-            CommandPriority::Normal,
-            "manual",
-            timestamp,
-        )
-        .await
-        .unwrap();
-        let guard = crate::import::acquire_deletion_guard(&db, "ongoing-import").unwrap();
-        run(&db, claim(&c, command.id, timestamp).await.unwrap())
+        for media in ["tv", "movies"] {
+            c.execute(
+                "UPDATE recycle_bin_settings SET path=?,cleanup_days=7 WHERE media_type=?",
+                [root.join(media).to_str().unwrap(), media],
+            )
             .await
             .unwrap();
-        let waiting = read(&c, command.id).await.unwrap();
-        assert!(matches!(waiting.status, CommandStatus::RetryWait));
-        assert_eq!(waiting.error_code.as_deref(), Some("import_busy"));
-        assert_eq!(waiting.attempts, 1);
-        assert!(waiting.completed_at.is_none());
-        assert!(
-            waiting.next_attempt_at >= timestamp + 300,
-            "an ongoing transfer must not consume all three attempts in ten seconds"
+        }
+        Fixture {
+            root: Scratch(root),
+            db,
+            c,
+        }
+    }
+    async fn enqueue_at(c: &Connection, media: MediaDomain, timestamp: i64) -> Uuid {
+        enqueue(c, media, CommandPriority::Normal, "manual", timestamp)
+            .await
+            .unwrap()
+            .id
+    }
+    fn deferred(admission: Admission) {
+        assert!(matches!(admission, Admission::Deferred));
+    }
+
+    // Simulated time: every admission runs at the command's persisted readiness time, so 15
+    // deferrals model a 15-minute import without sleeping. Wall-clock scheduling is not exercised.
+    #[tokio::test]
+    async fn held_permit_defers_both_domains_without_attempts_then_both_run() {
+        let f = fixture("held").await;
+        let t0 = now().unwrap();
+        let tv = enqueue_at(&f.c, MediaDomain::Tv, t0).await;
+        let movies = enqueue_at(&f.c, MediaDomain::Movies, t0).await;
+        let import = crate::import::acquire_deletion_guard(&f.db, "long-import").unwrap();
+        for round in 1..=15 {
+            for id in [tv, movies] {
+                let at = read(&f.c, id).await.unwrap().next_attempt_at;
+                deferred(admit(&f.db, &f.c, id, at).await.unwrap());
+                let waiting = read(&f.c, id).await.unwrap();
+                assert!(matches!(waiting.status, CommandStatus::Queued));
+                assert_eq!(waiting.attempts, 0, "waiting never spends an attempt");
+                assert_eq!(waiting.busy_deferrals, round);
+                assert_eq!(waiting.waiting_since, Some(t0));
+                assert_eq!(waiting.next_attempt_at, at + BUSY_RETRY_SECONDS);
+                assert!(waiting.error_code.is_none());
+            }
+        }
+        // Both domains are re-offered on the same one-minute cadence: neither falls behind.
+        let (a, b) = (
+            read(&f.c, tv).await.unwrap(),
+            read(&f.c, movies).await.unwrap(),
         );
-        assert!(waiting.next_attempt_at <= now().unwrap() + 300);
-        drop(guard);
-        // Drive the claim at its persisted readiness time without a five-minute sleep.
-        // This verifies the retry transition and real cleanup, not wall-clock scheduling.
-        run(
-            &db,
-            claim(&c, command.id, waiting.next_attempt_at)
+        assert_eq!(a.next_attempt_at, b.next_attempt_at);
+        assert!(
+            a.next_attempt_at >= t0 + 15 * 60,
+            "waited past fifteen simulated minutes"
+        );
+        drop(import);
+        for id in [tv, movies] {
+            let at = read(&f.c, id).await.unwrap().next_attempt_at;
+            let Admission::Claimed(command, guard) = admit(&f.db, &f.c, id, at).await.unwrap()
+            else {
+                panic!("the released permit admits the cleanup");
+            };
+            assert_eq!(command.attempts, 1);
+            assert!(command.waiting_since.is_none());
+            run(&f.db, command, guard).await.unwrap();
+            let done = read(&f.c, id).await.unwrap();
+            assert!(matches!(done.status, CommandStatus::Succeeded));
+            assert!(matches!(
+                done.outcome,
+                Some(RecycleBinCleanupOutcome::Cleaned)
+            ));
+            assert_eq!((done.attempts, done.busy_deferrals), (1, 15));
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_survives_restart_and_cancellation_never_runs() {
+        let f = fixture("restart").await;
+        let t0 = now().unwrap();
+        let tv = enqueue_at(&f.c, MediaDomain::Tv, t0).await;
+        let movies = enqueue_at(&f.c, MediaDomain::Movies, t0).await;
+        let import = crate::import::acquire_deletion_guard(&f.db, "long-import").unwrap();
+        for id in [tv, movies] {
+            deferred(admit(&f.db, &f.c, id, t0).await.unwrap());
+        }
+        drop(import);
+        // Restart: a fresh process opens the same file; the wait is durable.
+        let Fixture { root, db, c } = f;
+        drop(c);
+        drop(db);
+        let db = Arc::new(Database::open_local(root.0.join("db")).await.unwrap());
+        let c = db.connect().await.unwrap();
+        let f = Fixture { root, db, c };
+        let resumed = read(&f.c, tv).await.unwrap();
+        assert!(matches!(resumed.status, CommandStatus::Queued));
+        assert_eq!((resumed.attempts, resumed.busy_deferrals), (0, 1));
+        assert_eq!(resumed.waiting_since, Some(t0));
+        let import = crate::import::acquire_deletion_guard(&f.db, "long-import").unwrap();
+        deferred(
+            admit(&f.db, &f.c, tv, resumed.next_attempt_at)
                 .await
                 .unwrap(),
+        );
+        assert_eq!(
+            read(&f.c, tv).await.unwrap().waiting_since,
+            Some(t0),
+            "the wait resumes"
+        );
+        // Cancelled while waiting: terminal, and never admitted once the permit frees.
+        f.c.execute(
+            "UPDATE recycle_bin_cleanup_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','retry_wait')",
+            params![t0 + 120, movies.to_string()],
         )
         .await
         .unwrap();
-        let done = read(&c, command.id).await.unwrap();
-        assert!(matches!(done.status, CommandStatus::Succeeded));
+        drop(import);
+        deferred(admit(&f.db, &f.c, movies, t0 + 180).await.unwrap());
+        let cancelled = read(&f.c, movies).await.unwrap();
+        assert!(matches!(cancelled.status, CommandStatus::Cancelled));
+        assert_eq!(cancelled.attempts, 0);
+        assert!(cancelled.started_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_wait_is_bounded_and_execution_failures_keep_their_own_attempts() {
+        let f = fixture("bounded").await;
+        let t0 = now().unwrap();
+        let tv = enqueue_at(&f.c, MediaDomain::Tv, t0).await;
+        let import = crate::import::acquire_deletion_guard(&f.db, "stalled-import").unwrap();
+        deferred(admit(&f.db, &f.c, tv, t0).await.unwrap());
+        deferred(
+            admit(&f.db, &f.c, tv, t0 + MAX_PERMIT_WAIT_SECONDS - 1)
+                .await
+                .unwrap(),
+        );
         assert!(matches!(
-            done.outcome,
-            Some(RecycleBinCleanupOutcome::Cleaned)
+            read(&f.c, tv).await.unwrap().status,
+            CommandStatus::Queued
         ));
-        assert_eq!(done.attempts, 2);
-        assert_eq!(done.files_removed, 0);
-        drop(c);
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        deferred(
+            admit(&f.db, &f.c, tv, t0 + MAX_PERMIT_WAIT_SECONDS)
+                .await
+                .unwrap(),
+        );
+        let expired = read(&f.c, tv).await.unwrap();
+        assert!(matches!(expired.status, CommandStatus::Failed));
+        assert_eq!(expired.error_code.as_deref(), Some("import_busy"));
+        assert_eq!(
+            expired.attempts, 0,
+            "the wait bound is not an execution attempt"
+        );
+        drop(import);
+
+        // A genuine execution failure (an interrupted run) uses the three-attempt policy; a
+        // permit wait in between keeps its attempt count and error.
+        let movies = enqueue_at(&f.c, MediaDomain::Movies, t0).await;
+        let mut at = t0;
+        for attempt in 1..=3u8 {
+            let Admission::Claimed(command, guard) = admit(&f.db, &f.c, movies, at).await.unwrap()
+            else {
+                panic!("free permit");
+            };
+            assert_eq!(command.attempts, attempt);
+            drop(guard);
+            recover(&f.c, at, "interrupted").await.unwrap();
+            let after = read(&f.c, movies).await.unwrap();
+            if attempt < 3 {
+                assert!(matches!(after.status, CommandStatus::RetryWait));
+                let import = crate::import::acquire_deletion_guard(&f.db, "import").unwrap();
+                deferred(
+                    admit(&f.db, &f.c, movies, after.next_attempt_at)
+                        .await
+                        .unwrap(),
+                );
+                let waiting = read(&f.c, movies).await.unwrap();
+                assert!(matches!(waiting.status, CommandStatus::RetryWait));
+                assert_eq!(waiting.attempts, attempt);
+                assert_eq!(waiting.error_code.as_deref(), Some("interrupted"));
+                drop(import);
+                at = waiting.next_attempt_at;
+            } else {
+                assert!(matches!(after.status, CommandStatus::Failed));
+                assert_eq!(after.error_code.as_deref(), Some("interrupted"));
+            }
+        }
+    }
+
+    // 0097 upgrades a populated database in every published history: a queued and a retry-wait
+    // cleanup and an unfinished deletion keep their state and gain neutral defaults.
+    #[tokio::test]
+    async fn migration_0097_keeps_queued_cleanups_and_unfinished_journals() {
+        for history in crate::db::test_migration_histories() {
+            let root =
+                Scratch(std::env::temp_dir().join(format!("hrrdarr-0097-{}", Uuid::new_v4())));
+            std::fs::create_dir(&root.0).unwrap();
+            let path = root.0.join("library.db");
+            let (raw, c) =
+                crate::db::published_prefix_tests::seed_lineage(&path, history, history.len() - 1)
+                    .await
+                    .unwrap();
+            let (queued, waiting, journal) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            c.execute(
+                "INSERT INTO recycle_bin_cleanup_commands(id,name,media_type,origin,priority,status,attempts,next_attempt_at,created_at) VALUES(?1,'clean_up_recycle_bin','tv','manual',0,'queued',0,5,5),(?2,'clean_up_recycle_bin','movies','automatic',0,'queued',0,5,5)",
+                params![queued.to_string(), waiting.to_string()],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "UPDATE recycle_bin_cleanup_commands SET status='running',attempts=1,started_at=6 WHERE id=?",
+                [waiting.to_string()],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "UPDATE recycle_bin_cleanup_commands SET status='retry_wait',next_attempt_at=7,error_code='interrupted' WHERE id=?",
+                [waiting.to_string()],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO file_deletions(id,batch_id,media_type,file_id,owner_id,path,mode,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,phase,error_code,created_at,updated_at) VALUES(?1,?1,'movies',9,9,'/m/x.mkv','permanent','1','1',1,1,0,'admitted','permission_denied',3,3)",
+                [journal.to_string()],
+            )
+            .await
+            .unwrap();
+            drop(c);
+            drop(raw);
+            let db = Arc::new(Database::open_local(&path).await.unwrap());
+            let c = db.connect().await.unwrap();
+            let a = read(&c, queued).await.unwrap();
+            assert!(matches!(a.status, CommandStatus::Queued));
+            assert_eq!(
+                (a.attempts, a.busy_deferrals, a.waiting_since),
+                (0, 0, None)
+            );
+            let b = read(&c, waiting).await.unwrap();
+            assert!(matches!(b.status, CommandStatus::RetryWait));
+            assert_eq!((b.attempts, b.next_attempt_at, b.busy_deferrals), (1, 7, 0));
+            assert_eq!(b.error_code.as_deref(), Some("interrupted"));
+            let row = c
+                .query(
+                    "SELECT phase,error_code,recovery_attempts,recovery_next_at FROM file_deletions WHERE id=?",
+                    [journal.to_string()],
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.get::<String>(0).unwrap(), "admitted");
+            assert_eq!(row.get::<String>(1).unwrap(), "permission_denied");
+            assert_eq!(row.get::<i64>(2).unwrap(), 0);
+            assert_eq!(row.get::<Option<i64>>(3).unwrap(), None);
+            // The upgraded queued command defers under the new trigger.
+            let import = crate::import::acquire_deletion_guard(&db, "import").unwrap();
+            deferred(admit(&db, &c, queued, 10).await.unwrap());
+            drop(import);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_bin_still_fails_on_execution() {
+        let f = fixture("missing").await;
+        std::fs::remove_dir_all(f.root.0.join("tv")).unwrap();
+        let t0 = now().unwrap();
+        let tv = enqueue_at(&f.c, MediaDomain::Tv, t0).await;
+        let Admission::Claimed(command, guard) = admit(&f.db, &f.c, tv, t0).await.unwrap() else {
+            panic!("free permit");
+        };
+        run(&f.db, command, guard).await.unwrap();
+        let failed = read(&f.c, tv).await.unwrap();
+        assert!(matches!(failed.status, CommandStatus::Failed));
+        assert_eq!(
+            failed.error_code.as_deref(),
+            Some("recycle_bin_unavailable")
+        );
+        assert_eq!((failed.attempts, failed.busy_deferrals), (1, 0));
     }
 }

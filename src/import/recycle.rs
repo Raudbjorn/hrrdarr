@@ -17,9 +17,6 @@ use crate::{
 };
 use fs::OldFile;
 
-/// Unsettled journal rows reconciled per worker-startup pass.
-const RECOVERY_BATCH: i64 = 64;
-
 pub(super) struct Retired {
     pub old: OldFile,
     pub targets: Vec<MediaTarget>,
@@ -539,8 +536,8 @@ pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> 
     let c = db.connect().await?;
     let mut rows = c
         .query(
-            "SELECT r.id,r.operation_id,o.media_type,o.episode_id,o.movie_id FROM upgrade_recycles r JOIN operations o ON o.id=r.operation_id WHERE r.phase IN ('admitted','copied') ORDER BY r.created_at,r.id LIMIT ?",
-            [RECOVERY_BATCH],
+            &format!("SELECT r.id,r.operation_id,o.media_type,o.episode_id,o.movie_id FROM upgrade_recycles r JOIN operations o ON o.id=r.operation_id WHERE r.phase IN ('admitted','copied') AND (r.recovery_next_at IS NULL OR r.recovery_next_at<=?) ORDER BY {} LIMIT ?", crate::recycle_bin::RECOVERY_ORDER.split(',').map(|c| format!("r.{c}")).collect::<Vec<_>>().join(",")),
+            libsql::params![now()?, crate::recycle_bin::RECOVERY_BATCH],
         )
         .await?;
     let mut pending = Vec::new();
@@ -571,6 +568,21 @@ pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> 
             drive(&c, row, &entry.targets, &lease).await
         }
         .await;
+        // Whatever happened, a row still unsettled counts this attempt and backs off, so blocked
+        // rows cannot fill every startup pass.
+        c.execute(
+            &format!(
+                "UPDATE upgrade_recycles SET {} WHERE id=?4 AND phase IN ('admitted','copied')",
+                crate::recycle_bin::RECOVERY_DEFER
+            ),
+            libsql::params![
+                now()?,
+                crate::recycle_bin::RECOVERY_BACKOFF_MAX_SECONDS,
+                crate::recycle_bin::RECOVERY_BACKOFF_BASE_SECONDS,
+                id.to_string()
+            ],
+        )
+        .await?;
         if let Err(error) = outcome {
             eprintln!(
                 "event=upgrade_recycle_recovery_failed recycle_id={id} code={}",

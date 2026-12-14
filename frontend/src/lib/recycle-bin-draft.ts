@@ -89,9 +89,11 @@ export function describeDeletionFailure(failure: { error: string; code?: string;
 
 export function describeCleanup(command: RecycleBinCleanupCommand): string {
   const origin = command.origin === 'automatic' ? 'Scheduled' : 'Manual';
+  if ((command.status === 'queued' || command.status === 'retry_wait') && command.waiting_since !== null) return `${origin} cleanup is waiting for an import or other file operation to finish; waiting does not use a retry attempt.`;
   if (command.status === 'queued' || command.status === 'retry_wait') return `${origin} cleanup is waiting to run.`;
   if (command.status === 'running') return `${origin} cleanup is running.`;
   if (command.status === 'cancelled') return `${origin} cleanup was cancelled.`;
+  if (command.status === 'failed' && command.error_code === 'import_busy' && command.attempts === 0) return `${origin} cleanup gave up after waiting six hours for an import or other file operation; the next scheduled cleanup will try again.`;
   if (command.status === 'failed') return `${origin} cleanup failed (${command.error_code ?? 'unknown error'}). Nothing outside the recycle bin was touched.`;
   if (command.outcome === 'not_configured') return `${origin} cleanup found no configured recycle bin; nothing was removed.`;
   if (command.outcome === 'disabled') return `${origin} cleanup is disabled (0 days); nothing was removed.`;

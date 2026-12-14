@@ -26,8 +26,6 @@ use uuid::Uuid;
 
 /// Bulk requests are synchronous filesystem work; keep each one short and reviewable.
 pub const MAX_DELETE_IDS: usize = 50;
-/// Unfinished journal rows reconciled per recovery pass.
-const RECOVERY_BATCH: i64 = 64;
 /// A shared TV file can serve many episodes; the detach is still one bounded statement.
 const MAX_TARGETS: i64 = 10_000;
 
@@ -1056,16 +1054,17 @@ async fn note(db: &Database, id: Uuid, code: &str) -> Result<()> {
     Ok(())
 }
 
-/// Reconciles every unfinished deletion. The caller holds the deletion guard, so no unfinished
-/// row has a live owner; every filesystem effect below carries a clone of its permit. Individual
-/// rows that cannot be resolved keep their phase and an error code; only storage failures
-/// propagate.
+/// Reconciles one bounded batch of unfinished deletions whose retry time has come, fewest
+/// recovery attempts first (see [`super::RECOVERY_ORDER`]). The caller holds the deletion guard,
+/// so no unfinished row has a live owner; every filesystem effect below carries a clone of its
+/// permit. Individual rows that cannot be resolved keep their phase and an error code, count one
+/// attempt and back off; only storage failures propagate.
 pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> Result<()> {
     let c = db.connect().await?;
     let mut rows = c
         .query(
-            "SELECT id FROM file_deletions WHERE phase IN ('admitted','copied','committed') ORDER BY created_at,id LIMIT ?",
-            [RECOVERY_BATCH],
+            &format!("SELECT id FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND (recovery_next_at IS NULL OR recovery_next_at<=?) ORDER BY {} LIMIT ?", super::RECOVERY_ORDER),
+            params![now()?, super::RECOVERY_BATCH],
         )
         .await?;
     let mut ids = Vec::new();
@@ -1075,7 +1074,16 @@ pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> 
     drop(rows);
     drop(c);
     for id in ids {
-        if let Err(error) = reconcile(db, guard, id, None).await {
+        let outcome = reconcile(db, guard, id, None).await;
+        // Whatever happened, a row still unfinished counts this attempt and backs off.
+        db.connect()
+            .await?
+            .execute(
+                &format!("UPDATE file_deletions SET {} WHERE id=?4 AND phase IN ('admitted','copied','committed')", super::RECOVERY_DEFER),
+                params![now()?, super::RECOVERY_BACKOFF_MAX_SECONDS, super::RECOVERY_BACKOFF_BASE_SECONDS, id.to_string()],
+            )
+            .await?;
+        if let Err(error) = outcome {
             eprintln!(
                 "event=file_delete_recovery_failed deletion_id={id} code={}",
                 error.code()

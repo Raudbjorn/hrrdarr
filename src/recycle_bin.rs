@@ -25,6 +25,18 @@ const MAX_PATH_BYTES: usize = 4096;
 /// The first scheduled cleanup after configuring a bin waits one interval, so a newly chosen
 /// folder is never purged the moment it is saved. Manual cleanup remains available.
 pub(crate) const CLEANUP_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
+/// Unfinished journal rows reconciled per recovery pass, for deletions and upgrade recycles.
+pub(crate) const RECOVERY_BATCH: i64 = 64;
+/// After a pass leaves a row unfinished, it is not selected again for 60 s, doubling per attempt
+/// up to one hour, so blocked paths cannot spend every pass.
+pub(crate) const RECOVERY_BACKOFF_BASE_SECONDS: i64 = 60;
+pub(crate) const RECOVERY_BACKOFF_MAX_SECONDS: i64 = 60 * 60;
+/// Recovery selection order among rows whose retry time has come: fewest attempts, then oldest.
+/// A row never attempted is therefore reached within ceil((older unattempted rows + 1) / 64)
+/// passes, however many attempted rows are still blocked.
+pub(crate) const RECOVERY_ORDER: &str = "recovery_attempts,created_at,id";
+/// `SET` clause recording one recovery attempt that left a row unfinished; `?1` is now.
+pub(crate) const RECOVERY_DEFER: &str = "recovery_attempts=recovery_attempts+1,recovery_next_at=?1+min(?2,?3*(1<<min(recovery_attempts,12)))";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(rename = "RecycleBinSettings")]

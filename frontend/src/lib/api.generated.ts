@@ -1048,7 +1048,16 @@ export type QueueQuery = { provider_id: string, media_type: MediaDomain, limit?:
 
 export type QueueSnapshot = { target: RefreshTarget, provider_revision: number, observed_at: number, command_id: string | null, items: Array<QueueObservation>, total: number, limit: number, offset: number, };
 
-export type RecycleBinCleanupCommand = { id: string, name: RecycleBinCleanupName, target: RecycleBinCleanupTarget, origin: RecycleBinCleanupOrigin, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, outcome: RecycleBinCleanupOutcome | null, bin_path: string | null, cleanup_days: number | null, files_removed: number, folders_removed: number, entries_skipped: number, entries_failed: number, bounded: boolean, };
+export type RecycleBinCleanupCommand = { id: string, name: RecycleBinCleanupName, target: RecycleBinCleanupTarget, origin: RecycleBinCleanupOrigin, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number,
+/**
+ * Times this command was deferred because the shared file-effect permit was busy; these
+ * never count as attempts.
+ */
+busy_deferrals: number,
+/**
+ * When the current wait for the permit began; cleared when the command is claimed.
+ */
+waiting_since: number | null, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, outcome: RecycleBinCleanupOutcome | null, bin_path: string | null, cleanup_days: number | null, files_removed: number, folders_removed: number, entries_skipped: number, entries_failed: number, bounded: boolean, };
 
 export type RecycleBinCleanupInput = { target: RecycleBinCleanupTarget, priority: CommandPriority, };
 

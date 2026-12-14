@@ -267,12 +267,15 @@ enum Claimed {
     Rescan(rescan::RescanCommand),
     Health(crate::health::HealthCommand),
     DownloadedScan(downloaded_scan::ScanClaim),
-    RecycleCleanup(recycle_cleanup::RecycleBinCleanupCommand),
+    RecycleCleanup(
+        recycle_cleanup::RecycleBinCleanupCommand,
+        crate::import::DeletionGuard,
+    ),
     CollectionRefresh(collection_refresh::CollectionRefreshCommand),
     Rename(rename::RenameCommand),
     Backup(backup::BackupCommand),
 }
-async fn claim(db: &Database) -> Result<Option<Claimed>> {
+async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
     let c = connection(db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -297,7 +300,12 @@ async fn claim(db: &Database) -> Result<Option<Claimed>> {
         // became ready so it yields between slices instead of monopolising the single worker.
         if row.get::<i64>(1)?==14 {return Ok(Some(Claimed::CollectionRefresh(collection_refresh::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==13 {return Ok(Some(Claimed::Rename(rename::claim(&tx,id,timestamp).await?)))}
-        if row.get::<i64>(1)?==12 {return Ok(Some(Claimed::RecycleCleanup(recycle_cleanup::claim(&tx,id,timestamp).await?)))}
+        // A cleanup is claimed only with the file-effect permit in hand; while an import holds it the
+        // cleanup is deferred without spending an execution attempt (#65).
+        if row.get::<i64>(1)?==12 {return Ok(match recycle_cleanup::admit(db,&tx,id,timestamp).await? {
+            recycle_cleanup::Admission::Claimed(command,guard)=>Some(Claimed::RecycleCleanup(command,guard)),
+            recycle_cleanup::Admission::Deferred=>None,
+        })}
         if row.get::<i64>(1)?==11 {return Ok(downloaded_scan::claim(&tx,id,timestamp).await?.map(Claimed::DownloadedScan))}
         if row.get::<i64>(1)?==10 {return Ok(Some(Claimed::Health(crate::health::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==9 {return Ok(rescan::claim(&tx,id,timestamp).await?.map(Claimed::Rescan))}
@@ -358,7 +366,9 @@ async fn run_claimed(
         Claimed::QualityReset(command) => return quality_reset::run(db, command).await,
         Claimed::Rescan(command) => return rescan::run(db, command).await,
         Claimed::DownloadedScan(claim) => return downloaded_scan::run(db, claim).await,
-        Claimed::RecycleCleanup(command) => return recycle_cleanup::run(db, command).await,
+        Claimed::RecycleCleanup(command, guard) => {
+            return recycle_cleanup::run(db, command, guard).await;
+        }
         Claimed::CollectionRefresh(command) => {
             return collection_refresh::run(db, metadata_client, command).await;
         }
@@ -503,10 +513,10 @@ mod tests {
         }
     }
 
-    async fn health_refresh_fixture() -> (Scratch, Database, Connection, Uuid) {
+    async fn health_refresh_fixture() -> (Scratch, Arc<Database>, Connection, Uuid) {
         let path = std::env::temp_dir().join(format!("hrrdarr-health-refresh-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         let provider = Uuid::new_v4();
         c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent','Status fixture',1,1,1,1,'http://127.0.0.1:1/')",[provider.to_string()]).await.unwrap();
@@ -894,7 +904,7 @@ mod tests {
             std::env::temp_dir().join(format!("hrrdarr-refresh-fairness-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         let _scratch = Scratch(path.clone());
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = connection(&db).await.unwrap();
         let (refresh, clear) = (Uuid::new_v4(), Uuid::new_v4());
         // created_at is recent so schedule_due does not add a second automatic run.
@@ -1232,7 +1242,7 @@ mod tests {
         );
         drop(c);
         drop(db);
-        let db = Database::open_local(scratch.0.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         assert!(claim(&db).await.unwrap().is_none());
         for media in [MediaDomain::Tv, MediaDomain::Movies] {
@@ -1594,7 +1604,7 @@ mod tests {
         ));
         std::fs::create_dir(&path).unwrap();
         let _scratch = Scratch(path.clone());
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         let refresh = Uuid::new_v4().to_string();
         let reset = Uuid::new_v4().to_string();
@@ -1637,7 +1647,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("hrrdarr-scan-fairness-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         let _scratch = Scratch(path.clone());
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         let scan = Uuid::new_v4().to_string();
         let reset = Uuid::new_v4().to_string();
@@ -1743,5 +1753,66 @@ mod tests {
             panic!("older automatic collections must yield to normal-priority work")
         };
         assert_eq!(fourth.id.to_string(), reset);
+    }
+
+    // #65 through the real ready selection: while the file-effect permit is held, the worker
+    // defers a ready cleanup without claiming it (no attempt); a wait cancelled meanwhile never runs.
+    #[tokio::test]
+    async fn worker_defers_a_ready_cleanup_while_the_file_effect_permit_is_held() {
+        let path = std::env::temp_dir().join(format!("hrrdarr-worker-cleanup-{}", Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
+        let c = db.connect().await.unwrap();
+        let id = Uuid::new_v4();
+        c.execute(
+            "INSERT INTO recycle_bin_cleanup_commands(id,name,media_type,origin,priority,status,attempts,next_attempt_at,created_at) VALUES(?,'clean_up_recycle_bin','tv','manual',0,'queued',0,0,0)",
+            [id.to_string()],
+        )
+        .await
+        .unwrap();
+        let state = |c: Connection| async move {
+            let row = c
+                .query(
+                    "SELECT status,attempts,busy_deferrals,waiting_since IS NOT NULL FROM recycle_bin_cleanup_commands",
+                    (),
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            (
+                row.get::<String>(0).unwrap(),
+                row.get::<i64>(1).unwrap(),
+                row.get::<i64>(2).unwrap(),
+                row.get::<bool>(3).unwrap(),
+            )
+        };
+        let import = crate::import::acquire_deletion_guard(&db, "long-import").unwrap();
+        assert!(claim(&db).await.unwrap().is_none());
+        assert_eq!(state(c.clone()).await, ("queued".into(), 0, 1, true));
+        // Deferred one minute: not ready again on an immediate second claim.
+        assert!(claim(&db).await.unwrap().is_none());
+        assert_eq!(state(c.clone()).await, ("queued".into(), 0, 1, true));
+        drop(import);
+        c.execute(
+            "UPDATE recycle_bin_cleanup_commands SET status='cancelled',completed_at=1 WHERE id=?",
+            [id.to_string()],
+        )
+        .await
+        .unwrap();
+        assert!(
+            claim(&db).await.unwrap().is_none(),
+            "a cancelled wait never runs"
+        );
+        assert_eq!(state(c).await, ("cancelled".into(), 0, 1, true));
     }
 }

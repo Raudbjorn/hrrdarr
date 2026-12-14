@@ -55,6 +55,9 @@ test('cleanup summaries cover outcomes and bounds',()=>{
   assert.match(describeCleanup({...base,origin:'automatic',bounded:true,entries_failed:2}),/^Scheduled .*2 could not be removed; stopped at its run limit/);
   assert.match(describeCleanup({...base,outcome:'not_configured'}),/no configured recycle bin/);
   assert.match(describeCleanup({...base,status:'failed',outcome:null,error_code:'recycle_bin_unavailable'}),/failed \(recycle_bin_unavailable\)/);
+  assert.match(describeCleanup({...base,status:'queued',outcome:null,attempts:0,waiting_since:5,busy_deferrals:3}),/waiting for an import .* does not use a retry attempt/);
+  assert.equal(describeCleanup({...base,status:'queued',outcome:null,attempts:0,waiting_since:null,busy_deferrals:0}),'Manual cleanup is waiting to run.');
+  assert.match(describeCleanup({...base,status:'failed',outcome:null,attempts:0,error_code:'import_busy',waiting_since:5}),/gave up after waiting six hours/);
 });
 
 test('API wrappers send explicit modes and validate domain-qualified responses',async()=>{

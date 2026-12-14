@@ -1771,6 +1771,21 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TRIGGER import_list_oauth_connections_revision; \
                  DROP TABLE import_list_oauth_connections;"
             }
+            // 0097 adds columns and replaces one trigger: drop the replacement (it references the
+            // new columns), drop the columns (each CHECK is a column constraint), then restore
+            // the 0060 trigger verbatim.
+            "recovery_fairness" => concat!(
+                "DROP TRIGGER recycle_bin_cleanup_transition; ",
+                "ALTER TABLE file_deletions DROP COLUMN recovery_attempts; ",
+                "ALTER TABLE file_deletions DROP COLUMN recovery_next_at; ",
+                "ALTER TABLE upgrade_recycles DROP COLUMN recovery_attempts; ",
+                "ALTER TABLE upgrade_recycles DROP COLUMN recovery_next_at; ",
+                "ALTER TABLE recycle_bin_cleanup_commands DROP COLUMN busy_deferrals; ",
+                "ALTER TABLE recycle_bin_cleanup_commands DROP COLUMN waiting_since; ",
+                r#"CREATE TRIGGER recycle_bin_cleanup_transition BEFORE UPDATE ON recycle_bin_cleanup_commands
+BEGIN
+ SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.media_type IS NOT OLD.media_type OR NEW.origin IS NOT OLD.origin OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;"#
+            ),
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"

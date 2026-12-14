@@ -2,7 +2,12 @@
 //! process death at a chosen cut point for one owned scratch path; restart recovery then runs
 //! through the real command-worker startup.
 use super::*;
-use std::{os::unix::fs::MetadataExt, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::PathBuf,
+    sync::Mutex,
+    time::Duration,
+};
 use uuid::Uuid;
 
 /// Paths (substring markers) whose deletion stops after the filesystem effect, before commit.
@@ -689,4 +694,271 @@ async fn abandoned_startup_wait_keeps_committed_copy_cleanup_owned_in_both_domai
 #[tokio::test]
 async fn abandoned_startup_wait_keeps_interrupted_link_recovery_owned_in_both_domains() {
     held_recovery_retains_ownership(HeldEffect::InterruptedLink).await;
+}
+
+/// Restores permissions on drop so scratch cleanup can remove a directory a test locked.
+struct Unlock(Vec<PathBuf>);
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+fn lock(path: &std::path::Path, locked: bool) {
+    let mode = if locked { 0o000 } else { 0o755 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+/// `count` permanently blocked movie deletion journals older than anything real: each path lies in
+/// a directory without search permission, so observing it fails and recovery leaves the row
+/// `admitted` with an error. File ids start at 1000 so they never touch the library's records.
+async fn blocked_deletions(c: &Connection, dir: &std::path::Path, count: i64) {
+    for i in 0..count {
+        c.execute(
+            "INSERT INTO file_deletions(id,batch_id,media_type,file_id,owner_id,path,mode,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,phase,created_at,updated_at) VALUES(?1,?2,'movies',?3,?3,?4,'permanent','1','1',1,1,0,'admitted',?5,?5)",
+            libsql::params![
+                Uuid::new_v4().to_string(),
+                Uuid::new_v4().to_string(),
+                1000 + i,
+                dir.join(format!("blocked-{i}.mkv")).to_str().unwrap(),
+                1 + i
+            ],
+        )
+        .await
+        .unwrap();
+    }
+}
+async fn recovery_pass(db: &Arc<Database>) {
+    let guard = crate::import::acquire_deletion_guard(db, "recovery-test").unwrap();
+    deletion::recover_unfinished(db, &guard).await.unwrap();
+}
+
+// #52: 70 permanently blocked journals older than a TV and a movie crash. Each bounded pass takes
+// 64 rows; attempted rows count an attempt and back off, so the later journals are reached within
+// two passes, across a restart, and a blocked real journal recovers once repaired. Time is
+// simulated only where noted (expiring backoff by setting `recovery_next_at`).
+#[tokio::test]
+async fn blocked_journals_cannot_starve_later_recovery_in_either_domain() {
+    let base = scratch_dir(&std::env::temp_dir(), "fair");
+    let _scratch = Scratch(vec![base.clone()]);
+    let dbpath = base.join("library.db");
+    let mut db = Arc::new(Database::open_local(&dbpath).await.unwrap());
+    let (episode, movie) = library(&db, &base).await;
+    let bin = base.join("bin");
+    let locked = base.join("locked");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir(&locked).unwrap();
+    let _unlock = Unlock(vec![bin.clone(), locked.clone()]);
+    configure(&db, MediaDomain::Tv, &bin).await;
+    configure(&db, MediaDomain::Movies, &bin).await;
+    blocked_deletions(&db.connect().await.unwrap(), &locked, 70).await;
+    lock(&locked, true);
+    let blocked = "SELECT count(*) FROM file_deletions WHERE file_id>=1000 AND phase='admitted' AND error_code IS NOT NULL";
+
+    // Request 1's recovery pass spends its 64 rows on the oldest blocked journals, then its own
+    // TV deletion crashes between move and commit. Request 2's pass reaches the 6 remaining
+    // blocked rows and the TV crash (attempted rows wait out their backoff), then crashes itself.
+    let marker = base.file_name().unwrap().to_str().unwrap().to_owned();
+    arm(&marker);
+    let (url, server) = serve(db.clone()).await;
+    let (status, body) = delete(&url, "tv", 1, "recycle").await;
+    assert_eq!(status, 500, "{body}");
+    let (status, body) = delete(&url, "movies", 1, "recycle").await;
+    assert_eq!(status, 500, "{body}");
+    disarm(&marker);
+    server.abort();
+    let _ = server.await;
+    {
+        let c = db.connect().await.unwrap();
+        assert_eq!(scalar(&c, "SELECT count(*) FROM episode_files").await, 0);
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM file_deletion_history WHERE media_type='episode'"
+            )
+            .await,
+            2,
+            "the TV crash recovered once, past the blocked prefix"
+        );
+        assert_eq!(
+            text(
+                &c,
+                "SELECT phase FROM file_deletions WHERE media_type='movies' AND file_id=1"
+            )
+            .await,
+            Some("admitted".into())
+        );
+        assert_eq!(
+            scalar(&c, blocked).await,
+            70,
+            "blocked rows keep their phase and error"
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM file_deletions WHERE file_id>=1000 AND recovery_attempts=1 AND recovery_next_at IS NOT NULL").await,
+            70,
+            "every blocked row was visited exactly once"
+        );
+    }
+
+    // The movie crash is itself blocked (its bin copy cannot be observed) across a restart,
+    // whose startup pass visits it instead of the backed-off prefix.
+    lock(&bin, true);
+    db = restart(db, &dbpath).await;
+    let c = db.connect().await.unwrap();
+    assert_eq!(
+        text(
+            &c,
+            "SELECT phase FROM file_deletions WHERE media_type='movies' AND file_id=1"
+        )
+        .await,
+        Some("admitted".into())
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT recovery_attempts FROM file_deletions WHERE media_type='movies' AND file_id=1"
+        )
+        .await,
+        1,
+        "restart did not reset progress onto the blocked prefix"
+    );
+    assert!(
+        text(
+            &c,
+            "SELECT error_code FROM file_deletions WHERE media_type='movies' AND file_id=1"
+        )
+        .await
+        .is_some()
+    );
+
+    // Repair the bin and (simulated time) let every backoff expire: all 71 rows are eligible with
+    // one attempt each, so the oldest 64 blocked rows go first and the movie follows next pass.
+    lock(&bin, false);
+    c.execute("UPDATE file_deletions SET recovery_next_at=0 WHERE phase IN ('admitted','copied','committed')", ())
+        .await
+        .unwrap();
+    drop(c);
+    for _ in 0..2 {
+        recovery_pass(&db).await;
+    }
+    let c = db.connect().await.unwrap();
+    assert!(!movie.exists() && !episode.exists());
+    assert_eq!(
+        std::fs::read(bin.join("Film (2020)/Film.mkv")).unwrap(),
+        b"movie bytes"
+    );
+    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_files").await, 0);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletion_history WHERE media_type='movie'"
+        )
+        .await,
+        1,
+        "the repaired movie journal settled exactly once"
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletion_history WHERE media_type='episode'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletions WHERE phase='complete'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar(&c, blocked).await,
+        70,
+        "no success was manufactured for blocked rows"
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletions WHERE file_id>=1000 AND recovery_attempts>=2"
+        )
+        .await,
+        70,
+        "blocked rows are still retried, not discarded"
+    );
+}
+
+// #52, startup upgrade-recycle selector: 65 unsettled rows whose retirement cannot be found (each
+// pass leaves them unsettled). The second pass must visit the 65th row instead of the same 64.
+// Admission constraints are bypassed for these synthetic rows (trigger dropped on this scratch
+// database); recovery of a visited, recoverable row is covered by `tests/upgrade_recycle.rs`.
+#[tokio::test]
+async fn upgrade_recycle_recovery_visits_rows_past_a_blocked_prefix() {
+    let base = scratch_dir(&std::env::temp_dir(), "fair-upgrade");
+    let _scratch = Scratch(vec![base.clone()]);
+    let db = Arc::new(Database::open_local(base.join("library.db")).await.unwrap());
+    library(&db, &base).await;
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    configure(&db, MediaDomain::Movies, &bin).await;
+    let c = db.connect().await.unwrap();
+    c.execute_batch("DROP TRIGGER upgrade_recycles_admit;")
+        .await
+        .unwrap();
+    for i in 0..65i64 {
+        let op = format!("fair-op-{i}");
+        c.execute(
+            "INSERT INTO operations(id,media_type,episode_id,movie_id,source,mode,destination,status,message) VALUES(?1,'movie',NULL,1,'/d/x.mkv','move','/m/x.mkv','preview','fairness')",
+            [op.as_str()],
+        )
+        .await
+        .unwrap();
+        let path = base.join(format!("gone-{i}.mkv"));
+        c.execute(
+            "INSERT INTO upgrade_recycles(id,operation_id,media_type,old_file_id,owner_id,original_path,source,bin_path,destination,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,phase,created_at,updated_at) VALUES(?1,?2,'movies',?3,1,?4,?4,?5,?6,'1','1',1,1,0,'admitted',?7,?7)",
+            libsql::params![
+                Uuid::new_v4().to_string(),
+                op,
+                100 + i,
+                path.to_str().unwrap(),
+                bin.to_str().unwrap(),
+                bin.join(format!("gone-{i}.mkv")).to_str().unwrap(),
+                1 + i
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let attempted =
+        |n: i64| format!("SELECT count(*) FROM upgrade_recycles WHERE recovery_attempts={n}");
+    let last = "SELECT recovery_attempts FROM upgrade_recycles WHERE created_at=65";
+    let guard = crate::import::acquire_deletion_guard(&db, "upgrade-fairness").unwrap();
+    crate::import::recover_upgrade_recycles(&db, &guard)
+        .await
+        .unwrap();
+    assert_eq!(scalar(&c, &attempted(1)).await, 64);
+    assert_eq!(
+        scalar(&c, last).await,
+        0,
+        "the 65th row waits one pass at most"
+    );
+    crate::import::recover_upgrade_recycles(&db, &guard)
+        .await
+        .unwrap();
+    assert_eq!(scalar(&c, last).await, 1, "the second pass reaches it");
+    assert_eq!(
+        scalar(&c, &attempted(1)).await,
+        65,
+        "backed-off rows were not re-spent"
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM upgrade_recycles WHERE phase='admitted'"
+        )
+        .await,
+        65,
+        "unsettled rows keep their phase"
+    );
 }

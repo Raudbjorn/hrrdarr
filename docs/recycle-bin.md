@@ -74,6 +74,16 @@ database ownership until its filesystem work and journal updates finish, then lo
 state=background code=…`). An operating-system call that blocks indefinitely cannot be forcibly
 stopped; it holds the permit for as long as it blocks.
 
+Each recovery pass reconciles at most 64 unfinished rows (migration 0097). It selects rows whose
+retry time has come, fewest recovery attempts first, then oldest. A row the pass leaves unfinished
+keeps its phase and error code, counts one attempt (`recovery_attempts`) and is not selected again
+for 60 s, doubling per attempt up to one hour (`recovery_next_at`). Permanently blocked rows
+therefore cannot fill every pass: a row never attempted is reached within
+ceil((older never-attempted rows + 1) / 64) passes, and once its backoff expires a row competes with
+other rows at the same attempt count by age. Attempt counts and retry times are durable, so a
+restart resumes from them. A blocked row recovers on a later pass after the problem is fixed; no
+row is marked complete or aborted because it was skipped.
+
 - `admitted`, rename: if the file is at the destination and gone from the source, roll forward
   (commit); if still at the source, abort.
 - `admitted`/`copied`, copy: a verified published copy plus an unchanged source rolls forward;
@@ -118,7 +128,9 @@ mtime) and the chosen bin destination. Phases: `admitted` → (`copied`, cross-d
 import `complete` while any row is `admitted` or `copied`. No database transaction spans a transfer.
 Each later run of the same import (an explicit resume, or a downloaded-scan resume) and the command
 worker's startup recovery (under the same global file-effect permit as deletions) reconcile a row
-from the journal and the observed disk state:
+from the journal and the observed disk state. Startup recovery takes at most 64 rows per pass with
+the same attempt-count ordering and backoff as deletion recovery (above), so unsettled rows that
+cannot be resolved do not hide later ones:
 
 - `admitted`, artifact gone and the destination is the recorded inode: the rename happened; roll
   forward to `complete`. Both names on the recorded inode (interrupted link fallback): remove the
@@ -175,8 +187,19 @@ retention or cleanup-disabled behavior is required. This is an hrrdarr rule: ups
 global cleanup-days setting for the whole bin.
 Each run is bounded (depth 32, 100 000 entries, 10 000 removals, 30 s); a bounded run reports
 `bounded` and leaves the rest for the next run. Outcomes: `cleaned`, `not_configured`, `disabled`;
-a missing bin fails with `recycle_bin_unavailable`. Cleanup waits (retry) while a file operation
-holds the effect permit.
+a missing bin fails with `recycle_bin_unavailable`.
+
+A cleanup is claimed only when it can take the global file-effect permit. While an import, scan or
+deletion holds the permit, a ready cleanup is deferred instead: it keeps its `queued` or
+`retry_wait` status and its `attempts`, increments `busy_deferrals`, records `waiting_since` (the
+start of the current wait) and becomes ready again 60 s later. Waiting is one row update per
+minute per domain, with no waiter task. TV and movie cleanups defer on the same cadence and,
+once the permit is free, are claimed in the worker's usual priority and age order. A cleanup that
+has waited six hours fails `import_busy` with `attempts=0`; the daily schedule or an operator
+enqueues a new one. Execution failures (an interrupted or storage-failed run) keep the separate
+three-attempt retry policy. Cancelling a waiting cleanup makes it terminal and it never runs.
+`waiting_since` and `busy_deferrals` are durable, so a restart continues the same wait.
+Logs: `event=recycle_bin_cleanup_deferred reason=import_busy state=waiting|wait_expired`.
 
 ## Health
 
