@@ -79,6 +79,7 @@ test('search-on-add intent states are explained',()=>{
   assert.equal(searchRequestText({...req,status:'admitted',next_attempt_at:null,active_searches:2}),'searching (2 indexers)');
   assert.equal(searchRequestText({...req,status:'admitted',next_attempt_at:null}),'search done');
   assert.equal(searchRequestText({...req,status:'skipped',skip_reason:'excluded',next_attempt_at:null}),'search skipped (movie excluded)');
+  assert.equal(searchRequestText({...req,status:'skipped',skip_reason:'metadata_unavailable',next_attempt_at:null}),'search skipped (movie details unavailable)');
   assert.equal(pendingSearchesLabel({searches_pending:1}),'1 search-on-add search not finished');
   assert.equal(pendingSearchesLabel({searches_pending:3}),'3 search-on-add searches not finished');
 });

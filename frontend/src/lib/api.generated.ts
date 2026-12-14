@@ -179,7 +179,7 @@ error_code: string | null, next_attempt_at: number | null,
  */
 active_searches: number, };
 
-export type CollectionSearchSkipReason = "not_monitored" | "excluded";
+export type CollectionSearchSkipReason = "not_monitored" | "excluded" | "metadata_unavailable";
 
 export type CollectionSearchStatus = "pending" | "admitted" | "skipped";
 

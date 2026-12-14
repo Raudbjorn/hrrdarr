@@ -143,7 +143,7 @@ const SEARCH_DEFERRALS: Record<string, string> = {
   metadata_pending: 'fetching movie details first',
   metadata_refresh_failed: 'movie details could not be refreshed',
 };
-const SKIP_TEXT: Record<string, string> = { not_monitored: 'movie no longer monitored', excluded: 'movie excluded' };
+const SKIP_TEXT: Record<string, string> = { not_monitored: 'movie no longer monitored', excluded: 'movie excluded', metadata_unavailable: 'movie details unavailable' };
 
 /** One-line state of the search-on-add intent a collection committed when adding a movie. */
 export function searchRequestText(request: CollectionSearchRequest | null): string {

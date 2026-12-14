@@ -75,7 +75,8 @@ pub enum SearchStatus {
     Pending,
     /// Admitted as automatic background searches, one per eligible indexer.
     Admitted,
-    /// Settled without searching because the movie changed after it was added.
+    /// Settled without searching: the movie changed after it was added, or its metadata could not
+    /// be refreshed.
     Skipped,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -84,6 +85,8 @@ pub enum SearchStatus {
 pub enum SkipReason {
     NotMonitored,
     Excluded,
+    /// The movie's metadata could not be refreshed: gone upstream, or five failed refreshes.
+    MetadataUnavailable,
 }
 /// The durable search-on-add intent a collection committed when it added this movie.
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
@@ -235,6 +238,7 @@ fn search_request(r: &libsql::Row, offset: i32) -> Result<Option<SearchRequest>>
         None => None,
         Some("not_monitored") => Some(SkipReason::NotMonitored),
         Some("excluded") => Some(SkipReason::Excluded),
+        Some("metadata_unavailable") => Some(SkipReason::MetadataUnavailable),
         Some(_) => return Err(corrupt()),
     };
     Ok(Some(SearchRequest {

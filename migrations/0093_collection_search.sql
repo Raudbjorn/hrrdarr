@@ -8,8 +8,10 @@ CREATE TABLE collection_search_requests (
  -- The metadata refresh that must succeed before the search is admitted: a graph addition only
  -- knows the movie's title and year, and background decisions need its release facts.
  metadata_command_id TEXT REFERENCES metadata_refresh_commands(id) ON DELETE SET NULL,
+ -- Failed metadata refreshes so far; the intent settles as metadata_unavailable at the limit.
+ metadata_attempts INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_attempts)='integer' AND metadata_attempts BETWEEN 0 AND 5),
  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','admitted','skipped')),
- skip_reason TEXT CHECK(skip_reason IS NULL OR skip_reason IN ('not_monitored','excluded')),
+ skip_reason TEXT CHECK(skip_reason IS NULL OR skip_reason IN ('not_monitored','excluded','metadata_unavailable')),
  next_attempt_at INTEGER NOT NULL CHECK(typeof(next_attempt_at)='integer' AND next_attempt_at>=0),
  error_code TEXT CHECK(error_code IS NULL OR (typeof(error_code)='text' AND length(error_code) BETWEEN 1 AND 64)),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0),
@@ -37,8 +39,10 @@ CREATE TRIGGER collection_search_requests_update BEFORE UPDATE ON collection_sea
   OR (NEW.collection_id IS NOT OLD.collection_id AND NEW.collection_id IS NOT NULL)
   OR (NEW.refresh_command_id IS NOT OLD.refresh_command_id AND NEW.refresh_command_id IS NOT NULL)
   OR NEW.created_at IS NOT OLD.created_at
+  OR NEW.metadata_attempts < OLD.metadata_attempts
   OR (OLD.status!='pending' AND (NEW.status IS NOT OLD.status OR NEW.settled_at IS NOT OLD.settled_at
    OR NEW.skip_reason IS NOT OLD.skip_reason OR NEW.error_code IS NOT OLD.error_code
+   OR NEW.metadata_attempts IS NOT OLD.metadata_attempts
    OR (NEW.metadata_command_id IS NOT OLD.metadata_command_id AND NEW.metadata_command_id IS NOT NULL)))
  THEN RAISE(ABORT,'collection search intent is immutable once settled') END;
 END;

@@ -26,6 +26,10 @@ type Peer = Arc<Mutex<Value>>; // {"movie":{id:body}, "collection":{id:body|null
 async fn movie(State(p): State<Peer>, Path(id): Path<i64>) -> (StatusCode, Json<Value>) {
     match p.lock().unwrap()["movie"][id.to_string()].clone() {
         Value::Null => (StatusCode::NOT_FOUND, Json(Value::Null)),
+        // Test sentinel for a transient upstream outage.
+        Value::String(s) if s == "unavailable" => {
+            (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null))
+        }
         v => (StatusCode::OK, Json(v)),
     }
 }
@@ -1248,6 +1252,182 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
     }
     assert_eq!(h.scalar(&ours).await, 0);
     assert_eq!(remote.searched("202"), 1);
+    drop(driver);
+    Ok(())
+}
+
+/// Drives the worker until the intent for `movie` settles; returns the (failures, seconds to next
+/// refresh) pairs seen each time a failed refresh was counted. Intent waits are skipped by resetting
+/// `next_attempt_at`; a metadata command's own retry delays are real (storage refuses rewinding
+/// them), so the first refresh fails through its real retries. With `cancel_after_first`, later
+/// refreshes are cancelled through the public API, which counts as a failure.
+async fn drive_metadata_failures(
+    h: &H,
+    driver: &commands::Driver,
+    movie: i64,
+    cancel_after_first: bool,
+) -> Vec<(i64, i64)> {
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while std::time::Instant::now() < deadline {
+        driver.step().await.unwrap();
+        // A fresh connection per round: under WAL a retained snapshot could not write after the
+        // worker's commits.
+        let c = h.db.connect().await.unwrap();
+        let row = c
+            .query(&format!("SELECT r.status,r.metadata_attempts,r.next_attempt_at-unixepoch(),r.error_code,m.id,m.status FROM collection_search_requests r LEFT JOIN metadata_refresh_commands m ON m.id=r.metadata_command_id WHERE r.movie_id={movie}"), ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        let (status, failures, wait, code, command, command_status): (
+            String,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = (
+            row.get(0).unwrap(),
+            row.get(1).unwrap(),
+            row.get(2).unwrap(),
+            row.get(3).unwrap(),
+            row.get(4).unwrap(),
+            row.get(5).unwrap(),
+        );
+        drop(row);
+        drop(c);
+        if status != "pending" {
+            break;
+        }
+        if code.as_deref() == Some("metadata_refresh_failed")
+            && seen.last().is_none_or(|(n, _)| *n != failures)
+        {
+            seen.push((failures, wait));
+        }
+        match (command, command_status.as_deref()) {
+            (Some(id), Some("queued" | "retry_wait")) if cancel_after_first && failures >= 1 => {
+                let (s, body) = h
+                    .call(
+                        "POST",
+                        &format!("/api/v1/metadata-refresh/commands/{id}/cancel"),
+                        None,
+                    )
+                    .await;
+                assert!(s == 200 || s == 202, "{s} {body}");
+            }
+            (Some(_), Some("retry_wait")) => {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            _ => {}
+        }
+        h.db.connect()
+            .await
+            .unwrap()
+            .execute(&format!("UPDATE collection_search_requests SET next_attempt_at=0 WHERE movie_id={movie} AND status='pending'"), ())
+            .await
+            .unwrap();
+    }
+    seen
+}
+
+#[tokio::test]
+async fn metadata_gone_upstream_settles_the_intent_without_retrying() -> Result<(), Error> {
+    let mut h = harness_with(Some(KEY_HEX)).await?;
+    let remote = h.create_indexer().await;
+    let (_, path) = h.trilogy().await;
+    h.worker.take().unwrap().shutdown().await;
+    // The metadata service no longer knows Beta: the refresh fails with metadata_not_found.
+    h.peer.lock().unwrap()["movie"]["202"] = Value::Null;
+    h.policy(&path, true).await;
+    let beta = h.movie_id(202).await;
+    let driver =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
+    let counted = drive_metadata_failures(&h, &driver, beta, false).await;
+    assert!(
+        counted.is_empty(),
+        "a permanent failure is not retried: {counted:?}"
+    );
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={beta} AND status='skipped' AND skip_reason='metadata_unavailable' AND metadata_attempts=1 AND error_code IS NULL")).await, 1);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='failed' AND error_code='metadata_not_found'")).await, 1);
+    for _ in 0..3 {
+        driver.step().await.unwrap();
+    }
+    assert_eq!(
+        h.scalar(&format!(
+            "SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta}"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM search_commands").await, 0);
+    assert_eq!(remote.searched("202"), 0);
+    let (_, detail) = h.call("GET", &path, None).await;
+    let request = member(&detail, 202)["search_request"].clone();
+    assert_eq!(
+        (request["status"].as_str(), request["skip_reason"].as_str()),
+        (Some("skipped"), Some("metadata_unavailable")),
+        "{request}"
+    );
+    assert_eq!(detail["searches_pending"], 0);
+    drop(driver);
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_metadata_failures_back_off_and_settle_after_five_refreshes() -> Result<(), Error>
+{
+    let mut h = harness_with(Some(KEY_HEX)).await?;
+    let remote = h.create_indexer().await;
+    let (_, path) = h.trilogy().await;
+    h.worker.take().unwrap().shutdown().await;
+    // A lasting outage: the metadata service answers 503 for Beta.
+    h.peer.lock().unwrap()["movie"]["202"] = json!("unavailable");
+    h.policy(&path, true).await;
+    let beta = h.movie_id(202).await;
+    let driver =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
+    // The first refresh exhausts its own retries against the 503; the next four are cancelled,
+    // which counts the same way.
+    let counted = drive_metadata_failures(&h, &driver, beta, true).await;
+    // Each counted failure waits 60 s doubling before the next refresh (allowing clock drift
+    // within a step); the fifth settles the intent instead of waiting.
+    assert_eq!(
+        counted.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [1, 2, 3, 4],
+        "{counted:?}"
+    );
+    for ((_, wait), expected) in counted.iter().zip([60, 120, 240, 480]) {
+        assert!((expected - 3..=expected).contains(wait), "{counted:?}");
+    }
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={beta} AND status='skipped' AND skip_reason='metadata_unavailable' AND metadata_attempts=5")).await, 1);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='failed' AND error_code='metadata_unavailable'")).await, 1);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='cancelled'")).await, 4);
+    // Settled: further steps neither refresh nor search.
+    for _ in 0..3 {
+        driver.step().await.unwrap();
+    }
+    assert_eq!(
+        h.scalar(&format!(
+            "SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta}"
+        ))
+        .await,
+        5
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM search_commands").await, 0);
+    assert_eq!(remote.searched("202"), 0);
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(
+        member(&detail, 202)["search_request"]["skip_reason"],
+        "metadata_unavailable"
+    );
+    assert_eq!(detail["searches_pending"], 0);
     drop(driver);
     Ok(())
 }

@@ -26,6 +26,10 @@ const SCHEDULED_HEADROOM: i64 = MAX_COMMANDS / 4;
 const COLLECTION_SEARCH_COMMANDS: i64 = MAX_COMMANDS - SCHEDULED_HEADROOM;
 /// Delay before rechecking an intent whose metadata refresh is queued or running.
 const METADATA_RECHECK_SECONDS: i64 = 5;
+/// Failed metadata refreshes after which an intent settles as `metadata_unavailable`.
+const METADATA_ATTEMPTS: i64 = 5;
+/// Longest wait between metadata refreshes for one intent.
+const METADATA_BACKOFF_CAP_SECONDS: i64 = 3600;
 
 enum Outcome {
     Admitted(usize),
@@ -139,8 +143,10 @@ async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Out
         if command_capacity(&tx).await? + sources.len() as i64 > COLLECTION_SEARCH_COMMANDS {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
         }
-        if let Some(code) = metadata_wait(&tx, movie_id, timestamp).await? {
-            return Ok(Outcome::Waiting(code));
+        match metadata_wait(&tx, movie_id, timestamp).await? {
+            Metadata::Ready => {}
+            Metadata::Waiting(code) => return Ok(Outcome::Waiting(code)),
+            Metadata::Unavailable => return Ok(Outcome::Skipped("metadata_unavailable")),
         }
         let target = MediaTarget::Movie(movie_id);
         let captured = search::identity(&tx, &target).await?;
@@ -174,32 +180,64 @@ async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Out
     finish(tx, outcome).await
 }
 
-/// The search waits for one successful metadata refresh of the movie made for this intent. Returns
-/// the recorded wait code, or `None` once that refresh has succeeded. A failed or cancelled refresh
-/// is replaced after the ordinary retry delay; a new one uses the same pool reserve as searches.
-async fn metadata_wait(
-    tx: &Connection,
-    movie_id: i64,
-    timestamp: i64,
-) -> Result<Option<&'static str>> {
+/// Result of the metadata prerequisite for one intent.
+enum Metadata {
+    /// The refresh made for this intent succeeded; the search may be admitted.
+    Ready,
+    /// Still waiting; the wait code and the next check were recorded.
+    Waiting(&'static str),
+    /// Settled as skipped with `metadata_unavailable`; never retried automatically.
+    Unavailable,
+}
+
+/// The search waits for one successful metadata refresh of the movie made for this intent. Each
+/// failed or cancelled refresh counts against the intent: the next refresh waits 60 s, doubling per
+/// failure up to an hour, and the fifth failure settles the intent as `metadata_unavailable`. A
+/// refresh that reports the movie as gone upstream (`metadata_not_found`) settles it at once. A new
+/// refresh uses the same pool reserve as searches.
+async fn metadata_wait(tx: &Connection, movie_id: i64, timestamp: i64) -> Result<Metadata> {
     let row = tx
         .query(
-            "SELECT mc.status,mc.id FROM collection_search_requests r LEFT JOIN metadata_refresh_commands mc ON mc.id=r.metadata_command_id WHERE r.movie_id=?",
+            "SELECT mc.status,mc.id,mc.error_code,r.metadata_attempts FROM collection_search_requests r LEFT JOIN metadata_refresh_commands mc ON mc.id=r.metadata_command_id WHERE r.movie_id=?",
             [movie_id],
         )
         .await?
         .next()
         .await?
         .ok_or_else(bad)?;
-    let (status, current): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
+    let (status, current, failure, attempts): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    ) = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
     drop(row);
-    let (command, code, delay) = match status.as_deref() {
-        Some("succeeded") => return Ok(None),
+    let (command, code, delay, attempts) = match status.as_deref() {
+        Some("succeeded") => return Ok(Metadata::Ready),
         // Every wait reschedules, so waiting intents never hold the oldest due slots.
-        Some("queued" | "running" | "retry_wait") => {
-            (current, "metadata_pending", METADATA_RECHECK_SECONDS)
+        Some("queued" | "running" | "retry_wait") => (
+            current,
+            "metadata_pending",
+            METADATA_RECHECK_SECONDS,
+            attempts,
+        ),
+        Some(_) => {
+            let attempts = attempts + 1;
+            if attempts >= METADATA_ATTEMPTS || failure.as_deref() == Some("metadata_not_found") {
+                tx.execute(
+                    "UPDATE collection_search_requests SET status='skipped',skip_reason='metadata_unavailable',settled_at=?,error_code=NULL,metadata_attempts=? WHERE movie_id=? AND status='pending'",
+                    params![timestamp, attempts, movie_id],
+                )
+                .await?;
+                return Ok(Metadata::Unavailable);
+            }
+            (
+                None,
+                "metadata_refresh_failed",
+                metadata_backoff(attempts),
+                attempts,
+            )
         }
-        Some(_) => (None, "metadata_refresh_failed", RETRY_SECONDS),
         None => {
             if command_capacity(tx).await? + 1 > COLLECTION_SEARCH_COMMANDS {
                 return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
@@ -215,15 +253,21 @@ async fn metadata_wait(
                 Some(refresh.id.to_string()),
                 "metadata_pending",
                 METADATA_RECHECK_SECONDS,
+                attempts,
             )
         }
     };
     tx.execute(
-        "UPDATE collection_search_requests SET metadata_command_id=?,error_code=?,next_attempt_at=? WHERE movie_id=? AND status='pending'",
-        params![command, code, timestamp + delay, movie_id],
+        "UPDATE collection_search_requests SET metadata_command_id=?,error_code=?,next_attempt_at=?,metadata_attempts=? WHERE movie_id=? AND status='pending'",
+        params![command, code, timestamp + delay, attempts, movie_id],
     )
     .await?;
-    Ok(Some(code))
+    Ok(Metadata::Waiting(code))
+}
+
+/// Seconds before the refresh after the `failures`-th failed one: 60, 120, 240, 480, capped at 3600.
+fn metadata_backoff(failures: i64) -> i64 {
+    (RETRY_SECONDS << (failures - 1).clamp(0, 6)).min(METADATA_BACKOFF_CAP_SECONDS)
 }
 
 /// Enabled movie indexers with automatic search, in priority order, that the search worker would
@@ -254,4 +298,14 @@ async fn automatic_indexers(c: &Connection) -> Result<Vec<rss::RssTarget>> {
         }
     }
     Ok(sources)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn metadata_backoff_doubles_from_a_minute_and_is_capped() {
+        let waits: Vec<i64> = (1..=8).map(super::metadata_backoff).collect();
+        assert_eq!(waits, [60, 120, 240, 480, 960, 1920, 3600, 3600]);
+        assert_eq!(super::metadata_backoff(0), 60);
+    }
 }

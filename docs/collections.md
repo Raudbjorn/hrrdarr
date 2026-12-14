@@ -47,8 +47,12 @@ Before its first search, an intent waits for one successful metadata refresh of 
 addition stores only the movie's identity, title and year, and background availability and size
 rules would otherwise reject every release for unknown release dates or runtime. Admission queues an
 ordinary `refresh_movie` command, records it on the intent as `metadata_command_id` and stays
-pending with `metadata_pending`, rechecking every 5 seconds. A failed or cancelled refresh leaves
-`metadata_refresh_failed` and is replaced after 60 seconds. The refresh counts against the same
+pending with `metadata_pending`, rechecking every 5 seconds. Each failed or cancelled refresh
+counts against the intent (`metadata_attempts`). The intent then shows `metadata_refresh_failed` and
+waits before the next refresh: 60 seconds, doubling per failure, capped at an hour. The fifth failure
+settles the intent as **skipped** with `metadata_unavailable`. A refresh that reports the movie gone
+upstream (`metadata_not_found`) settles it the same way at once. A settled intent is never retried
+automatically; the movie can still be searched explicitly. The refresh counts against the same
 768-slot share as the searches. This happens after the release key, indexer and capacity checks,
 so those deferrals are reported first. Admission does not bypass background eligibility; it only
 makes sure those rules judge real facts. Each intent is handled in one transaction with one of three outcomes:
@@ -58,7 +62,8 @@ makes sure those rules judge real facts. Each intent is handled in one transacti
   `collection_search_commands` authority markers. The ordinary search worker then runs the
   searches.
 * **skipped**: the movie was unmonitored (`not_monitored`) or became an active import exclusion
-  (`excluded`) after it was added. No search is made.
+  (`excluded`) after it was added, or its metadata could not be refreshed (`metadata_unavailable`,
+  see below). No search is made.
 * **still pending**: the intent records `error_code` and retries in 60 seconds. Possible codes
   are `key_unavailable` (no release key), `no_search_indexer`, `command_history_full`,
   `search_on_add_target_limit`, `metadata_pending` and `metadata_refresh_failed`. `command_history_full` means the intent's commands do not fit in
