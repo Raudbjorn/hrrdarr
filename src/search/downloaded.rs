@@ -1178,8 +1178,16 @@ pub(crate) enum ScanPrerequisite {
 }
 #[derive(Debug)]
 pub(crate) enum ScanFileDecision {
-    Rejected { reasons: Vec<String> },
-    NeedsObservation { requirements: Vec<ScanPrerequisite> },
+    Rejected {
+        reasons: Vec<String>,
+    },
+    NeedsObservation {
+        #[allow(
+            dead_code,
+            reason = "decision contract; asserted by tests, import consumer pending"
+        )]
+        requirements: Vec<ScanPrerequisite>,
+    },
     PolicyEligible(ScanPolicyEligible),
 }
 #[derive(Debug)]
@@ -1188,6 +1196,10 @@ pub(crate) struct ScanPolicyEligible {
     pub target: ReleaseTarget,
     pub members: Vec<ScanMember>,
     pub root: String,
+    #[allow(
+        dead_code,
+        reason = "decision contract; asserted by tests, import consumer pending"
+    )]
     pub parsed: parser::ParsedFile,
     pub evidence: crate::custom_formats::Evidence,
     pub revision: super::revision::ScanRevisionEvidence,
@@ -1197,6 +1209,10 @@ pub(crate) struct ScanPolicyEligible {
     pub preference: ScanPreference,
     /// Eligibility is ONLY identity/quality policy. Consumers must resolve each
     /// prerequisite using measured scanner facts before creating an import journal.
+    #[allow(
+        dead_code,
+        reason = "decision contract; asserted by tests, import consumer pending"
+    )]
     pub requirements: Vec<ScanPrerequisite>,
 }
 impl ScanPolicyEligible {

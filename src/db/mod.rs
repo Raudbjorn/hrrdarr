@@ -576,7 +576,6 @@ impl Database {
         })
         .await??;
         let inner = libsql::Builder::new_local(&path).build().await?;
-        write_ahead_log(&inner.connect()?).await?;
         let engine = storage_engine(&inner.connect()?).await?;
         let mut db = Self {
             inner,
@@ -587,6 +586,7 @@ impl Database {
             path: Some(path.clone()),
         };
         let conn = db.connect().await?;
+        // `migrate` switches the local file to WAL only after accepting its history (issue #75).
         db.backup = migrate(conn, Some(&path)).await?;
         Ok(db)
     }
@@ -671,8 +671,10 @@ impl Database {
 /// Readers must never hold off a writer's commit. In rollback-journal mode an open read
 /// cursor keeps a SHARED lock, and SQLite's busy handler then sleeps synchronously on the
 /// async executor until it times out. WAL lets reads and the single writer proceed
-/// concurrently; the mode is persistent in the file. Filesystems without shared-memory
-/// support keep the previous mode, which is reported rather than treated as fatal.
+/// concurrently; the mode is persistent in the file, so it is switched only after the exclusive
+/// owner has accepted the existing history, and before any pending migration. A pragma error is
+/// returned (startup fails before migrating); a non-WAL result (filesystems without shared-memory
+/// support) keeps the previous mode and is reported, not treated as fatal.
 async fn write_ahead_log(conn: &Connection) -> Result<(), libsql::Error> {
     let mode: String = conn
         .query("PRAGMA journal_mode=WAL", ())
@@ -894,6 +896,13 @@ async fn integrity(conn: &Connection) -> Result<(), Error> {
 async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<PathBuf>, Error> {
     integrity(&conn).await?;
     let (current, migrations) = migration_history(&conn).await?;
+    // Persistent journal-mode change: only after integrity and history are accepted, so a
+    // rejected database keeps its exact bytes (issue #75), and before the pre-upgrade snapshot
+    // and migration, so a switch error leaves the migration pending and the next start still
+    // returns its snapshot for update-archive publication.
+    if local_path.is_some() {
+        write_ahead_log(&conn).await?;
+    }
     if current == migrations.len() {
         return Ok(None);
     }

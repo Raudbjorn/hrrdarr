@@ -651,7 +651,18 @@ async fn unpublished_draft_ledger_is_rejected_pointing_at_the_converter_and_left
     assert_eq!(before, 76);
     drop(c);
     drop(raw);
+    // A known but unsupported ledger in its rollback-journal mode: rejection must not switch the
+    // persistent journal mode (SQLite header bytes 18/19: 1 rollback, 2 WAL) or change any byte.
+    let bytes = std::fs::read(&path)?;
+    assert_eq!(bytes[18..20], [1, 1]);
     let message = Database::open_local(&path).await.err().unwrap().to_string();
+    let after = std::fs::read(&path)?;
+    assert_eq!(
+        after[18..20],
+        [1, 1],
+        "journal mode switched before rejection"
+    );
+    assert!(after == bytes, "rejected draft ledger bytes changed");
     for expected in [
         "migration history mismatch at version 63",
         "unpublished PR #31 draft ledger",

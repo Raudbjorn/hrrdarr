@@ -2474,3 +2474,409 @@ async fn communication_cooldown_keeps_scheduled_marker_and_defers_grace() {
 
 #[path = "library_tests.rs"]
 mod library_tests;
+
+// Issue #78: severity escalation of a still-unhealthy check is a durable issue transition that
+// reaches targets which exclude warnings. Two real notification targets per domain observe
+// capture (trigger) and fan-out (`Dispatcher::fan_out`/`matching`); nothing is sent.
+const ALL_TARGET: &str = "00000000-0000-4000-8000-0000000000a1";
+const ERROR_TARGET: &str = "00000000-0000-4000-8000-0000000000e1";
+async fn escalation_targets(c: &Connection) {
+    c.execute_batch(&format!(
+        "INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES('{ALL_TARGET}','warnings included','webhook','{{}}',1,1),('{ERROR_TARGET}','errors only','webhook','{{}}',1,1);
+        INSERT INTO notification_scopes(notification_id,media_type,on_health_issue,on_health_restored,include_health_warnings) VALUES
+         ('{ALL_TARGET}','tv',1,1,1),('{ALL_TARGET}','movies',1,1,1),('{ERROR_TARGET}','tv',1,1,0),('{ERROR_TARGET}','movies',1,1,0);"
+    ))
+    .await
+    .unwrap();
+}
+/// Fans out captured events and drains the resulting deliveries as sorted
+/// `(target, domain, event kind, severity)` rows.
+async fn drain_deliveries(
+    db: &std::sync::Arc<Database>,
+    c: &Connection,
+) -> Vec<(&'static str, String, String, i64)> {
+    crate::notifications::dispatcher::Dispatcher::new(
+        db.clone(),
+        None,
+        crate::notifications::transport::Transport::new().unwrap(),
+    )
+    .fan_out()
+    .await
+    .unwrap();
+    let mut rows = c
+        .query(
+            "SELECT d.notification_id,d.media_type,e.kind,json_extract(e.payload_json,'$.severity') FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence ORDER BY d.notification_id,d.media_type,e.sequence",
+            (),
+        )
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    while let Some(r) = rows.next().await.unwrap() {
+        let target = if r.get::<String>(0).unwrap() == ALL_TARGET {
+            "all"
+        } else {
+            "errors"
+        };
+        out.push((
+            target,
+            r.get::<String>(1).unwrap(),
+            r.get::<String>(2).unwrap(),
+            r.get::<i64>(3).unwrap(),
+        ));
+    }
+    c.execute("DELETE FROM notification_deliveries", ())
+        .await
+        .unwrap();
+    out
+}
+fn observed(
+    cmd: &HealthCommand,
+    tv: Option<HealthSeverity>,
+    movies: Option<HealthSeverity>,
+    text: &str,
+) -> Vec<Option<HealthIssue>> {
+    cmd.members
+        .iter()
+        .map(|m| {
+            let severity = if m.identity.scope == HealthScope::Tv {
+                tv
+            } else {
+                movies
+            };
+            severity.and_then(|severity| {
+                warning(m, text).map(|mut v| {
+                    v.severity = severity;
+                    v
+                })
+            })
+        })
+        .collect()
+}
+/// One complete manual batch over both domains.
+async fn batch(
+    c: &Connection,
+    at: i64,
+    tv: Option<HealthSeverity>,
+    movies: Option<HealthSeverity>,
+    text: &str,
+) {
+    let id = admit(c, HealthScope::All, at).await;
+    let cmd = take(c, id, at).await;
+    publish(c, &cmd, Ok(observed(&cmd, tv, movies, text)), at + 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        read(c, id).await.unwrap().status,
+        CommandStatus::Succeeded
+    ));
+}
+async fn transition_count(c: &Connection) -> i64 {
+    count(c, "SELECT count(*) FROM health_transitions").await
+}
+fn expect(rows: &[(&'static str, &str, &str, i64)]) -> Vec<(&'static str, String, String, i64)> {
+    rows.iter()
+        .map(|&(t, d, k, s)| (t, d.to_owned(), k.to_owned(), s))
+        .collect()
+}
+
+#[tokio::test]
+async fn health_escalation_is_announced_once_and_reaches_error_only_targets() {
+    use HealthSeverity::{Error as Err3, Warning as Warn2};
+    let (_s, db, c) = fixture().await;
+    let db = std::sync::Arc::new(db);
+    escalation_targets(&c).await;
+
+    // Startup grace: the first warning and its escalation are recorded in grace only.
+    init(&c, 100).await;
+    tick(&c, 100).await;
+    let cmd = take(&c, active(&c).await.unwrap().unwrap().id, 100).await;
+    publish(
+        &c,
+        &cmd,
+        Ok(observed(&cmd, Some(Warn2), Some(Warn2), "startup")),
+        101,
+    )
+    .await
+    .unwrap();
+    batch(&c, 102, Some(Err3), Some(Err3), "startup").await;
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_transitions WHERE kind='issue' AND in_grace=1 AND severity=3"
+        )
+        .await,
+        2,
+        "grace escalation is a recorded transition per domain"
+    );
+    assert_eq!(transition_count(&c).await, 4);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM notification_events").await,
+        0
+    );
+    // The grace recheck repeats the error: no further escalation, one announcement per domain.
+    tick(&c, 1000).await;
+    let grace = active(&c).await.unwrap().unwrap();
+    assert!(grace.is_grace);
+    let cmd = take(&c, grace.id, 1001).await;
+    publish(
+        &c,
+        &cmd,
+        Ok(observed(&cmd, Some(Err3), Some(Err3), "startup")),
+        1002,
+    )
+    .await
+    .unwrap();
+    assert_eq!(lifecycle(&c).await.unwrap().grace_phase, "expired");
+    assert_eq!(transition_count(&c).await, 6);
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "movies", "health_issue", 3),
+            ("all", "tv", "health_issue", 3),
+            ("errors", "movies", "health_issue", 3),
+            ("errors", "tv", "health_issue", 3),
+        ])
+    );
+    batch(&c, 1010, None, None, "").await;
+    assert_eq!(drain_deliveries(&db, &c).await.len(), 4, "restored errors");
+
+    // healthy -> warning: only the warning-enabled target, in both domains.
+    let before = transition_count(&c).await;
+    batch(&c, 1020, Some(Warn2), Some(Warn2), "warning").await;
+    assert_eq!(transition_count(&c).await, before + 2);
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "movies", "health_issue", 2),
+            ("all", "tv", "health_issue", 2),
+        ])
+    );
+    // Repeated and message-only warnings stay silent.
+    batch(&c, 1030, Some(Warn2), Some(Warn2), "warning").await;
+    batch(&c, 1040, Some(Warn2), Some(Warn2), "warning, new text").await;
+    assert_eq!(transition_count(&c).await, before + 2);
+    assert!(drain_deliveries(&db, &c).await.is_empty());
+
+    // warning -> error in TV only: one durable issue reaching both TV targets; movies untouched.
+    batch(&c, 1050, Some(Err3), Some(Warn2), "error").await;
+    assert_eq!(transition_count(&c).await, before + 3);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_transitions WHERE kind='issue' AND in_grace=0 AND severity=3 AND scope='tv' AND message='error'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "tv", "health_issue", 3),
+            ("errors", "tv", "health_issue", 3)
+        ])
+    );
+    // Then the movies escalation, while TV repeats its error unchanged.
+    batch(&c, 1060, Some(Err3), Some(Err3), "error").await;
+    assert_eq!(transition_count(&c).await, before + 4);
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "movies", "health_issue", 3),
+            ("errors", "movies", "health_issue", 3),
+        ])
+    );
+    // Repeated identical and message-only errors do not spam deliveries.
+    batch(&c, 1070, Some(Err3), Some(Err3), "error").await;
+    batch(&c, 1080, Some(Err3), Some(Err3), "error, new text").await;
+    assert_eq!(transition_count(&c).await, before + 4);
+    assert!(drain_deliveries(&db, &c).await.is_empty());
+    // error -> healthy: the restore carries the error severity, so both targets hear of it.
+    batch(&c, 1090, None, None, "").await;
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "movies", "health_restored", 3),
+            ("all", "tv", "health_restored", 3),
+            ("errors", "movies", "health_restored", 3),
+            ("errors", "tv", "health_restored", 3),
+        ])
+    );
+
+    // Downgrade (documented): error -> warning is silent, and the later restore carries the
+    // current warning severity, so the errors-only target is not told of that restore.
+    batch(&c, 1100, Some(Err3), None, "error").await;
+    assert_eq!(drain_deliveries(&db, &c).await.len(), 2);
+    let before = transition_count(&c).await;
+    batch(&c, 1110, Some(Warn2), None, "downgraded").await;
+    assert_eq!(transition_count(&c).await, before);
+    assert!(drain_deliveries(&db, &c).await.is_empty());
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE scope='tv' AND severity=2 AND message='downgraded'"
+        )
+        .await,
+        1
+    );
+    batch(&c, 1120, None, None, "").await;
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[("all", "tv", "health_restored", 2)])
+    );
+}
+
+#[tokio::test]
+async fn health_escalation_rollback_and_retry_publish_exactly_once() {
+    use HealthSeverity::{Error as Err3, Warning as Warn2};
+    let (_s, db, c) = fixture().await;
+    let db = std::sync::Arc::new(db);
+    escalation_targets(&c).await;
+    init(&c, 100).await;
+    tick(&c, 1000).await;
+    let grace = take(&c, active(&c).await.unwrap().unwrap().id, 1000).await;
+    publish(&c, &grace, Ok(vec![None, None]), 1001)
+        .await
+        .unwrap();
+    assert_eq!(lifecycle(&c).await.unwrap().grace_phase, "expired");
+    batch(&c, 1010, Some(Warn2), Some(Warn2), "warning").await;
+    assert_eq!(drain_deliveries(&db, &c).await.len(), 2);
+    let transitions = count(&c, "SELECT count(*) FROM health_transitions").await;
+    let events = count(&c, "SELECT count(*) FROM notification_events").await;
+
+    // An exhausted transition sequence rolls the whole escalation publication back: no
+    // transition, no captured event and the stored warning are all unchanged.
+    let high_water = count(
+        &c,
+        "SELECT seq FROM sqlite_sequence WHERE name='health_transitions'",
+    )
+    .await;
+    c.execute(
+        "UPDATE sqlite_sequence SET seq=? WHERE name='health_transitions'",
+        [MAX_INTEGER],
+    )
+    .await
+    .unwrap();
+    let id = admit(&c, HealthScope::All, 1020).await;
+    let first = take(&c, id, 1020).await;
+    let outcome = publish(
+        &c,
+        &first,
+        Ok(observed(&first, Some(Err3), Some(Err3), "error")),
+        1021,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        Err(Error(_, "health_generation_exhausted"))
+    ));
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM health_transitions").await,
+        transitions
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM notification_events").await,
+        events
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM health_checks WHERE severity=2").await,
+        2
+    );
+    assert!(drain_deliveries(&db, &c).await.is_empty());
+
+    // Retry after recovery publishes the escalation once, under the retry's attempt.
+    c.execute(
+        "UPDATE sqlite_sequence SET seq=? WHERE name='health_transitions'",
+        [high_water],
+    )
+    .await
+    .unwrap();
+    recover(&c, 1022, "storage_error").await.unwrap();
+    let second = take(&c, id, 1030).await;
+    assert_eq!(second.attempts, 2);
+    publish(
+        &c,
+        &second,
+        Ok(observed(&second, Some(Err3), Some(Err3), "error")),
+        1031,
+    )
+    .await
+    .unwrap();
+    // A replayed callback for either attempt cannot add another escalation.
+    for cmd in [&first, &second] {
+        publish(
+            &c,
+            cmd,
+            Ok(observed(cmd, Some(Err3), Some(Err3), "error")),
+            1032,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        count(&c, &format!("SELECT count(*) FROM health_transitions WHERE command_id='{id}' AND command_attempt=2 AND kind='issue' AND severity=3")).await,
+        2
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM health_transitions").await,
+        transitions + 2
+    );
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "movies", "health_issue", 3),
+            ("all", "tv", "health_issue", 3),
+            ("errors", "movies", "health_issue", 3),
+            ("errors", "tv", "health_issue", 3),
+        ])
+    );
+
+    // Partial attempt: TV de-escalates to a warning and re-escalates while movies fails to
+    // evaluate. The TV escalation published by attempt one is not repeated by the retry.
+    batch(&c, 1040, Some(Warn2), Some(Err3), "warning again").await;
+    assert!(drain_deliveries(&db, &c).await.is_empty(), "downgrade");
+    let id = admit(&c, HealthScope::All, 1050).await;
+    let first = take(&c, id, 1050).await;
+    let results = first
+        .members
+        .iter()
+        .map(|m| {
+            if m.identity.scope == HealthScope::Tv {
+                Ok(warning(m, "error").map(|mut v| {
+                    v.severity = Err3;
+                    v
+                }))
+            } else {
+                Err("check_failed")
+            }
+        })
+        .collect();
+    publish_outcomes(&c, &first, results, 1051).await.unwrap();
+    assert!(matches!(
+        read(&c, id).await.unwrap().status,
+        CommandStatus::RetryWait
+    ));
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "tv", "health_issue", 3),
+            ("errors", "tv", "health_issue", 3)
+        ])
+    );
+    let second = take(&c, id, 1060).await;
+    publish(
+        &c,
+        &second,
+        Ok(observed(&second, Some(Err3), Some(Err3), "error")),
+        1061,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        read(&c, id).await.unwrap().status,
+        CommandStatus::Succeeded
+    ));
+    assert!(
+        drain_deliveries(&db, &c).await.is_empty(),
+        "retry repeats neither the TV escalation nor the unchanged movies error"
+    );
+}

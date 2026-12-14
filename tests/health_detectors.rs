@@ -386,3 +386,287 @@ async fn real_status_first_movie_independence_and_revision_fence() {
     server.stop().await;
     peer_server.stop().await;
 }
+
+/// Owned SABnzbd/NZBGet status peer for issue #69. Each answers only the status calls the
+/// completed-download-health probe makes and counts them, so scoping can be observed.
+#[derive(Clone, Default)]
+struct Usenet {
+    sab_calls: Arc<AtomicUsize>,
+    nzbget_calls: Arc<AtomicUsize>,
+    /// Bit 0 fails SABnzbd authentication; bit 1 fails NZBGet authentication.
+    fail: Arc<AtomicUsize>,
+}
+const SAB_KEY: &str = "0123456789abcdef0123456789abcdef";
+async fn usenet(
+    State(peer): State<Usenet>,
+    OriginalUri(uri): OriginalUri,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    match uri.path() {
+        "/sabnzbd/api" => {
+            peer.sab_calls.fetch_add(1, Ordering::SeqCst);
+            let q: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                    .into_owned()
+                    .collect();
+            if peer.fail.load(Ordering::SeqCst) & 1 != 0
+                || q.get("apikey").map(String::as_str) != Some(SAB_KEY)
+            {
+                return "error: API Key Incorrect\n".into_response();
+            }
+            match q.get("mode").map(String::as_str) {
+                Some("get_config") => axum::Json(json!({"config":{"misc":{"complete_dir":"/remote","history_retention_option":"all"},"categories":[{"name":"*","dir":""},{"name":"tv","dir":"tv"},{"name":"movies","dir":"movies"}],"sorters":[]}})).into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        "/nzbget/jsonrpc" => {
+            peer.nzbget_calls.fetch_add(1, Ordering::SeqCst);
+            if peer.fail.load(Ordering::SeqCst) & 2 != 0
+                || !headers.contains_key(axum::http::header::AUTHORIZATION)
+            {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let result = match request["method"].as_str() {
+                Some("config") => json!([
+                    {"Name":"MainDir","Value":"/remote"},{"Name":"KeepHistory","Value":"7"},
+                    {"Name":"Category1.Name","Value":"tv"},{"Name":"Category1.DestDir","Value":"/remote/tv"},
+                    {"Name":"Category2.Name","Value":"movies"},{"Name":"Category2.DestDir","Value":"/remote/movies"}
+                ]),
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            axum::Json(json!({"version":"1.1","result":result,"id":request["id"]})).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+fn usenet_input(implementation: &str, endpoint: &str, tv: bool) -> Value {
+    let scope = json!({"category":if tv {"tv"} else {"movies"}});
+    let credentials = if implementation == "sabnzbd" {
+        json!({"kind":"api_key","api_key":SAB_KEY})
+    } else {
+        json!({"kind":"username_password","username":"ctl","password":"s3cretpw"})
+    };
+    json!({"name":format!("Health {implementation}"),"enabled":true,"priority":1,
+        "settings":{"implementation":implementation,"endpoint":format!("{endpoint}/{implementation}"),
+            "tv":if tv {scope.clone()} else {Value::Null},"movies":if tv {Value::Null} else {scope}},
+        "credentials":credentials})
+}
+async fn delete_provider(api: &str, provider: &Value) {
+    let id = provider["id"].as_str().unwrap();
+    let current = request(api, "GET", &format!("/api/v1/providers/{id}"), Value::Null).await;
+    request(
+        api,
+        "DELETE",
+        &format!("/api/v1/providers/{id}?revision={}", current["revision"]),
+        Value::Null,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn usenet_client_kinds_reach_specific_guidance_through_real_status() {
+    let path = std::env::temp_dir().join(format!("hrrdarr-health-usenet-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let scratch = Scratch(path);
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let key = Arc::new(providers::CredentialKey::from_hex(&"5a".repeat(32)).unwrap());
+    let (routes, client) = providers::router_with_refresh(db.clone(), Some(key));
+    let (api, server) =
+        serve(routes.merge(hrrdarr::completed_download_handling::router(db.clone()))).await;
+    let peer = Usenet::default();
+    let (endpoint, peer_server) = serve(
+        Router::new()
+            .fallback(axum::routing::any(usenet))
+            .with_state(peer.clone()),
+    )
+    .await;
+    let qbit = Peer::default();
+    let (qbit_endpoint, qbit_server) =
+        serve(Router::new().fallback(get(probe)).with_state(qbit.clone())).await;
+    let tv = || evaluate_current(&db, &client, MediaDomain::Tv);
+    let reason = |outcome: Result<Option<hrrdarr::health_detectors::DetectorIssue>, &str>| {
+        outcome.unwrap().unwrap().reason
+    };
+
+    // Movie-only clients of both kinds are never probed by, and never shape, TV guidance.
+    request(
+        &api,
+        "POST",
+        "/api/v1/providers",
+        usenet_input("sabnzbd", &endpoint, false),
+    )
+    .await;
+    request(
+        &api,
+        "POST",
+        "/api/v1/providers",
+        usenet_input("nzbget", &endpoint, false),
+    )
+    .await;
+    // No TV client: the classifier's existing vacuous default, unchanged by this fix.
+    assert_eq!(reason(tv().await), "cdh_undefined_sabnzbd");
+    assert!(
+        evaluate_current(&db, &client, MediaDomain::Movies)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(peer.sab_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(peer.nzbget_calls.load(Ordering::SeqCst), 0);
+
+    // SABnzbd-only TV: a movie-only NZBGet would turn this generic if it leaked into TV.
+    let tv_sab = request(
+        &api,
+        "POST",
+        "/api/v1/providers",
+        usenet_input("sabnzbd", &endpoint, true),
+    )
+    .await;
+    assert_eq!(reason(tv().await), "cdh_undefined_sabnzbd");
+    assert!(
+        peer.sab_calls.load(Ordering::SeqCst) > 0,
+        "real status probe"
+    );
+    assert_eq!(peer.nzbget_calls.load(Ordering::SeqCst), 0);
+    peer.fail.store(1, Ordering::SeqCst);
+    assert_eq!(
+        tv().await,
+        Err("check_failed"),
+        "a failed SABnzbd probe is unevaluated, not a kind-specific warning"
+    );
+    peer.fail.store(0, Ordering::SeqCst);
+
+    // Mixed usenet kinds keep generic guidance.
+    request(
+        &api,
+        "POST",
+        "/api/v1/providers",
+        usenet_input("nzbget", &endpoint, true),
+    )
+    .await;
+    assert_eq!(reason(tv().await), "cdh_undefined");
+
+    // NZBGet-only TV: the movie-only SABnzbd still does not count.
+    delete_provider(&api, &tv_sab).await;
+    let sab_before = peer.sab_calls.load(Ordering::SeqCst);
+    assert_eq!(reason(tv().await), "cdh_undefined_nzbget");
+    assert!(
+        peer.nzbget_calls.load(Ordering::SeqCst) > 0,
+        "real status probe"
+    );
+    assert_eq!(peer.sab_calls.load(Ordering::SeqCst), sab_before);
+    peer.fail.store(2, Ordering::SeqCst);
+    assert_eq!(
+        tv().await,
+        Err("check_failed"),
+        "a failed NZBGet probe is unevaluated, not a kind-specific warning"
+    );
+    peer.fail.store(0, Ordering::SeqCst);
+
+    // A torrent client beside a usenet client keeps generic guidance.
+    let tv_qbit = request(
+        &api,
+        "POST",
+        "/api/v1/providers",
+        provider_input(&qbit_endpoint, true),
+    )
+    .await;
+    assert_eq!(reason(tv().await), "cdh_undefined");
+    assert!(qbit.calls.load(Ordering::SeqCst) > 0);
+    delete_provider(&api, &tv_qbit).await;
+    assert_eq!(reason(tv().await), "cdh_undefined_nzbget");
+
+    // Confirmed handling clears the migration warning for a specific kind as well.
+    let settings = request(
+        &api,
+        "GET",
+        "/api/v1/tv/completed-download-handling",
+        Value::Null,
+    )
+    .await;
+    request(
+        &api,
+        "PUT",
+        "/api/v1/tv/completed-download-handling",
+        json!({"enabled":true,"revision":settings["revision"]}),
+    )
+    .await;
+    assert!(tv().await.unwrap().is_none());
+    let settings = request(
+        &api,
+        "GET",
+        "/api/v1/tv/completed-download-handling",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(settings["defined"], true, "{settings}");
+    server.stop().await;
+    peer_server.stop().await;
+    qbit_server.stop().await;
+}
+
+/// Non-loopback precedence through a real probe. Linux routes a connection to the unspecified
+/// address 0.0.0.0 to the local host, so the owned loopback peer answers while the configured
+/// endpoint is, by its literal, not a loopback endpoint.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn non_loopback_usenet_client_keeps_nonlocal_precedence() {
+    let path =
+        std::env::temp_dir().join(format!("hrrdarr-health-nonlocal-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let scratch = Scratch(path);
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let key = Arc::new(providers::CredentialKey::from_hex(&"5b".repeat(32)).unwrap());
+    let (routes, client) = providers::router_with_refresh(db.clone(), Some(key));
+    let (api, server) = serve(routes).await;
+    let peer = Usenet::default();
+    let (endpoint, peer_server) = serve(
+        Router::new()
+            .fallback(axum::routing::any(usenet))
+            .with_state(peer.clone()),
+    )
+    .await;
+    let unspecified = endpoint.replace("127.0.0.1", "0.0.0.0");
+    for implementation in ["sabnzbd", "nzbget"] {
+        let loopback = request(
+            &api,
+            "POST",
+            "/api/v1/providers",
+            usenet_input(implementation, &endpoint, true),
+        )
+        .await;
+        let nonlocal = request(
+            &api,
+            "POST",
+            "/api/v1/providers",
+            usenet_input(implementation, &unspecified, true),
+        )
+        .await;
+        // Every TV client has the same specific kind, yet the non-loopback warning wins.
+        assert_eq!(
+            evaluate_current(&db, &client, MediaDomain::Tv)
+                .await
+                .unwrap()
+                .unwrap()
+                .reason,
+            "cdh_undefined_nonlocal",
+            "{implementation}"
+        );
+        delete_provider(&api, &nonlocal).await;
+        assert_eq!(
+            evaluate_current(&db, &client, MediaDomain::Tv)
+                .await
+                .unwrap()
+                .unwrap()
+                .reason,
+            format!("cdh_undefined_{implementation}")
+        );
+        delete_provider(&api, &loopback).await;
+    }
+    assert!(peer.sab_calls.load(Ordering::SeqCst) >= 2);
+    assert!(peer.nzbget_calls.load(Ordering::SeqCst) >= 2);
+    server.stop().await;
+    peer_server.stop().await;
+}

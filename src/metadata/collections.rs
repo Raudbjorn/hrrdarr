@@ -56,6 +56,7 @@ impl std::fmt::Debug for CollectionImage {
 }
 impl CollectionImage {
     /// Source metadata only. Consumers must independently validate origin before fetching.
+    #[cfg(test)]
     pub(crate) fn source_url(&self) -> &str {
         &self.source_url
     }

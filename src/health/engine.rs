@@ -430,6 +430,10 @@ async fn publish_deferred(
                     let old = issue(&tx,&member.identity).await?;
                     match (&old,&new) {
                         (None,Some(v)) => transition(&tx,cmd,v,"issue",in_grace,timestamp).await?,
+                        // Escalation of a still-unhealthy check is a new issue, so targets that
+                        // filter out warnings learn of the error. Equal severities (repeats and
+                        // message-only changes) and downgrades update the observation silently.
+                        (Some(o),Some(v)) if v.severity.number() > o.severity.number() => transition(&tx,cmd,v,"issue",in_grace,timestamp).await?,
                         (Some(v),None) => transition(&tx,cmd,v,"restored",in_grace,timestamp).await?,
                         _ => {}
                     }
