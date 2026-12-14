@@ -288,6 +288,7 @@ test('the authorization section is accessible and renders the verification addre
   assert.match(panel,/aria-expanded=\{authFor===l\.id\}/);
   // The countdown ticks every second, so it is not a live region.
   assert.doesNotMatch(panel,/role="status"[^>]*>\{formatCountdown/);
+});
 
 test('chunked search progress distinguishes pending, partial, admitted and blocked work',()=>{
   const p=(search_progress,total,done,queued)=>({search_progress,search_targets_total:total,search_targets_admitted:done,search_commands_admitted:queued});
