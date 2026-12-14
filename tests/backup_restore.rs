@@ -604,7 +604,14 @@ async fn manual_and_scheduled_backups_publish_verified_archives_without_key_mate
     .await
     .unwrap_err();
     assert_eq!(failure.0, "backup_too_large");
-    assert_eq!(names_in(&folder.join(".staging")), Vec::<String>::new());
+    // Reasoning: this failure happens on the async path, where staging is removed on the
+    // blocking pool without being awaited (so a stalled mount cannot block the request); the
+    // removal is still required, just not before the call returns.
+    let give_up = std::time::Instant::now() + Duration::from_secs(10);
+    while !names_in(&folder.join(".staging")).is_empty() {
+        assert!(std::time::Instant::now() < give_up, "staging removed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Explicit delete removes exactly one archive.
     let (status, _) = call(

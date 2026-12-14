@@ -83,6 +83,9 @@ The worker runs each backup inside one iteration:
    budget fails the backup (`backup_timeout`) and is never followed by publication. Then publish
    by hard link (no-clobber; falls back to an existence-checked rename) into the type folder and
    `fsync` the directory. Staging is used and removed by its resolved location, on every path.
+   A failure on the asynchronous path (or a cancelled backup) hands staging removal to the
+   blocking pool without waiting for it, so a stalled backup mount cannot block the failing
+   request; a removal lost at shutdown is swept later as stale staging (older than 24 hours).
 7. Only then, and only for `scheduled` and `update` types, remove backups of the **same type**
    older than `retention_days` (1–90, default 28). Manual backups are only deleted explicitly.
    Files whose names are not generated backup names, and symlinks, are never listed or pruned.

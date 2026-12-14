@@ -170,13 +170,47 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Removes a private staging directory on every exit path.
-struct Staging(PathBuf);
+/// A private staging directory, used and removed by its resolved path. Removal is filesystem I/O
+/// that can block on an unresponsive backup mount, so it never runs on an async worker: blocking
+/// code removes it with [`Staging::discard_blocking`]; any other drop (an error or cancellation
+/// on an async path) hands removal to the blocking pool and does not wait for it. A removal lost
+/// at runtime shutdown is swept as stale staging by a later backup.
+struct Staging(Option<PathBuf>);
+impl Staging {
+    fn path(&self) -> &Path {
+        self.0
+            .as_deref()
+            .expect("staging path is present until discarded")
+    }
+    /// Blocking. Removes the directory now; for use on a blocking thread only.
+    fn discard_blocking(mut self) {
+        if let Some(path) = self.0.take() {
+            remove_staging(&path);
+        }
+    }
+}
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            if e.kind() != io::ErrorKind::NotFound {
-                eprintln!("event=backup_staging_cleanup_failed kind={:?}", e.kind());
-            }
+        let Some(path) = self.0.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            // Fire-and-forget: the failing request must not wait on a stalled filesystem.
+            Ok(handle) => drop(handle.spawn_blocking(move || remove_staging(&path))),
+            Err(_) => remove_staging(&path),
+        }
+    }
+}
+fn remove_staging(path: &Path) {
+    // Test hooks are keyed by the backup folder: `<folder>/.staging/<id>`.
+    #[cfg(test)]
+    super::aliases::hooks::run(
+        path.parent().and_then(Path::parent).unwrap_or(path),
+        "staging-cleanup",
+    );
+    if let Err(e) = fs::remove_dir_all(path) {
+        if e.kind() != io::ErrorKind::NotFound {
+            eprintln!("event=backup_staging_cleanup_failed kind={:?}", e.kind());
         }
     }
 }
@@ -205,7 +239,7 @@ fn prepare(folder: &Path, backup_type: BackupType) -> io::Result<(PathBuf, Stagi
     private_dir(&staging)?;
     // Staging is used and removed by its resolved location, so a backup-folder symlink
     // retargeted later cannot redirect writes or cleanup to another directory.
-    Ok((type_dir, Staging(fs::canonicalize(&staging)?)))
+    Ok((type_dir, Staging(Some(fs::canonicalize(&staging)?))))
 }
 
 struct Digest {
@@ -665,7 +699,7 @@ async fn run(
             .await
             .map_err(|_| FOLDER)?
             .map_err(|_| FOLDER)?;
-    let snapshot = staging.0.join(DATABASE_NAME);
+    let snapshot = staging.path().join(DATABASE_NAME);
     match source {
         Source::Live => {
             let conn = db.connect().await.map_err(|_| STORAGE)?;
@@ -741,25 +775,34 @@ async fn run(
             INVALID
         })?;
     let work_snapshot = snapshot.clone();
-    let staging_dir = staging.0.clone();
+    let staging_dir = staging.path().to_path_buf();
     let publish_folder = folder.clone();
     let (staging, partial, size) = tokio::task::spawn_blocking(move || {
-        // `staging` is returned on success and dropped (removed) on every failure.
-        // The snapshot is closed and self-contained (no -wal/-journal) from here on.
-        let digest = digest(&work_snapshot, deadline)?;
-        if digest.size > limits.max_database_bytes {
-            return Err(TOO_LARGE);
+        // `staging` is returned on success and removed here, on this thread, on every failure.
+        let archive = || {
+            // The snapshot is closed and self-contained (no -wal/-journal) from here on.
+            let digest = digest(&work_snapshot, deadline)?;
+            if digest.size > limits.max_database_bytes {
+                return Err(TOO_LARGE);
+            }
+            let manifest = manifest(backup_type, created_at, &facts, &digest, encrypted);
+            let (partial, size) = write_archive(
+                &staging_dir,
+                &manifest,
+                &work_snapshot,
+                &digest,
+                &limits,
+                deadline,
+            )?;
+            Ok((partial, size))
+        };
+        match archive() {
+            Ok((partial, size)) => Ok((staging, partial, size)),
+            Err(failure) => {
+                staging.discard_blocking();
+                Err(failure)
+            }
         }
-        let manifest = manifest(backup_type, created_at, &facts, &digest, encrypted);
-        let (partial, size) = write_archive(
-            &staging_dir,
-            &manifest,
-            &work_snapshot,
-            &digest,
-            &limits,
-            deadline,
-        )?;
-        Ok((staging, partial, size))
     })
     .await
     .map_err(|_| ARCHIVE)??;
@@ -774,32 +817,35 @@ async fn run(
         .await
         .map_err(destination_refusal)?;
     let (published, pruned) = tokio::task::spawn_blocking(move || {
-        let _staging = staging;
-        if Instant::now() > deadline {
-            return Err(TIMEOUT);
-        }
-        let name = publish(&partial, &type_dir, created_at)?;
-        let backup = BackupFile {
-            id: backup_id(backup_type, &name),
-            name,
-            backup_type,
-            size_bytes: size,
-            created_at,
-        };
-        // Retention runs only after a successful publish, and never for manual backups.
-        let pruned = if backup_type == BackupType::Manual {
-            0
-        } else {
-            prune(
-                &publish_folder,
+        let outcome = (|| {
+            if Instant::now() > deadline {
+                return Err(TIMEOUT);
+            }
+            let name = publish(&partial, &type_dir, created_at)?;
+            let backup = BackupFile {
+                id: backup_id(backup_type, &name),
+                name,
                 backup_type,
-                retention_days,
-                &backup.name,
-                now(),
-                deadline,
-            )
-        };
-        Ok((backup, pruned))
+                size_bytes: size,
+                created_at,
+            };
+            // Retention runs only after a successful publish, and never for manual backups.
+            let pruned = if backup_type == BackupType::Manual {
+                0
+            } else {
+                prune(
+                    &publish_folder,
+                    backup_type,
+                    retention_days,
+                    &backup.name,
+                    now(),
+                    deadline,
+                )
+            };
+            Ok((backup, pruned))
+        })();
+        staging.discard_blocking();
+        outcome
     })
     .await
     .map_err(|_| ARCHIVE)??;
@@ -1101,10 +1147,11 @@ mod tests {
                 .map(|e| e.map(|e| e.unwrap().file_name()).collect())
                 .unwrap_or_default()
         };
-        assert!(
-            entries(folder.join(STAGING)).is_empty(),
-            "staging removed on failure"
-        );
+        // Staging dropped on the async path is removed on the blocking pool, not awaited.
+        while !entries(folder.join(STAGING)).is_empty() {
+            assert!(Instant::now() < give_up, "staging removed on failure");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         // Released after the budget: the late recheck finishes and frees the slot, and nothing
         // is published.
         release.send(()).unwrap();
@@ -1117,6 +1164,86 @@ mod tests {
             entries(folder.join("manual")).is_empty(),
             "nothing published"
         );
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staging_cleanup_after_an_async_failure_never_blocks_the_request() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let base =
+            std::env::temp_dir().join(format!("hrrdarr-staging-drop-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let base = fs::canonicalize(&base).unwrap();
+        let folder = base.join("Backups");
+        struct Cleanup(PathBuf, PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                super::super::aliases::hooks::remove(&self.1);
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone(), folder.clone());
+        let db = db::Database::open_local(&base.join("hrrdarr.db"))
+            .await
+            .unwrap();
+        // Stands in for remove_dir_all on an unresponsive backup mount.
+        let entered = Arc::new(AtomicUsize::new(0));
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = Mutex::new(stalled);
+        let counter = entered.clone();
+        super::super::aliases::hooks::install(&folder, "staging-cleanup", move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = stalled
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(60));
+        });
+        // The database bound fails on the async path, after staging exists.
+        let limits = BackupLimits {
+            max_database_bytes: 1024,
+            ..BackupLimits::command()
+        };
+        let started = Instant::now();
+        let failure = tokio::time::timeout(
+            Duration::from_secs(10),
+            create_backup(&db, BackupType::Manual, limits),
+        )
+        .await
+        .expect("the failure returns while staging cleanup is still stalled")
+        .unwrap_err();
+        assert_eq!(failure.0, "backup_too_large");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the request did not wait on the stalled cleanup"
+        );
+        let entries = |dir: PathBuf| -> Vec<_> {
+            fs::read_dir(dir)
+                .map(|e| e.map(|e| e.unwrap().file_name()).collect())
+                .unwrap_or_default()
+        };
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while entered.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < give_up,
+                "cleanup handed to the blocking pool"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            entries(folder.join(STAGING)).len(),
+            1,
+            "cleanup still stalled"
+        );
+        release.send(()).unwrap();
+        while !entries(folder.join(STAGING)).is_empty() {
+            assert!(
+                Instant::now() < give_up,
+                "staging removed once the stall clears"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(entered.load(Ordering::SeqCst), 1);
     }
     #[test]
     fn expired_inventory_never_reports_a_missing_backup_or_empty_list() {
