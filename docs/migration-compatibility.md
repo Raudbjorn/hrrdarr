@@ -16,6 +16,11 @@ renumbered or rewritten. Unknown or mixed histories are refused.
 | PR #32 `3987479`, tracker/receipts at 79–80 | Existing entries retained; Wanted timestamps, root health, backups, import lists and search-on-add appended through 85 | 85 |
 | PR #32 `8032213`, tracker/receipts at 82–83 | Existing entries retained; import lists and search-on-add appended at 84–85 | 85 |
 
+Download-client capacity (`0092_download_client_capacity.sql`), import-list admission
+(`0094_import_list_admission.sql`) and then collection search-on-add (`0093_collection_search.sql`,
+registered after 0094) each append one entry to every supported history, so final versions are 88,
+or 92 for the original-main/legacy history.
+
 The supported histories converge to compatible application schemas while keeping
 their own ledger identities. The normal transactional runner validates a backup
 before applying pending migrations. The two PR #32 histories upgrade normally

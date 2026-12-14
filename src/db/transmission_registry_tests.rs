@@ -123,7 +123,7 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
     // The real runner applies 0062; existing provider rows are untouched and checks pass.
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 87); // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
+    assert_eq!(version(&c).await?, 88); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     for (index, (sql, expected)) in TABLES[..5].iter().zip(&before).enumerate() {
         let mut expected = expected.clone();
         if index == 1 {
@@ -295,6 +295,6 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
     drop(c);
     drop(db);
     let db = Database::open_local(&path).await?;
-    assert_eq!(version(&db.connect().await?).await?, 87); // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
+    assert_eq!(version(&db.connect().await?).await?, 88); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     Ok(())
 }

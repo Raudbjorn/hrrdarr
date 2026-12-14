@@ -374,4 +374,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "import_list_admission",
         include_str!("../../migrations/0094_import_list_admission.sql"),
     ),
+    (
+        "collection_search",
+        include_str!("../../migrations/0093_collection_search.sql"),
+    ),
 ];

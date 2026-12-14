@@ -95,7 +95,15 @@ pub struct Driver {
 }
 #[doc(hidden)]
 pub async fn start_driven(db: Arc<Database>, client: RefreshClient) -> Result<Driver> {
-    let metadata = default_metadata()?;
+    start_driven_with_metadata(db, client, default_metadata()?).await
+}
+/// As [`start_driven`], with the metadata client the worker's refresh commands use.
+#[doc(hidden)]
+pub async fn start_driven_with_metadata(
+    db: Arc<Database>,
+    client: RefreshClient,
+    metadata: Arc<crate::metadata::MetadataClient>,
+) -> Result<Driver> {
     let owner = acquire(&db, &client).await?;
     Ok(Driver {
         db,
@@ -320,6 +328,11 @@ async fn step(
 ) -> Result<bool> {
     // A prior local storage failure can leave an interrupted claim. There is no other worker.
     recover(db, "storage_error").await?;
+    // Durable collection search-on-add intents become queued search commands before the claim.
+    // Each intent records its own deferral; a storage failure here must not stall other work.
+    if let Err(error) = collection_search::admit_due(db, client).await {
+        eprintln!("event=collection_search_admission_error code={}", error.1);
+    }
     let Some(command) = claim(db).await? else {
         return Ok(false);
     };

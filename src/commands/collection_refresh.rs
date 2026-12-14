@@ -2,6 +2,8 @@
 //! and, for monitored collections with a complete policy, adds missing members to the library.
 //! One active command at a time (unique index); a run may span several worker slices via a cursor.
 //! Scheduled once per interval when collections exist; manual runs are always admitted.
+//! Additions, their search-on-add intents and this command's addition counters commit together
+//! per collection, so a crash cannot leave counted work without its durable intent.
 use super::*;
 use crate::{
     collections,
@@ -47,13 +49,25 @@ pub struct CollectionRefreshCommand {
     pub collections_checked: i64,
     pub collections_failed: i64,
     pub movies_added: i64,
-    /// Added movies whose collection requested search-on-add. Counted, not submitted here.
+    /// Added movies whose collection requested search-on-add; each committed a durable search
+    /// intent together with the addition.
+    pub searches_requested: i64,
+    /// Of those intents, how many still await admission or have an admitted search that has not
+    /// finished. Derived from durable intents and search commands; settles to zero.
     pub searches_pending: i64,
     #[serde(skip)]
     #[ts(skip)]
     cursor: i64,
 }
-const COLUMNS: &str = "id,origin,status,attempts,created_at,started_at,completed_at,error_code,collections_checked,collections_failed,movies_added,searches_pending,cursor";
+/// The stored `searches_pending` column keeps its historical name for schema compatibility across
+/// supported lineages (migration 0093); it counts committed intents and is exposed as
+/// `searches_requested`. The outstanding count is derived.
+fn columns() -> String {
+    format!(
+        "id,origin,status,attempts,created_at,started_at,completed_at,error_code,collections_checked,collections_failed,movies_added,searches_pending,cursor,(SELECT count(*) FROM collection_search_requests q WHERE q.refresh_command_id=collection_refresh_commands.id AND {})",
+        collections::OUTSTANDING_SEARCH
+    )
+}
 fn row(r: libsql::Row) -> Result<CollectionRefreshCommand> {
     Ok(CollectionRefreshCommand {
         id: Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| bad())?,
@@ -72,14 +86,18 @@ fn row(r: libsql::Row) -> Result<CollectionRefreshCommand> {
         collections_checked: r.get(8)?,
         collections_failed: r.get(9)?,
         movies_added: r.get(10)?,
-        searches_pending: r.get(11)?,
+        searches_requested: r.get(11)?,
         cursor: r.get(12)?,
+        searches_pending: r.get(13)?,
     })
 }
 async fn read(c: &Connection, id: Uuid) -> Result<CollectionRefreshCommand> {
     row(c
         .query(
-            &format!("SELECT {COLUMNS} FROM collection_refresh_commands WHERE id=?"),
+            &format!(
+                "SELECT {} FROM collection_refresh_commands WHERE id=?",
+                columns()
+            ),
             [id.to_string()],
         )
         .await?
@@ -106,7 +124,10 @@ pub(super) fn router(db: Arc<Database>) -> Router {
 async fn enqueue(c: &Connection, origin: &str, timestamp: i64) -> Result<CollectionRefreshCommand> {
     if let Some(r) = c
         .query(
-            &format!("SELECT {COLUMNS} FROM collection_refresh_commands WHERE status IN ('queued','running','retry_wait')"),
+            &format!(
+                "SELECT {} FROM collection_refresh_commands WHERE status IN ('queued','running','retry_wait')",
+                columns()
+            ),
             (),
         )
         .await?
@@ -153,7 +174,10 @@ async fn list(
         .get(0)?;
     let mut rows = c
         .query(
-            &format!("SELECT {COLUMNS} FROM collection_refresh_commands ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?"),
+            &format!(
+                "SELECT {} FROM collection_refresh_commands ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
+                columns()
+            ),
             params![i64::from(q.limit), i64::from(q.offset)],
         )
         .await?;
@@ -252,8 +276,7 @@ pub(super) async fn run(
         .await
         .map_err(map)?;
     let mut cursor = command.cursor;
-    let (mut checked, mut failed, mut unavailable, mut added, mut searches) =
-        (0i64, 0i64, 0i64, 0i64, 0i64);
+    let (mut checked, mut failed, mut unavailable, mut added) = (0i64, 0i64, 0i64, 0i64);
     // Set when a rate limit or busy lane stops the slice: the collection that met it is not
     // settled (the cursor stays before it) and the command is requeued instead of burning through
     // the catalog.
@@ -267,12 +290,30 @@ pub(super) async fn run(
                 let tx = c
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .await?;
-                match collections::apply_graph(&tx, *collection_id, &graph).await {
-                    Ok((n, s)) => {
+                let applied = async {
+                    let (movies, searches) = collections::apply_graph(
+                        &tx,
+                        *collection_id,
+                        &graph,
+                        Some(&id.to_string()),
+                    )
+                    .await
+                    .map_err(map)?;
+                    if movies > 0 {
+                        tx.execute(
+                            "UPDATE collection_refresh_commands SET movies_added=movies_added+?,searches_pending=searches_pending+? WHERE id=?",
+                            params![movies, searches, id.to_string()],
+                        )
+                        .await?;
+                    }
+                    Ok::<_, Error>(movies)
+                }
+                .await;
+                match applied {
+                    Ok(movies) => {
                         tx.commit().await?;
                         checked += 1;
-                        added += n;
-                        searches += s;
+                        added += movies;
                     }
                     Err(e) => {
                         tx.rollback().await?;
@@ -301,7 +342,8 @@ pub(super) async fn run(
         }
         cursor = *collection_id;
     }
-    let progress = "collections_checked=collections_checked+?,collections_failed=collections_failed+?,movies_added=movies_added+?,searches_pending=searches_pending+?,cursor=?";
+    // Additions were counted in their own transactions above.
+    let progress = "collections_checked=collections_checked+?,collections_failed=collections_failed+?,cursor=?";
     if let Some(delay) = retry_after {
         let timestamp = now()?;
         let gave_up = command
@@ -310,7 +352,7 @@ pub(super) async fn run(
         if !gave_up {
             c.execute(
                 &format!("UPDATE collection_refresh_commands SET {progress},status='queued',next_attempt_at=? WHERE id=? AND status='running'"),
-                params![checked, failed, added, searches, cursor, timestamp + delay, id.to_string()],
+                params![checked, failed, cursor, timestamp + delay, id.to_string()],
             )
             .await?;
             eprintln!("event=collection_refresh_retry command_id={id} delay_seconds={delay}");
@@ -328,7 +370,7 @@ pub(super) async fn run(
     if more && !gave_up {
         c.execute(
             &format!("UPDATE collection_refresh_commands SET {progress},status='queued',next_attempt_at=max(next_attempt_at+1,?) WHERE id=? AND status='running'"),
-            params![checked, failed, added, searches, cursor, now()?, id.to_string()],
+            params![checked, failed, cursor, now()?, id.to_string()],
         )
         .await?;
         return Ok(());
@@ -341,8 +383,6 @@ pub(super) async fn run(
         params![
             checked,
             failed,
-            added,
-            searches,
             cursor,
             if all_unavailable { "failed" } else { "succeeded" },
             now()?,

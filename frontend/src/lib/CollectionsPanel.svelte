@@ -11,7 +11,7 @@
   } from './api';
   import {
     AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, draftDirty, draftOf, isActive, lastSyncLabel,
-    libraryMonitorPatch, listQuery, monitorPatch, pageCount, policyPatch, policySummary, refreshSummary, statusText, toggleId,
+    libraryMonitorPatch, listQuery, monitorPatch, pageCount, nextSearchPollDelay, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, SEARCH_POLL_MIN_MS, searchesOutstanding, searchRequestText, visibleSelection, statusText, toggleId,
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
 
@@ -26,6 +26,7 @@
   let draft = $state<PolicyDraft>({ qualityProfileId: '', rootFolderId: '', minimumAvailability: '', searchOnAdd: false, tagIds: [] });
   let write = $state<SettingsWriteState>('idle'), writeError = $state(''), notice = $state('');
   let refresh = $state<CollectionRefreshCommand | null>(null), refreshError = $state(''), refreshStarting = $state(false), watching = $state(false);
+  let searchPollError = $state('');
   let listVersion = 0, detailVersion = 0, pollTimer: ReturnType<typeof setTimeout> | undefined, pollVersion = 0, alive = true;
 
   const profileNames = $derived(new Map(profiles.map(p => [p.id, p.name] as [number, string])));
@@ -65,8 +66,7 @@
     if (!result.ok) { listError = `Collections could not be loaded: ${result.error}`; return; }
     if (result.data.items.length === 0 && result.data.total > 0 && page > 0) { page = pageCount(result.data.total) - 1; void loadList(); return; }
     items = result.data.items; total = result.data.total; loadedOnce = true;
-    const visible = new Set(items.map(i => i.id));
-    selected = selected.filter(id => visible.has(id));
+    selected = visibleSelection(selected, items);
   }
 
   async function loadDetail(id: number, resetDraft: boolean) {
@@ -172,6 +172,36 @@
     if (latest && isActive(latest.status)) watch(latest);
   }
 
+  // Search-on-add progress: re-read the list and the open collection while searches are
+  // outstanding, backing off from 2 s to 30 s; stops at zero or on unmount (effect cleanup).
+  // The settings draft is never reset, writes own their readback, and a newer load wins.
+  async function pollSearchProgress() {
+    if (write !== 'idle') return;
+    const listAt = listVersion, detailAt = detailVersion, id = detailId;
+    const [list, one] = await Promise.all([
+      listCollections(listQuery(filter, appliedText, page)),
+      id === null ? Promise.resolve(null) : getCollection(id),
+    ]);
+    if (!alive || write !== 'idle') return;
+    const failure = !list.ok ? list.error : one && !one.ok ? one.error : '';
+    searchPollError = failure ? `Search progress could not be refreshed (${failure}); trying again.` : '';
+    if (list.ok && listAt === listVersion) { items = list.data.items; total = list.data.total; selected = visibleSelection(selected, items); }
+    if (one?.ok && detailAt === detailVersion && detailId === id) detail = one.data;
+  }
+  const outstanding = $derived(searchesOutstanding(detail, items));
+  $effect(() => {
+    if (!outstanding) { searchPollError = ''; return; }
+    let delay = SEARCH_POLL_MIN_MS, timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
+    const tick = async () => {
+      await pollSearchProgress();
+      if (stopped || !alive) return;
+      delay = nextSearchPollDelay(delay);
+      timer = setTimeout(tick, delay);
+    };
+    timer = setTimeout(tick, delay);
+    return () => { stopped = true; clearTimeout(timer); };
+  });
+
   onMount(() => {
     void loadList(); void loadLookups(); void resumeRefresh();
     return () => { alive = false; ++listVersion; ++detailVersion; stopPolling(); };
@@ -180,7 +210,7 @@
 
 <section aria-label="Collections" aria-busy={loading}>
   <h2>Collections</h2>
-  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds the collection's known missing movies to the library, and later refreshes add new ones. There is no artwork. “Search on add” is recorded and counted as pending searches, but searches are not submitted yet.</p>
+  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds the collection's known missing movies to the library, and later refreshes add new ones. There is no artwork. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
 
   <div role="group" aria-label="Refresh collections">
     <button onclick={startRefresh} disabled={refreshRunning}>Refresh collections</button>
@@ -200,6 +230,7 @@
   </form>
 
   {#if lookupError}<p role="alert">{lookupError}</p>{/if}
+  {#if searchPollError}<p role="status" aria-live="polite">{searchPollError}</p>{/if}
   {#if writeError}<p role="alert">{writeError}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if write === 'busy'}<p role="status">Saving…</p>{/if}
@@ -224,7 +255,7 @@
             <input type="checkbox" aria-label={`Select ${c.title}`} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
             <strong>{c.title}</strong>
             <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
-            <span>{countsLabel(c)}</span> · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
+            <span>{countsLabel(c)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
             <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? 'Hide' : 'Details for'} {c.title}</button>
           </li>
         {/each}
@@ -244,7 +275,7 @@
       {#if detail}
         <h3>{detail.title}</h3>
         {#if detail.overview}<p>{detail.overview}</p>{/if}
-        <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)} · {lastSyncLabel(detail.last_info_sync)}</p>
+        <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
 
         <form aria-label="Collection settings" onsubmit={e => { e.preventDefault(); void savePolicy(); }}>
           <fieldset disabled={!idle}>
@@ -258,7 +289,7 @@
             <label>Minimum availability
               <select bind:value={draft.minimumAvailability}><option value="">Not set</option>{#each AVAILABILITIES as a}<option value={a}>{AVAILABILITY_LABELS[a]}</option>{/each}</select>
             </label>
-            <label><input type="checkbox" bind:checked={draft.searchOnAdd} /> Search on add (recorded and counted as pending; searches are not submitted yet)</label>
+            <label><input type="checkbox" bind:checked={draft.searchOnAdd} /> Search on add (each movie this collection adds is searched automatically)</label>
             <fieldset>
               <legend>Tags applied to added movies</legend>
               {#each tags as t (t.id)}
@@ -278,7 +309,7 @@
 
         <h4>In library ({inLibrary.length})</h4>
         <ul aria-label="Movies in library">
-          {#each inLibrary as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · movie {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
+          {#each inLibrary as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · movie {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}{#if m.search_request} · {searchRequestText(m.search_request)}{/if}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
         </ul>
         <h4>Missing ({missing.length})</h4>
         <ul aria-label="Missing movies">

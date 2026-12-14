@@ -87,7 +87,7 @@ async fn import_lists_upgrade_from_previous_schema_is_atomic_and_preserves_rows(
     drop(raw);
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 87); // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
+    assert_eq!(version(&c).await?, 88); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE tvdb_id=9").await,
         1
@@ -98,7 +98,7 @@ async fn import_lists_upgrade_from_previous_schema_is_atomic_and_preserves_rows(
     drop(db);
     // Reopening is a no-op.
     let db = Database::open_local(&path).await?;
-    assert_eq!(version(&db.connect().await?).await?, 87); // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
+    assert_eq!(version(&db.connect().await?).await?, 88); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     Ok(())
 }
 
@@ -380,8 +380,12 @@ async fn import_list_constraints_triggers_and_cascades() -> Result<(), Error> {
 async fn admission_migration_upgrades_every_history_and_guards_progress() -> Result<(), Error> {
     use super::published_prefix_tests::{Scratch, seed_lineage};
     for history in HISTORIES {
-        let prefix = history.len() - 1;
-        assert_eq!(history[prefix].0, "import_list_admission");
+        // Reasoning: 0093 (collection_search) is registered after 0094, so 0094 is located by name
+        // instead of being the last entry; the upgrade still applies 0094 and everything after it.
+        let prefix = history
+            .iter()
+            .position(|m| m.0 == "import_list_admission")
+            .unwrap();
         let files = Scratch::new();
         let path = files.0.join("db");
         let (raw, c) = seed_lineage(&path, history, prefix).await?;
