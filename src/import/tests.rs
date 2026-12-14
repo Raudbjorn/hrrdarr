@@ -230,7 +230,13 @@ fn progress() {
         }
     });
 }
-/// Stops and joins the OS-thread watchdog however the test body ends, including by panic.
+/// Longest runtime teardown may take after a test ends. Teardown waits for started blocking
+/// jobs, so a stalled `spawn_blocking` job (the `blocking`/`leased` case) would otherwise hang
+/// the test after its progress panic. Shorter than ABORT_GRACE, so a bounded teardown reports the
+/// original failure before the OS-thread watchdog would abort.
+const TEARDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+/// Disarms the OS-thread watchdog. It is dropped only after runtime teardown has returned, so the
+/// abort deadline stays armed through teardown on every path, including a progress panic.
 struct Watchdog {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -244,11 +250,14 @@ impl Drop for Watchdog {
         PROGRESS.with(|p| *p.borrow_mut() = None);
     }
 }
-/// Runs a test body so that every wait, including ones without their own bound (database busy
-/// handlers, blocking filesystem jobs, awaited workers), ends with the phase named once the test
-/// stops making fixture progress (issue #40): a panic when the runtime can still poll its timer,
-/// otherwise a diagnostic and process abort from an OS thread after ABORT_GRACE more.
-async fn bounded(test: &str, body: impl std::future::Future<Output = ()>) {
+/// Runs a test body on its own current-thread runtime so that every wait, including ones without
+/// their own bound (database busy handlers, blocking filesystem jobs, awaited workers), ends with
+/// the phase named once the test stops making fixture progress (issue #40):
+/// * a yielding stall panics at STALL_BUDGET;
+/// * teardown then gets TEARDOWN_BUDGET, after which started blocking jobs are abandoned;
+/// * if the runtime thread itself is stuck (synchronous work in the body, or teardown not
+///   returning), an OS thread prints a diagnostic and aborts at STALL_BUDGET + ABORT_GRACE.
+fn run_bounded(test: &str, body: impl std::future::Future<Output = ()>) {
     let shared = Arc::new(Progress {
         epoch: std::time::Instant::now(),
         steps: std::sync::atomic::AtomicU64::new(0),
@@ -259,7 +268,7 @@ async fn bounded(test: &str, body: impl std::future::Future<Output = ()>) {
     progress();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (watched, stopping, name) = (shared.clone(), stop.clone(), test.to_owned());
-    let _watchdog = Watchdog {
+    let watchdog = Watchdog {
         stop,
         thread: Some(std::thread::spawn(move || {
             while !stopping.load(std::sync::atomic::Ordering::Acquire) {
@@ -276,6 +285,28 @@ async fn bounded(test: &str, body: impl std::future::Future<Output = ()>) {
             }
         })),
     };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(bounded(test, &shared, body))
+    }));
+    let teardown = std::time::Instant::now();
+    runtime.shutdown_timeout(TEARDOWN_BUDGET);
+    if teardown.elapsed() >= TEARDOWN_BUDGET {
+        eprintln!(
+            "{}",
+            serde_json::json!({"event":"import_test_teardown_abandoned","test":test,
+            "phase":shared.phase(),"teardown_s":teardown.elapsed().as_secs()})
+        );
+    }
+    drop(watchdog);
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+async fn bounded(test: &str, shared: &Progress, body: impl std::future::Future<Output = ()>) {
     let mut body = std::pin::pin!(body);
     let mut check = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
@@ -347,55 +378,50 @@ async fn count(db: &Database, table: &str) -> i64 {
 // serially at load ~20; each opens dozens of freshly migrated databases). Each is now its own
 // test so libtest reports progress per suite. Each scratch database has its own permit. Budget: each suite < 120 s on an idle
 // host, < 300 s under heavy host load; the permit waits inside have their own 30 s deadlines,
-// and `bounded` fails any of them after STALL_BUDGET without progress. Re-observed on 2026-12-14
+// and `run_bounded` fails any of them after STALL_BUDGET without progress. Re-observed on 2026-12-14
 // at load 26-37: the restart test alone took 22-28 s (10 isolated runs) and all 35 `import::`
 // tests together took 231-304 s with one test thread (3 runs).
-#[tokio::test]
-async fn durable_path_diagnostics_persist_each_failure_boundary() {
-    bounded(
+#[test]
+fn durable_path_diagnostics_persist_each_failure_boundary() {
+    run_bounded(
         "durable_path_diagnostics_persist_each_failure_boundary",
         async {
             phase("durable_path_diagnostics");
             durable_path_diagnostics().await;
         },
-    )
-    .await;
+    );
 }
-#[tokio::test]
-async fn owned_replacements_preserve_originals_and_recover() {
-    bounded("owned_replacements_preserve_originals_and_recover", async {
+#[test]
+fn owned_replacements_preserve_originals_and_recover() {
+    run_bounded("owned_replacements_preserve_originals_and_recover", async {
         phase("owned_replacements");
         owned_cases::replacements().await;
-    })
-    .await;
+    });
 }
-#[tokio::test]
-async fn same_path_replacements_preserve_originals_and_recover() {
-    bounded(
+#[test]
+fn same_path_replacements_preserve_originals_and_recover() {
+    run_bounded(
         "same_path_replacements_preserve_originals_and_recover",
         async {
             phase("same_path_replacements");
             same_path_cases::replacements().await;
         },
-    )
-    .await;
+    );
 }
-#[tokio::test]
-async fn recycle_upgrades_retire_originals_after_commit() {
-    bounded("recycle_upgrades_retire_originals_after_commit", async {
+#[test]
+fn recycle_upgrades_retire_originals_after_commit() {
+    run_bounded("recycle_upgrades_retire_originals_after_commit", async {
         phase("recycle_upgrades");
         recycle_cases::upgrades().await;
-    })
-    .await;
+    });
 }
 
-#[tokio::test]
-async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources() {
-    bounded(
+#[test]
+fn restart_recovers_publication_commit_and_cleanup_without_losing_sources() {
+    run_bounded(
         "restart_recovers_publication_commit_and_cleanup_without_losing_sources",
         restart_recovery(),
-    )
-    .await;
+    );
 }
 async fn restart_recovery() {
     phase("manual_hidden_extension_mapping");
