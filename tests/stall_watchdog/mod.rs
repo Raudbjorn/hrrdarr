@@ -105,6 +105,25 @@ fn schedstat(tid: &str) -> Option<(u64, u64)> {
     let mut fields = text.split_whitespace().map(|f| f.parse::<u64>().ok());
     Some((fields.next()??, fields.next()??))
 }
+/// The scheduler sample a stall is measured from: the one taken when the heartbeat last
+/// advanced. Watch ticks while the heartbeat is stuck leave it alone, so a stall's on-CPU and
+/// run-queue deltas cover the whole stall rather than its last watch interval (review on #98).
+struct StallBaseline<S> {
+    beat: u64,
+    sample: S,
+}
+impl<S> StallBaseline<S> {
+    fn new(beat: u64, sample: S) -> Self {
+        Self { beat, sample }
+    }
+    /// Takes a new sample only if the heartbeat moved since the current one.
+    fn observe(&mut self, beat: u64, sample: impl FnOnce() -> S) {
+        if beat != self.beat {
+            self.beat = beat;
+            self.sample = sample();
+        }
+    }
+}
 /// Runtime thread ids come from `/proc/thread-self` -> `<pid>/task/<tid>`.
 fn current_tid() -> Option<String> {
     let link = std::fs::read_link("/proc/thread-self").ok()?;
@@ -152,15 +171,15 @@ impl Watchdog {
             // Sample taken when the heartbeat last advanced: the start of any stall window. It is
             // not refreshed while the heartbeat is stuck below the threshold, so the deltas cover
             // the whole stall (to WATCH_INTERVAL precision), not only its last interval.
-            let mut healthy = schedstat(&tid);
-            let mut last_beat = shared.last_beat_ms.load(Ordering::Acquire);
+            let mut baseline =
+                StallBaseline::new(shared.last_beat_ms.load(Ordering::Acquire), schedstat(&tid));
             while !flag.load(Ordering::Acquire) {
                 std::thread::sleep(WATCH_INTERVAL);
                 let age = shared
                     .now_ms()
                     .saturating_sub(shared.last_beat_ms.load(Ordering::Acquire));
                 if age >= STALL_THRESHOLD_MS && !reported {
-                    let (on_cpu_ms, runqueue_wait_ms) = match (healthy, schedstat(&tid)) {
+                    let (on_cpu_ms, runqueue_wait_ms) = match (baseline.sample, schedstat(&tid)) {
                         (Some((cpu0, wait0)), Some((cpu1, wait1))) => (
                             Some(cpu1.saturating_sub(cpu0) / 1_000_000),
                             Some(wait1.saturating_sub(wait0) / 1_000_000),
@@ -186,11 +205,9 @@ impl Watchdog {
                 } else if age < STALL_THRESHOLD_MS {
                     reported = false;
                 }
-                let beat = shared.last_beat_ms.load(Ordering::Acquire);
-                if beat != last_beat {
-                    last_beat = beat;
-                    healthy = schedstat(&tid);
-                }
+                baseline.observe(shared.last_beat_ms.load(Ordering::Acquire), || {
+                    schedstat(&tid)
+                });
             }
         });
         Self {
@@ -285,4 +302,24 @@ pub fn report() -> String {
         shared.max_client_ms.load(Ordering::Acquire),
         shared.in_flight().join(", ")
     )
+}
+
+#[test]
+fn stall_baseline_is_kept_while_the_heartbeat_is_stuck() {
+    let mut samples = 0..;
+    let mut baseline = StallBaseline::new(100, samples.next().unwrap());
+    // Heartbeat at 120 ms: a fresh sample.
+    baseline.observe(120, || samples.next().unwrap());
+    assert_eq!(baseline.sample, 1);
+    // The runtime stalls; the watchdog keeps ticking and must not move the baseline.
+    for _ in 0..8 {
+        baseline.observe(120, || samples.next().unwrap());
+    }
+    assert_eq!(
+        baseline.sample, 1,
+        "a stuck heartbeat must keep the pre-stall sample"
+    );
+    // Recovery advances the heartbeat and re-arms the baseline.
+    baseline.observe(980, || samples.next().unwrap());
+    assert_eq!(baseline.sample, 2);
 }
