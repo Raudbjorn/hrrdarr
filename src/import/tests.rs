@@ -9,6 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 struct Scratch(std::path::PathBuf);
 impl Scratch {
     fn new() -> Self {
+        progress();
         let path = std::env::temp_dir().join(format!("hrrdarr-import-recovery-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         for p in ["tv", "movies", "downloads"] {
@@ -20,6 +21,7 @@ impl Scratch {
         self.0.join(p).to_str().unwrap().to_owned()
     }
     async fn database(&self) -> Arc<Database> {
+        progress();
         Arc::new(Database::open_local(self.0.join("db")).await.unwrap())
     }
     async fn setup(&self, db: &Database) {
@@ -93,6 +95,7 @@ fn phase(name: &'static str) {
         }
         *current = (name, Some(std::time::Instant::now()));
     });
+    progress();
 }
 fn current_phase() -> &'static str {
     PHASE.with(|phase| phase.borrow().0)
@@ -157,6 +160,69 @@ async fn wait_permit_released(permit_id: u64, db: Option<&Arc<Database>>, operat
         tokio::time::sleep(PERMIT_POLL).await;
     }
 }
+/// Asserts that a finished (successful or failed) execute left no lease behind. `execute` awaits
+/// its worker task, whose future (and permit) tokio drops before waking the joiner, so this is
+/// checked immediately: a lease still held here is a leak, not a race (issue #40).
+async fn assert_released(db: &Arc<Database>, operation: &str) {
+    if permit_held(db.permit_id()) {
+        panic!(
+            "{}",
+            permit_diagnostics(
+                "lease leaked after execute returned",
+                db.permit_id(),
+                Some(db),
+                Some(operation),
+                std::time::Duration::ZERO
+            )
+            .await
+        );
+    }
+}
+/// Longest a recovery test may go without fixture progress (a scratch directory or database
+/// opened, or a phase started) before it is declared stalled. The bound is on progress, not total
+/// runtime: in a full parallel library run at host load 50-125 three of these suites legitimately
+/// exceeded a 600 s total deadline while still opening databases, so a total budget either fails
+/// slow-but-healthy runs or is too loose to catch a stall. Each step takes seconds even then.
+const STALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
+thread_local! {
+    // Count of fixture steps and when the last one happened, per test runtime thread.
+    static PROGRESS: std::cell::Cell<(u64, Option<std::time::Instant>)> =
+        const { std::cell::Cell::new((0, None)) };
+}
+fn progress() {
+    PROGRESS.with(|p| p.set((p.get().0 + 1, Some(std::time::Instant::now()))));
+}
+/// Runs a test body so that every wait, including ones without their own bound (database busy
+/// handlers, blocking filesystem jobs, awaited workers), ends in a panic naming the phase once
+/// the test stops making fixture progress (issue #40).
+async fn bounded(test: &str, body: impl std::future::Future<Output = ()>) {
+    let started = std::time::Instant::now();
+    progress();
+    let mut body = std::pin::pin!(body);
+    let mut check = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            () = &mut body => break,
+            _ = check.tick() => {
+                let (steps, last) = PROGRESS.with(std::cell::Cell::get);
+                let idle = last.map_or(std::time::Duration::ZERO, |t| t.elapsed());
+                if idle >= STALL_BUDGET {
+                    panic!(
+                        "{test}: no fixture progress for {} s after {steps} steps ({} s total); test_phase={}",
+                        idle.as_secs(),
+                        started.elapsed().as_secs(),
+                        current_phase()
+                    );
+                }
+            }
+        }
+    }
+    phase("done");
+    eprintln!(
+        "{}",
+        serde_json::json!({"event":"import_test_done","test":test,"elapsed_ms":started.elapsed().as_millis(),"steps":PROGRESS.with(std::cell::Cell::get).0})
+    );
+}
 /// Waits for an owned background import to report `complete` and then release the permit.
 async fn wait_owned_complete(db: &Arc<Database>, operation: &str) {
     let started = std::time::Instant::now();
@@ -202,30 +268,58 @@ async fn count(db: &Database, table: &str) -> i64 {
 // 215 s of it: durable_path_diagnostics 42 s, owned 67 s, same_path 72 s, recycle 33 s, observed
 // serially at load ~20; each opens dozens of freshly migrated databases). Each is now its own
 // test so libtest reports progress per suite. Each scratch database has its own permit. Budget: each suite < 120 s on an idle
-// host, < 300 s under heavy host load; the permit waits inside have their own 30 s deadlines.
+// host, < 300 s under heavy host load; the permit waits inside have their own 30 s deadlines,
+// and `bounded` fails any of them after STALL_BUDGET without progress. Re-observed on 2026-12-14
+// at load 26-37: the restart test alone took 22-28 s (10 isolated runs) and all 35 `import::`
+// tests together took 231-304 s with one test thread (3 runs).
 #[tokio::test]
 async fn durable_path_diagnostics_persist_each_failure_boundary() {
-    phase("durable_path_diagnostics");
-    durable_path_diagnostics().await;
+    bounded(
+        "durable_path_diagnostics_persist_each_failure_boundary",
+        async {
+            phase("durable_path_diagnostics");
+            durable_path_diagnostics().await;
+        },
+    )
+    .await;
 }
 #[tokio::test]
 async fn owned_replacements_preserve_originals_and_recover() {
-    phase("owned_replacements");
-    owned_cases::replacements().await;
+    bounded("owned_replacements_preserve_originals_and_recover", async {
+        phase("owned_replacements");
+        owned_cases::replacements().await;
+    })
+    .await;
 }
 #[tokio::test]
 async fn same_path_replacements_preserve_originals_and_recover() {
-    phase("same_path_replacements");
-    same_path_cases::replacements().await;
+    bounded(
+        "same_path_replacements_preserve_originals_and_recover",
+        async {
+            phase("same_path_replacements");
+            same_path_cases::replacements().await;
+        },
+    )
+    .await;
 }
 #[tokio::test]
 async fn recycle_upgrades_retire_originals_after_commit() {
-    phase("recycle_upgrades");
-    recycle_cases::upgrades().await;
+    bounded("recycle_upgrades_retire_originals_after_commit", async {
+        phase("recycle_upgrades");
+        recycle_cases::upgrades().await;
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources() {
+    bounded(
+        "restart_recovers_publication_commit_and_cleanup_without_losing_sources",
+        restart_recovery(),
+    )
+    .await;
+}
+async fn restart_recovery() {
     phase("manual_hidden_extension_mapping");
     manual_hidden_extension_filename_preserves_explicit_mapping().await;
     phase("restart_after_publication");
@@ -252,6 +346,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
         assert_eq!(count(&db, "import_history").await, 1);
         assert_eq!(stage.size(), 22);
+        assert_released(&db, &id).await;
         drop(db);
     }
     phase("interrupted_copy");
@@ -278,6 +373,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         std::fs::read(dir.path("tv/media.mkv")).unwrap(),
         b"verified-media-content"
     );
+    assert_released(&db, &id).await;
     drop(db);
     phase("publication_transaction_failure");
     // Transaction failure after physical publication retains both files and no partial DB rows.
@@ -297,11 +393,15 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         .execute_batch("DROP TRIGGER injected_import_failure")
         .await
         .unwrap();
+    // The injected failure must not strand the lease: an unrelated file operation proceeds.
+    assert_released(&db, &id).await;
+    drop(acquire_deletion_guard(&db, "after-injected-failure").unwrap());
     drop(db);
     let db = dir.database().await;
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
     assert!(!std::path::Path::new(&dir.path("downloads/media")).exists());
     assert_eq!(count(&db, "import_history").await, 1);
+    assert_released(&db, &id).await;
     drop(db);
     phase("changed_source_after_commit");
     // A changed source after DB commit is retained. Restoring the exact inode/content permits retry.
@@ -332,6 +432,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
     std::fs::remove_file(dir.path("downloads/media")).unwrap();
     std::fs::rename(dir.path("downloads/original"), dir.path("downloads/media")).unwrap();
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
+    assert_released(&db, &id).await;
     drop(db);
     phase("quarantine_without_checkpoint");
     // Quarantine rename completed, but source_retired was not checkpointed. Recovery finds the
@@ -360,6 +461,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         b"unrelated recreated source"
     );
     assert_eq!(count(&db, "import_history").await, 1);
+    assert_released(&db, &id).await;
     drop(db);
     phase("retired_without_completion");
     // Source unlink and stage cleanup happened, but the completion checkpoint did not.
@@ -391,6 +493,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
         b"new download at old path"
     );
     assert_eq!(count(&db, "import_history").await, 1);
+    assert_released(&db, &id).await;
     drop(db);
     phase("abort_keeps_lease");
     // Aborting the async waiter does not release the database owner or execution permit while
@@ -468,7 +571,7 @@ async fn restart_recovers_publication_commit_and_cleanup_without_losing_sources(
     .unwrap();
     drop(c);
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
-    phase("done");
+    assert_released(&db, &id).await;
 }
 
 #[tokio::test]
