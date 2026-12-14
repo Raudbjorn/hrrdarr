@@ -123,7 +123,7 @@ async fn blocklist_clear_schema22_upgrade_rollback_reopen_scopes_and_shared_capa
     let db = Database::open_local(&path).await?;
     assert!(db.migration_backup().is_some());
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 86); // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+    assert_eq!(version(&c).await?, 87); // Reasoning: preserved histories append download-client capacity (0092) then import-list admission (0094); fresh history is 87.
     for (i, table) in tables.iter().enumerate() {
         let mut expected = before[i].clone();
         if *table == "commands" {

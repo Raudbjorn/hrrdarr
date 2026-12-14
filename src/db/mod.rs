@@ -362,10 +362,15 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "download_client_capacity",
         include_str!("../../migrations/0092_download_client_capacity.sql"),
     ),
+    // Import-list run interruption bound and chunked search-on-add admission, file 0094.
+    (
+        "import_list_admission",
+        include_str!("../../migrations/0094_import_list_admission.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 86];
+    let mut history = [("", ""); 87];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -379,12 +384,13 @@ const MAIN_MIGRATIONS: &[Migration] = &{
     history[83] = MIGRATIONS[83];
     history[84] = MIGRATIONS[84];
     history[85] = MIGRATIONS[85];
+    history[86] = MIGRATIONS[86];
     history
 };
 
 // PR #32's published main-merged history (8032213) keeps tracker/receipt ordinals 82–83.
 const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 86];
+    let mut history = [("", ""); 87];
     let mut index = 0;
     while index < 81 {
         history[index] = MAIN_MIGRATIONS[index];
@@ -395,11 +401,12 @@ const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
     history[83] = MIGRATIONS[78];
     history[84] = MIGRATIONS[79];
     history[85] = MIGRATIONS[85];
+    history[86] = MIGRATIONS[86];
     history
 };
 // PR #32 before that merge (3987479) keeps tracker/receipt ordinals 79–80.
 const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 86];
+    let mut history = [("", ""); 87];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -413,6 +420,7 @@ const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
     history[83] = MIGRATIONS[78];
     history[84] = MIGRATIONS[79];
     history[85] = MIGRATIONS[85];
+    history[86] = MIGRATIONS[86];
     history
 };
 const HISTORIES: [&[Migration]; 5] = [

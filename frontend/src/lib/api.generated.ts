@@ -462,9 +462,29 @@ export type ImportListItem = { key: string, title: string, year: number | null, 
  */
 state: string, error_code: string | null, library_id: number | null,
 /**
- * pending or admitted; admission queues durable commands, not a claim of search success.
+ * pending (until every chunk is queued) or admitted; admission queues durable commands, not
+ * a claim of search success.
  */
-search_status: string | null, search_error_code: string | null, };
+search_status: string | null, search_error_code: string | null,
+/**
+ * pending (nothing queued yet), partial (some chunks queued, more remain), admitted (all
+ * queued) or blocked (waiting for a key or indexer configuration; see `search_error_code`).
+ * Waiting for command capacity is pending or partial, never blocked.
+ */
+search_progress: string | null,
+/**
+ * Monitored targets when the capture was fixed (episodes for TV, the movie for movies); null
+ * for requests not yet captured or admitted before progress was recorded.
+ */
+search_targets_total: number | null,
+/**
+ * Targets whose searches are queued so far; null when `search_targets_total` is null.
+ */
+search_targets_admitted: number | null,
+/**
+ * Search commands queued so far; null when `search_targets_total` is null.
+ */
+search_commands_admitted: number | null, };
 
 export type ImportListItemPage = { items: Array<ImportListItem>, total: number, limit: number, offset: number, };
 
@@ -482,7 +502,12 @@ fetched: boolean, attempts: number, items_fetched: number, added: number, existi
 /**
  * Items of the snapshot still waiting to be processed.
  */
-pending: number, error_code: string | null, created_at: number, started_at: number | null, completed_at: number | null, };
+pending: number, error_code: string | null, created_at: number, started_at: number | null, completed_at: number | null,
+/**
+ * Consecutive reclaims after the claiming process stopped mid-pass, since the run last made
+ * persisted progress. At the engine bound the run fails with `interrupted` and can be resumed.
+ */
+interruptions: number, };
 
 export type ImportListRunCollection = { items: Array<ImportListRun>, };
 

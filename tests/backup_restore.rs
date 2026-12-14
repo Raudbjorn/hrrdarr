@@ -1410,6 +1410,19 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "DROP TRIGGER download_client_scope_capacity_insert; \
                  DROP TRIGGER download_client_scope_capacity_update;"
             }
+            // 0094 adds columns and triggers only: drop the triggers first (they reference the
+            // columns), then the columns; each CHECK is a column constraint, so DROP COLUMN works.
+            "import_list_admission" => {
+                "DROP TRIGGER import_list_search_requests_progress; \
+                 DROP TRIGGER import_list_runs_interruptions; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN commands_admitted; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN targets_admitted; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN cursor_target; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN targets_total; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN capture_max_target; \
+                 ALTER TABLE import_list_search_requests DROP COLUMN chunked_at; \
+                 ALTER TABLE import_list_runs DROP COLUMN interruptions;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"
