@@ -1,15 +1,13 @@
 // Owned library_ui_fixture only: real HTTP and real clicks; every claim is read back through the
 // production collections and library APIs. The fixture metadata mock serves the graph for tmdb 7000.
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
-import {isAbsolute,join} from 'node:path';
+import {join} from 'node:path';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');
 assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
-const artifacts=process.env.UI_SCREENSHOT_DIR;
-assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration114(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration114 artifact directory');
-await mkdir(artifacts,{recursive:true});
+const artifacts=await screenshotDir('collections');
 const browser=await launchChromium();
 const context=await browser.newContext({viewport:{width:1280,height:1000}});
 const page=await context.newPage();page.setDefaultTimeout(20000);

@@ -4,21 +4,17 @@
 import assert from 'node:assert/strict';
 import {copyFile,mkdir,readFile,realpath,rename,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join,resolve} from 'node:path';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,providerOrigin=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,providerOrigin])assert.equal(new URL(value).hostname,'127.0.0.1');
 assert.ok(process.env.UI_SCRATCH&&isAbsolute(process.env.UI_SCRATCH));
 const scratch=await realpath(process.env.UI_SCRATCH);
 assert.ok(basename(scratch).startsWith('hrrdarr-library-ui-'),'Only the owned library fixture may be modified');
-// Evidence must stay in an explicitly selected ignored 103 directory, independent of cwd.
-assert.ok(process.env.UI_SCREENSHOT_DIR&&isAbsolute(process.env.UI_SCREENSHOT_DIR),'Set an absolute UI_SCREENSHOT_DIR');
-const screenshotRequested=resolve(process.env.UI_SCREENSHOT_DIR);
-assert.match(screenshotRequested,/\/\.do-not-commit\/loop\/iteration103(?:[-/]|$)/,'Screenshots must stay under ignored iteration103 artifacts');
-await mkdir(screenshotRequested,{recursive:true});
-const screenshotDirectory=await realpath(screenshotRequested);
-assert.match(screenshotDirectory,/\/\.do-not-commit\/loop\/iteration103(?:[-/]|$)/,'Screenshot directory must resolve to ignored iteration103 artifacts');
+// Screenshot directory comes from ./screenshots.mjs, independent of cwd.
+const screenshotDirectory=await screenshotDir('path-diagnostics');
 const screenshotRun=`${Date.now()}-${process.pid}`,screenshots=[];
-async function screenshot(name){const path=join(screenshotDirectory,`iteration103-${name}-${screenshotRun}.png`);await page.screenshot({path});screenshots.push(path);}
+async function screenshot(name){const path=join(screenshotDirectory,`path-diagnostics-${name}-${screenshotRun}.png`);await page.screenshot({path});screenshots.push(path);}
 const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(20000);

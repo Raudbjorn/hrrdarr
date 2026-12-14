@@ -2,16 +2,14 @@
 // scheduler. The fixture serves JSON feeds at ${list_origin}/feed/{tv,movies,broken}; every claim is
 // read back through the production library and import-list APIs.
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
-import {isAbsolute,join} from 'node:path';
+import {join} from 'node:path';
 import { lostWrite } from './lost-write.mjs';
+import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,fixture=JSON.parse(process.env.UI_FIXTURE_JSON||'{}');
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
 assert.ok(fixture.list_origin&&fixture.tv_path&&fixture.movie_path,'fixture must provide list_origin, tv_path and movie_path');
-const artifacts=process.env.UI_SCREENSHOT_DIR;
-assert.ok(artifacts&&isAbsolute(artifacts)&&/\.do-not-commit\/loop\/iteration122(?:[-/]|$)/.test(artifacts),'UI_SCREENSHOT_DIR must be an owned iteration122 artifact directory');
-await mkdir(artifacts,{recursive:true});
+const artifacts=await screenshotDir('import-lists');
 const TOKEN='bearer-secret-token-9f3a';
 const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);

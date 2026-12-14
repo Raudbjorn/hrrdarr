@@ -77,6 +77,17 @@ At launch each script prints the Playwright version, the Chromium version that r
 (`PLAYWRIGHT_EXECUTABLE` or the Playwright-managed download) and the Chromium build the locked
 package expects. A missing module or browser fails with the setup commands above.
 
+Screenshot directories come from `frontend/tests/screenshots.mjs`:
+
+- `UI_SCREENSHOT_DIR`, if set, must be an absolute path. It is created if missing, and symlinks are
+  resolved. Any location works; scripts do not require a repository-relative or git-ignored directory.
+- If it is unset, scripts that always capture write to a fresh `hrrdarr-<script>-XXXXXX` directory
+  under the OS temp directory (`TMPDIR`). Opt-in scripts (`file-delete`, `file-metadata`,
+  `manual-import`, `multi-episode-naming`, `health`) skip their screenshots.
+- Each script prints the directory it used as `[screenshots] <dir>` on stderr. Temporary
+  directories are not removed, so the images can be inspected after the run.
+- `library-browser.mjs` keeps its separate `UI_SCREENSHOT` file-path option described above.
+
 The browser script checks both-domain lookup/add, independent monitoring, real
 copy imports, equal numeric episode/movie IDs, receipt reload, delayed stale TV
 lookup rejection after switching to movies, lost execution responses, explicit
