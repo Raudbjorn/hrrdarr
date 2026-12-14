@@ -701,6 +701,19 @@ async fn admit_list_chunk(
     key_available: bool,
     timestamp: i64,
 ) -> Result<()> {
+    // An exhausted capture (every remaining target deleted or unmonitored) completes without
+    // queueing anything, whatever the key, indexer or capacity state; it never waits on them.
+    if list_targets(c, media, owner, cursor, capture, 1)
+        .await?
+        .is_empty()
+    {
+        c.execute(
+            "UPDATE import_list_search_requests SET status='admitted',admitted_at=?,error_code=NULL WHERE addition_id=? AND status='pending'",
+            params![timestamp, addition_id],
+        )
+        .await?;
+        return Ok(());
+    }
     if !key_available {
         return list_search_wait(c, addition_id, "key_unavailable", timestamp).await;
     }

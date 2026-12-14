@@ -99,7 +99,10 @@ states, counters and provenance; pending items stay pending. Scheduled syncs of 
 paused, because rescheduling would restart the same crash loop. Recovery is explicit:
 
 * **Resume** (`POST /{id}/runs/{run_id}/resume`) re-queues the same run with its interruption
-  count reset. It continues from the retained snapshot without refetching and keeps its counters.
+  count reset. When the run had already recorded its snapshot, it continues from that snapshot
+  without refetching and keeps its counters. A run interrupted before its snapshot was recorded
+  has nothing to continue from, so Resume fetches the list like its first attempt (and can meet
+  the same source failure or changed contents).
   Only the list's newest run can be resumed, only when it failed as `interrupted`, and only while
   the list is enabled (`409` with `import_list_run_not_resumable`, `import_list_run_superseded` or
   `import_list_disabled` otherwise).

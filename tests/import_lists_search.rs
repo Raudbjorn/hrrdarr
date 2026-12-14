@@ -769,3 +769,35 @@ async fn smaller_list_requests_are_not_starved_by_a_chunked_capture() {
     );
     assert_eq!(h.items(&tv, "added").await[0]["search_progress"], "partial");
 }
+
+// Review fix (PR #96): a chunked capture whose remaining targets were all unmonitored completes,
+// even while no automatic-search indexer is enabled; it previously waited as no_search_indexer.
+#[tokio::test]
+async fn exhausted_chunked_capture_completes_without_search_prerequisites() {
+    let h = Harness::new().await;
+    h.meta.show(101, "Show", Some(2020));
+    let tv = list(&h, "tv", true, "first_season").await;
+    h.sync(&tv).await;
+    extra_episodes(&h, 1025).await;
+    h.sql("UPDATE import_list_search_requests SET next_attempt_at=0")
+        .await;
+    let (base, _api, _client) = provider_api(&h).await;
+    let indexer = create_indexer(&base, &h.feed_base, "first").await;
+    restarted(&h).tick(0).await.unwrap();
+    assert_eq!(h.count("SELECT count(*) FROM search_commands").await, 256);
+    let cursor = request_row(&h).await.0;
+    h.sql(&format!(
+        "UPDATE episodes SET monitored=0 WHERE id>{cursor}"
+    ))
+    .await;
+    edit_indexer(&base, &indexer, "first", false).await;
+    h.sql("UPDATE import_list_search_requests SET next_attempt_at=0")
+        .await;
+    restarted(&h).tick(0).await.unwrap();
+    let items = h.items(&tv, "added").await;
+    assert_eq!(items[0]["search_status"], "admitted");
+    assert_eq!(items[0]["search_progress"], "admitted");
+    assert_eq!(items[0]["search_error_code"], Value::Null);
+    assert_eq!(items[0]["search_targets_admitted"], 256);
+    assert_eq!(h.count("SELECT count(*) FROM search_commands").await, 256);
+}
