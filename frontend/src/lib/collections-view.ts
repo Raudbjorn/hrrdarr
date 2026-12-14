@@ -1,9 +1,21 @@
 // Pure helpers for the Movie Collections panel. Policy rules mirror src/collections.rs.
-import type { CollectionPatch, CollectionRefreshCommand, CommandStatus, MinimumAvailability, MovieCollection } from './api.generated';
+import type { CollectionPatch, CollectionRefreshCommand, CollectionSearchRequest, CommandStatus, MinimumAvailability, MovieCollection } from './api.generated';
 
 export const PAGE_SIZE = 25;
 export const POLL_INTERVAL_MS = 1_000;
 export const POLL_MAX_MS = 5 * 60_000;
+/** Search-on-add progress is re-read while searches are outstanding: first after 2 s, then backing off to every 30 s. */
+export const SEARCH_POLL_MIN_MS = 2_000;
+export const SEARCH_POLL_MAX_MS = 30_000;
+export const nextSearchPollDelay = (ms: number): number => Math.min(Math.max(ms, SEARCH_POLL_MIN_MS) * 2, SEARCH_POLL_MAX_MS);
+/** Keeps only selected ids that are still on the visible page, so bulk actions never reach hidden rows. */
+export const visibleSelection = (selected: readonly number[], items: readonly Pick<MovieCollection, 'id'>[]): number[] => {
+  const visible = new Set(items.map(i => i.id));
+  return selected.filter(id => visible.has(id));
+};
+/** True while the open collection or any listed collection still has search-on-add work outstanding. */
+export const searchesOutstanding = (detail: Pick<MovieCollection, 'searches_pending'> | null, items: readonly Pick<MovieCollection, 'searches_pending'>[]): boolean =>
+  (detail?.searches_pending ?? 0) > 0 || items.some(c => c.searches_pending > 0);
 export const MAX_QUERY_LENGTH = 100;
 export const AVAILABILITIES: readonly MinimumAvailability[] = ['tba', 'announced', 'in_cinemas', 'released'];
 export const AVAILABILITY_LABELS: Record<MinimumAvailability, string> = {
@@ -81,6 +93,9 @@ export const pageCount = (total: number): number => Math.max(1, Math.ceil(Math.m
 export const countsLabel = (c: Pick<MovieCollection, 'library_movie_count' | 'movie_count' | 'missing_movie_count'>): string =>
   `${c.library_movie_count} of ${c.movie_count} in library, ${c.missing_movie_count} missing`;
 
+export const pendingSearchesLabel = (c: Pick<MovieCollection, 'searches_pending'>): string =>
+  `${c.searches_pending} search-on-add ${c.searches_pending === 1 ? 'search' : 'searches'} not finished`;
+
 export function lastSyncLabel(value: string | null): string {
   if (!value) return 'Never synced';
   const ms = Date.parse(value);
@@ -114,8 +129,28 @@ export function refreshSummary(cmd: CollectionRefreshCommand): string {
   const head = `Refresh ${statusText(cmd.status).toLowerCase()}`;
   if (isActive(cmd.status)) return `${head}.`;
   const body = `${plural(cmd.collections_checked, 'collection')} checked, ${cmd.collections_failed} failed, ${plural(cmd.movies_added, 'movie')} added`;
-  const searches = cmd.searches_pending > 0
-    ? `, ${plural(cmd.searches_pending, 'search', 'searches')} pending (search on add is recorded but searches are not submitted)` : '';
+  const searches = cmd.searches_requested > 0
+    ? `, ${plural(cmd.searches_requested, 'search', 'searches')} requested (${cmd.searches_pending} not finished)` : '';
   const error = cmd.error_code ? ` Error: ${cmd.error_code}.` : '';
   return `${head}: ${body}${searches}.${error}`;
+}
+
+const SEARCH_DEFERRALS: Record<string, string> = {
+  no_search_indexer: 'no enabled movie indexer has automatic search',
+  command_history_full: 'the command queue has no room for background searches',
+  key_unavailable: 'the release key is unavailable',
+  search_on_add_target_limit: 'too many indexers for one search',
+  metadata_pending: 'fetching movie details first',
+  metadata_refresh_failed: 'movie details could not be refreshed',
+};
+const SKIP_TEXT: Record<string, string> = { not_monitored: 'movie no longer monitored', excluded: 'movie excluded', metadata_unavailable: 'movie details unavailable' };
+
+/** One-line state of the search-on-add intent a collection committed when adding a movie. */
+export function searchRequestText(request: CollectionSearchRequest | null): string {
+  if (!request) return '';
+  if (request.status === 'skipped') return `search skipped (${SKIP_TEXT[request.skip_reason ?? ''] ?? request.skip_reason ?? 'unknown reason'})`;
+  if (request.status === 'admitted') return request.active_searches > 0 ? `searching (${plural(request.active_searches, 'indexer')})` : 'search done';
+  if (!request.error_code) return 'search queued';
+  const reason = SEARCH_DEFERRALS[request.error_code] ?? request.error_code;
+  return `search waiting: ${reason}; retrying automatically`;
 }

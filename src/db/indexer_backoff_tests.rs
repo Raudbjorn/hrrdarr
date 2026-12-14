@@ -174,7 +174,7 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
     for _ in 0..2 {
         let db = Database::open_local(&path).await?;
         let c = db.connect().await?;
-        assert_eq!(version(&c).await?, 86); // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        assert_eq!(version(&c).await?, 88); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
         for (table, expected) in tables.iter().zip(&before) {
             let actual = rows(&c, table).await?;
             if matches!(*table, "health_checks" | "schema_migrations") {

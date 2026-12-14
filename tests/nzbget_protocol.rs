@@ -690,6 +690,56 @@ async fn queue_and_history_map_status_per_domain_category() {
     task.abort();
 }
 
+/// Issue #64 stopped retaining NZBGet's queue `NZBFilename`, but the field must still be validated
+/// as before: a malformed value fails the listing instead of being silently ignored, while an
+/// absent or null value remains acceptable.
+#[tokio::test]
+async fn queue_file_name_is_still_validated_although_not_retained() {
+    let (f, url, task) = fixture().await;
+    let s = settings(url);
+    let client = HttpClient::new().unwrap();
+    let list = || async {
+        nzbget::refresh_pages(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &s,
+            Some(&creds()),
+            MediaDomain::Tv,
+        )
+        .await
+    };
+    for (case, value) in [
+        ("absent", None),
+        ("null", Some(Value::Null)),
+        ("bounded", Some(json!("x".repeat(2048)))),
+    ] {
+        let mut g = group(1, "Show.S01E01", "tv", "QUEUED", 2_000_000, 0);
+        match value {
+            Some(v) => g["NZBFilename"] = v,
+            None => {
+                g.as_object_mut().unwrap().remove("NZBFilename");
+            }
+        }
+        f.0.lock().unwrap().groups = vec![g];
+        let items = list().await.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_eq!(items.len(), 1, "{case}");
+        assert_eq!(items[0].name, "Show.S01E01", "{case}");
+    }
+    for (case, value) in [
+        ("number", json!(42)),
+        ("oversized", json!("x".repeat(2049))),
+        ("control character", json!("Show\u{7}.nzb")),
+    ] {
+        let mut g = group(1, "Show.S01E01", "tv", "QUEUED", 2_000_000, 0);
+        g["NZBFilename"] = value;
+        f.0.lock().unwrap().groups = vec![g];
+        assert!(
+            matches!(list().await, Err(QbitError::InvalidResponse)),
+            "{case} NZBFilename must fail the listing"
+        );
+    }
+    task.abort();
+}
+
 #[tokio::test]
 async fn append_is_idempotent_per_target_and_lost_or_refused_responses_never_double_submit() {
     let (f, url, task) = fixture().await;

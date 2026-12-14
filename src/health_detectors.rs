@@ -147,10 +147,14 @@ pub async fn evaluate_current(
                     "check_failed"
                 }
             })?;
-        observations.push(ClientObservation {
-            kind: ClientKind::Other,
-            locality,
-        });
+        // Only a successful status probe produces an observation, so the kind below is never
+        // reported for an unreachable or stale client.
+        let kind = match implementation.as_str() {
+            "sabnzbd" => ClientKind::Sabnzbd,
+            "nzbget" => ClientKind::Nzbget,
+            _ => ClientKind::Other,
+        };
+        observations.push(ClientObservation { kind, locality });
     }
     classify(
         domain,

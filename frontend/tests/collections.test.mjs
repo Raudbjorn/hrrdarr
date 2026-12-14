@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {policyComplete,draftOf,policyPatch,draftDirty,monitorPatch,libraryMonitorPatch,toggleId,listQuery,pageCount,countsLabel,lastSyncLabel,policySummary,isActive,isTerminal,statusText,refreshSummary,PAGE_SIZE} from '../src/lib/collections-view.ts';
+import {policyComplete,draftOf,policyPatch,draftDirty,monitorPatch,libraryMonitorPatch,toggleId,listQuery,pageCount,countsLabel,lastSyncLabel,policySummary,isActive,isTerminal,statusText,refreshSummary,searchRequestText,pendingSearchesLabel,searchesOutstanding,visibleSelection,nextSearchPollDelay,SEARCH_POLL_MIN_MS,SEARCH_POLL_MAX_MS,PAGE_SIZE} from '../src/lib/collections-view.ts';
 
 const base={id:1,tmdb_id:7,title:'Saga',overview:null,monitored:false,search_on_add:false,quality_profile_id:null,root_folder_id:null,root_folder_path:null,minimum_availability:null,tag_ids:[],last_info_sync:null,movie_count:3,library_movie_count:1,missing_movie_count:2,movies:[]};
 const full={...base,quality_profile_id:4,root_folder_id:2,root_folder_path:'/m',minimum_availability:'released',tag_ids:[5,3],search_on_add:true};
@@ -56,12 +56,48 @@ test('labels',()=>{
   assert.match(policySummary({...full,root_folder_id:null,root_folder_path:null,tag_ids:[]},new Map()),/profile 4 · no root folder .*\(incomplete\)$/);
 });
 test('refresh command status text',()=>{
-  const cmd={id:'a',name:'refresh_collections',origin:'api',attempts:1,created_at:1,started_at:null,completed_at:null,error_code:null,collections_checked:1,collections_failed:0,movies_added:2,searches_pending:0};
+  const cmd={id:'a',name:'refresh_collections',origin:'api',attempts:1,created_at:1,started_at:null,completed_at:null,error_code:null,collections_checked:1,collections_failed:0,movies_added:2,searches_requested:0,searches_pending:0};
   for(const s of ['queued','running','retry_wait'])assert.equal(isActive(s),true,s);
   for(const s of ['succeeded','failed','cancelled'])assert.equal(isTerminal(s),true,s);
   assert.equal(statusText('retry_wait'),'Waiting to retry');
   assert.equal(refreshSummary({...cmd,status:'running'}),'Refresh running.');
   assert.equal(refreshSummary({...cmd,status:'succeeded'}),'Refresh succeeded: 1 collection checked, 0 failed, 2 movies added.');
-  assert.match(refreshSummary({...cmd,status:'succeeded',searches_pending:1}),/1 search pending \(search on add is recorded but searches are not submitted\)\.$/);
+  // Reasoning: searches are now durable intents; the summary reports requested work and how much is unfinished.
+  assert.match(refreshSummary({...cmd,status:'succeeded',searches_requested:2,searches_pending:1}),/, 2 searches requested \(1 not finished\)\.$/);
+  assert.match(refreshSummary({...cmd,status:'succeeded',searches_requested:1,searches_pending:0}),/, 1 search requested \(0 not finished\)\.$/);
   assert.match(refreshSummary({...cmd,status:'failed',error_code:'metadata_unavailable'}),/Refresh failed: .* Error: metadata_unavailable\.$/);
+});
+test('search-on-add intent states are explained',()=>{
+  const req={status:'pending',skip_reason:null,error_code:null,next_attempt_at:0,active_searches:0};
+  assert.equal(searchRequestText(null),'');
+  assert.equal(searchRequestText(req),'search queued');
+  assert.equal(searchRequestText({...req,error_code:'no_search_indexer'}),'search waiting: no enabled movie indexer has automatic search; retrying automatically');
+  assert.equal(searchRequestText({...req,error_code:'command_history_full'}),'search waiting: the command queue has no room for background searches; retrying automatically');
+  assert.equal(searchRequestText({...req,error_code:'metadata_pending'}),'search waiting: fetching movie details first; retrying automatically');
+  assert.equal(searchRequestText({...req,error_code:'metadata_refresh_failed'}),'search waiting: movie details could not be refreshed; retrying automatically');
+  assert.equal(searchRequestText({...req,error_code:'something_new'}),'search waiting: something_new; retrying automatically');
+  assert.equal(searchRequestText({...req,status:'admitted',next_attempt_at:null,active_searches:2}),'searching (2 indexers)');
+  assert.equal(searchRequestText({...req,status:'admitted',next_attempt_at:null}),'search done');
+  assert.equal(searchRequestText({...req,status:'skipped',skip_reason:'excluded',next_attempt_at:null}),'search skipped (movie excluded)');
+  assert.equal(searchRequestText({...req,status:'skipped',skip_reason:'metadata_unavailable',next_attempt_at:null}),'search skipped (movie details unavailable)');
+  assert.equal(pendingSearchesLabel({searches_pending:1}),'1 search-on-add search not finished');
+  assert.equal(pendingSearchesLabel({searches_pending:3}),'3 search-on-add searches not finished');
+});
+test('search progress polling runs only while work is outstanding and backs off within bounds',()=>{
+  assert.equal(searchesOutstanding(null,[]),false);
+  assert.equal(searchesOutstanding({searches_pending:0},[{searches_pending:0}]),false);
+  assert.equal(searchesOutstanding({searches_pending:1},[]),true);
+  assert.equal(searchesOutstanding(null,[{searches_pending:0},{searches_pending:2}]),true);
+  const delays=[SEARCH_POLL_MIN_MS];
+  for(let i=0;i<8;i++)delays.push(nextSearchPollDelay(delays.at(-1)));
+  assert.deepEqual(delays.slice(0,5),[2000,4000,8000,16000,30000]);
+  assert.ok(delays.every(d=>d>=SEARCH_POLL_MIN_MS&&d<=SEARCH_POLL_MAX_MS));
+  assert.equal(nextSearchPollDelay(0),4000);
+});
+test('list replacement, including search-progress polls, keeps only visible selections',()=>{
+  // A poll under the Monitored filter can drop a row another client unmonitored; its id must not
+  // stay selected, or a bulk action would re-monitor the hidden collection.
+  assert.deepEqual(visibleSelection([1,2,3],[{id:1},{id:3},{id:4}]),[1,3]);
+  assert.deepEqual(visibleSelection([2],[]),[]);
+  assert.deepEqual(visibleSelection([],[{id:1}]),[]);
 });

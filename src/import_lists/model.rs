@@ -241,6 +241,9 @@ pub struct Run {
     pub created_at: i64,
     pub started_at: Option<i64>,
     pub completed_at: Option<i64>,
+    /// Consecutive reclaims after the claiming process stopped mid-pass, since the run last made
+    /// persisted progress. At the engine bound the run fails with `interrupted` and can be resumed.
+    pub interruptions: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
@@ -270,9 +273,39 @@ pub struct Item {
     pub state: String,
     pub error_code: Option<String>,
     pub library_id: Option<i64>,
-    /// pending or admitted; admission queues durable commands, not a claim of search success.
+    /// pending (until every chunk is queued) or admitted; admission queues durable commands, not
+    /// a claim of search success.
     pub search_status: Option<String>,
     pub search_error_code: Option<String>,
+    /// pending (nothing queued yet), partial (some chunks queued, more remain), admitted (all
+    /// queued) or blocked (waiting for a key or indexer configuration; see `search_error_code`).
+    /// Waiting for command capacity is pending or partial, never blocked.
+    pub search_progress: Option<String>,
+    /// Monitored targets when the capture was fixed (episodes for TV, the movie for movies); null
+    /// for requests not yet captured or admitted before progress was recorded.
+    pub search_targets_total: Option<i64>,
+    /// Targets whose searches are queued so far; null when `search_targets_total` is null.
+    pub search_targets_admitted: Option<i64>,
+    /// Search commands queued so far; null when `search_targets_total` is null.
+    pub search_commands_admitted: Option<i64>,
+}
+
+/// Item-level progress of a search-on-add request (see [`Item::search_progress`]).
+pub fn search_progress(status: &str, error: Option<&str>, targets_admitted: i64) -> &'static str {
+    if status == "admitted" {
+        return "admitted";
+    }
+    if matches!(
+        error,
+        Some("key_unavailable" | "no_search_indexer" | "search_on_add_target_limit")
+    ) {
+        return "blocked";
+    }
+    if targets_admitted > 0 {
+        "partial"
+    } else {
+        "pending"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]

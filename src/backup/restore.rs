@@ -14,7 +14,7 @@ use super::{
     BackupFile, BackupManifest, DATABASE_NAME, ENTRY_NAMES, Error, MANIFEST_FORMAT, MANIFEST_NAME,
     PendingRestore, RestoreSource, archive, engine::hex,
 };
-use crate::db::{self, Database, SnapshotError, SnapshotOpen};
+use crate::db::{self, Database, ExclusiveFileLock, SnapshotError, SnapshotOpen};
 use axum::{body::Body, body::HttpBody, http::StatusCode};
 use std::{
     fs::{self, File},
@@ -347,7 +347,7 @@ impl Paths {
     fn pending(&self) -> PathBuf {
         self.dir.join(format!(".{}.restore-pending", self.base))
     }
-    fn lock(&self) -> io::Result<File> {
+    fn lock(&self) -> io::Result<ExclusiveFileLock> {
         let mut options = fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -361,10 +361,11 @@ impl Paths {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("restore lock is not a regular file"));
         }
-        file.try_lock().map_err(io::Error::other)?;
+        // Released explicitly on drop, so a child spawned meanwhile cannot prolong it (#90).
+        let lock = ExclusiveFileLock::try_acquire(file).map_err(io::Error::other)?;
         // Keep this inode permanently: unlinking a released lock would let concurrent callers
         // lock different inodes at the same path. The live database inode changes during apply.
-        Ok(file)
+        Ok(lock)
     }
     fn unique(&self, kind: &str) -> PathBuf {
         let stamp = chrono::DateTime::from_timestamp(now(), 0)
@@ -714,11 +715,10 @@ fn apply(db_path: &Path) -> Result<RestoreOutcome, crate::db::Error> {
     // Refuse to move a database another process owns.
     let live = paths.live("");
     let _lock = match fs::OpenOptions::new().read(true).write(true).open(&live) {
-        Ok(file) => {
-            file.try_lock()
-                .map_err(|e| format!("database already owned or cannot be locked: {e}"))?;
-            Some(file)
-        }
+        Ok(file) => Some(
+            ExclusiveFileLock::try_acquire(file)
+                .map_err(|e| format!("database already owned or cannot be locked: {e}"))?,
+        ),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
@@ -1078,6 +1078,52 @@ mod tests {
             }
         );
         fixture.assert_applied(&original);
+    }
+
+    // Issue #90: the restore lock tests failed intermittently with EWOULDBLOCK on their second
+    // apply() when another test spawned a child process in between. That child held duplicates
+    // of every descriptor from clone until exec, so the closed lock stayed held. This holds a
+    // duplicate indefinitely, so it fails deterministically without the explicit unlock.
+    #[cfg(unix)]
+    #[test]
+    fn released_restore_lock_is_not_prolonged_by_a_childs_duplicate() {
+        let fixture = RecoveryFixture::new();
+        fixture.stage();
+        let lock = fixture.paths().lock().unwrap();
+        let live = ExclusiveFileLock::try_acquire(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(fixture.paths().live(""))
+                .unwrap(),
+        )
+        .unwrap();
+        let holders = [
+            db::tests::DuplicateHolder::spawn(lock.file()),
+            db::tests::DuplicateHolder::spawn(live.file()),
+        ];
+        // While this process owns them, startup is still refused (the production contract).
+        assert!(
+            fixture
+                .apply()
+                .unwrap_err()
+                .to_string()
+                .contains("restore already owned")
+        );
+        drop(lock);
+        assert!(
+            fixture
+                .apply()
+                .unwrap_err()
+                .to_string()
+                .contains("database already owned")
+        );
+        drop(live);
+        let RestoreOutcome::Applied { original } = fixture.apply().unwrap() else {
+            panic!("not applied")
+        };
+        fixture.assert_applied(&original);
+        drop(holders);
     }
 
     #[tokio::test]

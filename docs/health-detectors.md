@@ -12,7 +12,9 @@ Status reads use the existing qBittorrent transport, credential snapshot, provid
 
 Reference requirements: Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`, `src/NzbDrone.Core/HealthCheck/Checks/ImportMechanismCheck.cs` and `HealthCheck.cs`. Sources establish requirements only; implementation is native Rust, not translated upstream code. Domain help links and compatibility type are retained for future notification consumers; no notification delivery is implemented here.
 
-`tests/health_detectors.rs` covers the pure domain/client/status matrix and owned qBittorrent HTTP fixtures for status-first behavior, movie independence, scoped selection, equal-value save, configuration revision fencing and cancellation/permit release. SABnzbd/NZBGet entries are classifier fixtures only: their runtime transports are not implemented by this change. The wider health catalog and notification/script delivery remain incomplete.
+Each observation's client kind comes from the provider's implementation after its status probe succeeds: `sabnzbd` and `nzbget` select their specific guidance, every other implementation is `Other`. A failed probe yields no observation, so it cannot select kind-specific guidance.
+
+`tests/health_detectors.rs` covers the pure domain/client/status matrix and owned qBittorrent HTTP fixtures for status-first behavior, movie independence, scoped selection, equal-value save, configuration revision fencing and cancellation/permit release. Owned loopback SABnzbd (`get_config`) and NZBGet (`config`) status fixtures cover SABnzbd-only and NZBGet-only TV guidance, mixed usenet and usenet+torrent generic guidance, failed probes as unevaluated errors, movie-only clients of either kind neither probed nor counted for TV, and (Linux only, via the unspecified address `0.0.0.0` reaching the loopback fixture) non-loopback precedence over a uniform client kind. The wider health catalog and notification/script delivery remain incomplete.
 
 
 ## Download client communication

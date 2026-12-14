@@ -562,7 +562,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT max(version) FROM schema_migrations").await?,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         upgrade_witness(&c, &predecessor_names).await?,
@@ -704,7 +704,7 @@ async fn foundation_real_runner_late_failure_restores_schema_and_backup() -> Res
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT max(version) FROM schema_migrations").await?,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     integrity(&c).await?;
     drop(c);

@@ -80,6 +80,16 @@ the movie app path even when its TV scope exists. When both scopes match, TV is 
 warnings are gated by `include_health_warnings` in both directions: a restored transition carries
 the severity of the issue it clears, so an unannounced warning is not announced as restored.
 
+A health check that stays unhealthy but rises in severity (notice → warning, warning → error)
+records a new `issue` transition at the higher severity, so a notification that excludes warnings
+is told when a warning becomes an error. Repeating the same severity, including with a changed
+message, records nothing. A downgrade (error → warning) also records nothing: the stored issue
+becomes the warning, and its eventual restore carries warning severity, so a warnings-excluded
+notification that was told about the error is not told about that restore. Escalations follow the
+same startup-grace rule as first issues (recorded in grace, not delivered; the grace recheck
+announces the then-current severity once) and are written in the health publication transaction,
+so a rolled-back publication captures no event and a retry cannot repeat a committed escalation.
+
 Delivery is **at least once**. Retryable failures (timeout, transport error, 5xx, 429) back off
 30 s, 2 min, 8 min, 32 min... capped at 6 h (a server `Retry-After` can lengthen it) up to 5
 attempts; permanent failures (4xx, 401/403, redirect, invalid config, script failure) are parked as
@@ -244,8 +254,8 @@ only to events that change files; other events are skipped.
   receipts; the live RSS grab path was not run end to end here.
 * Sonarr/Radarr V3 wire compatibility (`/api/v3/notification`) is not provided.
 * The outbox drops its oldest events beyond 2048; a long outage can lose undelivered events.
-* A health check that escalates from warning to error emits no new transition (health engine
-  behaviour), so a notification that excludes warnings is not told about the escalation.
+* After a health check is downgraded from error to warning, its restore is gated as a warning:
+  a notification that excludes warnings learns of the error but not of that restore.
 * Held deliveries of a disabled notification resume on re-enable however old they are, bounded only
   by the 2048-event outbox. The same holds for custom-script deliveries held as
   `script_not_allowed`: they run when a worker that lists the path picks them up, however old.

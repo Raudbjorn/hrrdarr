@@ -14,7 +14,15 @@ pub(crate) struct ProbedMedia {
     pub runtime_ticks: Option<i64>,
     /// Available only after a complete, typed stream inventory was parsed.
     pub audio_stream_count: usize,
+    #[allow(
+        dead_code,
+        reason = "parsed ffprobe dimensions; asserted by tests, no consumer yet"
+    )]
     pub video_width: Option<i64>,
+    #[allow(
+        dead_code,
+        reason = "parsed ffprobe dimensions; asserted by tests, no consumer yet"
+    )]
     pub video_height: Option<i64>,
     common: Map<String, Value>,
     audio: Vec<Value>,

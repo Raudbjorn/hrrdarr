@@ -623,6 +623,8 @@ export const testImportListDraft = (input: ImportListTestInput) => input.existin
 export const testSavedImportList = (id: string) => validUuid(id) ? request<ImportListTestResult>(`${IL}/${id}/test`, undefined, 'POST', true, 60_000) : badListId<ImportListTestResult>();
 export const syncImportList = (id: string) => validUuid(id) ? request<ImportListRun>(`${IL}/${id}/sync`, undefined, 'POST', true, 60_000) : badListId<ImportListRun>();
 export const syncAllImportLists = () => request<ImportListSyncAll>(`${IL}/sync`, undefined, 'POST', true, 60_000);
+/** Re-queues a run that stopped after repeated interruptions, from its retained snapshot. */
+export const resumeImportListRun = (id: string, runId: string) => validUuid(id) && validUuid(runId) ? request<ImportListRun>(`${IL}/${id}/runs/${runId}/resume`, undefined, 'POST', true, 60_000) : badListId<ImportListRun>();
 export const listImportListRuns = (id: string, limit = 10) => !validUuid(id) ? badListId<ImportListRunCollection>()
   : Number.isInteger(limit) && limit >= 1 && limit <= 32 ? request<ImportListRunCollection>(`${IL}/${id}/runs?limit=${limit}`, undefined, undefined, true)
   : badIlArg<ImportListRunCollection>('Limit must be 1 to 32.');

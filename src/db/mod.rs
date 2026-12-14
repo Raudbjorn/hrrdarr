@@ -362,10 +362,20 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "download_client_capacity",
         include_str!("../../migrations/0092_download_client_capacity.sql"),
     ),
+    // Import-list run interruption bound and chunked search-on-add admission, file 0094.
+    (
+        "import_list_admission",
+        include_str!("../../migrations/0094_import_list_admission.sql"),
+    ),
+    // Collection search-on-add, file 0093; registered after 0094, so it is version 88 (legacy 92).
+    (
+        "collection_search",
+        include_str!("../../migrations/0093_collection_search.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 86];
+    let mut history = [("", ""); 88];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -379,12 +389,14 @@ const MAIN_MIGRATIONS: &[Migration] = &{
     history[83] = MIGRATIONS[83];
     history[84] = MIGRATIONS[84];
     history[85] = MIGRATIONS[85];
+    history[86] = MIGRATIONS[86];
+    history[87] = MIGRATIONS[87];
     history
 };
 
 // PR #32's published main-merged history (8032213) keeps tracker/receipt ordinals 82–83.
 const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 86];
+    let mut history = [("", ""); 88];
     let mut index = 0;
     while index < 81 {
         history[index] = MAIN_MIGRATIONS[index];
@@ -395,11 +407,13 @@ const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
     history[83] = MIGRATIONS[78];
     history[84] = MIGRATIONS[79];
     history[85] = MIGRATIONS[85];
+    history[86] = MIGRATIONS[86];
+    history[87] = MIGRATIONS[87];
     history
 };
 // PR #32 before that merge (3987479) keeps tracker/receipt ordinals 79–80.
 const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 86];
+    let mut history = [("", ""); 88];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -413,6 +427,8 @@ const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
     history[83] = MIGRATIONS[78];
     history[84] = MIGRATIONS[79];
     history[85] = MIGRATIONS[85];
+    history[86] = MIGRATIONS[86];
+    history[87] = MIGRATIONS[87];
     history
 };
 const HISTORIES: [&[Migration]; 5] = [
@@ -526,11 +542,42 @@ async fn storage_engine(conn: &Connection) -> Result<StorageEngine, StorageCompa
     })
 }
 
+/// An exclusive advisory `flock` that is released explicitly when dropped (issue #90).
+///
+/// A `flock` belongs to the open file description, which every duplicate of the descriptor
+/// shares. Any thread that spawns a child process gives that child a duplicate of every open
+/// descriptor from clone until exec closes the `O_CLOEXEC` ones, so merely closing this
+/// descriptor would leave the lock held until that unrelated child execs. A same-process
+/// release followed by an immediate re-acquire then fails with `EWOULDBLOCK`. `LOCK_UN` releases
+/// the lock for every duplicate at once, so release takes effect when the owner is dropped.
+/// Another process that holds the lock still refuses acquisition.
+pub(crate) struct ExclusiveFileLock(File);
+impl ExclusiveFileLock {
+    pub(crate) fn try_acquire(file: File) -> Result<Self, std::fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+    pub(crate) fn file(&self) -> &File {
+        &self.0
+    }
+}
+impl Drop for ExclusiveFileLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            // Closing still releases the lock once every inherited duplicate is closed.
+            eprintln!(
+                "{}",
+                serde_json::json!({"level":"ERROR","component":"file_lock","condition":"explicit_unlock_failed","error_kind":format!("{:?}",error.kind())})
+            );
+        }
+    }
+}
+
 pub struct Database {
     engine: StorageEngine,
     inner: libsql::Database,
     // Advisory ownership lasts for the application lifetime, including backup/migration.
-    _owner: Option<File>,
+    _owner: Option<ExclusiveFileLock>,
     backup: Option<PathBuf>,
     // Never reused within a process (unlike an address), so per-database state can be keyed by it.
     permit_id: u64,
@@ -553,7 +600,7 @@ impl Database {
             return Err("application databases require a persistent local path".into());
         }
         let lock_path = path.clone();
-        let owner = tokio::task::spawn_blocking(move || -> Result<File, Error> {
+        let owner = tokio::task::spawn_blocking(move || -> Result<ExclusiveFileLock, Error> {
             let mut options = std::fs::OpenOptions::new();
             options.read(true).write(true).create(true).truncate(false);
             #[cfg(unix)]
@@ -562,13 +609,11 @@ impl Database {
                 options.mode(0o600);
             }
             let file = options.open(lock_path)?;
-            file.try_lock()
-                .map_err(|e| format!("database already owned or cannot be locked: {e}"))?;
-            Ok(file)
+            Ok(ExclusiveFileLock::try_acquire(file)
+                .map_err(|e| format!("database already owned or cannot be locked: {e}"))?)
         })
         .await??;
         let inner = libsql::Builder::new_local(&path).build().await?;
-        write_ahead_log(&inner.connect()?).await?;
         let engine = storage_engine(&inner.connect()?).await?;
         let mut db = Self {
             inner,
@@ -579,6 +624,7 @@ impl Database {
             path: Some(path.clone()),
         };
         let conn = db.connect().await?;
+        // `migrate` switches the local file to WAL only after accepting its history (issue #75).
         db.backup = migrate(conn, Some(&path)).await?;
         Ok(db)
     }
@@ -635,7 +681,7 @@ impl Database {
             use std::os::unix::fs::PermissionsExt;
             self._owner
                 .as_ref()
-                .and_then(|f| f.metadata().ok())
+                .and_then(|f| f.file().metadata().ok())
                 .is_some_and(|m| m.permissions().mode() & 0o077 == 0)
         }
         #[cfg(not(unix))]
@@ -663,8 +709,10 @@ impl Database {
 /// Readers must never hold off a writer's commit. In rollback-journal mode an open read
 /// cursor keeps a SHARED lock, and SQLite's busy handler then sleeps synchronously on the
 /// async executor until it times out. WAL lets reads and the single writer proceed
-/// concurrently; the mode is persistent in the file. Filesystems without shared-memory
-/// support keep the previous mode, which is reported rather than treated as fatal.
+/// concurrently; the mode is persistent in the file, so it is switched only after the exclusive
+/// owner has accepted the existing history, and before any pending migration. A pragma error is
+/// returned (startup fails before migrating); a non-WAL result (filesystems without shared-memory
+/// support) keeps the previous mode and is reported, not treated as fatal.
 async fn write_ahead_log(conn: &Connection) -> Result<(), libsql::Error> {
     let mode: String = conn
         .query("PRAGMA journal_mode=WAL", ())
@@ -886,6 +934,13 @@ async fn integrity(conn: &Connection) -> Result<(), Error> {
 async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<PathBuf>, Error> {
     integrity(&conn).await?;
     let (current, migrations) = migration_history(&conn).await?;
+    // Persistent journal-mode change: only after integrity and history are accepted, so a
+    // rejected database keeps its exact bytes (issue #75), and before the pre-upgrade snapshot
+    // and migration, so a switch error leaves the migration pending and the next start still
+    // returns its snapshot for update-archive publication.
+    if local_path.is_some() {
+        write_ahead_log(&conn).await?;
+    }
     if current == migrations.len() {
         return Ok(None);
     }
@@ -1196,7 +1251,7 @@ pub(crate) async fn inspect_snapshot(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -1257,6 +1312,48 @@ mod tests {
                 .unwrap();
             drop(rows);
         }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+    /// Child process holding a duplicate of a lock's open file description: the state of every
+    /// child between clone and exec, made indefinite here so the test needs no timing (#90).
+    #[cfg(unix)]
+    pub(crate) struct DuplicateHolder(std::process::Child);
+    #[cfg(unix)]
+    impl DuplicateHolder {
+        pub(crate) fn spawn(file: &File) -> Self {
+            Self(
+                std::process::Command::new("sleep")
+                    .arg("60")
+                    .stdin(file.try_clone().unwrap())
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for DuplicateHolder {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_owner_is_released_even_while_a_child_holds_a_duplicate() {
+        let directory =
+            std::env::temp_dir().join(format!("hrrdarr-owner-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("db");
+        let db = Database::open_local(&path).await.unwrap();
+        let holder = DuplicateHolder::spawn(db._owner.as_ref().unwrap().file());
+        // A second owner is still refused while the first is alive.
+        assert!(Database::open_local(&path).await.is_err());
+        drop(db);
+        // Without an explicit unlock the child's duplicate kept this refused (EWOULDBLOCK).
+        let reopened = Database::open_local(&path).await.unwrap();
+        drop(holder);
+        drop(reopened);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

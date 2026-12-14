@@ -24,6 +24,7 @@ use uuid::Uuid;
 pub mod backup;
 pub mod blocklist;
 pub mod collection_refresh;
+mod collection_search;
 pub mod downloaded_scan;
 pub mod housekeeping;
 pub mod manual_import;
@@ -36,7 +37,10 @@ pub mod rescan;
 pub mod rss;
 pub mod search;
 mod worker;
-pub use worker::{Driver, IterationFailed, Runtime, start, start_driven, start_with_metadata};
+pub use worker::{
+    Driver, IterationFailed, Runtime, start, start_driven, start_driven_with_metadata,
+    start_with_metadata,
+};
 
 pub(crate) const MAX_COMMANDS: i64 = 1024;
 const MAX_SNAPSHOTS: i64 = 64;

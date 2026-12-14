@@ -149,7 +149,7 @@ async fn prototype_upgrade_preserves_data_backups_restore_and_rerun_is_noop() ->
     let conn = db.connect().await?;
     assert_eq!(
         scalar(&conn, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(scalar(&conn, "SELECT count(*) FROM episodes").await, 3);
     assert_eq!(scalar(&conn, "SELECT count(*) FROM episode_files").await, 1);
@@ -300,14 +300,14 @@ async fn dump(conn: &Connection) -> Result<Vec<Vec<libsql::Value>>, Error> {
 
 #[tokio::test]
 async fn unknown_or_modified_history_is_rejected_without_new_backup() -> Result<(), Error> {
-    // Reasoning: version 91 exceeds all five immutable histories (the longest ends at 90).
+    // Reasoning: version 93 exceeds all five immutable histories (the longest, legacy, ends at 92 after 0092, 0094 and 0093 append).
     for sql in [
         "UPDATE schema_migrations SET checksum='tampered' WHERE version=1",
         "UPDATE schema_migrations SET sql=sql || '-- changed' WHERE version=1",
         "UPDATE schema_migrations SET name='different' WHERE version=1",
         "DELETE FROM schema_migrations WHERE version=1",
         "DELETE FROM schema_migrations",
-        "INSERT INTO schema_migrations (version,name,checksum,sql) VALUES (91,'future','unknown','unknown')",
+        "INSERT INTO schema_migrations (version,name,checksum,sql) VALUES (93,'future','unknown','unknown')",
     ] {
         let files = Sandbox::new();
         let db = Database::open_local(files.db()).await?;
@@ -469,7 +469,7 @@ async fn import_journal_upgrade_rollback_domain_history_and_reopen() -> Result<(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM operations WHERE status='preview'").await,
@@ -700,7 +700,7 @@ async fn provider_configuration_upgrade_constraints_and_atomic_replacement() -> 
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(
@@ -917,7 +917,7 @@ async fn provider_test_results_upgrade_revision_invalidation_and_reopen() -> Res
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(scalar(&c, "SELECT count(*) FROM provider_scopes").await, 1);
     assert_eq!(
@@ -1163,7 +1163,7 @@ async fn indexer_scope_options_upgrade_rollback_constraints_and_reopen() -> Resu
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(scalar(&c,"SELECT count(*) FROM providers WHERE revision=1 AND credentials=zeroblob(29) AND endpoint='https://example.test/api' AND name=implementation").await,3);
     assert_eq!(scalar(&c, "SELECT count(*) FROM provider_scopes").await, 6);
@@ -1369,7 +1369,7 @@ async fn qbittorrent_options_upgrade_ownership_rollback_and_reopen() -> Result<(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(
@@ -1556,7 +1556,7 @@ async fn provider_snapshot_mapping_upgrade_rollback_and_reopen() -> Result<(), E
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(
@@ -2091,7 +2091,7 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE path='/tv/Kept'").await,
@@ -2453,7 +2453,7 @@ async fn manual_import_commands_upgrade_rollback_ownership_and_reopen() -> Resul
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE path='/tv/Kept'").await,
@@ -2851,7 +2851,7 @@ async fn quality_reset_commands_upgrade_rollback_capacity_and_reopen() -> Result
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(
@@ -3305,7 +3305,7 @@ async fn rescan_commands_upgrade_rollback_mutual_exclusion_and_reopen() -> Resul
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE path='/tv/Kept'").await,
@@ -4367,7 +4367,7 @@ async fn command_capacity_migration33_active_only_upgrade_rollback_and_boundary(
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     // A real upgrade preserves prior data: all 1024 seeded rows (and the provider they reference)
     // survive untouched.
@@ -4612,7 +4612,7 @@ async fn wanted_last_search_upgrade_preserves_rows_and_imported_facts() -> Resul
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT max(version) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     assert_eq!(
         scalar(
@@ -4669,7 +4669,7 @@ async fn wanted_last_search_upgrade_preserves_rows_and_imported_facts() -> Resul
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86 // Reasoning: preserved main histories append download-client capacity (0092); fresh history is 86.
+        88 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
     );
     Ok(())
 }
@@ -4747,7 +4747,7 @@ async fn download_client_capacity_triggers_enforce_writes_and_preserve_pre_upgra
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        86
+        88 // Reasoning: the upgrade from the 0091 prefix applies 0092, 0094 and then 0093 (85 -> 88).
     );
     assert_eq!(
         scalar(
@@ -4849,7 +4849,207 @@ async fn download_client_capacity_triggers_enforce_writes_and_preserve_pre_upgra
             "SELECT count(*) FROM schema_migrations"
         )
         .await,
-        86
+        88 // Reasoning: the upgrade from the 0091 prefix applies 0092, 0094 and then 0093 (85 -> 88).
     );
+    Ok(())
+}
+
+/// SQLite header bytes 18 and 19 (file format write/read versions): 1 is rollback journal, 2 WAL.
+fn journal_header(path: &Path) -> [u8; 2] {
+    let bytes = std::fs::read(path).unwrap();
+    [bytes[18], bytes[19]]
+}
+
+fn sibling_names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Runs the real binary against a stopped file with remote storage unset; returns its exit status
+/// and bounded combined output.
+fn start_binary(database: &Path, output: &Path) -> (std::process::ExitStatus, String) {
+    use std::io::Read;
+    let log = std::fs::File::create(output).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+        .env_clear()
+        .env("HRRDARR_DATABASE_PATH", database)
+        .env("HRRDARR_BIND", "127.0.0.1:0")
+        .current_dir(output.parent().unwrap())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("startup did not exit; a rejected history must fail before serving");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut text = String::new();
+    std::fs::File::open(output)
+        .unwrap()
+        .take(64 * 1024)
+        .read_to_string(&mut text)
+        .unwrap();
+    (status, text)
+}
+
+#[tokio::test]
+async fn rejected_delete_mode_histories_keep_exact_bytes_journal_mode_and_no_backup()
+-> Result<(), Error> {
+    // Each fixture is a stopped rollback-journal (DELETE) file that startup must reject. The
+    // full-ledger fixtures are created through `Database::open_local` (WAL) and converted back.
+    async fn full_ledger(path: &Path, change: &str) -> Result<(), Error> {
+        drop(Database::open_local(path).await?);
+        let raw = libsql::Builder::new_local(path).build().await?;
+        let c = raw.connect()?;
+        let mode: String = c
+            .query("PRAGMA journal_mode=DELETE", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get(0)?;
+        assert_eq!(mode, "delete");
+        c.execute_batch(change).await?;
+        Ok(())
+    }
+    // Reasoning: one past the longest supported published history is, by construction, a ledger
+    // from a newer build that this build cannot support. Derived rather than hard-coded so a new
+    // migration cannot turn the fixture into a duplicate of a real ledger row.
+    let future = format!(
+        "INSERT INTO schema_migrations (version,name,checksum,sql) VALUES ({},'future','unknown','unknown')",
+        hrrdarr::db::max_schema_version() + 1
+    );
+    let cases: [(&str, &str); 5] = [
+        // Issue #75's reproduction: an unrecognized single-row ledger.
+        (
+            "unknown",
+            "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT,checksum TEXT,sql TEXT,applied_at TEXT); INSERT INTO schema_migrations VALUES(1,'invalid','invalid','invalid','kept');",
+        ),
+        (
+            "tampered",
+            "UPDATE schema_migrations SET checksum='tampered' WHERE version=1",
+        ),
+        ("future", &future),
+        ("empty", "DELETE FROM schema_migrations"),
+        (
+            "unversioned",
+            "CREATE TABLE unrelated(id INTEGER PRIMARY KEY); INSERT INTO unrelated VALUES(1);",
+        ),
+    ];
+    for (label, change) in cases {
+        let files = Sandbox::new();
+        let path = files.db();
+        if matches!(label, "unknown" | "unversioned") {
+            let raw = libsql::Builder::new_local(&path).build().await?;
+            raw.connect()?.execute_batch(change).await?;
+        } else {
+            full_ledger(&path, change).await?;
+        }
+        let before = std::fs::read(&path)?;
+        assert_eq!(
+            journal_header(&path),
+            [1, 1],
+            "{label}: DELETE-mode fixture"
+        );
+        let siblings = sibling_names(&files.0);
+        assert_eq!(siblings, ["library.db"], "{label}: stopped file only");
+
+        // Library open (used by startup) rejects without changing the file.
+        assert!(
+            Database::open_local(&path).await.is_err(),
+            "{label}: accepted"
+        );
+        assert_eq!(
+            journal_header(&path),
+            [1, 1],
+            "{label}: library open journal mode"
+        );
+        assert!(
+            std::fs::read(&path)? == before,
+            "{label}: library open changed database bytes"
+        );
+        assert_eq!(sibling_names(&files.0), siblings, "{label}: library open");
+
+        // Real startup against the same stopped file.
+        let log_dir = Sandbox::new();
+        let (status, output) = start_binary(&path, &log_dir.0.join("output"));
+        assert!(!status.success(), "{label}: startup succeeded: {output}");
+        assert!(output.contains("database_open"), "{label}: {output}");
+        assert_eq!(
+            journal_header(&path),
+            [1, 1],
+            "{label}: startup journal mode"
+        );
+        assert!(
+            std::fs::read(&path)? == before,
+            "{label}: startup changed database bytes"
+        );
+        // No `.hrrdarr-migration-*` backup, WAL, shared-memory or rollback journal file remains.
+        // Startup's pending-restore check owns a lock file beside the database before opening it;
+        // that is restore coordination, not a database or migration artifact.
+        let mut startup = sibling_names(&files.0);
+        startup.retain(|name| name != ".library.db.restore-lock");
+        assert_eq!(startup, siblings, "{label}: startup");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn accepted_fresh_and_delete_mode_upgrade_paths_enable_write_ahead_logging()
+-> Result<(), Error> {
+    async fn journal_mode(db: &Database) -> Result<String, Error> {
+        Ok(db
+            .connect()
+            .await?
+            .query("PRAGMA journal_mode", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get(0)?)
+    }
+    // Fresh file.
+    let files = Sandbox::new();
+    let db = Database::open_local(files.db()).await?;
+    assert!(db.migration_backup().is_none());
+    assert_eq!(journal_mode(&db).await?, "wal");
+    drop(db);
+    assert_eq!(journal_header(&files.db()), [2, 2]);
+
+    // Supported DELETE-mode prototype upgrade: backup first, WAL after the committed migration.
+    let files = Sandbox::new();
+    drop(prototype(&files.db()).await);
+    assert_eq!(journal_header(&files.db()), [1, 1]);
+    let db = Database::open_local(files.db()).await?;
+    let backup = db.migration_backup().expect("upgrade backup").to_path_buf();
+    assert_eq!(journal_mode(&db).await?, "wal");
+    assert_eq!(
+        scalar(
+            &db.connect().await?,
+            "SELECT count(*) FROM episodes WHERE id IN (11,12,13)"
+        )
+        .await,
+        3
+    );
+    drop(db);
+    assert_eq!(journal_header(&files.db()), [2, 2]);
+    // The pre-upgrade snapshot is the untouched rollback-journal prototype.
+    assert_eq!(journal_header(&backup.join("database.db")), [1, 1]);
+    // Reopen is a no-op migration and stays in WAL.
+    let db = Database::open_local(files.db()).await?;
+    assert!(db.migration_backup().is_none());
+    assert_eq!(journal_mode(&db).await?, "wal");
     Ok(())
 }

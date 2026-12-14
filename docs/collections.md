@@ -23,7 +23,64 @@ Collection adoption retains local removal intent and protects it from stale snap
   clear or reassign the collection's profile first. The guard applies to the separate collection settings table.
 * Monitoring a collection immediately adds its known missing members to the library at
   `<root>/<Title (Year)>` with the collection's profile, availability and tags (then AutoTagging). Existing paths,
-  nested paths and existing library movies are skipped, never replaced.
+  nested paths and existing library movies are skipped, never replaced. With `search_on_add`, each addition also
+  commits a search intent (see [Search on add](#search-on-add)); the `PUT` response already lists it as pending.
+* Collections report `searches_pending`: this collection's search-on-add intents that still await admission or
+  whose admitted searches are still queued, running or waiting to retry. Detail members that a collection added
+  with search-on-add carry `search_request` `{status, skip_reason, error_code, next_attempt_at, active_searches}`.
+
+## Search on add
+
+When a monitored collection with `search_on_add=true` adds a movie, through `PUT` monitoring or a
+RefreshCollections graph addition, the same transaction that inserts the movie also inserts one
+`collection_search_requests` row (migration `0093_collection_search.sql`). A crash after the commit
+cannot lose the search; a rollback loses both. A storage trigger refuses an intent unless the
+movie is a member of a monitored collection whose `search_on_add` is enabled, so a disabled
+option produces no intent. Only newly added movies get intents. Existing library members,
+excluded members and replayed additions are skipped by the add itself, and enabling the option
+later does not search movies that are already in the library.
+
+On every step, before claiming work, the command worker admits up to four due intents. Admission
+makes no network requests itself.
+
+Before its first search, an intent waits for one successful metadata refresh of its movie. A graph
+addition stores only the movie's identity, title and year, and background availability and size
+rules would otherwise reject every release for unknown release dates or runtime. Admission queues an
+ordinary `refresh_movie` command, records it on the intent as `metadata_command_id` and stays
+pending with `metadata_pending`, rechecking every 5 seconds. Each failed or cancelled refresh
+counts against the intent (`metadata_attempts`). The intent then shows `metadata_refresh_failed` and
+waits before the next refresh: 60 seconds, doubling per failure, capped at an hour. The fifth failure
+settles the intent as **skipped** with `metadata_unavailable`. A refresh that reports the movie gone
+upstream (`metadata_not_found`) settles it the same way at once. A settled intent is never retried
+automatically; the movie can still be searched explicitly. The refresh counts against the same
+768-slot share as the searches. This happens after the release key, indexer and capacity checks,
+so those deferrals are reported first. Admission does not bypass background eligibility; it only
+makes sure those rules judge real facts. Each intent is handled in one transaction with one of three outcomes:
+
+* **admitted**: one automatic search command per enabled movie indexer with automatic search
+  (indexers that the search worker would refuse are left out), together with
+  `collection_search_commands` authority markers. The ordinary search worker then runs the
+  searches.
+* **skipped**: the movie was unmonitored (`not_monitored`) or became an active import exclusion
+  (`excluded`) after it was added, or its metadata could not be refreshed (`metadata_unavailable`,
+  see below). No search is made.
+* **still pending**: the intent records `error_code` and retries in 60 seconds. Possible codes
+  are `key_unavailable` (no release key), `no_search_indexer`, `command_history_full`,
+  `search_on_add_target_limit`, `metadata_pending` and `metadata_refresh_failed`. `command_history_full` means the intent's commands do not fit in
+  the part of the shared 1024-command pool that collection searches may use; no partial set is
+  admitted. Collection searches use at most 768 slots and leave 256 free. Admission runs before
+  the worker's schedulers on every step, so without that reserve a large backlog could keep the
+  pool full and scheduled download refreshes and RSS syncs would skip their runs.
+  `search_on_add_target_limit` means one intent would need more than 768 commands. Storage
+  failures roll back and retry the same way.
+
+Settled intents never change and stay as long as the movie exists. Restarts and deleted command
+history therefore never re-admit them.
+
+Collection searches use background policy. Like import-list searches, their markers resolve to the
+RSS decision context, so minimum availability, `not_monitored` and delay profiles apply. They
+never receive the explicit user-search availability/delay exception. A marker lasts as long as
+its search command, and deleting the movie, collection or intent does not change its authority.
 
 ## RefreshCollections (job.012)
 
@@ -37,6 +94,15 @@ transient rate limits retry with bounded delay. Per-collection fetch
 failures are counted; if nothing succeeded and the service was unavailable the command fails
 (`metadata_unavailable`). Migration `0067_collections.sql`.
 
+`movies_added` and `searches_requested` commit in each collection's transaction, together with the
+additions and their intents. `searches_requested` counts intents that this run committed.
+`searches_pending` is computed at read time from those intents, using the same outstanding rule as
+the collection field, and settles to zero after every intent is admitted and its searches finish
+or the intent is skipped. The stored column keeps its historical name `searches_pending` so all
+supported schema lineages keep identical table shapes; the API exposes it as `searches_requested`.
+Earlier runs counted searches that were never submitted, so their history keeps the count but
+reports zero pending.
+
 ## Schema integration
 
 Collection policy lives in `movie_collection_settings`, separate from catalog facts. Settings
@@ -48,9 +114,9 @@ Collection automatic additions also honor active `movie_import_exclusions`.
 
 `src/db/mod.rs` validates each accepted migration-history prefix before applying its matching
 upgrade path. Historical SQL/name/checksum records are retained; migration filename prefixes
-alone do not identify the schema version. Fresh/current-main databases finish at version 85;
+alone do not identify the schema version. Fresh/current-main databases finish at version 88;
 the earlier published main checkpoint and PR #31 history converge through the version-83
-bridge, followed by search-on-add, Wanted timestamps, root health and backups through version 87, then tracker breadth and Wanted receipts through 89. See [import-lists.md](import-lists.md#migration-numbering) for the accepted histories. Isolated database fixtures exercise upgrades; they do
+bridge, followed by search-on-add, Wanted timestamps, root health and backups through version 87, then tracker breadth and Wanted receipts through 89, download-client capacity (`0092`) at 90, import-list admission (`0094`) at 91 and collection search-on-add (`0093`) at 92. See [import-lists.md](import-lists.md#migration-numbering) for the accepted histories. Isolated database fixtures exercise upgrades; they do
 not establish production upgrade success.
 
 Upgrades from the earlier main checkpoint now preserve nullable `search_on_add` transactionally.
@@ -67,7 +133,13 @@ Collections and import exclusions can be reconstructed from supported Radarr 206
 
 ## Not claimed
 
-* `search_on_add` is stored and counted as `searches_pending`; no search is submitted by this feature.
+* Search-on-add was verified against an owned Torznab fixture and the real command worker only; no live indexer or
+  download client was used. An admitted search that finds nothing eligible fails as `no_eligible_release`; the settled
+  intent is not retried.
+* Movies added before this feature were not given intents on upgrade. Their historical counts never stood for
+  outstanding work, and a backfill would search existing library members.
+* A deferred intent retries every 60 seconds with no limit or backoff. Only collection detail members and pending
+  counts expose it; it is not shown in the generic Activity/command views.
 * No artwork/poster delivery, no import-exclusion editor, no TV analogue, and no discovery/"popular" collection lists.
   Private image facts and supported snapshot exclusions are retained; they do not authorize artwork downloads.
 * The command table is not part of the shared 1024-row command pool and is not covered by housekeeping; it prunes

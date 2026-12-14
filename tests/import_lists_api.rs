@@ -1492,3 +1492,334 @@ async fn unfinished_list_pass_yields_to_another_queued_sync() {
         "one fetch per source; continuation retains its snapshot"
     );
 }
+
+/// Latest run of `id` as the API reports it.
+async fn latest_run(h: &Harness, id: &str) -> Value {
+    let (status, runs) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{id}/runs?limit=1"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200, "{runs}");
+    runs["items"][0].clone()
+}
+async fn list_of(h: &Harness, name: &str, ids: std::ops::RangeInclusive<i64>) -> String {
+    let path = format!("/{name}.json");
+    let items: Vec<Value> = ids
+        .clone()
+        .map(|i| json!({"tvdb_id": i, "title": format!("{name} {i}")}))
+        .collect();
+    for i in ids {
+        h.meta.show(i, &format!("{name} {i}"), None);
+    }
+    h.feed.json(&path, Value::Array(items));
+    h.create(h.input(
+        name,
+        "custom",
+        "tv",
+        json!({"url": format!("{}{path}", h.feed_base)}),
+    ))
+    .await
+}
+async fn expire_leases(h: &Harness) {
+    h.sql("UPDATE import_list_runs SET lease_until=1 WHERE status='running'")
+        .await;
+}
+
+#[tokio::test]
+async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_lists_progress() {
+    let h = Harness::new().await;
+    let crashing = list_of(&h, "Crash", 7001..=7003).await;
+    let healthy = list_of(&h, "Healthy", 7101..=7101).await;
+    for id in [&crashing, &healthy] {
+        let (status, _) = h
+            .call(
+                "POST",
+                &format!("/api/v1/importlist/{id}/sync"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 202);
+    }
+    // The crashing list's run is claimed first; its second item stops the process every time.
+    h.sql("UPDATE import_list_runs SET next_attempt_at=0 WHERE list_id IN (SELECT id FROM import_lists WHERE name='Crash')").await;
+    h.meta.hold(7002);
+    for attempt in 1..=3usize {
+        h.interrupt_at("show:7002", attempt).await;
+        let run = latest_run(&h, &crashing).await;
+        // The first claim settles 7001 (progress resets the count); each reclaim then stops at the
+        // same item without progress, so the count advances by one per restart.
+        assert_eq!(
+            (run["status"].as_str(), run["interruptions"].as_i64()),
+            (Some("running"), Some(attempt as i64 - 1)),
+            "{run}"
+        );
+        expire_leases(&h).await;
+    }
+    // The next restart fails the run instead of resuming it again, and the same claim moves on so
+    // the healthy list is processed in this very pass.
+    assert_eq!(h.restarted().tick(1).await.unwrap(), 1);
+    let run = latest_run(&h, &crashing).await;
+    assert_eq!(
+        (
+            run["status"].as_str(),
+            run["error_code"].as_str(),
+            run["interruptions"].as_i64(),
+            run["fetched"].as_bool(),
+            run["added"].as_i64(),
+            run["pending"].as_i64(),
+        ),
+        (
+            Some("failed"),
+            Some("interrupted"),
+            Some(3),
+            Some(true),
+            Some(1),
+            Some(2)
+        ),
+        "{run}"
+    );
+    assert!(run["completed_at"].as_i64().is_some());
+    assert_eq!(latest_run(&h, &healthy).await["status"], "succeeded");
+    assert_eq!(h.meta.seen("show:7002"), 3, "no endless reclamation");
+    // Snapshot, settled items and provenance are retained.
+    assert_eq!(h.items(&crashing, "added").await.len(), 1);
+    assert_eq!(h.items(&crashing, "pending").await.len(), 2);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_additions WHERE list_name='Crash'")
+            .await,
+        1
+    );
+    let (_, list) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{crashing}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(list["last_error"], "interrupted");
+    // Terminal means terminal: no reclaim, and the scheduler does not restart the crash loop even
+    // when the list is due, while the healthy list keeps being scheduled.
+    assert_eq!(h.restarted().tick(4).await.unwrap(), 0);
+    h.sql("UPDATE import_lists SET last_sync_at=0").await;
+    assert_eq!(h.restarted().tick(4).await.unwrap(), 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_runs WHERE list_id IN (SELECT id FROM import_lists WHERE name='Crash')").await,
+        1
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_runs WHERE list_id IN (SELECT id FROM import_lists WHERE name='Healthy') AND status='succeeded'").await,
+        2
+    );
+
+    // Explicit resume re-queues the same run from its snapshot with a fresh budget.
+    let run_id = run["id"].as_str().unwrap().to_owned();
+    let healthy_run = latest_run(&h, &healthy).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{healthy}/runs/{healthy_run}/resume"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (409, Some("import_list_run_not_resumable"))
+    );
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{healthy}/runs/{run_id}/resume"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (404, Some("import_list_run_not_found")),
+        "a run is addressed through its own list"
+    );
+    h.meta.release(7002);
+    let fetches = h.feed.requests().len();
+    let (status, resumed) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{crashing}/runs/{run_id}/resume"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 202, "{resumed}");
+    assert_eq!(
+        (
+            resumed["id"].as_str(),
+            resumed["status"].as_str(),
+            resumed["interruptions"].as_i64(),
+            resumed["error_code"].as_str(),
+            resumed["completed_at"].as_i64(),
+            resumed["added"].as_i64(),
+        ),
+        (
+            Some(run_id.as_str()),
+            Some("queued"),
+            Some(0),
+            None,
+            None,
+            Some(1)
+        ),
+        "{resumed}"
+    );
+    h.engine.drain().await.unwrap();
+    let run = latest_run(&h, &crashing).await;
+    assert_eq!(
+        (
+            run["id"].as_str(),
+            run["status"].as_str(),
+            run["added"].as_i64(),
+            run["pending"].as_i64()
+        ),
+        (Some(run_id.as_str()), Some("succeeded"), Some(3), Some(0)),
+        "{run}"
+    );
+    assert_eq!(
+        h.feed.requests().len(),
+        fetches,
+        "resume continues from the retained snapshot without refetching"
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_additions WHERE list_name='Crash'")
+            .await,
+        3
+    );
+    let (_, list) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{crashing}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(list["last_error"], Value::Null);
+    // A finished run is not resumable again.
+    let (status, _) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{crashing}/runs/{run_id}/resume"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 409);
+}
+
+#[tokio::test]
+async fn sync_now_retries_an_interrupted_list_with_a_fresh_run_and_supersedes_resume() {
+    let h = Harness::new().await;
+    let id = list_of(&h, "Retry", 7201..=7202).await;
+    h.call(
+        "POST",
+        &format!("/api/v1/importlist/{id}/sync"),
+        Value::Null,
+    )
+    .await;
+    h.meta.hold(7201);
+    for attempt in 1..=3usize {
+        h.interrupt_at("show:7201", attempt).await;
+        expire_leases(&h).await;
+    }
+    assert_eq!(h.restarted().tick(1).await.unwrap(), 0);
+    let interrupted = latest_run(&h, &id).await;
+    assert_eq!(interrupted["error_code"], "interrupted", "{interrupted}");
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{id}/runs/not-a-uuid/resume"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    // Disabling the list refuses resume exactly like Sync now; the run stays resumable.
+    h.sql("UPDATE import_lists SET enabled=0").await;
+    let path = format!(
+        "/api/v1/importlist/{id}/runs/{}/resume",
+        interrupted["id"].as_str().unwrap()
+    );
+    let (status, body) = h.call("POST", &path, Value::Null).await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (409, Some("import_list_disabled"))
+    );
+    h.sql("UPDATE import_lists SET enabled=1").await;
+    // Sync now is the retry path: a new run refetches; settled state is kept by the snapshot merge.
+    h.meta.release(7201);
+    let fetches = h.feed.requests().len();
+    let run = h.sync(&id).await;
+    assert_ne!(run["id"], interrupted["id"]);
+    assert_eq!(
+        (
+            run["status"].as_str(),
+            run["added"].as_i64(),
+            run["interruptions"].as_i64()
+        ),
+        (Some("succeeded"), Some(2), Some(0)),
+        "{run}"
+    );
+    assert_eq!(h.feed.requests().len(), fetches + 1);
+    assert_eq!(h.count("SELECT count(*) FROM series").await, 2);
+    // The older interrupted run no longer describes the list's snapshot.
+    let (status, body) = h.call("POST", &path, Value::Null).await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (409, Some("import_list_run_superseded"))
+    );
+}
+
+#[tokio::test]
+async fn continuation_slices_and_interruptions_separated_by_progress_never_exhaust_the_budget() {
+    let h = Harness::new().await;
+    let id = list_of(&h, "Slices", 7301..=7360).await;
+    h.call(
+        "POST",
+        &format!("/api/v1/importlist/{id}/sync"),
+        Value::Null,
+    )
+    .await;
+    // Ordinary 25-item continuations re-queue the run; none of them is a reclaim.
+    assert_eq!(h.engine.tick(1).await.unwrap(), 1);
+    let run = latest_run(&h, &id).await;
+    assert_eq!(
+        (
+            run["status"].as_str(),
+            run["added"].as_i64(),
+            run["interruptions"].as_i64()
+        ),
+        (Some("queued"), Some(25), Some(0)),
+        "{run}"
+    );
+    // Three stops, more than the bound in total, each after fresh progress: the count resets every
+    // time an item settles, so the run is resumed each time and finishes.
+    for held in [7330, 7335, 7340] {
+        h.meta.hold(held);
+        h.interrupt_at(&format!("show:{held}"), 1).await;
+        h.meta.release(held);
+        let run = latest_run(&h, &id).await;
+        assert!(run["interruptions"].as_i64().unwrap() <= 1, "{run}");
+        expire_leases(&h).await;
+    }
+    h.engine.drain().await.unwrap();
+    let run = latest_run(&h, &id).await;
+    assert_eq!(
+        (
+            run["status"].as_str(),
+            run["added"].as_i64(),
+            run["pending"].as_i64(),
+            run["interruptions"].as_i64(),
+            run["error_code"].as_str()
+        ),
+        (Some("succeeded"), Some(60), Some(0), Some(0), None),
+        "{run}"
+    );
+    assert_eq!(h.count("SELECT count(*) FROM series").await, 60);
+    assert_eq!(h.feed.requests().len(), 1, "one fetch for every slice");
+}

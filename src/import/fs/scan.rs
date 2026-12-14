@@ -487,7 +487,11 @@ mod tests {
         let f = Fixture::new();
         fs::create_dir_all(f.path("download/private")).unwrap();
         fs::write(f.path("download/private/movie.mkv"), b"movie").unwrap();
-        fs::set_permissions(f.path("download/private"), fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(
+            f.path("download/private"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
         let actual_denial = fs::read_dir(f.path("download/private")).is_err();
         let result = f.capture("download");
         fs::set_permissions(
