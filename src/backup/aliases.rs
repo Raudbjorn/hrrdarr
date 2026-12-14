@@ -124,7 +124,8 @@ impl FolderAliases {
     /// protected path, lexically or resolved; every path is resolved afresh. The folder itself is
     /// resolved strictly: a folder that cannot be resolved is refused by the caller (it could not
     /// be created or written either). `TimedOut` when `deadline` passes before every path was
-    /// compared (checked before each path; a single stalled syscall is not interrupted).
+    /// compared, or when a clean result arrives after it (checked before each path and before
+    /// answering `false`; a single stalled syscall is not interrupted).
     pub(crate) fn overlaps(&mut self, protected: &[String], deadline: Instant) -> io::Result<bool> {
         self.seen.extend(protected.iter().cloned());
         let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "alias check deadline");
@@ -147,7 +148,18 @@ impl FolderAliases {
                 }
             }
         }
+        // A clean answer that arrives late is not trusted: the caller's budget is spent.
+        if Instant::now() > deadline {
+            return Err(timed_out());
+        }
         Ok(false)
+    }
+    /// The protected paths in `protected` that no earlier check of this folder compared.
+    pub(crate) fn unseen(&self, protected: Vec<String>) -> Vec<String> {
+        protected
+            .into_iter()
+            .filter(|p| !self.seen.contains(p))
+            .collect()
     }
     /// Blocking. Re-resolves the folder and every protected path already compared, without a
     /// database read (the last step before publication).

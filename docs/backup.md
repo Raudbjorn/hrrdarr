@@ -78,10 +78,11 @@ The worker runs each backup inside one iteration:
 5. Hash it, write the manifest and the archive into staging (`0600`), `fsync`, then re-read the
    archive through the same validator restores use (structure, CRCs, manifest, SHA-256).
 6. Re-resolve the folder and every protected path read in step 1 (a protected symlink retargeted
-   since step 1 is seen) and refuse (`backup_folder_unsafe`) a folder that now aliases one, then
-   publish by hard link (no-clobber;
-   falls back to an existence-checked rename) into the type folder and `fsync` the directory.
-   Staging is removed on every path.
+   since step 1 is seen) under the shared alias-check slot, and refuse (`backup_folder_unsafe`) a
+   folder that now aliases one. A recheck that cannot get the slot, or does not finish, within the
+   budget fails the backup (`backup_timeout`) and is never followed by publication. Then publish
+   by hard link (no-clobber; falls back to an existence-checked rename) into the type folder and
+   `fsync` the directory. Staging is used and removed by its resolved location, on every path.
 7. Only then, and only for `scheduled` and `update` types, remove backups of the **same type**
    older than `retention_days` (1–90, default 28). Manual backups are only deleted explicitly.
    Files whose names are not generated backup names, and symlinks, are never listed or pruned.
@@ -189,10 +190,15 @@ captures its own `Backup` command as `running`; worker recovery marks it `failed
 (revision compare-and-swap; `folder` is required, `null`/blank means `Backups` beside the database
 file). The response adds `effective_folder` and `next_backup_at`. A folder must be absolute and
 normalized (no `.`/`..`, control characters or backslashes, not `/`), must not overlap any library
-path or recycle bin, lexically or through a symlink (409 `backup_folder_overlaps_library`; checked
-before the folder is created or probed and rechecked under the write lock), and is created (`0700`)
-and probed with a temporary file before saving (422 `backup_folder_unwritable`, also returned when
-the folder itself cannot be resolved: a symlink loop, a non-directory or unreadable component).
+path or recycle bin, lexically or through a symlink (409 `backup_folder_overlaps_library`), and is
+created (`0700`) and probed with a temporary file before saving (422 `backup_folder_unwritable`,
+also returned when the folder itself cannot be resolved: a symlink loop, a non-directory or
+unreadable component). The overlap check runs before the folder is created or probed, again
+(fully re-resolved) after the probe, and once more under the write lock: there every row is
+compared lexically, but only library paths added since the previous pass are resolved, so the
+lock waits on the filesystem only for those. A `null`/blank folder is stored as `NULL` (it keeps
+following the database), but the default it selects now is checked for overlap the same way at
+save time; it is not created or probed until a backup runs.
 Changing the interval moves the next scheduled backup to one new interval from now.
 
 ### Folder aliases
@@ -204,14 +210,19 @@ resolved component by component: each existing component is examined without fol
 symlink (absolute, relative or dangling) is replaced by its target, `..` applies to the resolved
 prefix, at most 40 symlinks are followed, and the first missing component and everything after it
 are appended unchanged. A folder that does not exist yet therefore resolves to where creating it
-would land, including through a symlinked parent or a dangling symlink. The folder is refused when
+would land, including through a symlinked parent. A dangling symlink also resolves to its target
+for the overlap check, but creating a folder through it fails (`AlreadyExists`), so such a folder
+is refused as unwritable at save time and as unavailable by a backup. The folder is refused when
 its configured or resolved path equals, contains or lies inside the configured or resolved path of
 any protected entry. A protected path that cannot be fully resolved (permission, loop) is compared
 in its best-known form. Resolutions are never reused: every check, including both rechecks,
-resolves the folder and each protected path again. The settings check is bounded by the
-ten-second request deadline (`backup_timeout`); the engine uses the backup's own budget.
+resolves the folder and each protected path again. A clean result that arrives after the
+deadline is treated as a timeout. The settings check is bounded by the ten-second request deadline
+(`backup_timeout`); the engine uses the backup's own budget, and stops waiting for a check at that
+deadline even if the check itself is still running.
 
-One resolution runs at a time per process. A resolution stalled on a hung mount keeps that slot
+One resolution runs at a time per process, including a backup's pre-publication recheck. A
+resolution stalled on a hung mount keeps that slot
 until its filesystem call returns (it cannot be cancelled), even after its request has timed out.
 Later settings saves wait for the slot until their deadline and then fail with 503
 `backup_folder_check_busy`; backups that cannot get the slot within their budget fail with
@@ -223,8 +234,8 @@ Limits:
   mount points is not detected, and neither is a network share that exposes the library under
   another path. Do not point the backup folder at a second mount of library storage.
 - Resolution observes the filesystem at one instant. A symlink changed between the check and the
-  filesystem call that uses it is not seen: settings saves check before the probe and again under
-  the write lock, and backups check before creating staging and again immediately before
+  filesystem call that uses it is not seen: settings saves check before the probe, after it and
+  (for new library paths) under the write lock, and backups check before creating staging and again immediately before
   publishing, but a swap after the last check (or during staging) is not prevented. Staging is
   removed on failure.
 - Library paths added while a backup runs are not rechecked before publication; the next backup
@@ -238,10 +249,12 @@ independent ZIP reader, ciphertext present and plaintext/key (hex and raw bytes)
 archive bytes; import-list-only and mixed credential counts, and a snapshot whose list credentials
 cannot be read failing without publishing; retention pruning only after success and never of
 manual or foreign files; a mid-archive failure publishes and prunes nothing; settings path
-validation, including symlink aliases of roots, series folders, recycle bins and ancestors,
+validation, including symlink aliases of roots, series folders (inside and outside every root),
+recycle bins and ancestors,
 symlinked parents with nonexistent suffixes, dangling symlinks and roots registered through a
 symlink (nothing written into them), a legitimate external symlinked folder, and a backup refusing
-the same setting after it is re-pointed into the library; corrupt, truncated,
+the same setting after it is re-pointed into the library, and a default (`null`) folder refused at
+save time when it aliases a root; corrupt, truncated,
 tampered, foreign-key-broken, newer-schema, history-mismatched, key-claiming, traversal and
 oversized archives refused with no staged or live change; traversal-shaped ids and planted
 symlinks refused; restore by id applied at restart with the original retained, interrupted-apply
@@ -252,8 +265,11 @@ the ZIP container, CRC-32, names, manifest prefix rules, the streamed upload bou
 resolution (relative, absolute, dangling, loops, missing suffixes, a folder swap and a protected
 symlink retarget seen by the recheck), a backup refused with `backup_folder_unsafe` when a protected
 symlink is retargeted onto the folder just before publication, a stalled resolution that holds the
-single slot while later checks report busy without starting another worker, and the credential
-inventory on older schemas and unreadable tables.
+single slot while later checks report busy without starting another worker, a stalled
+pre-publication recheck that holds the slot, makes a concurrent settings check busy, fails the
+backup with `backup_timeout` at its budget and publishes nothing after it is released, and the
+credential inventory on older schemas, unreadable tables and a recorded history whose table is
+missing.
 `frontend/tests/backup.test.mjs` covers pure helpers and client request shapes;
 `frontend/tests/backup-browser.mjs` drives the page against the owned UI fixture.
 

@@ -801,6 +801,14 @@ async fn backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused(
         [text(&media.join("Show"))],
     )
     .await?;
+    // A series declared outside every root: only the series row protects it.
+    let loose = base.join("loose/Standalone");
+    std::fs::create_dir_all(&loose)?;
+    c.execute(
+        "INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(2,4402,'Loose Show',?1,1)",
+        [text(&loose)],
+    )
+    .await?;
     assert_eq!(
         c.execute(
             "UPDATE recycle_bin_settings SET path=?1 WHERE media_type='movies'",
@@ -816,7 +824,8 @@ async fn backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused(
     symlink(&base, base.join("links/top"))?;
     symlink(&bin, base.join("alias-bin"))?;
     symlink(media.join("future"), base.join("dangling"))?;
-    let protected = || vec![tree(&media), tree(&real_movies), tree(&bin)];
+    symlink(&loose, base.join("alias-loose"))?;
+    let protected = || vec![tree(&media), tree(&real_movies), tree(&bin), tree(&loose)];
     let before = protected();
     let update = |folder: &Path| json!({"revision":1,"folder":text(folder),"interval_days":3,"retention_days":10});
     for (folder, case) in [
@@ -839,6 +848,10 @@ async fn backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused(
             "real path below a root registered through a symlink",
         ),
         (base.join("dangling/x"), "dangling symlink into a root"),
+        (
+            base.join("alias-loose"),
+            "symlink to a series folder outside every root",
+        ),
     ] {
         let (got, body) = call(
             &a.origin(),
@@ -890,6 +903,36 @@ async fn backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused(
         .await
         .unwrap_err();
     assert_eq!(failure.0, "backup_folder_unsafe");
+    assert_eq!(protected(), before);
+    // The default folder (`Backups` beside the database) is checked at save time too, while
+    // `null` is still what is stored.
+    symlink(&media, files.0.join("Backups"))?;
+    let (got, body) = call(
+        &a.origin(),
+        "PUT",
+        "/api/v1/system/backup-settings",
+        Some(json!({"revision":2,"folder":null,"interval_days":3,"retention_days":10})),
+    )
+    .await;
+    assert_eq!(
+        (got, body["error"]["code"].as_str().unwrap_or("")),
+        (409, "backup_folder_overlaps_library"),
+        "default folder aliasing a root"
+    );
+    std::fs::remove_file(files.0.join("Backups"))?;
+    let (got, saved) = call(
+        &a.origin(),
+        "PUT",
+        "/api/v1/system/backup-settings",
+        Some(json!({"revision":2,"folder":null,"interval_days":3,"retention_days":10})),
+    )
+    .await;
+    assert_eq!(got, 200, "{saved}");
+    assert!(saved["folder"].is_null());
+    assert!(
+        !files.0.join("Backups").exists(),
+        "the default is not probed at save"
+    );
     assert_eq!(protected(), before);
     a.stop().await;
     Ok(())

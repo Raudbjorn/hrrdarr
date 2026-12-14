@@ -53,6 +53,9 @@ static INVENTORY_WORK: Semaphore = Semaphore::const_new(1);
 /// its permit until the syscall returns, so later saves and backups wait (until their deadline)
 /// instead of each stranding another blocking thread.
 static ALIAS_WORK: Semaphore = Semaphore::const_new(1);
+/// Serializes tests that hold [`ALIAS_WORK`] on purpose, so their timing assertions never meet.
+#[cfg(test)]
+pub(crate) static ALIAS_STALL_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -406,7 +409,7 @@ pub(crate) enum AliasRefusal {
 }
 /// Resolved-ancestry overlap: the folder and every protected path are compared lexically and
 /// after following symlinks, including through a nonexistent suffix. `check` records the paths
-/// compared so a later [`aliases::FolderAliases::recheck`] needs no database read.
+/// compared so a later [`AliasPass::Recheck`] needs no database read.
 pub(crate) async fn aliases_media(
     c: &libsql::Connection,
     check: aliases::FolderAliases,
@@ -415,32 +418,70 @@ pub(crate) async fn aliases_media(
     let protected = protected_paths(c)
         .await
         .map_err(|_| AliasRefusal::Storage)?;
-    resolve_aliases(check, protected, deadline).await
+    resolve_aliases(check, AliasPass::Compare(protected), deadline).await
 }
-/// Runs the filesystem work off the executor under [`ALIAS_WORK`]: waits for the permit until
-/// `deadline` (then `Busy`), and moves it into the blocking closure, so a caller that times out
-/// or disconnects never frees it while the resolution is still running.
-async fn resolve_aliases(
+/// Like [`aliases_media`], but resolves only protected rows no earlier check of `check` compared:
+/// the settings save's check under the write lock, which must not wait on the whole library.
+async fn aliases_media_unseen(
+    c: &libsql::Connection,
     check: aliases::FolderAliases,
-    protected: Vec<String>,
     deadline: Instant,
 ) -> std::result::Result<aliases::FolderAliases, AliasRefusal> {
-    let permit = tokio::time::timeout_at(deadline.into(), ALIAS_WORK.acquire())
+    let protected = check.unseen(
+        protected_paths(c)
+            .await
+            .map_err(|_| AliasRefusal::Storage)?,
+    );
+    if protected.is_empty() {
+        return Ok(check);
+    }
+    resolve_aliases(check, AliasPass::Compare(protected), deadline).await
+}
+/// The filesystem work one gated alias check performs.
+pub(crate) enum AliasPass {
+    /// Resolve the folder and these protected paths afresh.
+    Compare(Vec<String>),
+    /// Resolve the folder and every protected path already compared afresh (no database read).
+    Recheck,
+}
+/// Runs one alias check off the executor under [`ALIAS_WORK`]. The permit is awaited until
+/// `deadline` (then `Busy`) and moved into the blocking closure, so neither a caller that stops
+/// waiting nor one that disconnects frees it while a resolution is still running. The caller's
+/// own wait for the result also ends at `deadline` (`TimedOut`); the closure then finishes, or
+/// stays stalled, on its own, holding the permit, and its result is discarded.
+pub(crate) async fn resolve_aliases(
+    check: aliases::FolderAliases,
+    pass: AliasPass,
+    deadline: Instant,
+) -> std::result::Result<aliases::FolderAliases, AliasRefusal> {
+    let deadline_at = tokio::time::Instant::from_std(deadline);
+    let permit = tokio::time::timeout_at(deadline_at, ALIAS_WORK.acquire())
         .await
         .map_err(|_| AliasRefusal::Busy)?
         .map_err(|_| AliasRefusal::Storage)?;
-    let (check, outcome) = tokio::task::spawn_blocking(move || {
+    let work = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        #[cfg(test)]
-        aliases::hooks::run(check.folder(), "resolve");
         let mut check = check;
+        #[cfg(test)]
+        aliases::hooks::run(
+            check.folder(),
+            match pass {
+                AliasPass::Compare(_) => "resolve",
+                AliasPass::Recheck => "recheck",
+            },
+        );
         // shortcut: a stalled lstat/readlink cannot be cancelled; it keeps this thread and the
         // permit until it returns.
-        let outcome = check.overlaps(&protected, deadline);
+        let outcome = match pass {
+            AliasPass::Compare(protected) => check.overlaps(&protected, deadline),
+            AliasPass::Recheck => check.recheck(deadline),
+        };
         (check, outcome)
-    })
-    .await
-    .map_err(|_| AliasRefusal::Storage)?;
+    });
+    let (check, outcome) = tokio::time::timeout_at(deadline_at, work)
+        .await
+        .map_err(|_| AliasRefusal::TimedOut)?
+        .map_err(|_| AliasRefusal::Storage)?;
     match outcome {
         Ok(false) => Ok(check),
         Ok(true) => Err(AliasRefusal::Overlap),
@@ -812,41 +853,49 @@ async fn update_settings(
     let now = crate::commands::now().map_err(|_| timeout())?;
     let deadline = Instant::now() + Duration::from_secs(REQUEST_SECONDS);
     bounded(async {
-        db_path(&state.db)?;
+        let path = db_path(&state.db)?;
         let c = state.db.connect().await?;
-        let mut check = folder
-            .as_ref()
-            .map(|f| aliases::FolderAliases::new(std::path::PathBuf::from(f)));
-        if let Some(folder) = &folder {
-            if overlaps_media(&c, folder).await? {
-                return Err(overlap_error());
-            }
-            // Resolved ancestry is checked before the probe creates or writes anything.
-            if let Some(pending) = check.take() {
-                check = Some(aliases_media(&c, pending, deadline).await.map_err(alias_error)?);
-            }
+        // The default (`null`) folder is stored as NULL so it keeps following the database, but
+        // the folder it selects now is checked like an explicit one (it is not probed here).
+        let effective = resolve_folder(&path, folder.as_deref())
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .ok_or_else(unwritable)?;
+        if overlaps_media(&c, &effective).await? {
+            return Err(overlap_error());
+        }
+        // Resolved ancestry is checked before the probe creates or writes anything.
+        let check = aliases::FolderAliases::new(std::path::PathBuf::from(&effective));
+        let check = aliases_media(&c, check, deadline)
+            .await
+            .map_err(alias_error)?;
+        let check = if let Some(folder) = &folder {
             let probe = std::path::PathBuf::from(folder);
             tokio::task::spawn_blocking(move || engine::probe_writable(&probe))
                 .await
                 .map_err(|_| io_error())?
                 .map_err(|_| unwritable())?;
-        }
+            // Everything resolved again after the probe, before the write lock: a symlink
+            // retargeted since the first check is seen here.
+            aliases_media(&c, check, deadline)
+                .await
+                .map_err(alias_error)?
+        } else {
+            check
+        };
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
         let result = async {
-            // Recheck under the write lock so a concurrent library change cannot slip in; every
-            // protected path is resolved again, so a symlink retargeted since is seen too.
-            if let Some(folder) = &folder {
-                if overlaps_media(&tx, folder).await? {
-                    return Err(overlap_error());
-                }
-                if let Some(pending) = check.take() {
-                    aliases_media(&tx, pending, deadline)
-                        .await
-                        .map_err(alias_error)?;
-                }
+            // Under the write lock, so a concurrent library change cannot slip in: the lexical
+            // check reads every row, but only rows added since the last resolution are resolved,
+            // so the lock waits on the filesystem only for new library paths.
+            if overlaps_media(&tx, &effective).await? {
+                return Err(overlap_error());
             }
+            aliases_media_unseen(&tx, check, deadline)
+                .await
+                .map_err(alias_error)?;
             let changed = tx
                 .execute(
                     "UPDATE backup_settings SET folder=?1,interval_days=?2,retention_days=?3,revision=revision+1,next_backup_at=CASE WHEN interval_days=?2 AND next_backup_at IS NOT NULL THEN next_backup_at ELSE ?4 END WHERE id=1 AND revision=?5 AND revision<?6",
@@ -924,6 +973,7 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stalled_alias_resolution_strands_one_worker_and_reports_busy() {
+        let _serial = ALIAS_STALL_TESTS.lock().await;
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -956,7 +1006,7 @@ mod tests {
             tokio::spawn(async move {
                 resolve_aliases(
                     aliases::FolderAliases::new(folder),
-                    Vec::new(),
+                    AliasPass::Compare(Vec::new()),
                     Instant::now() + Duration::from_secs(10),
                 )
                 .await
@@ -975,7 +1025,7 @@ mod tests {
         for _ in 0..5 {
             let save = resolve_aliases(
                 aliases::FolderAliases::new(folder.clone()),
-                Vec::new(),
+                AliasPass::Compare(Vec::new()),
                 Instant::now() + Duration::from_millis(30),
             )
             .await;
@@ -995,7 +1045,7 @@ mod tests {
         .await;
         let after = resolve_aliases(
             aliases::FolderAliases::new(folder.clone()),
-            Vec::new(),
+            AliasPass::Compare(Vec::new()),
             Instant::now() + Duration::from_secs(10),
         )
         .await;
