@@ -4747,7 +4747,7 @@ async fn download_client_capacity_triggers_enforce_writes_and_preserve_pre_upgra
     let c = db.connect().await?;
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM schema_migrations").await,
-        87 // Reasoning: the upgrade from the 0091 prefix applies 0092 and then this branch's 0094 (85 -> 87).
+        88 // Reasoning: the upgrade from the 0091 prefix applies 0092, 0094 and then 0093 (85 -> 88).
     );
     assert_eq!(
         scalar(
@@ -4849,7 +4849,7 @@ async fn download_client_capacity_triggers_enforce_writes_and_preserve_pre_upgra
             "SELECT count(*) FROM schema_migrations"
         )
         .await,
-        87 // Reasoning: the upgrade from the 0091 prefix applies 0092 and then this branch's 0094 (85 -> 87).
+        88 // Reasoning: the upgrade from the 0091 prefix applies 0092, 0094 and then 0093 (85 -> 88).
     );
     Ok(())
 }

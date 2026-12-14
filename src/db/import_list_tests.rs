@@ -380,8 +380,12 @@ async fn import_list_constraints_triggers_and_cascades() -> Result<(), Error> {
 async fn admission_migration_upgrades_every_history_and_guards_progress() -> Result<(), Error> {
     use super::published_prefix_tests::{Scratch, seed_lineage};
     for history in HISTORIES {
-        let prefix = history.len() - 1;
-        assert_eq!(history[prefix].0, "import_list_admission");
+        // Reasoning: 0093 (collection_search) is registered after 0094, so 0094 is located by name
+        // instead of being the last entry; the upgrade still applies 0094 and everything after it.
+        let prefix = history
+            .iter()
+            .position(|m| m.0 == "import_list_admission")
+            .unwrap();
         let files = Scratch::new();
         let path = files.0.join("db");
         let (raw, c) = seed_lineage(&path, history, prefix).await?;
