@@ -184,33 +184,111 @@ async fn assert_released(db: &Arc<Database>, operation: &str) {
 /// exceeded a 600 s total deadline while still opening databases, so a total budget either fails
 /// slow-but-healthy runs or is too loose to catch a stall. Each step takes seconds even then.
 const STALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
+/// Extra time the OS-thread watchdog allows before aborting the process. Synchronous filesystem
+/// calls in a test body (or runtime teardown waiting on a started blocking job) keep the runtime
+/// from polling its own timer, so only a thread that does not depend on the runtime can end such
+/// a stall. Aborting takes the whole test binary down, which a hang would do anyway, but with the
+/// phase named instead of an outer harness timeout.
+const ABORT_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+/// Fixture progress of one bounded test, shared with its OS-thread watchdog.
+struct Progress {
+    epoch: std::time::Instant,
+    steps: std::sync::atomic::AtomicU64,
+    last_ms: std::sync::atomic::AtomicU64,
+    phase: std::sync::Mutex<&'static str>,
+}
+impl Progress {
+    fn idle(&self) -> std::time::Duration {
+        let last = self.last_ms.load(std::sync::atomic::Ordering::Acquire);
+        self.epoch
+            .elapsed()
+            .saturating_sub(std::time::Duration::from_millis(last))
+    }
+    fn steps(&self) -> u64 {
+        self.steps.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn phase(&self) -> &'static str {
+        self.phase.lock().map_or("poisoned", |p| *p)
+    }
+}
 thread_local! {
-    // Count of fixture steps and when the last one happened, per test runtime thread.
-    static PROGRESS: std::cell::Cell<(u64, Option<std::time::Instant>)> =
-        const { std::cell::Cell::new((0, None)) };
+    // The bounded test running on this runtime thread, if any.
+    static PROGRESS: std::cell::RefCell<Option<Arc<Progress>>> =
+        const { std::cell::RefCell::new(None) };
 }
 fn progress() {
-    PROGRESS.with(|p| p.set((p.get().0 + 1, Some(std::time::Instant::now()))));
+    PROGRESS.with(|p| {
+        if let Some(p) = &*p.borrow() {
+            p.steps.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            p.last_ms.store(
+                p.epoch.elapsed().as_millis() as u64,
+                std::sync::atomic::Ordering::Release,
+            );
+            if let Ok(mut phase) = p.phase.lock() {
+                *phase = current_phase();
+            }
+        }
+    });
+}
+/// Stops and joins the OS-thread watchdog however the test body ends, including by panic.
+struct Watchdog {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        PROGRESS.with(|p| *p.borrow_mut() = None);
+    }
 }
 /// Runs a test body so that every wait, including ones without their own bound (database busy
-/// handlers, blocking filesystem jobs, awaited workers), ends in a panic naming the phase once
-/// the test stops making fixture progress (issue #40).
+/// handlers, blocking filesystem jobs, awaited workers), ends with the phase named once the test
+/// stops making fixture progress (issue #40): a panic when the runtime can still poll its timer,
+/// otherwise a diagnostic and process abort from an OS thread after ABORT_GRACE more.
 async fn bounded(test: &str, body: impl std::future::Future<Output = ()>) {
-    let started = std::time::Instant::now();
+    let shared = Arc::new(Progress {
+        epoch: std::time::Instant::now(),
+        steps: std::sync::atomic::AtomicU64::new(0),
+        last_ms: std::sync::atomic::AtomicU64::new(0),
+        phase: std::sync::Mutex::new(current_phase()),
+    });
+    PROGRESS.with(|p| *p.borrow_mut() = Some(shared.clone()));
     progress();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (watched, stopping, name) = (shared.clone(), stop.clone(), test.to_owned());
+    let _watchdog = Watchdog {
+        stop,
+        thread: Some(std::thread::spawn(move || {
+            while !stopping.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if watched.idle() >= STALL_BUDGET + ABORT_GRACE {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({"event":"import_test_stall_abort","test":name,
+                        "phase":watched.phase(),"idle_s":watched.idle().as_secs(),
+                        "steps":watched.steps(),"elapsed_s":watched.epoch.elapsed().as_secs()})
+                    );
+                    std::process::abort();
+                }
+            }
+        })),
+    };
     let mut body = std::pin::pin!(body);
     let mut check = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
         tokio::select! {
             () = &mut body => break,
             _ = check.tick() => {
-                let (steps, last) = PROGRESS.with(std::cell::Cell::get);
-                let idle = last.map_or(std::time::Duration::ZERO, |t| t.elapsed());
+                let idle = shared.idle();
                 if idle >= STALL_BUDGET {
                     panic!(
-                        "{test}: no fixture progress for {} s after {steps} steps ({} s total); test_phase={}",
+                        "{test}: no fixture progress for {} s after {} steps ({} s total); test_phase={}",
                         idle.as_secs(),
-                        started.elapsed().as_secs(),
+                        shared.steps(),
+                        shared.epoch.elapsed().as_secs(),
                         current_phase()
                     );
                 }
@@ -220,7 +298,7 @@ async fn bounded(test: &str, body: impl std::future::Future<Output = ()>) {
     phase("done");
     eprintln!(
         "{}",
-        serde_json::json!({"event":"import_test_done","test":test,"elapsed_ms":started.elapsed().as_millis(),"steps":PROGRESS.with(std::cell::Cell::get).0})
+        serde_json::json!({"event":"import_test_done","test":test,"elapsed_ms":shared.epoch.elapsed().as_millis(),"steps":shared.steps()})
     );
 }
 /// Waits for an owned background import to report `complete` and then release the permit.
