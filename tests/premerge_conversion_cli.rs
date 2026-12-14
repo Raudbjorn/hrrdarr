@@ -112,19 +112,6 @@ async fn operator_converts_once_and_never_overwrites() -> Result<(), Error> {
             raw_destination.to_string_lossy().as_ref()
         );
         assert_eq!(std::fs::read(&raw_source)?, before);
-        let raw_parent = dir.join(std::ffi::OsString::from_vec(b"directory-\xff".to_vec()));
-        std::fs::create_dir(&raw_parent)?;
-        let unsupported = raw_parent.join("new.db");
-        let rejected = run(&[&source, &unsupported])?;
-        // The CLI accepts Unix bytes, but libSQL rejects non-UTF-8 working database paths.
-        // Keep that limitation explicit: report a conversion error, never panic or publish.
-        assert!(!rejected.status.success());
-        let error = String::from_utf8_lossy(&rejected.stderr);
-        assert!(error.contains("premerge_pr32_conversion_failed"), "{error}");
-        assert!(!error.contains("panicked"), "{error}");
-        assert!(!unsupported.exists());
-        assert_eq!(std::fs::read_dir(&raw_parent)?.count(), 0);
-        assert_eq!(std::fs::read(&source)?, before);
         // libSQL requires UTF-8 paths, so inspect a byte-identical copy under an ASCII filename.
         let inspect = dir.join("inspect.db");
         std::fs::copy(&raw_destination, &inspect)?;
@@ -139,8 +126,129 @@ async fn operator_converts_once_and_never_overwrites() -> Result<(), Error> {
                 .get::<String>(0)?,
             "Kept"
         );
+        drop((c, db));
+        non_utf8_directories(&dir, &source, &before).await?;
     }
     drop(scratch);
+    Ok(())
+}
+
+/// Copy `path` to an ASCII name and open it with the normal runner; libSQL itself cannot open the
+/// byte-named original, so the copy is compared byte for byte before it is trusted.
+#[cfg(unix)]
+async fn kept_profile(path: &std::path::Path, inspect: &std::path::Path) -> Result<String, Error> {
+    std::fs::copy(path, inspect)?;
+    assert_eq!(std::fs::read(path)?, std::fs::read(inspect)?);
+    let db = Database::open_local(inspect).await?;
+    assert!(db.migration_backup().is_none(), "already canonical");
+    let c = db.connect().await?;
+    Ok(c.query("SELECT name FROM quality_profiles WHERE id=60", ())
+        .await?
+        .next()
+        .await?
+        .ok_or("profile lost at non-UTF-8 destination")?
+        .get::<String>(0)?)
+}
+
+/// Non-UTF-8 bytes in both parent directories and both basenames (#66). Linux converts through a
+/// procfs descriptor alias for the private work directory; other Unix platforms refuse clearly.
+/// Either way the source is untouched, an existing destination is never replaced and no private
+/// work directory survives.
+#[cfg(unix)]
+async fn non_utf8_directories(
+    dir: &std::path::Path,
+    template: &std::path::Path,
+    before: &[u8],
+) -> Result<(), Error> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let raw = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+    let source_parent = dir.join(raw(b"source-\xfd"));
+    let destination_parent = dir.join(raw(b"directory-\xff"));
+    std::fs::create_dir(&source_parent)?;
+    std::fs::create_dir(&destination_parent)?;
+    let source = source_parent.join(raw(b"old-\xfc.db"));
+    let destination = destination_parent.join(raw(b"new-\xfe.db"));
+    std::fs::copy(template, &source)?;
+    let entries = |path: &std::path::Path| -> std::io::Result<Vec<OsString>> {
+        let mut names = std::fs::read_dir(path)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
+    };
+    let run = |from: &std::path::Path, to: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+            .arg("convert-premerge-pr32")
+            .arg(from)
+            .arg(to)
+            .output()
+    };
+
+    let output = run(&source, &destination)?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(
+        std::fs::read(&source)?,
+        before,
+        "the source is never modified"
+    );
+    assert_eq!(entries(&source_parent)?, [raw(b"old-\xfc.db")]);
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        assert!(output.status.success(), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["event"], "premerge_pr32_converted");
+        assert_eq!(report["source"], source.to_string_lossy().as_ref());
+        assert_eq!(
+            report["destination"],
+            destination.to_string_lossy().as_ref()
+        );
+        assert_eq!(report["report"]["source_version"], 76);
+        assert_eq!(
+            entries(&destination_parent)?,
+            [raw(b"new-\xfe.db")],
+            "only the published database remains; no work directory or WAL"
+        );
+        assert_eq!(
+            kept_profile(&destination, &dir.join("inspect-raw.db")).await?,
+            "Kept"
+        );
+        let published = std::fs::read(&destination)?;
+
+        // A second run fails before creating a work directory and keeps the destination.
+        let again = run(&source, &destination)?;
+        assert!(!again.status.success());
+        assert!(String::from_utf8_lossy(&again.stderr).contains("never overwrites"));
+        assert_eq!(std::fs::read(&destination)?, published);
+
+        // A failure after the work directory exists (an unsupported source ledger is only detected
+        // inside it) publishes nothing and removes the private directory from the byte-named parent.
+        let unsupported = source_parent.join(raw(b"empty-\xfb.db"));
+        std::fs::write(&unsupported, b"")?; // a valid, empty SQLite database with no ledger
+        let unsupported_before = std::fs::read(&unsupported)?;
+        let refused_at = destination_parent.join(raw(b"refused-\xfa.db"));
+        let refused = run(&unsupported, &refused_at)?;
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success());
+        assert!(error.contains("premerge_pr32_conversion_failed"), "{error}");
+        assert!(!error.contains("panicked"), "{error}");
+        assert_eq!(std::fs::read(&unsupported)?, unsupported_before);
+        assert_eq!(entries(&destination_parent)?, [raw(b"new-\xfe.db")]);
+        assert_eq!(std::fs::read(&destination)?, published);
+    } else {
+        // No supported descriptor path alias: refuse, name the cause, publish nothing.
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("premerge_pr32_conversion_failed"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("not UTF-8"), "{stderr}");
+        assert!(
+            stderr.contains("choose a UTF-8 destination directory"),
+            "{stderr}"
+        );
+        assert!(entries(&destination_parent)?.is_empty());
+    }
     Ok(())
 }
 
