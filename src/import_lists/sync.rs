@@ -15,7 +15,6 @@
 //! item states and provenance, pauses that list's scheduled syncs, and can be resumed explicitly
 //! ([`Engine::resume`]) or replaced by an ordinary "Sync now".
 use super::{
-    catalog,
     error::{ApiError, Result},
     model::*,
     providers::FetchError,
@@ -447,7 +446,8 @@ impl Engine {
             if !list.enabled {
                 return finish(&c, run_id, list_id, Ok(())).await;
             }
-            match catalog::fetch(&self.transport, &runtime).await {
+            // OAuth-connected lists refresh their token here first; others fetch as before.
+            match super::authorization::fetch(&self.store, &self.transport, &runtime).await? {
                 Ok(items) => persist_snapshot(&c, run_id, &list, &items).await?,
                 Err(error) => return fail_or_retry(&c, run_id, list_id, error).await,
             }

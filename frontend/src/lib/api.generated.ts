@@ -425,6 +425,47 @@ export type ImportList = { id: string, name: string, implementation: string, med
  */
 secrets_configured: Array<string>, last_sync_at: number | null, last_success_at: number | null, last_error: string | null, created_at: number, updated_at: number, };
 
+export type ImportListAuthorization = { list_id: string,
+/**
+ * `device` when the implementation offers device authorization, otherwise null.
+ */
+method: string | null, state: ImportListAuthorizationState,
+/**
+ * Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
+ * `refresh_interrupted` or `credentials_unreadable`.
+ */
+reason: string | null, connected_at: number | null, refreshed_at: number | null, expires_at: number | null,
+/**
+ * The token is refreshed by the first sync after this time.
+ */
+refresh_after: number | null, session: ImportListAuthorizationSession | null,
+/**
+ * Server clock (seconds) when this status was read, for countdowns independent of the client clock.
+ */
+server_time: number, };
+
+export type ImportListAuthorizationSession = { status: ImportListAuthorizationSessionStatus,
+/**
+ * Code the user enters at `verification_url`.
+ */
+user_code: string, verification_url: string,
+/**
+ * Seconds between polls the service asked for (raised after a slow-down answer).
+ */
+interval_seconds: number, expires_at: number,
+/**
+ * The server does not contact the service for this session before this time.
+ */
+next_poll_at: number,
+/**
+ * Failure class of a finished session, or the transient class of the last poll while pending.
+ */
+error_code: string | null, created_at: number, };
+
+export type ImportListAuthorizationSessionStatus = "pending" | "approved" | "denied" | "expired" | "failed";
+
+export type ImportListAuthorizationState = "none" | "connected" | "refreshing" | "reconnect_required";
+
 export type ImportListCollection = { items: Array<ImportList>, };
 
 export type ImportListExclusion = { id: number, media_type: MediaDomain, external_id: number, title: string, year: number | null, created_at: number, };
@@ -447,7 +488,11 @@ secret: boolean, help: string, default: ImportListSettingValue | null, options: 
 
 export type ImportListFieldKind = "text" | "url" | "number" | "boolean" | "select";
 
-export type ImportListImplementation = { implementation: string, label: string, description: string, domains: Array<MediaDomain>, default_interval_minutes: number, min_interval_minutes: number, fields: Array<ImportListField>, };
+export type ImportListImplementation = { implementation: string, label: string, description: string, domains: Array<MediaDomain>, default_interval_minutes: number, min_interval_minutes: number, fields: Array<ImportListField>,
+/**
+ * `device` when a saved list can be connected through the service's device authorization.
+ */
+authorization: string | null, };
 
 export type ImportListImplementationCollection = { items: Array<ImportListImplementation>, };
 

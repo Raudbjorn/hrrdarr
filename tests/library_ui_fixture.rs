@@ -170,6 +170,111 @@ async fn list_feed(Path(name): Path<String>) -> Response {
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
+// Owned Trakt fake for the import-list authorization browser flow (#71). A device code is approved
+// through `/api/fixture/trakt` (as a user approving on trakt.tv would), refresh tokens are
+// single-use, and private watchlists require a currently issued access token.
+#[derive(Default)]
+struct TraktFixture {
+    approved: bool,
+    reject_refresh: bool,
+    issued: u32,
+    refreshes: u32,
+    access: std::collections::HashSet<String>,
+    refresh: std::collections::HashSet<String>,
+}
+type TraktState = Arc<Mutex<TraktFixture>>;
+fn trakt_issue(t: &mut TraktFixture) -> serde_json::Value {
+    t.issued += 1;
+    let access = format!("fixture-access-{}", t.issued);
+    let refresh = format!("fixture-refresh-{}", t.issued);
+    t.access.insert(access.clone());
+    t.refresh.insert(refresh.clone());
+    json!({"access_token":access,"refresh_token":refresh,"token_type":"bearer","expires_in":7200,"scope":"public","created_at":0})
+}
+async fn trakt_device_code() -> Json<serde_json::Value> {
+    Json(
+        json!({"device_code":"fixture-device-code","user_code":"FIX-7101","verification_url":"https://trakt.example/activate","expires_in":600,"interval":1}),
+    )
+}
+async fn trakt_device_token(State(t): State<TraktState>) -> Response {
+    let mut t = t.lock().unwrap();
+    if !t.approved {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    t.approved = false;
+    Json(trakt_issue(&mut t)).into_response()
+}
+async fn trakt_token(State(t): State<TraktState>, Json(body): Json<serde_json::Value>) -> Response {
+    let mut t = t.lock().unwrap();
+    t.refreshes += 1;
+    let presented = body["refresh_token"].as_str().unwrap_or("").to_owned();
+    if t.reject_refresh || !t.refresh.remove(&presented) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid_grant","error_description":"fixture"})),
+        )
+            .into_response();
+    }
+    Json(trakt_issue(&mut t)).into_response()
+}
+async fn trakt_watchlist(
+    State(t): State<TraktState>,
+    Path((_user, kind)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_owned();
+    if !t.lock().unwrap().access.contains(&bearer) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let ids = json!({"trakt":202,"tvdb":202,"tmdb":202});
+    Json(if kind == "shows" {
+        json!([{"type":"show","show":{"title":"Search series 202","year":2021,"ids":ids}}])
+    } else {
+        json!([{"type":"movie","movie":{"title":"Search movie 202","year":2021,"ids":ids}}])
+    })
+    .into_response()
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TraktControl {
+    approve: Option<bool>,
+    reject_refresh: Option<bool>,
+    /// Makes this list's stored token due for refresh.
+    expire_list: Option<uuid::Uuid>,
+}
+async fn trakt_control(
+    State((t, db)): State<(TraktState, Arc<Database>)>,
+    Json(control): Json<TraktControl>,
+) -> Response {
+    {
+        let mut t = t.lock().unwrap();
+        if let Some(approve) = control.approve {
+            t.approved = approve;
+        }
+        if let Some(reject) = control.reject_refresh {
+            t.reject_refresh = reject;
+        }
+    }
+    if let Some(id) = control.expire_list {
+        db.connect()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE import_list_oauth_connections SET refresh_after=0,revision=revision+1 WHERE list_id=?",
+                [id.to_string()],
+            )
+            .await
+            .unwrap();
+    }
+    let t = t.lock().unwrap();
+    Json(json!({"issued":t.issued,"refreshes":t.refreshes})).into_response()
+}
+
 async fn serve(router: Router) -> (String, Server) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1469,8 +1574,29 @@ async fn library_ui_fixture() {
     }
     // Production starts the outbox worker next to the command worker; the fixture does the same.
     let _notifier = hrrdarr::notifications::start(db.clone(), Some(key.clone()), Vec::new());
-    // The import-list scheduler runs beside the command worker, as in production.
-    let list_deps = hrrdarr::import_lists::Deps::production(client.clone());
+    // The import-list scheduler runs beside the command worker, as in production. Trakt's fixed
+    // origins (list API and authorization host) are mapped to the owned Trakt fake.
+    let trakt = TraktState::default();
+    let (trakt_origin, _trakt) = serve(
+        Router::new()
+            .route("/oauth/device/code", post(trakt_device_code))
+            .route("/oauth/device/token", post(trakt_device_token))
+            .route("/oauth/token", post(trakt_token))
+            .route("/users/{user}/watchlist/{kind}", get(trakt_watchlist))
+            .with_state(trakt.clone()),
+    )
+    .await;
+    let list_deps = hrrdarr::import_lists::Deps {
+        transport: Arc::new(
+            hrrdarr::notifications::transport::Transport::new()
+                .unwrap()
+                .with_origin_map(vec![
+                    ("https://api.trakt.tv".into(), trakt_origin.clone()),
+                    ("https://auth.trakt.tv".into(), trakt_origin.clone()),
+                ]),
+        ),
+        metadata: client.clone(),
+    };
     let _list_sync = hrrdarr::import_lists::start(db.clone(), Some(key.clone()), list_deps.clone());
     let (api, _api) = serve(
         library::router(db.clone())
@@ -1484,6 +1610,11 @@ async fn library_ui_fixture() {
                 Some(key.clone()),
                 list_deps,
             ))
+            .merge(
+                Router::new()
+                    .route("/api/fixture/trakt", post(trakt_control))
+                    .with_state((trakt.clone(), db.clone())),
+            )
             .merge(
                 Router::new()
                     .route(
@@ -1591,5 +1722,6 @@ async fn library_ui_fixture() {
     _metadata.stop().await;
     _providers.stop().await;
     _list_feeds.stop().await;
+    _trakt.stop().await;
     alternate_providers.stop().await;
 }

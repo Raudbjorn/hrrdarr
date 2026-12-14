@@ -1,6 +1,7 @@
 //! HTTP surface: `/api/v1/importlist` (Sonarr "Import Lists" / Radarr "Lists", domain-qualified),
-//! `/exclusions`, `/schema`, `/test`, `/sync` and per-list `/{id}/sync`, `/runs`, `/items`, plus
-//! `/{id}/runs/{run_id}/resume` for a run that stopped after repeated interruptions.
+//! `/exclusions`, `/schema`, `/test`, `/sync` and per-list `/{id}/sync`, `/runs`, `/items`,
+//! `/{id}/runs/{run_id}/resume` for a run that stopped after repeated interruptions, and
+//! `/authorization` (device authorization status, start, poll, cancel and disconnect).
 use super::{
     catalog,
     error::{ApiError, Result},
@@ -58,6 +59,20 @@ pub fn router(engine: Arc<Engine>) -> Router {
             post(resume_run),
         )
         .route("/api/v1/importlist/{id}/items", get(items))
+        .route(
+            "/api/v1/importlist/{id}/authorization",
+            get(authorization_status)
+                .post(authorization_start)
+                .delete(authorization_disconnect),
+        )
+        .route(
+            "/api/v1/importlist/{id}/authorization/poll",
+            post(authorization_poll),
+        )
+        .route(
+            "/api/v1/importlist/{id}/authorization/session",
+            delete(authorization_cancel),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(engine)
 }
@@ -98,20 +113,23 @@ async fn remove(State(e): S, Path(id): Path<String>) -> Result<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Fetches exactly as a sync does but never writes: the result is a count or a stable error class.
-async fn run_test(e: &Engine, runtime: &super::providers::ListRuntime) -> TestResult {
-    match catalog::fetch(&e.transport, runtime).await {
-        Ok(items) => TestResult {
-            ok: true,
-            item_count: i64::try_from(items.len()).ok(),
-            error: None,
+/// Fetches exactly as a sync does but never writes list state: the result is a count or a stable
+/// error class. A connected list's token is refreshed when due, as a sync would.
+async fn run_test(e: &Engine, runtime: &super::providers::ListRuntime) -> Result<TestResult> {
+    Ok(
+        match super::authorization::fetch(&e.store, &e.transport, runtime).await? {
+            Ok(items) => TestResult {
+                ok: true,
+                item_count: i64::try_from(items.len()).ok(),
+                error: None,
+            },
+            Err(error) => TestResult {
+                ok: false,
+                item_count: None,
+                error: Some(error.code().to_owned()),
+            },
         },
-        Err(error) => TestResult {
-            ok: false,
-            item_count: None,
-            error: Some(error.code().to_owned()),
-        },
-    }
+    )
 }
 async fn test_saved(State(e): S, Path(id): Path<String>) -> Result<Json<TestResult>> {
     let id =
@@ -122,7 +140,7 @@ async fn test_saved(State(e): S, Path(id): Path<String>) -> Result<Json<TestResu
         .runtime(&c, &id.to_string())
         .await?
         .ok_or_else(ApiError::not_found)?;
-    Ok(Json(run_test(&e, &runtime).await))
+    Ok(Json(run_test(&e, &runtime).await?))
 }
 async fn test_draft(
     State(e): S,
@@ -133,7 +151,36 @@ async fn test_draft(
         .store
         .draft_runtime(&input.draft, input.existing_id)
         .await?;
-    Ok(Json(run_test(&e, &runtime).await))
+    Ok(Json(run_test(&e, &runtime).await?))
+}
+
+async fn authorization_status(State(e): S, Path(id): Path<String>) -> Result<Json<Authorization>> {
+    Ok(Json(super::authorization::status(&e.store, &id).await?))
+}
+/// Starts a device authorization (one request to the service); `201` with the code to show.
+async fn authorization_start(
+    State(e): S,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Authorization>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(super::authorization::start(&e.store, &e.transport, &id).await?),
+    ))
+}
+/// Polls at most once per interval the service asked for; earlier calls only report.
+async fn authorization_poll(State(e): S, Path(id): Path<String>) -> Result<Json<Authorization>> {
+    Ok(Json(
+        super::authorization::poll(&e.store, &e.transport, &id).await?,
+    ))
+}
+async fn authorization_cancel(State(e): S, Path(id): Path<String>) -> Result<Json<Authorization>> {
+    Ok(Json(super::authorization::cancel(&e.store, &id).await?))
+}
+async fn authorization_disconnect(
+    State(e): S,
+    Path(id): Path<String>,
+) -> Result<Json<Authorization>> {
+    Ok(Json(super::authorization::disconnect(&e.store, &id).await?))
 }
 
 async fn sync_one(State(e): S, Path(id): Path<String>) -> Result<(StatusCode, Json<Run>)> {

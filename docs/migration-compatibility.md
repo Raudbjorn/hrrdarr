@@ -20,6 +20,8 @@ Download-client capacity (`0092_download_client_capacity.sql`), import-list admi
 (`0094_import_list_admission.sql`) and then collection search-on-add (`0093_collection_search.sql`,
 registered after 0094) each append one entry to every supported history, so final versions are 88,
 or 92 for the original-main/legacy history.
+Trakt authorization (`0096_import_list_authorization.sql`) then appends after 0093: final
+versions 89, or 93 for the original-main/legacy history.
 
 The supported histories converge to compatible application schemas while keeping
 their own ledger identities. The normal transactional runner validates a backup

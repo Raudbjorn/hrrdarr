@@ -1,8 +1,8 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder} from './api.generated';
-  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,type ImportListDraft} from './import-list-draft';
+  import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
+  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,type SettingsWriteState,type Result} from './api';
+  import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validImportLists} from './settings-reads';
 
@@ -22,7 +22,10 @@
   let exLoaded=$state(false),refreshPending=$state(false);
   // A revision conflict requires a fresh snapshot even though the rejection is definite.
   let pending=$state.raw<PendingWrite|null>(null);
-  let alive=true,itemVersion=0,exVersion=0,listVersion=0,lookupVersion=0;
+  let authFor=$state<string|null>(null),auth=$state<ImportListAuthorization|null>(null),authBusy=$state(false),authError=$state(''),authNotice=$state('');
+  // Countdown clock: the server time a status reported and the client time it arrived.
+  let authAt=$state(0),authTick=$state(0);
+  let alive=true,itemVersion=0,exVersion=0,listVersion=0,lookupVersion=0,authToken=0,authPaused=false;
   let tagSections=$state(createTagSections(()=>alive));
   const pollTokens=new Map<string,number>(),paused=new Set<string>();
   const inFlight=$derived(write==='busy'||testing);
@@ -33,6 +36,14 @@
   const pickable=$derived(schema.find(s=>s.implementation===pickImpl)??null);
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
   const implLabel=(name:string)=>schema.find(s=>s.implementation===name)?.label??name;
+  const authSupported=(l:ImportList)=>schema.find(s=>s.implementation===l.implementation)?.authorization==='device';
+  const authRemaining=$derived(auth?.session?secondsLeft(auth.session.expires_at,auth.server_time+Math.max(0,authTick-authAt)/1000):0);
+  const linkable=(url:string)=>/^https?:\/\//i.test(url);
+  $effect(()=>{
+    if(!auth||!sessionActive(auth))return;
+    const timer=setInterval(()=>{authTick=Date.now();},1000);
+    return()=>clearInterval(timer);
+  });
 
   async function loadAll<T extends {id:number}>(fetchPage:(offset:number)=>Promise<Result<{items:T[];total:number;offset:number}>>):Promise<Result<T[]>> {
     const out:T[]=[],seen=new Set<number>();
@@ -130,6 +141,7 @@
     pollTokens.set(id,(pollTokens.get(id)??0)+1);
     if(historyFor===id)historyFor=null;
     if(itemsFor?.id===id)itemsFor=null;
+    if(authFor===id)closeAuth();
     delete runs[id];delete runErrors[id];
   }
 
@@ -240,6 +252,99 @@
   function onVisibility() {
     if(document.hidden)return;
     for(const id of [...paused])void poll(id);
+    if(authPaused&&authFor){authPaused=false;void pollAuth(authFor);}
+  }
+
+  // Device authorization: the server paces polls; this loop only waits for the time it reports.
+  function setAuth(a:ImportListAuthorization) {auth=a;authAt=Date.now();authTick=authAt;}
+  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authPaused=false;}
+  async function toggleAuth(l:ImportList) {
+    if(authFor===l.id){closeAuth();return;}
+    closeAuth();authFor=l.id;
+    // The read belongs to this opening: closing, reopening or any later authorization action
+    // advances authToken, and a stale answer must not overwrite what those showed.
+    const token=authToken;
+    const r=await getImportListAuthorization(l.id);
+    if(!alive||authFor!==l.id||authToken!==token)return;
+    if(!r.ok){authError=r.error;return;}
+    setAuth(r.data);
+    if(sessionActive(r.data))void pollAuth(l.id);
+  }
+  // The progress region already states denial, expiry and failure; approval also gets a notice.
+  async function settled(id:string,a:ImportListAuthorization) {
+    authNotice='';
+    if(a.state!=='connected'||a.session?.status!=='approved')return;
+    await loadLists();
+    if(alive&&authFor===id)authNotice='Connected with Trakt. Syncs now use this authorization.';
+  }
+  async function pollAuth(id:string) {
+    const token=++authToken;
+    authPaused=false;
+    for(let i=0;i<MAX_AUTH_POLLS;i++){
+      if(!auth||!sessionActive(auth))return;
+      await sleep(authorizationPollDelay(auth));
+      if(!alive||authToken!==token||authFor!==id)return;
+      if(document.hidden){authPaused=true;return;}
+      const r=await pollImportListAuthorization(id);
+      if(!alive||authToken!==token||authFor!==id)return;
+      if(!r.ok){authError=`Authorization status could not be checked: ${r.error}`;return;}
+      setAuth(r.data);
+      if(!sessionActive(r.data)){await settled(id,r.data);return;}
+    }
+    authError='Stopped checking this authorization. Use "Check approval now" to continue.';
+  }
+  // A lost answer or 5xx may follow a committed change: show what the server now holds, keeping the error.
+  async function rereadAuth(id:string) {
+    const token=authToken;
+    const r=await getImportListAuthorization(id);
+    if(!alive||authFor!==id||authToken!==token||!r.ok)return;
+    setAuth(r.data);
+    authError+=' The status below was read again after this failure.';
+    if(sessionActive(r.data))void pollAuth(id);
+  }
+  async function startAuth(l:ImportList) {
+    if(authBusy)return;
+    authBusy=true;authError='';authNotice='';authToken++;
+    const r=await startImportListAuthorization(l.id);
+    authBusy=false;
+    if(!alive||authFor!==l.id)return;
+    if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(l.id);return;}
+    setAuth(r.data);
+    void pollAuth(l.id);
+  }
+  async function checkAuth(id:string) {
+    if(authBusy)return;
+    authBusy=true;authError='';
+    const r=await pollImportListAuthorization(id);
+    authBusy=false;
+    if(!alive||authFor!==id)return;
+    if(!r.ok){authError=r.error;return;}
+    setAuth(r.data);
+    if(sessionActive(r.data)){authNotice='Not approved yet; checking continues.';void pollAuth(id);}
+    else await settled(id,r.data);
+  }
+  async function cancelAuth(id:string) {
+    if(authBusy)return;
+    authBusy=true;authError='';authToken++;
+    const r=await cancelImportListAuthorization(id);
+    authBusy=false;
+    if(!alive||authFor!==id)return;
+    if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);return;}
+    setAuth(r.data);authNotice='Authorization cancelled. The existing connection, if any, is unchanged.';
+  }
+  async function disconnectAuth(l:ImportList) {
+    if(authBusy||!window.confirm(`Disconnect "${l.name}" from Trakt? Its stored tokens are forgotten here (revoke the app on Trakt to end the grant there). Items and library additions stay.`))return;
+    authBusy=true;authError='';authToken++;
+    const r=await disconnectImportListAuthorization(l.id);
+    authBusy=false;
+    if(!alive||authFor!==l.id)return;
+    if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(l.id);return;}
+    setAuth(r.data);authNotice='Disconnected. Syncs use the static access token, if one is saved.';
+    await loadLists();
+  }
+  async function copyCode(code:string) {
+    try{await navigator.clipboard.writeText(code);authNotice='Code copied.';}
+    catch{authNotice='Copying is not available here; select the code and copy it instead.';}
   }
   async function syncNow(l:ImportList) {
     if(writeLocked)return;
@@ -402,8 +507,38 @@
             <button type="button" disabled={writeLocked} onclick={()=>testSaved(l)} aria-label={`Test ${l.name}`}>Test</button>
             <button type="button" aria-expanded={historyFor===l.id} onclick={()=>toggleHistory(l)} aria-label={`Recent syncs ${l.name}`}>Recent syncs</button>
             <button type="button" aria-expanded={itemsFor?.id===l.id} onclick={()=>openItems(l)} aria-label={`Items ${l.name}`}>Items</button>
+            {#if authSupported(l)}<button type="button" aria-expanded={authFor===l.id} onclick={()=>toggleAuth(l)} aria-label={`Authorization ${l.name}`}>Authorization</button>{/if}
             <button type="button" disabled={writeLocked} onclick={()=>remove(l)} aria-label={`Delete ${l.name}`}>Delete</button>
           </div>
+          {#if authFor===l.id}
+            <div role="group" aria-label={`Authorization for ${l.name}`} class="sub" aria-busy={authBusy}>
+              {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}
+              {#if !auth&&!authError}<p role="status">Loading authorization…</p>{/if}
+              {#if auth}
+                <p role="status" aria-label={`Authorization status ${l.name}`}>{describeAuthorization(auth)}</p>
+                {#if auth.state==='reconnect_required'}<p role="alert" aria-label={`Reconnect required ${l.name}`}>Syncs of this list fail until it is connected again.</p>{/if}
+                {#if auth.session&&sessionActive(auth)}
+                  <div class="device">
+                    <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to Trakt and enter this code:</p>
+                    <p class="code-row"><code class="user-code" aria-label="Trakt user code">{auth.session.user_code}</code>
+                      <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
+                    <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                  </div>
+                {/if}
+                {#if auth.session&&describeSession(auth)}<p role="status" aria-label={`Authorization progress ${l.name}`}>{describeSession(auth)}</p>{/if}
+                <div class="actions">
+                  {#if sessionActive(auth)}
+                    <button type="button" disabled={authBusy} onclick={()=>checkAuth(l.id)}>Check approval now</button>
+                    <button type="button" disabled={authBusy} onclick={()=>cancelAuth(l.id)}>Cancel authorization</button>
+                  {:else}
+                    <button type="button" disabled={authBusy} onclick={()=>startAuth(l)}>{auth.state==='none'?'Connect with Trakt':'Reconnect with Trakt'}</button>
+                  {/if}
+                  {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(l)}>Disconnect</button>{/if}
+                </div>
+                {#if authNotice}<p role="status" aria-label="Authorization notice">{authNotice}</p>{/if}
+              {/if}
+            </div>
+          {/if}
           {#if historyFor===l.id}
             <div role="group" aria-label={`Recent syncs for ${l.name}`} class="sub">
               {#if historyError}<p role="alert">{historyError}</p>{/if}
@@ -585,5 +720,5 @@
   </section>
 </section>
 <style>
-  section{margin-top:1.5rem;min-width:0}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=text],input[type=url],input[type=password],input[type=number],input:not([type]),select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637;overflow-wrap:anywhere}button{min-height:2.5rem}.list-items{padding-left:0;list-style:none}.list-items li{margin:.6rem 0;padding:.6rem;border:1px solid #dde3e8;overflow-wrap:anywhere}.head{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}.badge{border:1px solid #cbd5de;border-radius:.6rem;padding:0 .5rem;font-size:.85em;color:#3d4f5c}.meta{color:#5b6e7c;margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.toolbar{margin:.5rem 0}.sub{margin-top:.6rem;padding:.5rem;background:#f4f7f9}form.add{display:flex;gap:.6rem;flex-wrap:wrap;align-items:end;margin:1rem 0}form.add label{flex:1 1 10rem}
+  section{margin-top:1.5rem;min-width:0}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=text],input[type=url],input[type=password],input[type=number],input:not([type]),select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637;overflow-wrap:anywhere}button{min-height:2.5rem}.list-items{padding-left:0;list-style:none}.device{display:grid;gap:.3rem}.code-row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.user-code{font-size:1.4em;letter-spacing:.12em;padding:.1rem .5rem;border:1px solid #cbd5de;background:#fff}.list-items li{margin:.6rem 0;padding:.6rem;border:1px solid #dde3e8;overflow-wrap:anywhere}.head{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}.badge{border:1px solid #cbd5de;border-radius:.6rem;padding:0 .5rem;font-size:.85em;color:#3d4f5c}.meta{color:#5b6e7c;margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.toolbar{margin:.5rem 0}.sub{margin-top:.6rem;padding:.5rem;background:#f4f7f9}form.add{display:flex;gap:.6rem;flex-wrap:wrap;align-items:end;margin:1rem 0}form.add label{flex:1 1 10rem}
 </style>

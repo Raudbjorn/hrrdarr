@@ -372,10 +372,15 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "collection_search",
         include_str!("../../migrations/0093_collection_search.sql"),
     ),
+    // Trakt device authorization, file 0096; registered after 0093, so it is version 89 (legacy 93).
+    (
+        "import_list_authorization",
+        include_str!("../../migrations/0096_import_list_authorization.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 88];
+    let mut history = [("", ""); 89];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -391,12 +396,13 @@ const MAIN_MIGRATIONS: &[Migration] = &{
     history[85] = MIGRATIONS[85];
     history[86] = MIGRATIONS[86];
     history[87] = MIGRATIONS[87];
+    history[88] = MIGRATIONS[88];
     history
 };
 
 // PR #32's published main-merged history (8032213) keeps tracker/receipt ordinals 82–83.
 const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 88];
+    let mut history = [("", ""); 89];
     let mut index = 0;
     while index < 81 {
         history[index] = MAIN_MIGRATIONS[index];
@@ -409,11 +415,12 @@ const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
     history[85] = MIGRATIONS[85];
     history[86] = MIGRATIONS[86];
     history[87] = MIGRATIONS[87];
+    history[88] = MIGRATIONS[88];
     history
 };
 // PR #32 before that merge (3987479) keeps tracker/receipt ordinals 79–80.
 const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 88];
+    let mut history = [("", ""); 89];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -429,6 +436,7 @@ const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
     history[85] = MIGRATIONS[85];
     history[86] = MIGRATIONS[86];
     history[87] = MIGRATIONS[87];
+    history[88] = MIGRATIONS[88];
     history
 };
 const HISTORIES: [&[Migration]; 5] = [
