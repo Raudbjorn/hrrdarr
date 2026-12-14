@@ -1,8 +1,9 @@
 //! Backup creation: private staging, consistent snapshot, manifest, archive verification,
 //! no-clobber publication, then retention pruning of the same type only after success.
 use super::{
-    BackupFile, BackupManifest, BackupType, DATABASE_NAME, MANIFEST_FORMAT, MANIFEST_NAME,
-    ManifestFile, ManifestMigration, ManifestSecrets, archive,
+    AliasRefusal, BackupFile, BackupManifest, BackupType, DATABASE_NAME, MANIFEST_FORMAT,
+    MANIFEST_NAME, ManifestFile, ManifestMigration, ManifestSecrets, aliases::FolderAliases,
+    archive,
 };
 use crate::db::{self, Database, SnapshotOpen};
 use std::{
@@ -169,13 +170,47 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Removes a private staging directory on every exit path.
-struct Staging(PathBuf);
+/// A private staging directory, used and removed by its resolved path. Removal is filesystem I/O
+/// that can block on an unresponsive backup mount, so it never runs on an async worker: blocking
+/// code removes it with [`Staging::discard_blocking`]; any other drop (an error or cancellation
+/// on an async path) hands removal to the blocking pool and does not wait for it. A removal lost
+/// at runtime shutdown is swept as stale staging by a later backup.
+struct Staging(Option<PathBuf>);
+impl Staging {
+    fn path(&self) -> &Path {
+        self.0
+            .as_deref()
+            .expect("staging path is present until discarded")
+    }
+    /// Blocking. Removes the directory now; for use on a blocking thread only.
+    fn discard_blocking(mut self) {
+        if let Some(path) = self.0.take() {
+            remove_staging(&path);
+        }
+    }
+}
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            if e.kind() != io::ErrorKind::NotFound {
-                eprintln!("event=backup_staging_cleanup_failed kind={:?}", e.kind());
-            }
+        let Some(path) = self.0.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            // Fire-and-forget: the failing request must not wait on a stalled filesystem.
+            Ok(handle) => drop(handle.spawn_blocking(move || remove_staging(&path))),
+            Err(_) => remove_staging(&path),
+        }
+    }
+}
+fn remove_staging(path: &Path) {
+    // Test hooks are keyed by the backup folder: `<folder>/.staging/<id>`.
+    #[cfg(test)]
+    super::aliases::hooks::run(
+        path.parent().and_then(Path::parent).unwrap_or(path),
+        "staging-cleanup",
+    );
+    if let Err(e) = fs::remove_dir_all(path) {
+        if e.kind() != io::ErrorKind::NotFound {
+            eprintln!("event=backup_staging_cleanup_failed kind={:?}", e.kind());
         }
     }
 }
@@ -202,7 +237,9 @@ fn prepare(folder: &Path, backup_type: BackupType) -> io::Result<(PathBuf, Stagi
     }
     let staging = staging_root.join(uuid::Uuid::new_v4().to_string());
     private_dir(&staging)?;
-    Ok((type_dir, Staging(staging)))
+    // Staging is used and removed by its resolved location, so a backup-folder symlink
+    // retargeted later cannot redirect writes or cleanup to another directory.
+    Ok((type_dir, Staging(Some(fs::canonicalize(&staging)?))))
 }
 
 struct Digest {
@@ -268,7 +305,7 @@ fn manifest(
             sha256: file.sha256.clone(),
         }],
         includes: vec![
-            "database: library, settings, history, commands and provider/notification configuration".into(),
+            "database: library, settings, history, commands and provider/notification/import-list configuration".into(),
             "credentials: AEAD ciphertext only, as stored".into(),
         ],
         excludes: vec![
@@ -545,46 +582,74 @@ async fn off_executor<T: Send + 'static>(
         .map_err(|_| SNAPSHOT)
 }
 
-async fn encrypted_credentials(path: PathBuf) -> u64 {
-    let count = async move {
-        let copy = libsql::Builder::new_local(&path)
-            .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .build()
-            .await?;
-        let c = copy.connect()?;
-        let mut total = 0u64;
-        for table in ["providers", "notifications"] {
-            let exists: i64 = c
+/// Every table whose `credentials` column holds sealed (AEAD) secrets.
+/// Each credential table and the migration (by recorded name) that creates it.
+const CREDENTIAL_TABLES: [(&str, &str); 3] = [
+    ("providers", "provider_configuration"),
+    ("notifications", "notifications"),
+    ("import_lists", "import_lists"),
+];
+/// Sealed credential rows in the snapshot. A table absent from an older accepted history (its
+/// migration is not recorded) counts as zero; a table whose migration is recorded but which is
+/// missing, and any other read failure, is an error, so a manifest never claims zero after a
+/// failed inventory. Only counts are read; no credential value leaves the database.
+async fn encrypted_credentials(path: PathBuf) -> Result<u64, libsql::Error> {
+    let copy = libsql::Builder::new_local(&path)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await?;
+    let c = copy.connect()?;
+    let count = |sql: &'static str, arg: &'static str| {
+        let c = c.clone();
+        async move {
+            c.query(sql, [arg])
+                .await?
+                .next()
+                .await?
+                .ok_or(libsql::Error::QueryReturnedNoRows)?
+                .get::<i64>(0)
+        }
+    };
+    const TABLE_EXISTS: &str = "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1";
+    let has_history = count(TABLE_EXISTS, "schema_migrations").await? == 1;
+    let mut total = 0u64;
+    for (table, migration) in CREDENTIAL_TABLES {
+        let exists = count(TABLE_EXISTS, table).await? == 1;
+        let required = has_history
+            && count(
+                "SELECT count(*) FROM schema_migrations WHERE name=?1",
+                migration,
+            )
+            .await?
+                > 0;
+        if required && !exists {
+            return Err(libsql::Error::Misuse(format!(
+                "credential table {table} missing although migration {migration} is recorded"
+            )));
+        }
+        if exists {
+            let n: i64 = c
                 .query(
-                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",
-                    [table],
+                    &format!("SELECT count(*) FROM {table} WHERE credentials IS NOT NULL"),
+                    (),
                 )
                 .await?
                 .next()
                 .await?
                 .ok_or(libsql::Error::QueryReturnedNoRows)?
                 .get(0)?;
-            if exists == 1 {
-                let n: i64 = c
-                    .query(
-                        &format!("SELECT count(*) FROM {table} WHERE credentials IS NOT NULL"),
-                        (),
-                    )
-                    .await?
-                    .next()
-                    .await?
-                    .ok_or(libsql::Error::QueryReturnedNoRows)?
-                    .get(0)?;
-                total += n.max(0) as u64;
-            }
+            total += n.max(0) as u64;
         }
-        Ok::<u64, libsql::Error>(total)
-    };
-    count.await.unwrap_or(0)
+    }
+    Ok(total)
 }
 
-/// Settings and the resolved folder, with the media-overlap guard.
-async fn destination(db: &Database) -> Result<(PathBuf, i64), BackupFailure> {
+/// Settings and the resolved folder, with the media-overlap guard (lexical, then resolved
+/// ancestry). Runs before anything is created in the folder.
+async fn destination(
+    db: &Database,
+    deadline: Instant,
+) -> Result<(PathBuf, i64, FolderAliases), BackupFailure> {
     let path = db.local_path().ok_or(LOCAL_ONLY)?.to_path_buf();
     let c = db.connect().await.map_err(|_| STORAGE)?;
     let stored = super::read_settings(&c).await.map_err(|_| STORAGE)?;
@@ -596,7 +661,20 @@ async fn destination(db: &Database) -> Result<(PathBuf, i64), BackupFailure> {
     {
         return Err(UNSAFE);
     }
-    Ok((folder, stored.retention_days))
+    let aliases = super::aliases_media(&c, FolderAliases::new(folder.clone()), deadline)
+        .await
+        .map_err(destination_refusal)?;
+    Ok((folder, stored.retention_days, aliases))
+}
+fn destination_refusal(refusal: AliasRefusal) -> BackupFailure {
+    match refusal {
+        AliasRefusal::Overlap => UNSAFE,
+        AliasRefusal::Unresolvable => FOLDER,
+        // Either the shared alias permit was held past the budget (a stalled resolution
+        // elsewhere) or this resolution did not finish within it.
+        AliasRefusal::TimedOut | AliasRefusal::Busy => TIMEOUT,
+        AliasRefusal::Storage => STORAGE,
+    }
 }
 
 enum Source {
@@ -614,14 +692,14 @@ async fn run(
     let started = Instant::now();
     let deadline = started + limits.budget;
     let created_at = now();
-    let (folder, retention_days) = destination(db).await?;
+    let (folder, retention_days, aliases) = destination(db, deadline).await?;
     let prepare_folder = folder.clone();
     let (type_dir, staging) =
         tokio::task::spawn_blocking(move || prepare(&prepare_folder, backup_type))
             .await
             .map_err(|_| FOLDER)?
             .map_err(|_| FOLDER)?;
-    let snapshot = staging.0.join(DATABASE_NAME);
+    let snapshot = staging.path().join(DATABASE_NAME);
     match source {
         Source::Live => {
             let conn = db.connect().await.map_err(|_| STORAGE)?;
@@ -686,52 +764,88 @@ async fn run(
     .await?
     .map_err(|_| INVALID)?;
     let count_path = snapshot.clone();
-    let encrypted =
-        off_executor(move |handle| handle.block_on(encrypted_credentials(count_path))).await?;
+    let encrypted = off_executor(move |handle| handle.block_on(encrypted_credentials(count_path)))
+        .await?
+        .map_err(|error| {
+            // The stored failure codes are a closed set; this event names the failed step.
+            eprintln!(
+                "event=backup_credential_inventory_failed kind={:?}",
+                std::mem::discriminant(&error)
+            );
+            INVALID
+        })?;
     let work_snapshot = snapshot.clone();
-    let staging_dir = staging.0.clone();
+    let staging_dir = staging.path().to_path_buf();
     let publish_folder = folder.clone();
-    let (published, pruned) = tokio::task::spawn_blocking(move || {
-        let _staging = staging;
-        // The snapshot is closed and self-contained (no -wal/-journal) from here on.
-        let digest = digest(&work_snapshot, deadline)?;
-        if digest.size > limits.max_database_bytes {
-            return Err(TOO_LARGE);
-        }
-        let manifest = manifest(backup_type, created_at, &facts, &digest, encrypted);
-        let (partial, size) = write_archive(
-            &staging_dir,
-            &manifest,
-            &work_snapshot,
-            &digest,
-            &limits,
-            deadline,
-        )?;
-        if Instant::now() > deadline {
-            return Err(TIMEOUT);
-        }
-        let name = publish(&partial, &type_dir, created_at)?;
-        let backup = BackupFile {
-            id: backup_id(backup_type, &name),
-            name,
-            backup_type,
-            size_bytes: size,
-            created_at,
-        };
-        // Retention runs only after a successful publish, and never for manual backups.
-        let pruned = if backup_type == BackupType::Manual {
-            0
-        } else {
-            prune(
-                &publish_folder,
-                backup_type,
-                retention_days,
-                &backup.name,
-                now(),
+    let (staging, partial, size) = tokio::task::spawn_blocking(move || {
+        // `staging` is returned on success and removed here, on this thread, on every failure.
+        let archive = || {
+            // The snapshot is closed and self-contained (no -wal/-journal) from here on.
+            let digest = digest(&work_snapshot, deadline)?;
+            if digest.size > limits.max_database_bytes {
+                return Err(TOO_LARGE);
+            }
+            let manifest = manifest(backup_type, created_at, &facts, &digest, encrypted);
+            let (partial, size) = write_archive(
+                &staging_dir,
+                &manifest,
+                &work_snapshot,
+                &digest,
+                &limits,
                 deadline,
-            )
+            )?;
+            Ok((partial, size))
         };
-        Ok((backup, pruned))
+        match archive() {
+            Ok((partial, size)) => Ok((staging, partial, size)),
+            Err(failure) => {
+                staging.discard_blocking();
+                Err(failure)
+            }
+        }
+    })
+    .await
+    .map_err(|_| ARCHIVE)??;
+    if Instant::now() > deadline {
+        return Err(TIMEOUT);
+    }
+    // A symlink swapped onto a protected path since `destination` (on either side) is refused
+    // here, just before publication (a swap after this point is not detected). The recheck holds
+    // the shared alias permit and the wait for it ends at the deadline; a recheck still stalled
+    // then cannot publish, because publication is a separate step that is never started.
+    super::resolve_aliases(aliases, super::AliasPass::Recheck, deadline)
+        .await
+        .map_err(destination_refusal)?;
+    let (published, pruned) = tokio::task::spawn_blocking(move || {
+        let outcome = (|| {
+            if Instant::now() > deadline {
+                return Err(TIMEOUT);
+            }
+            let name = publish(&partial, &type_dir, created_at)?;
+            let backup = BackupFile {
+                id: backup_id(backup_type, &name),
+                name,
+                backup_type,
+                size_bytes: size,
+                created_at,
+            };
+            // Retention runs only after a successful publish, and never for manual backups.
+            let pruned = if backup_type == BackupType::Manual {
+                0
+            } else {
+                prune(
+                    &publish_folder,
+                    backup_type,
+                    retention_days,
+                    &backup.name,
+                    now(),
+                    deadline,
+                )
+            };
+            Ok((backup, pruned))
+        })();
+        staging.discard_blocking();
+        outcome
     })
     .await
     .map_err(|_| ARCHIVE)??;
@@ -812,6 +926,324 @@ mod tests {
             backup_id(BackupType::Manual, &name),
             backup_id(BackupType::Scheduled, &name)
         );
+    }
+    /// Builds a scratch SQLite file from `sql`; values are opaque stand-ins for ciphertext.
+    async fn inventory_fixture(dir: &Path, name: &str, sql: &str) -> PathBuf {
+        let path = dir.join(name);
+        let db = libsql::Builder::new_local(&path).build().await.unwrap();
+        db.connect().unwrap().execute_batch(sql).await.unwrap();
+        path
+    }
+    #[tokio::test]
+    async fn credential_inventory_counts_import_lists_and_fails_visibly() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-credcount-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        const PROVIDERS: &str = "CREATE TABLE providers(id TEXT, credentials BLOB); INSERT INTO providers VALUES('p1',x'01'),('p2',NULL);";
+        const NOTIFICATIONS: &str = "CREATE TABLE notifications(id TEXT, credentials BLOB); INSERT INTO notifications VALUES('n1',x'02');";
+        const LISTS: &str = "CREATE TABLE import_lists(id TEXT, credentials BLOB); INSERT INTO import_lists VALUES('l1',x'03'),('l2',NULL),('l3',x'04');";
+        for (name, sql, expected) in [
+            // An older accepted history without the import-list table still counts what it has.
+            ("older.db", format!("{PROVIDERS}{NOTIFICATIONS}"), 2),
+            ("lists-only.db", LISTS.to_owned(), 2),
+            ("mixed.db", format!("{PROVIDERS}{NOTIFICATIONS}{LISTS}"), 4),
+            ("none.db", "CREATE TABLE unrelated(x);".to_owned(), 0),
+        ] {
+            let path = inventory_fixture(&dir, name, &sql).await;
+            assert_eq!(
+                encrypted_credentials(path).await.unwrap(),
+                expected,
+                "{name}"
+            );
+        }
+        // Present but unreadable as an inventory, or an unopenable file: an error, never zero.
+        let broken = inventory_fixture(
+            &dir,
+            "broken.db",
+            &format!("{PROVIDERS}CREATE TABLE import_lists(id TEXT, sealed BLOB);"),
+        )
+        .await;
+        assert!(encrypted_credentials(broken).await.is_err());
+        // With a recorded history, a table is optional only when its migration is not recorded.
+        const HISTORY: &str =
+            "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL);";
+        let older = inventory_fixture(
+            &dir,
+            "recorded-older.db",
+            &format!("{HISTORY}INSERT INTO schema_migrations VALUES(9,'provider_configuration'),(63,'notifications');{PROVIDERS}{NOTIFICATIONS}"),
+        )
+        .await;
+        assert_eq!(encrypted_credentials(older).await.unwrap(), 2);
+        let dropped = inventory_fixture(
+            &dir,
+            "recorded-missing.db",
+            &format!("{HISTORY}INSERT INTO schema_migrations VALUES(9,'provider_configuration'),(63,'notifications'),(80,'import_lists');{PROVIDERS}{NOTIFICATIONS}"),
+        )
+        .await;
+        assert!(
+            encrypted_credentials(dropped).await.is_err(),
+            "a table its recorded history requires is missing: an error, never zero"
+        );
+        assert!(encrypted_credentials(dir.join("absent.db")).await.is_err());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn protected_symlink_retargeted_onto_the_folder_before_publication_is_refused() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("hrrdarr-retarget-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let base = fs::canonicalize(&base).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                super::super::aliases::hooks::remove(&self.0.join("Backups"));
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+        // `/library` initially points at `/media-old`; the default folder is `Backups` beside
+        // the database and is unrelated to it lexically and resolved.
+        let old_target = base.join("media-old");
+        let folder = base.join("Backups");
+        let library = base.join("library");
+        fs::create_dir(&old_target).unwrap();
+        symlink(&old_target, &library).unwrap();
+        let db = db::Database::open_local(&base.join("hrrdarr.db"))
+            .await
+            .unwrap();
+        db.connect()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO root_folders(media_type,path) VALUES('movies',?1)",
+                [library.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        // Between `destination` and the pre-publication recheck, the protected symlink is
+        // retargeted onto the backup folder.
+        let (link, target) = (library.clone(), folder.clone());
+        super::super::aliases::hooks::install(&folder, "recheck", move || {
+            fs::remove_file(&link).unwrap();
+            symlink(&target, &link).unwrap();
+        });
+        let failure = create_backup(&db, BackupType::Manual, BackupLimits::command())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.0, "backup_folder_unsafe");
+        assert_eq!(fs::read_link(&library).unwrap(), folder, "the hook ran");
+        let published: Vec<_> = fs::read_dir(folder.join("manual"))
+            .map(|entries| entries.map(|e| e.unwrap().file_name()).collect())
+            .unwrap_or_default();
+        assert!(published.is_empty(), "nothing published: {published:?}");
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stalled_publication_recheck_holds_the_alias_slot_and_never_publishes() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let _serial = super::super::ALIAS_STALL_TESTS.lock().await;
+        let base =
+            std::env::temp_dir().join(format!("hrrdarr-stalled-recheck-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let base = fs::canonicalize(&base).unwrap();
+        let folder = base.join("Backups");
+        let other = base.join("other-backups");
+        struct Cleanup(PathBuf, [PathBuf; 2]);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for folder in &self.1 {
+                    super::super::aliases::hooks::remove(folder);
+                }
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone(), [folder.clone(), other.clone()]);
+        fs::create_dir(base.join("media")).unwrap();
+        let db = db::Database::open_local(&base.join("hrrdarr.db"))
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute(
+            "INSERT INTO root_folders(media_type,path) VALUES('movies',?1)",
+            [base.join("media").to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        // The publication-time recheck stands in for an lstat on a hung mount.
+        let rechecks = Arc::new(AtomicUsize::new(0));
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = Mutex::new(stalled);
+        let counter = rechecks.clone();
+        super::super::aliases::hooks::install(&folder, "recheck", move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = stalled
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(60));
+        });
+        // A concurrent settings save's resolution must never start while the slot is held.
+        let saves = Arc::new(AtomicUsize::new(0));
+        let counter = saves.clone();
+        super::super::aliases::hooks::install(&other, "resolve", move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let limits = BackupLimits {
+            budget: Duration::from_secs(6),
+            ..BackupLimits::command()
+        };
+        let started = Instant::now();
+        let db = Arc::new(db);
+        let backup = {
+            let db = db.clone();
+            tokio::spawn(async move { create_backup(&db, BackupType::Manual, limits).await })
+        };
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while rechecks.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < give_up, "publication recheck reached");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            super::super::ALIAS_WORK.available_permits(),
+            0,
+            "the recheck holds the slot"
+        );
+        let save = super::super::aliases_media(
+            &c,
+            FolderAliases::new(other.clone()),
+            Instant::now() + Duration::from_millis(200),
+        )
+        .await;
+        let Err(refusal) = save else {
+            panic!("a settings save resolved while the publication recheck held the slot")
+        };
+        assert_eq!(
+            super::super::alias_error(refusal).1,
+            "backup_folder_check_busy"
+        );
+        assert_eq!(
+            saves.load(Ordering::SeqCst),
+            0,
+            "no second resolution started"
+        );
+        // The backup's own wait ends at its deadline while the recheck is still stalled.
+        let failure = backup.await.unwrap().unwrap_err();
+        assert_eq!(failure.0, "backup_timeout");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(rechecks.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            super::super::ALIAS_WORK.available_permits(),
+            0,
+            "still held by the stall"
+        );
+        let entries = |dir: PathBuf| -> Vec<_> {
+            fs::read_dir(dir)
+                .map(|e| e.map(|e| e.unwrap().file_name()).collect())
+                .unwrap_or_default()
+        };
+        // Staging dropped on the async path is removed on the blocking pool, not awaited.
+        while !entries(folder.join(STAGING)).is_empty() {
+            assert!(Instant::now() < give_up, "staging removed on failure");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Released after the budget: the late recheck finishes and frees the slot, and nothing
+        // is published.
+        release.send(()).unwrap();
+        while super::super::ALIAS_WORK.available_permits() == 0 {
+            assert!(Instant::now() < give_up, "slot returned");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            entries(folder.join("manual")).is_empty(),
+            "nothing published"
+        );
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staging_cleanup_after_an_async_failure_never_blocks_the_request() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let base =
+            std::env::temp_dir().join(format!("hrrdarr-staging-drop-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let base = fs::canonicalize(&base).unwrap();
+        let folder = base.join("Backups");
+        struct Cleanup(PathBuf, PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                super::super::aliases::hooks::remove(&self.1);
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone(), folder.clone());
+        let db = db::Database::open_local(&base.join("hrrdarr.db"))
+            .await
+            .unwrap();
+        // Stands in for remove_dir_all on an unresponsive backup mount.
+        let entered = Arc::new(AtomicUsize::new(0));
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = Mutex::new(stalled);
+        let counter = entered.clone();
+        super::super::aliases::hooks::install(&folder, "staging-cleanup", move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = stalled
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(60));
+        });
+        // The database bound fails on the async path, after staging exists.
+        let limits = BackupLimits {
+            max_database_bytes: 1024,
+            ..BackupLimits::command()
+        };
+        let started = Instant::now();
+        let failure = tokio::time::timeout(
+            Duration::from_secs(10),
+            create_backup(&db, BackupType::Manual, limits),
+        )
+        .await
+        .expect("the failure returns while staging cleanup is still stalled")
+        .unwrap_err();
+        assert_eq!(failure.0, "backup_too_large");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the request did not wait on the stalled cleanup"
+        );
+        let entries = |dir: PathBuf| -> Vec<_> {
+            fs::read_dir(dir)
+                .map(|e| e.map(|e| e.unwrap().file_name()).collect())
+                .unwrap_or_default()
+        };
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while entered.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < give_up,
+                "cleanup handed to the blocking pool"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            entries(folder.join(STAGING)).len(),
+            1,
+            "cleanup still stalled"
+        );
+        release.send(()).unwrap();
+        while !entries(folder.join(STAGING)).is_empty() {
+            assert!(
+                Instant::now() < give_up,
+                "staging removed once the stall clears"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(entered.load(Ordering::SeqCst), 1);
     }
     #[test]
     fn expired_inventory_never_reports_a_missing_backup_or_empty_list() {

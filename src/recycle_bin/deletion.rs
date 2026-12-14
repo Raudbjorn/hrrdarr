@@ -12,6 +12,7 @@ use super::{
 use crate::{
     api::MediaDomain,
     db::{Database, MediaTarget},
+    import::DeletionGuard,
 };
 use axum::{
     Extension, Json,
@@ -137,10 +138,13 @@ fn fs_error(error: FsError) -> Error {
         ),
     }
 }
+/// Every filesystem effect runs with a clone of the deletion permit inside its closure, so an
+/// abandoned waiter (for example the bounded startup wait) never releases ownership mid-effect.
 async fn blocking<T: Send + 'static>(
+    guard: &DeletionGuard,
     f: impl FnOnce() -> std::result::Result<T, FsError> + Send + 'static,
 ) -> Result<std::result::Result<T, FsError>> {
-    tokio::task::spawn_blocking(f).await.map_err(|_| internal())
+    guard.run_blocking(f).await.map_err(|_| internal())
 }
 fn now() -> Result<i64> {
     crate::commands::now().map_err(|_| internal())
@@ -245,12 +249,9 @@ pub(crate) async fn delete_files(
                 "Another import or file operation is executing; retry",
             )
         })?;
-    tokio::spawn(async move {
-        let _guard = guard;
-        run_batch(&db, media, &ids, mode, batch_id).await
-    })
-    .await
-    .map_err(|_| internal())?
+    tokio::spawn(async move { run_batch(&db, &guard, media, &ids, mode, batch_id).await })
+        .await
+        .map_err(|_| internal())?
 }
 
 struct Plan {
@@ -418,13 +419,14 @@ async fn plan(c: &Connection, t: Tables, file_id: i64) -> Result<Plan> {
 
 async fn run_batch(
     db: &Arc<Database>,
+    guard: &DeletionGuard,
     media: MediaDomain,
     ids: &[i64],
     mode: Mode,
     batch_id: Uuid,
 ) -> Result<Batch> {
     // The caller holds the permit, so any unfinished row belongs to an interrupted attempt.
-    recover_unfinished(db).await?;
+    recover_unfinished(db, guard).await?;
     let t = tables(media);
     let c = db.connect().await?;
     let settings = super::read(&c, media).await?;
@@ -453,7 +455,7 @@ async fn run_batch(
     drop(c);
     let mut deletions = Vec::with_capacity(plans.len());
     for (index, plan) in plans.into_iter().enumerate() {
-        match delete_file(db, t, plan, settings.path.clone(), batch_id).await {
+        match delete_file(db, guard, t, plan, settings.path.clone(), batch_id).await {
             Ok(deletion) => deletions.push(deletion),
             Err(error) if index > 0 => {
                 eprintln!(
@@ -495,6 +497,7 @@ struct Journal {
 
 async fn delete_file(
     db: &Arc<Database>,
+    guard: &DeletionGuard,
     t: Tables,
     plan: Plan,
     bin: Option<String>,
@@ -506,7 +509,7 @@ async fn delete_file(
     let subfolder = plan.subfolder.clone();
     let leaf = plan.leaf.clone();
     let bin_configured = bin.is_some();
-    let kind = blocking(move || {
+    let kind = blocking(guard, move || {
         match fsops::root_available(&root) {
             Ok(true) => {}
             Ok(false) => return Ok(Err("library_root_empty")),
@@ -566,23 +569,25 @@ async fn delete_file(
     admit(db, t, &journal, batch_id, configured, &plan).await?;
     let effect = match kind {
         Kind::Absent => Ok(("none", None)),
-        Kind::Permanent(present) => blocking(move || fsops::unlink_source(&present))
+        Kind::Permanent(present) => blocking(guard, move || fsops::unlink_source(&present))
             .await?
             .map(|()| ("unlink", None)),
         Kind::Recycle(present, dest) => {
             let deletion = id.to_string();
-            blocking(move || fsops::move_into_bin(&present, &dest, &deletion))
-                .await?
-                .map(|moved| match moved {
-                    Moved::Rename => ("rename", None),
-                    Moved::Link => ("link", None),
-                    Moved::Copy { dev, ino } => ("copy", Some((dev, ino))),
-                })
+            blocking(guard, move || {
+                fsops::move_into_bin(&present, &dest, &deletion)
+            })
+            .await?
+            .map(|moved| match moved {
+                Moved::Rename => ("rename", None),
+                Moved::Link => ("link", None),
+                Moved::Copy { dev, ino } => ("copy", Some((dev, ino))),
+            })
         }
     };
     let (transfer, dest) = match effect {
         Ok(value) => value,
-        Err(error) => return settle_failure(db, journal, Some(fs_error(error))).await,
+        Err(error) => return settle_failure(db, guard, journal, Some(fs_error(error))).await,
     };
     let mut journal = journal;
     if let Some((dev, ino)) = dest {
@@ -592,7 +597,7 @@ async fn delete_file(
                 "event=file_delete_checkpoint_failed deletion_id={id} code={}",
                 error.code()
             );
-            return settle_failure(db, journal, Some(error)).await;
+            return settle_failure(db, guard, journal, Some(error)).await;
         }
         journal.phase = "copied".into();
     }
@@ -614,12 +619,12 @@ async fn delete_file(
                 "event=file_delete_commit_failed deletion_id={id} code={}",
                 error.code()
             );
-            return settle_failure(db, journal, Some(error)).await;
+            return settle_failure(db, guard, journal, Some(error)).await;
         }
     };
     if transfer == "copy" {
         journal.phase = "committed".into();
-        finish_source(db, &journal).await?;
+        finish_source(db, guard, &journal).await?;
         let phase = read_journal(&db.connect().await?, id).await?.phase;
         if phase != "complete" {
             return Err(err(
@@ -648,12 +653,13 @@ async fn delete_file(
 /// A completed roll-forward is reported as success; otherwise the original error is returned.
 async fn settle_failure(
     db: &Arc<Database>,
+    guard: &DeletionGuard,
     journal: Journal,
     error: Option<Error>,
 ) -> Result<Deletion> {
     let code = error.as_ref().map(|e| e.code()).unwrap_or("interrupted");
     let id = journal.id;
-    if let Err(recovery) = reconcile(db, id, Some(code)).await {
+    if let Err(recovery) = reconcile(db, guard, id, Some(code)).await {
         eprintln!(
             "event=file_delete_recovery_failed deletion_id={id} code={}",
             recovery.code()
@@ -949,10 +955,15 @@ async fn commit(
 }
 
 /// Cross-device: the original is removed only after the commit, and only if unchanged.
-async fn finish_source(db: &Database, j: &Journal) -> Result<()> {
+async fn finish_source(db: &Database, guard: &DeletionGuard, j: &Journal) -> Result<()> {
     let identity = j.source.ok_or_else(internal)?;
     let path = j.path.clone();
-    let outcome = blocking(move || fsops::remove_original(&path, &identity)).await?;
+    let outcome = blocking(guard, move || {
+        #[cfg(test)]
+        super::tests::effect_barrier(&path);
+        fsops::remove_original(&path, &identity)
+    })
+    .await?;
     let (phase, code) = match outcome {
         Ok(_) => ("complete", None),
         // Never remove a file that is no longer the one recorded; it is kept for inspection.
@@ -1045,10 +1056,11 @@ async fn note(db: &Database, id: Uuid, code: &str) -> Result<()> {
     Ok(())
 }
 
-/// Reconciles every unfinished deletion. The caller must hold the deletion guard (or be the
-/// single worker at startup), so no unfinished row has a live owner. Individual rows that cannot
-/// be resolved keep their phase and an error code; only storage failures propagate.
-pub(crate) async fn recover_unfinished(db: &Database) -> Result<()> {
+/// Reconciles every unfinished deletion. The caller holds the deletion guard, so no unfinished
+/// row has a live owner; every filesystem effect below carries a clone of its permit. Individual
+/// rows that cannot be resolved keep their phase and an error code; only storage failures
+/// propagate.
+pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> Result<()> {
     let c = db.connect().await?;
     let mut rows = c
         .query(
@@ -1063,7 +1075,7 @@ pub(crate) async fn recover_unfinished(db: &Database) -> Result<()> {
     drop(rows);
     drop(c);
     for id in ids {
-        if let Err(error) = reconcile(db, id, None).await {
+        if let Err(error) = reconcile(db, guard, id, None).await {
             eprintln!(
                 "event=file_delete_recovery_failed deletion_id={id} code={}",
                 error.code()
@@ -1075,59 +1087,102 @@ pub(crate) async fn recover_unfinished(db: &Database) -> Result<()> {
     }
     Ok(())
 }
+/// How long worker startup waits, first for the effect permit and then for the recovery pass.
+const STARTUP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Startup entry point for the command worker: acquires the guard (free at startup).
 /// Waits briefly for the permit (nothing else should hold it before the server accepts
 /// requests); if it stays busy, the next deletion request performs the same recovery.
 pub(crate) async fn startup(db: &Arc<Database>) -> Result<()> {
-    const STARTUP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-    let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
-    loop {
+    startup_within(db, STARTUP_WAIT).await
+}
+/// The recovery pass runs in an owned task that holds the guard and a database handle. When
+/// `wait` expires the worker continues, but the pass is not cancelled: it keeps the file-effect
+/// permit (and with it database ownership) until its filesystem work and journal updates
+/// actually finish, then releases both. The deadline only defers observation of the result.
+pub(super) async fn startup_within(db: &Arc<Database>, wait: std::time::Duration) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let guard = loop {
         if let Ok(guard) = crate::import::acquire_deletion_guard(db, "startup-recovery") {
-            // A stalled filesystem observation must not hold worker startup: the journal rows stay
-            // unfinished and the next startup reconciles them.
-            match tokio::time::timeout(STARTUP_WAIT, recover_unfinished(db)).await {
-                Ok(result) => result?,
-                Err(_) => {
-                    eprintln!("event=file_delete_recovery_deferred code=timeout");
-                    return Ok(());
-                }
-            }
-            // Upgrade recycles share the permit; a failure here is retried by the import's own
-            // resume, so it is reported but never blocks worker startup.
-            if let Err(error) = crate::import::recover_upgrade_recycles(db, &guard).await {
-                eprintln!(
-                    "event=upgrade_recycle_recovery_failed code={}",
-                    error.code()
-                );
-            }
-            return Ok(());
+            break guard;
         }
         if tokio::time::Instant::now() >= deadline {
             eprintln!("event=file_delete_recovery_deferred code=import_busy");
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    // Exactly one side observes the other finishing first: the waiter reports a detached pass,
+    // and only a detached pass reports its own outcome.
+    let handoff = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = handoff.clone();
+    let owned = db.clone();
+    let mut pass = tokio::spawn(async move {
+        let result = startup_recovery(&owned, &guard).await;
+        // Release this task's database handle before the permit publishes that ownership ended.
+        drop(owned);
+        drop(guard);
+        if finished.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            match &result {
+                Ok(()) => eprintln!("event=file_delete_recovery_finished state=background"),
+                Err(error) => eprintln!(
+                    "event=file_delete_recovery_failed state=background code={}",
+                    error.code()
+                ),
+            }
+        }
+        result
+    });
+    match tokio::time::timeout(wait, &mut pass).await {
+        Ok(joined) => joined.map_err(|_| internal())?,
+        // The pass finished between the deadline and the handoff: its result is ready.
+        Err(_) if handoff.swap(true, std::sync::atomic::Ordering::AcqRel) => {
+            pass.await.map_err(|_| internal())?
+        }
+        Err(_) => {
+            // Dropping the handle detaches the task; it still owns the guard.
+            eprintln!(
+                "event=file_delete_recovery_deferred code=timeout state=continuing_in_background"
+            );
+            Ok(())
+        }
     }
+}
+async fn startup_recovery(db: &Database, guard: &DeletionGuard) -> Result<()> {
+    recover_unfinished(db, guard).await?;
+    // Upgrade recycles share the permit; a failure here is retried by the import's own resume,
+    // so it is reported but never blocks worker startup.
+    if let Err(error) = crate::import::recover_upgrade_recycles(db, guard).await {
+        eprintln!(
+            "event=upgrade_recycle_recovery_failed code={}",
+            error.code()
+        );
+    }
+    Ok(())
 }
 
 /// Decides one unfinished row from the journal and the observed disk state:
 /// roll forward when the recorded file is provably where the effect put it, abort when the source
 /// is still the recorded file, and otherwise leave it for inspection without touching the DB.
-async fn reconcile(db: &Database, id: Uuid, failure: Option<&str>) -> Result<()> {
+async fn reconcile(
+    db: &Database,
+    guard: &DeletionGuard,
+    id: Uuid,
+    failure: Option<&str>,
+) -> Result<()> {
     let j = read_journal(&db.connect().await?, id).await?;
     let interrupted = failure.unwrap_or("interrupted");
     match j.phase.as_str() {
-        "committed" => return finish_source(db, &j).await,
+        "committed" => return finish_source(db, guard, &j).await,
         "copied" => {
             let destination = j.destination.clone().ok_or_else(internal)?;
             let (dev, ino) = j.dest.ok_or_else(internal)?;
-            let observed = blocking(move || fsops::observe(&destination)).await?;
+            let observed = blocking(guard, move || fsops::observe(&destination)).await?;
             return match observed {
                 Ok(Some(found)) if found.same_inode(dev, ino) => {
                     commit(db, &j, "copy", "committed").await?;
                     let mut j = j;
                     j.phase = "committed".into();
-                    finish_source(db, &j).await
+                    finish_source(db, guard, &j).await
                 }
                 Ok(_) => abort(db, id, "recycled_copy_missing").await,
                 Err(error) => note(db, id, error.code()).await,
@@ -1137,7 +1192,7 @@ async fn reconcile(db: &Database, id: Uuid, failure: Option<&str>) -> Result<()>
         _ => return Ok(()),
     }
     let path = j.path.clone();
-    let source_now = blocking(move || fsops::observe(&path)).await?;
+    let source_now = blocking(guard, move || fsops::observe(&path)).await?;
     let source_now = match source_now {
         Ok(v) => v,
         Err(error) => return note(db, id, error.code()).await,
@@ -1161,7 +1216,7 @@ async fn reconcile(db: &Database, id: Uuid, failure: Option<&str>) -> Result<()>
             let recorded = j.source.ok_or_else(internal)?;
             let destination = j.destination.clone().ok_or_else(internal)?;
             let probe = destination.clone();
-            let dest_now = match blocking(move || fsops::observe(&probe)).await? {
+            let dest_now = match blocking(guard, move || fsops::observe(&probe)).await? {
                 Ok(v) => v,
                 Err(error) => return note(db, id, error.code()).await,
             };
@@ -1171,7 +1226,9 @@ async fn reconcile(db: &Database, id: Uuid, failure: Option<&str>) -> Result<()>
                 (Some(found), true) if found.same_inode(recorded.dev, recorded.ino) => {
                     // Interrupted no-replace link fallback: both names are the same inode.
                     let path = j.path.clone();
-                    match blocking(move || {
+                    match blocking(guard, move || {
+                        #[cfg(test)]
+                        super::tests::effect_barrier(&path);
                         fsops::remove_linked_original(&path, recorded.dev, recorded.ino)
                     })
                     .await?
@@ -1185,7 +1242,7 @@ async fn reconcile(db: &Database, id: Uuid, failure: Option<&str>) -> Result<()>
                     let id_text = id.to_string();
                     let partial = destination.clone();
                     if let Err(error) =
-                        blocking(move || fsops::remove_partial(&partial, &id_text)).await?
+                        blocking(guard, move || fsops::remove_partial(&partial, &id_text)).await?
                     {
                         return note(db, id, error.code()).await;
                     }

@@ -836,6 +836,23 @@ pub(crate) fn acquire_cleanup_guard(db: &Arc<Database>, command_id: &str) -> Res
 pub(crate) struct DeletionGuard {
     _permit: Arc<Permit>,
 }
+impl DeletionGuard {
+    /// Runs blocking file work with a clone of this guard's permit moved into the closure, as
+    /// [`leased`] does for imports. Abandoning the awaiting future (a timeout, a dropped request)
+    /// cannot release file-effect ownership, or the database the permit pins, while the closure
+    /// is still running: the permit is released only after both the guard and every closure end.
+    pub(crate) async fn run_blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> std::result::Result<T, tokio::task::JoinError> {
+        let lease = self._permit.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            f()
+        })
+        .await
+    }
+}
 /// Worker-startup roll-forward of upgrade recycles interrupted between artifact and bin.
 pub(crate) async fn recover_upgrade_recycles(db: &Database, guard: &DeletionGuard) -> Result<()> {
     recycle::recover(db, guard).await

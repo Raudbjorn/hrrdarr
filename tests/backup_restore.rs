@@ -6,7 +6,9 @@ use hrrdarr::{
     backup::{self, ApiLimits, BackupLimits, BackupType, RestoreOutcome},
     commands,
     db::{Database, Error},
-    episodes, library, providers,
+    episodes, import_lists, library,
+    metadata::MetadataClient,
+    providers,
 };
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +21,7 @@ use std::{
 
 const KEY_HEX: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 const SECRET: &str = "BACKUP_PROVIDER_SECRET_SENTINEL_4417";
+const LIST_SECRET: &str = "BACKUP_IMPORT_LIST_SECRET_SENTINEL_8812";
 
 struct Sandbox(PathBuf);
 impl Sandbox {
@@ -149,12 +152,18 @@ impl Instance {
     async fn start(path: &Path, limits: ApiLimits) -> Self {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let key = Arc::new(providers::CredentialKey::from_hex(KEY_HEX).unwrap());
+        let lists = import_lists::router(
+            db.clone(),
+            Some(key.clone()),
+            import_lists::Deps::production(Arc::new(MetadataClient::new().unwrap())),
+        );
         let (provider_routes, refresh) = providers::router_with_refresh(db.clone(), Some(key));
         let app: Router = library::router(db.clone())
             .merge(episodes::router(db.clone()))
             .merge(commands::router(db.clone()))
             .merge(backup::router_with_limits(db.clone(), limits))
-            .merge(provider_routes);
+            .merge(provider_routes)
+            .merge(lists);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -595,7 +604,14 @@ async fn manual_and_scheduled_backups_publish_verified_archives_without_key_mate
     .await
     .unwrap_err();
     assert_eq!(failure.0, "backup_too_large");
-    assert_eq!(names_in(&folder.join(".staging")), Vec::<String>::new());
+    // Reasoning: this failure happens on the async path, where staging is removed on the
+    // blocking pool without being awaited (so a stalled mount cannot block the request); the
+    // removal is still required, just not before the call returns.
+    let give_up = std::time::Instant::now() + Duration::from_secs(10);
+    while !names_in(&folder.join(".staging")).is_empty() {
+        assert!(std::time::Instant::now() < give_up, "staging removed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Explicit delete removes exactly one archive.
     let (status, _) = call(
@@ -742,6 +758,315 @@ async fn settings_validate_folder_paths_and_move_publication() -> Result<(), Err
         .await
         .unwrap_err();
     assert_eq!(failure.0, "backup_folder_unsafe");
+    a.stop().await;
+    Ok(())
+}
+
+/// Every entry below `dir`, relative and sorted, without following symlinks.
+fn tree(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            out.push(path.strip_prefix(dir).unwrap().display().to_string());
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused()
+-> Result<(), Error> {
+    use std::os::unix::fs::symlink;
+    let files = Sandbox::new();
+    let a = Instance::start(&files.db(), ApiLimits::default()).await;
+    // Compare against resolved locations even if the temp directory is itself a symlink.
+    let base = std::fs::canonicalize(&files.0)?;
+    let media = base.join("media");
+    std::fs::create_dir_all(media.join("Show"))?;
+    let real_movies = base.join("real-movies");
+    std::fs::create_dir(&real_movies)?;
+    // A root registered through a symlink: lexically unrelated to its real location.
+    symlink(&real_movies, base.join("movies-link"))?;
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin)?;
+    let text = |p: &Path| p.to_str().unwrap().to_owned();
+    let c = a.db.connect().await?;
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('tv',?1),('movies',?2)",
+        [text(&media), text(&base.join("movies-link"))],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(1,4401,'Alias Show',?1,1)",
+        [text(&media.join("Show"))],
+    )
+    .await?;
+    // A series declared outside every root: only the series row protects it.
+    let loose = base.join("loose/Standalone");
+    std::fs::create_dir_all(&loose)?;
+    c.execute(
+        "INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(2,4402,'Loose Show',?1,1)",
+        [text(&loose)],
+    )
+    .await?;
+    assert_eq!(
+        c.execute(
+            "UPDATE recycle_bin_settings SET path=?1 WHERE media_type='movies'",
+            [text(&bin)],
+        )
+        .await?,
+        1
+    );
+    symlink(&media, base.join("alias-root"))?;
+    symlink(media.join("Show"), base.join("alias-child"))?;
+    symlink(&media, base.join("alias-parent"))?;
+    std::fs::create_dir(base.join("links"))?;
+    symlink(&base, base.join("links/top"))?;
+    symlink(&bin, base.join("alias-bin"))?;
+    symlink(media.join("future"), base.join("dangling"))?;
+    symlink(&loose, base.join("alias-loose"))?;
+    let protected = || vec![tree(&media), tree(&real_movies), tree(&bin), tree(&loose)];
+    let before = protected();
+    let update = |folder: &Path| json!({"revision":1,"folder":text(folder),"interval_days":3,"retention_days":10});
+    for (folder, case) in [
+        (base.join("alias-root"), "symlink to a root folder"),
+        (
+            base.join("alias-child"),
+            "symlink to a series folder below a root",
+        ),
+        (
+            base.join("alias-parent/new/backups"),
+            "symlinked parent with a nonexistent suffix",
+        ),
+        (
+            base.join("links/top"),
+            "symlink to an ancestor of every root",
+        ),
+        (base.join("alias-bin"), "symlink to a recycle bin"),
+        (
+            base.join("real-movies/backups"),
+            "real path below a root registered through a symlink",
+        ),
+        (base.join("dangling/x"), "dangling symlink into a root"),
+        (
+            base.join("alias-loose"),
+            "symlink to a series folder outside every root",
+        ),
+    ] {
+        let (got, body) = call(
+            &a.origin(),
+            "PUT",
+            "/api/v1/system/backup-settings",
+            Some(update(&folder)),
+        )
+        .await;
+        assert_eq!(
+            (got, body["error"]["code"].as_str().unwrap_or("")),
+            (409, "backup_folder_overlaps_library"),
+            "{case}"
+        );
+    }
+    assert_eq!(
+        protected(),
+        before,
+        "no probe, folder or archive was written into a protected tree"
+    );
+    assert!(!media.join("new").exists() && !media.join("future").exists());
+    assert_eq!(
+        scalar(&a.db, "SELECT revision FROM backup_settings").await,
+        1,
+        "rejections change nothing"
+    );
+
+    // A symlinked backup folder pointing outside every protected path remains supported.
+    let external = base.join("external/archives");
+    std::fs::create_dir_all(&external)?;
+    let link = base.join("external-link");
+    symlink(&external, &link)?;
+    let (got, saved) = call(
+        &a.origin(),
+        "PUT",
+        "/api/v1/system/backup-settings",
+        Some(update(&link)),
+    )
+    .await;
+    assert_eq!(got, 200, "{saved}");
+    let done = manual_backup(&a).await;
+    assert_eq!(
+        names_in(&external.join("manual")),
+        [done["backup_name"].as_str().unwrap().to_owned()]
+    );
+    // The same setting re-pointed into the library is refused before anything is created.
+    std::fs::remove_file(&link)?;
+    symlink(&media, &link)?;
+    let failure = backup::create_backup(&a.db, BackupType::Manual, BackupLimits::command())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.0, "backup_folder_unsafe");
+    assert_eq!(protected(), before);
+    // The default folder (`Backups` beside the database) is checked at save time too, while
+    // `null` is still what is stored.
+    symlink(&media, files.0.join("Backups"))?;
+    let (got, body) = call(
+        &a.origin(),
+        "PUT",
+        "/api/v1/system/backup-settings",
+        Some(json!({"revision":2,"folder":null,"interval_days":3,"retention_days":10})),
+    )
+    .await;
+    assert_eq!(
+        (got, body["error"]["code"].as_str().unwrap_or("")),
+        (409, "backup_folder_overlaps_library"),
+        "default folder aliasing a root"
+    );
+    std::fs::remove_file(files.0.join("Backups"))?;
+    let (got, saved) = call(
+        &a.origin(),
+        "PUT",
+        "/api/v1/system/backup-settings",
+        Some(json!({"revision":2,"folder":null,"interval_days":3,"retention_days":10})),
+    )
+    .await;
+    assert_eq!(got, 200, "{saved}");
+    assert!(saved["folder"].is_null());
+    assert!(
+        !files.0.join("Backups").exists(),
+        "the default is not probed at save"
+    );
+    assert_eq!(protected(), before);
+    a.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_counts_import_list_credentials_and_refuses_a_failed_inventory()
+-> Result<(), Error> {
+    let files = Sandbox::new();
+    let a = Instance::start(&files.db(), ApiLimits::default()).await;
+    hrrdarr::quality_profiles::initialize_defaults(&a.db).await?;
+    let list_root = files.0.join("list-root");
+    std::fs::create_dir(&list_root)?;
+    let c = a.db.connect().await?;
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('tv',?1)",
+        [list_root.to_str().unwrap()],
+    )
+    .await?;
+    let root = scalar(&a.db, "SELECT id FROM root_folders WHERE media_type='tv'").await;
+    let profile = scalar(
+        &a.db,
+        "SELECT min(id) FROM quality_profiles WHERE media_type='tv'",
+    )
+    .await;
+    let (status, created) = call(
+        &a.origin(),
+        "POST",
+        "/api/v1/importlist",
+        Some(
+            json!({"name":"Backup list","implementation":"custom","media_type":"tv",
+            "quality_profile_id":profile,"root_folder_id":root,
+            "settings":{"url":"http://127.0.0.1:9/not-contacted.json"},
+            "secrets":{"bearer_token":LIST_SECRET},"tag_ids":[]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 201, "list created");
+    let list = created["id"].as_str().unwrap().to_owned();
+    let sealed: Vec<u8> = c
+        .query("SELECT credentials FROM import_lists WHERE id=?1", [list])
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert!(
+        !contains(&sealed, LIST_SECRET.as_bytes()),
+        "list secrets are sealed at the source"
+    );
+    assert_eq!(
+        scalar(
+            &a.db,
+            "SELECT (SELECT count(*) FROM providers WHERE credentials IS NOT NULL)+(SELECT count(*) FROM notifications WHERE credentials IS NOT NULL)"
+        )
+        .await,
+        0,
+        "an import-list-only installation"
+    );
+    let archived = |done: Value| {
+        let origin = a.origin();
+        async move {
+            let bytes = download(&origin, done["backup_id"].as_str().unwrap()).await;
+            let manifest: Value = serde_json::from_slice(&unzip(&bytes)[0].1).unwrap();
+            (bytes, manifest)
+        }
+    };
+    let (bytes, manifest) = archived(manual_backup(&a).await).await;
+    assert_eq!(manifest["secrets"]["encrypted_credentials"], 1);
+    assert!(contains(&bytes, &sealed), "list ciphertext retained");
+    assert!(!contains(&bytes, LIST_SECRET.as_bytes()));
+    assert!(!contains(&bytes, KEY_HEX.as_bytes()));
+    // Mixed: a provider credential is counted alongside the list.
+    let provider = add_provider(&a.origin()).await;
+    let (bytes, manifest) = archived(manual_backup(&a).await).await;
+    assert_eq!(manifest["secrets"]["encrypted_credentials"], 2);
+    assert!(contains(&bytes, &sealed) && contains(&bytes, &ciphertext(&a.db, &provider).await));
+    assert!(!contains(&bytes, LIST_SECRET.as_bytes()) && !contains(&bytes, SECRET.as_bytes()));
+
+    // Injected inventory failure: a snapshot that passes integrity and history checks but whose
+    // list credentials cannot be read must not publish a manifest claiming any count.
+    let crafted = files.0.join("crafted");
+    std::fs::create_dir(&crafted)?;
+    let snapshot = crafted.join("database.db");
+    c.execute(
+        &format!(
+            "VACUUM INTO '{}'",
+            snapshot.to_str().unwrap().replace('\'', "''")
+        ),
+        (),
+    )
+    .await?;
+    let rename = |from: &'static str, to: &'static str| {
+        let snapshot = snapshot.clone();
+        async move {
+            let raw = libsql::Builder::new_local(&snapshot).build().await.unwrap();
+            raw.connect()
+                .unwrap()
+                .execute(
+                    &format!("ALTER TABLE import_lists RENAME COLUMN {from} TO {to}"),
+                    (),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    rename("credentials", "sealed_elsewhere").await;
+    let failure = backup::publish_update(&a.db, &crafted).await.unwrap_err();
+    assert_eq!(failure.0, "snapshot_invalid");
+    let updates = files.0.join("Backups/update");
+    assert_eq!(
+        names_in(&updates),
+        Vec::<String>::new(),
+        "nothing published"
+    );
+    // Control: the same snapshot with a readable column publishes with the full count.
+    rename("sealed_elsewhere", "credentials").await;
+    let published = backup::publish_update(&a.db, &crafted).await.unwrap();
+    assert_eq!(names_in(&updates), [published.backup.name.clone()]);
+    let (_, detail) = call(
+        &a.origin(),
+        "GET",
+        &format!("/api/v1/system/backups/{}", published.backup.id),
+        None,
+    )
+    .await;
+    assert_eq!(detail["manifest"]["secrets"]["encrypted_credentials"], 2);
     a.stop().await;
     Ok(())
 }

@@ -10,6 +10,7 @@
 //! A restore validates an archive completely, stages its database beside the live database and
 //! leaves a pending marker; the next startup consumes the marker before opening the database and
 //! retains the replaced database as a recoverable original. See `docs/backup.md`.
+mod aliases;
 pub(crate) mod archive;
 mod engine;
 mod restore;
@@ -48,6 +49,13 @@ const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const MAX_PATH_BYTES: usize = 4096;
 const REQUEST_SECONDS: u64 = 10;
 static INVENTORY_WORK: Semaphore = Semaphore::const_new(1);
+/// Resolved-ancestry checks in flight, process-wide. A resolution blocked on a stalled mount keeps
+/// its permit until the syscall returns, so later saves and backups wait (until their deadline)
+/// instead of each stranding another blocking thread.
+static ALIAS_WORK: Semaphore = Semaphore::const_new(1);
+/// Serializes tests that hold [`ALIAS_WORK`] on purpose, so their timing assertions never meet.
+#[cfg(test)]
+pub(crate) static ALIAS_STALL_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -86,7 +94,8 @@ pub struct ManifestFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct ManifestSecrets {
-    // Provider and notification rows whose credentials are stored as AEAD ciphertext.
+    // Provider, notification and import-list rows whose credentials are stored as AEAD
+    // ciphertext. Counted from the archived snapshot; a failed count fails the backup.
     pub encrypted_credentials: u64,
     pub key_included: bool,
     pub key_source: String,
@@ -360,7 +369,7 @@ pub(crate) fn resolve_folder(
 }
 
 /// Component-boundary overlap with any library declaration or recycle bin in either domain.
-/// Lexical only: bind mounts and symlink aliases are not detected.
+/// Lexical only; [`aliases_media`] adds symlink-resolved ancestry. Bind mounts are not detected.
 pub(crate) async fn overlaps_media(c: &libsql::Connection, folder: &str) -> Result<bool> {
     Ok(c.query(
         "SELECT EXISTS(SELECT 1 FROM (SELECT path p FROM root_folders UNION ALL SELECT path FROM series UNION ALL SELECT path FROM movies UNION ALL SELECT path FROM recycle_bin_settings WHERE path IS NOT NULL) WHERE rtrim(p,'/')=?1 OR substr(rtrim(p,'/'),1,length(?1)+1)=?1||'/' OR substr(?1,1,length(rtrim(p,'/'))+1)=rtrim(p,'/')||'/')",
@@ -372,6 +381,140 @@ pub(crate) async fn overlaps_media(c: &libsql::Connection, folder: &str) -> Resu
     .ok_or(storage())?
     .get::<i64>(0)?
         == 1)
+}
+
+/// Every library declaration and recycle bin in either domain, as stored.
+async fn protected_paths(c: &libsql::Connection) -> Result<Vec<String>> {
+    let mut rows = c
+        .query(
+            "SELECT path FROM root_folders UNION SELECT path FROM series UNION SELECT path FROM movies UNION SELECT path FROM recycle_bin_settings WHERE path IS NOT NULL",
+            (),
+        )
+        .await?;
+    let mut paths = Vec::new();
+    while let Some(row) = rows.next().await? {
+        paths.push(row.get::<String>(0)?);
+    }
+    Ok(paths)
+}
+/// Why a folder failed the resolved-ancestry check.
+pub(crate) enum AliasRefusal {
+    Overlap,
+    /// The folder itself could not be resolved (so it could not be created or written either).
+    Unresolvable,
+    TimedOut,
+    /// Another resolution still held the single permit when `deadline` passed.
+    Busy,
+    Storage,
+}
+/// Resolved-ancestry overlap: the folder and every protected path are compared lexically and
+/// after following symlinks, including through a nonexistent suffix. `check` records the paths
+/// compared so a later [`AliasPass::Recheck`] needs no database read.
+pub(crate) async fn aliases_media(
+    c: &libsql::Connection,
+    check: aliases::FolderAliases,
+    deadline: Instant,
+) -> std::result::Result<aliases::FolderAliases, AliasRefusal> {
+    let protected = protected_paths(c)
+        .await
+        .map_err(|_| AliasRefusal::Storage)?;
+    resolve_aliases(check, AliasPass::Compare(protected), deadline).await
+}
+/// Like [`aliases_media`], but resolves only protected rows no earlier check of `check` compared:
+/// the settings save's check under the write lock, which must not wait on the whole library.
+async fn aliases_media_unseen(
+    c: &libsql::Connection,
+    check: aliases::FolderAliases,
+    deadline: Instant,
+) -> std::result::Result<aliases::FolderAliases, AliasRefusal> {
+    let protected = check.unseen(
+        protected_paths(c)
+            .await
+            .map_err(|_| AliasRefusal::Storage)?,
+    );
+    if protected.is_empty() {
+        return Ok(check);
+    }
+    resolve_aliases(check, AliasPass::Compare(protected), deadline).await
+}
+/// The filesystem work one gated alias check performs.
+pub(crate) enum AliasPass {
+    /// Resolve the folder and these protected paths afresh.
+    Compare(Vec<String>),
+    /// Resolve the folder and every protected path already compared afresh (no database read).
+    Recheck,
+}
+/// Runs one alias check off the executor under [`ALIAS_WORK`]. The permit is awaited until
+/// `deadline` (then `Busy`) and moved into the blocking closure, so neither a caller that stops
+/// waiting nor one that disconnects frees it while a resolution is still running. The caller's
+/// own wait for the result also ends at `deadline` (`TimedOut`); the closure then finishes, or
+/// stays stalled, on its own, holding the permit, and its result is discarded.
+pub(crate) async fn resolve_aliases(
+    check: aliases::FolderAliases,
+    pass: AliasPass,
+    deadline: Instant,
+) -> std::result::Result<aliases::FolderAliases, AliasRefusal> {
+    let deadline_at = tokio::time::Instant::from_std(deadline);
+    let permit = tokio::time::timeout_at(deadline_at, ALIAS_WORK.acquire())
+        .await
+        .map_err(|_| AliasRefusal::Busy)?
+        .map_err(|_| AliasRefusal::Storage)?;
+    let work = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut check = check;
+        #[cfg(test)]
+        aliases::hooks::run(
+            check.folder(),
+            match pass {
+                AliasPass::Compare(_) => "resolve",
+                AliasPass::Recheck => "recheck",
+            },
+        );
+        // shortcut: a stalled lstat/readlink cannot be cancelled; it keeps this thread and the
+        // permit until it returns.
+        let outcome = match pass {
+            AliasPass::Compare(protected) => check.overlaps(&protected, deadline),
+            AliasPass::Recheck => check.recheck(deadline),
+        };
+        (check, outcome)
+    });
+    let (check, outcome) = tokio::time::timeout_at(deadline_at, work)
+        .await
+        .map_err(|_| AliasRefusal::TimedOut)?
+        .map_err(|_| AliasRefusal::Storage)?;
+    match outcome {
+        Ok(false) => Ok(check),
+        Ok(true) => Err(AliasRefusal::Overlap),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Err(AliasRefusal::TimedOut),
+        Err(_) => Err(AliasRefusal::Unresolvable),
+    }
+}
+fn overlap_error() -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        "backup_folder_overlaps_library",
+        "The backup folder cannot be, contain, or be inside a root folder, library path or recycle bin",
+    )
+}
+fn unwritable() -> Error {
+    Error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "backup_folder_unwritable",
+        "The backup folder could not be created or written",
+    )
+}
+fn alias_error(refusal: AliasRefusal) -> Error {
+    match refusal {
+        AliasRefusal::Overlap => overlap_error(),
+        AliasRefusal::Unresolvable => unwritable(),
+        AliasRefusal::TimedOut => timeout(),
+        AliasRefusal::Busy => Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "backup_folder_check_busy",
+            "Another backup folder check is still running; try again shortly",
+        ),
+        AliasRefusal::Storage => storage(),
+    }
 }
 
 fn settings_view(db: &Database, stored: Stored) -> BackupSettings {
@@ -708,43 +851,51 @@ async fn update_settings(
     })?;
     let folder = validate(&input)?;
     let now = crate::commands::now().map_err(|_| timeout())?;
+    let deadline = Instant::now() + Duration::from_secs(REQUEST_SECONDS);
     bounded(async {
-        db_path(&state.db)?;
+        let path = db_path(&state.db)?;
         let c = state.db.connect().await?;
-        if let Some(folder) = &folder {
-            if overlaps_media(&c, folder).await? {
-                return Err(Error(
-                    StatusCode::CONFLICT,
-                    "backup_folder_overlaps_library",
-                    "The backup folder cannot be, contain, or be inside a root folder, library path or recycle bin",
-                ));
-            }
+        // The default (`null`) folder is stored as NULL so it keeps following the database, but
+        // the folder it selects now is checked like an explicit one (it is not probed here).
+        let effective = resolve_folder(&path, folder.as_deref())
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .ok_or_else(unwritable)?;
+        if overlaps_media(&c, &effective).await? {
+            return Err(overlap_error());
+        }
+        // Resolved ancestry is checked before the probe creates or writes anything.
+        let check = aliases::FolderAliases::new(std::path::PathBuf::from(&effective));
+        let check = aliases_media(&c, check, deadline)
+            .await
+            .map_err(alias_error)?;
+        let check = if let Some(folder) = &folder {
             let probe = std::path::PathBuf::from(folder);
             tokio::task::spawn_blocking(move || engine::probe_writable(&probe))
                 .await
                 .map_err(|_| io_error())?
-                .map_err(|_| {
-                    Error(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "backup_folder_unwritable",
-                        "The backup folder could not be created or written",
-                    )
-                })?;
-        }
+                .map_err(|_| unwritable())?;
+            // Everything resolved again after the probe, before the write lock: a symlink
+            // retargeted since the first check is seen here.
+            aliases_media(&c, check, deadline)
+                .await
+                .map_err(alias_error)?
+        } else {
+            check
+        };
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
         let result = async {
-            // Recheck under the write lock so a concurrent library change cannot slip in.
-            if let Some(folder) = &folder {
-                if overlaps_media(&tx, folder).await? {
-                    return Err(Error(
-                        StatusCode::CONFLICT,
-                        "backup_folder_overlaps_library",
-                        "The backup folder cannot be, contain, or be inside a root folder, library path or recycle bin",
-                    ));
-                }
+            // Under the write lock, so a concurrent library change cannot slip in: the lexical
+            // check reads every row, but only rows added since the last resolution are resolved,
+            // so the lock waits on the filesystem only for new library paths.
+            if overlaps_media(&tx, &effective).await? {
+                return Err(overlap_error());
             }
+            aliases_media_unseen(&tx, check, deadline)
+                .await
+                .map_err(alias_error)?;
             let changed = tx
                 .execute(
                     "UPDATE backup_settings SET folder=?1,interval_days=?2,retention_days=?3,revision=revision+1,next_backup_at=CASE WHEN interval_days=?2 AND next_backup_at IS NOT NULL THEN next_backup_at ELSE ?4 END WHERE id=1 AND revision=?5 AND revision<?6",
@@ -819,6 +970,92 @@ mod tests {
         ] {
             assert!(valid_id(bad).is_err(), "{bad}");
         }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stalled_alias_resolution_strands_one_worker_and_reports_busy() {
+        let _serial = ALIAS_STALL_TESTS.lock().await;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        // A unique folder keys the hook; resolution never creates it.
+        let folder =
+            std::env::temp_dir().join(format!("hrrdarr-alias-busy-{}", uuid::Uuid::new_v4()));
+        let entered = Arc::new(AtomicUsize::new(0));
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = Mutex::new(stalled);
+        let counter = entered.clone();
+        // Stands in for an lstat on a hung mount: only the first resolution stalls.
+        aliases::hooks::install(&folder, "resolve", move || {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = stalled
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(60));
+            }
+        });
+        let wait_for = |what: &'static str, done: Box<dyn Fn() -> bool>| async move {
+            let give_up = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < give_up, "{what}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let first = {
+            let folder = folder.clone();
+            tokio::spawn(async move {
+                resolve_aliases(
+                    aliases::FolderAliases::new(folder),
+                    AliasPass::Compare(Vec::new()),
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await
+                .is_ok()
+            })
+        };
+        let seen = entered.clone();
+        wait_for(
+            "first resolution reaches the stalled syscall",
+            Box::new(move || seen.load(Ordering::SeqCst) == 1),
+        )
+        .await;
+        // Its HTTP waiter gives up; the blocking resolution (and its permit) carries on.
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        for _ in 0..5 {
+            let save = resolve_aliases(
+                aliases::FolderAliases::new(folder.clone()),
+                AliasPass::Compare(Vec::new()),
+                Instant::now() + Duration::from_millis(30),
+            )
+            .await;
+            assert!(matches!(save, Err(AliasRefusal::Busy)));
+        }
+        assert_eq!(
+            entered.load(Ordering::SeqCst),
+            1,
+            "timed-out saves never started another blocking resolution"
+        );
+        assert_eq!(ALIAS_WORK.available_permits(), 0);
+        release.send(()).unwrap();
+        wait_for(
+            "the stalled resolution returns its permit when it finishes",
+            Box::new(|| ALIAS_WORK.available_permits() == 1),
+        )
+        .await;
+        let after = resolve_aliases(
+            aliases::FolderAliases::new(folder.clone()),
+            AliasPass::Compare(Vec::new()),
+            Instant::now() + Duration::from_secs(10),
+        )
+        .await;
+        assert!(after.is_ok(), "checks resume once the stall clears");
+        assert_eq!(entered.load(Ordering::SeqCst), 2);
+        aliases::hooks::remove(&folder);
+        assert_eq!(
+            alias_error(AliasRefusal::Busy).1,
+            "backup_folder_check_busy"
+        );
     }
     #[tokio::test]
     async fn timed_out_inventory_holds_admission_until_blocking_work_finishes() {
