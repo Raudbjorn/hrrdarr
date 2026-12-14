@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,9 @@ test('opt-in screenshots are skipped when UI_SCREENSHOT_DIR is unset or empty', 
 });
 
 test('a set UI_SCREENSHOT_DIR must be absolute, is created and is resolved through symlinks', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hrrdarr-screenshots-test-'));
+  // Canonical root: the helpers return realpath(), and the OS temp dir may itself be a symlink
+  // (for example /var -> /private/var on macOS).
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'hrrdarr-screenshots-test-')));
   try {
     await assert.rejects(screenshotDir('probe', { UI_SCREENSHOT_DIR: 'relative/shots' }), /absolute path/);
     await assert.rejects(optionalScreenshotDir({ UI_SCREENSHOT_DIR: './shots' }), /absolute path/);
