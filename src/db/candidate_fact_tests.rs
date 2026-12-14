@@ -69,7 +69,7 @@ async fn candidate_comparison_facts_upgrade_rollback_submission_freeze_and_reope
     let db = Database::open_local(&path).await?;
     assert!(db.migration_backup().is_some());
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 88); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
+    assert_eq!(version(&c).await?, 89); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) then Trakt authorization (0096); fresh history is 89.
     assert_eq!(
         scalar(
             &c,

@@ -56,7 +56,7 @@ async fn profile_policy_upgrade_rollback_constraints_and_reopen() -> Result<(), 
     let db = Database::open_local(&path).await?;
     assert!(db.migration_backup().is_some());
     let conn = db.connect().await?;
-    assert_eq!(version(&conn).await?, 88); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094) then collection search-on-add (0093); fresh history is 88.
+    assert_eq!(version(&conn).await?, 89); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) then Trakt authorization (0096); fresh history is 89.
     assert_eq!(
         scalar(&conn, "SELECT count(*) FROM quality_profile_policies").await?,
         0,

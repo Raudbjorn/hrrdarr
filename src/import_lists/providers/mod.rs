@@ -22,6 +22,7 @@ pub mod simkl;
 pub mod stevenlu;
 pub mod tmdb;
 pub mod trakt;
+pub mod trakt_auth;
 
 /// Largest list document accepted from a remote service.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -44,6 +45,10 @@ pub enum FetchError {
     InvalidResponse,
     ResourceLimit,
     Unsupported,
+    /// The list's OAuth connection needs the user to authorize again; retrying cannot help.
+    ReconnectRequired,
+    /// Another worker holds this list's token refresh; a later attempt reads its result.
+    AuthorizationBusy,
 }
 impl FetchError {
     pub fn code(self) -> &'static str {
@@ -60,13 +65,19 @@ impl FetchError {
             Self::InvalidResponse => "invalid_response",
             Self::ResourceLimit => "resource_limit",
             Self::Unsupported => "unsupported",
+            Self::ReconnectRequired => "reconnect_required",
+            Self::AuthorizationBusy => "authorization_refreshing",
         }
     }
     /// Whether another attempt can plausibly succeed without a configuration change.
     pub fn retryable(self) -> bool {
         matches!(
             self,
-            Self::RateLimited | Self::Timeout | Self::Transport | Self::Server
+            Self::RateLimited
+                | Self::Timeout
+                | Self::Transport
+                | Self::Server
+                | Self::AuthorizationBusy
         )
     }
 }

@@ -79,6 +79,7 @@ pub fn render() -> String {
     registry.visit::<crate::import_lists::model::Exclusion>();
     registry.visit::<crate::import_lists::model::ExclusionPage>();
     registry.visit::<crate::import_lists::model::ExclusionBulkDelete>();
+    registry.visit::<crate::import_lists::model::Authorization>();
     registry.visit::<crate::tags::Input>();
     registry.visit::<crate::tags::Tag>();
     registry.visit::<crate::tags::Assignment>();

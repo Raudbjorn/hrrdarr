@@ -1,6 +1,6 @@
 import type {
   ImportList, ImportListImplementation, ImportListInput, ImportListItem, ImportListMonitor, ImportListRun, ImportListSettingValue, ImportListTestResult,
-  ImportListExclusionInput, MediaDomain, MinimumAvailability, SeriesType,
+  ImportListExclusionInput, MediaDomain, MinimumAvailability, SeriesType, ImportListAuthorization,
 } from './api.generated';
 import type { Result } from './api';
 
@@ -186,6 +186,8 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   search_on_add_target_limit: 'More automatic-search indexers are enabled than one search step can queue. Disable some for this media type; the search then continues.',
   command_history_full: 'The search queue is full. The request will retry when capacity is available.',
   provider_changed: 'Search provider settings changed. The request will retry with the current settings.',
+  reconnect_required: 'The Trakt authorization must be renewed. Open Authorization and reconnect; nothing was removed.',
+  authorization_refreshing: 'The Trakt token is being refreshed by another worker. The sync will retry.',
 };
 export const describeError = (code: string | null | undefined): string =>
   !code ? '' : ERROR_MESSAGES[code] ?? 'The sync failed for an unrecognised reason.';
@@ -268,3 +270,75 @@ export function buildExclusion(media: MediaDomain, externalId: string, title: st
 }
 
 export const pageCount = (total: number, size: number): number => Math.max(1, Math.ceil(total / size));
+
+// Device authorization (Trakt). Every value shown comes from the status endpoint; tokens never do.
+
+/** Why a connection needs the user again, in plain language. */
+export const RECONNECT_REASONS: Readonly<Record<string, string>> = {
+  refresh_rejected: 'Trakt refused the stored refresh token (it was revoked, expired or replaced).',
+  refresh_ambiguous: 'A token refresh was sent but its answer was lost or unusable, so the old token may already be spent.',
+  refresh_interrupted: 'A token refresh was interrupted before its answer was saved, so the old token may already be spent.',
+  credentials_unreadable: 'The stored tokens could not be read with the current key.',
+};
+/** Outcome classes of a finished device session. */
+export const SESSION_ERRORS: Readonly<Record<string, string>> = {
+  already_used: 'This code was already approved but its tokens were not received. Start again.',
+  invalid_code: 'Trakt no longer recognises this code. Start again.',
+  client_rejected: 'Trakt rejected the client id or client secret. Check them, save the list, and start again.',
+  invalid_response: 'Trakt answered with data that could not be used. Start again.',
+  invalid_settings: 'The list has no Trakt client id. Edit the list, then start again.',
+  credentials_unreadable: 'The pending code could not be read with the current key. Start again.',
+  slow_down: 'Trakt asked to check less often; the interval was widened.',
+  server_error: 'Trakt reported an error; checking continues at the interval.',
+  timeout: 'Trakt did not answer in time; checking continues at the interval.',
+  transport: 'Trakt could not be reached; checking continues at the interval.',
+  rejected: 'Trakt refused the check; checking continues at the interval.',
+};
+
+/** Remaining whole seconds, measured on the server clock the status reported. */
+export const secondsLeft = (until: number, serverTime: number): number => Math.max(0, Math.floor(until - serverTime));
+export const formatCountdown = (seconds: number): string => {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+/** Whether the panel should keep checking: a pending session that has not expired. */
+export const sessionActive = (a: ImportListAuthorization | null | undefined): boolean =>
+  !!a?.session && a.session.status === 'pending' && a.server_time < a.session.expires_at;
+
+/** Milliseconds until the server will accept the next poll (never below one second, never past expiry). */
+export const AUTH_POLL_MIN_MS = 1000;
+export const MAX_AUTH_POLLS = 1000;
+export function authorizationPollDelay(a: ImportListAuthorization): number {
+  const s = a.session;
+  if (!s) return AUTH_POLL_MIN_MS;
+  const until = Math.min(s.next_poll_at, s.expires_at) - a.server_time;
+  return Math.max(AUTH_POLL_MIN_MS, Math.min(until, 3600) * 1000 + 250);
+}
+
+/** One sentence for the connection state. */
+export function describeAuthorization(a: ImportListAuthorization): string {
+  switch (a.state) {
+    case 'connected': return `Connected with Trakt. The token is refreshed automatically after ${formatTime(a.refresh_after)}.`;
+    case 'refreshing': return 'Connected with Trakt; the token is being refreshed.';
+    case 'reconnect_required': return `Reconnect required: ${RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.'} The list keeps its items and library additions.`;
+    default: return 'Not connected. Syncs use the static access token, if one is saved, or only public lists.';
+  }
+}
+
+/** One sentence for the device session, if any. */
+export function describeSession(a: ImportListAuthorization): string {
+  const s = a.session;
+  if (!s) return '';
+  switch (s.status) {
+    case 'pending':
+      if (a.server_time >= s.expires_at) return 'The code expired before it was approved. Start again.';
+      return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${s.error_code ? ` ${SESSION_ERRORS[s.error_code] ?? ''}` : ''}`.trim();
+    // An approval only describes the current state while its connection lasts; after a later
+    // reconnect requirement or disconnect the status line above is the whole story.
+    case 'approved': return a.state === 'connected' || a.state === 'refreshing' ? 'Authorization approved. The list is connected.' : '';
+    case 'denied': return 'Authorization was denied on Trakt. Start again to retry.';
+    case 'expired': return 'The code expired before it was approved. Start again.';
+    default: return SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.';
+  }
+}

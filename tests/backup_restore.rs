@@ -1435,6 +1435,17 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TRIGGER collection_search_requests_insert; \
                  DROP TABLE collection_search_requests;"
             }
+            // 0096 creates two tables and five triggers; no other table references them and the
+            // triggers guard inserts/updates only, but they are dropped first to mirror 0093.
+            "import_list_authorization" => {
+                "DROP TRIGGER import_list_oauth_sessions_identity; \
+                 DROP TRIGGER import_list_oauth_sessions_implementation; \
+                 DROP TABLE import_list_oauth_sessions; \
+                 DROP TRIGGER import_list_oauth_connections_implementation; \
+                 DROP TRIGGER import_list_oauth_connections_identity; \
+                 DROP TRIGGER import_list_oauth_connections_revision; \
+                 DROP TABLE import_list_oauth_connections;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"
