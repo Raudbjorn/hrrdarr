@@ -333,6 +333,10 @@ async fn enqueue(base: &str, target: Value) -> Value {
 // of wall time on an idle host (two ~60 s waits overlap the import and restart phases); both
 // variants together were observed at ~187 s serially. A variant that exceeds FLOW_BUDGET failed
 // or stalled, and the panic names the phase instead of waiting for an outer harness timeout.
+// Re-observed on 2026-12-14 (issue #41), four complete isolated runs at host load 31-108: total
+// 189.9-193.2 s; RSS variant 64.9-67.1 s, search variant 125.0-126.1 s. The real-timer waits
+// dominate: search's initial_scheduled_import 66.7-68.0 s and restart_periodic_observation
+// 40.5-52.6 s per variant. Teardown phases took < 1.4 s each.
 const FLOW_BUDGET: Duration = Duration::from_secs(300);
 const IMPORT_BUDGET: Duration = Duration::from_secs(90);
 const RESTART_BUDGET: Duration = Duration::from_secs(90);
