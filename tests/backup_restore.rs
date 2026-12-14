@@ -1676,17 +1676,22 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 .unwrap();
             (row.get(0)?, row.get(1)?)
         };
-        // Reasoning: receipts are now the last migration; removing only their empty tables
-        // reconstructs the preceding schema while retaining the backup engine under test.
-        assert_eq!(
-            name, "wanted_search_receipts",
-            "the receipt migration must be the latest for this fixture"
-        );
+        // Reasoning: undoing only the latest migration reconstructs the preceding schema while
+        // retaining the backup engine under test. The fixture used to hard-code the receipt
+        // migration as latest, so 0092 (download_client_capacity) broke it; each new migration
+        // now adds the SQL that removes its own objects here.
+        let undo = match name.as_str() {
+            "download_client_capacity" => {
+                "DROP TRIGGER download_client_scope_capacity_insert; \
+                 DROP TRIGGER download_client_scope_capacity_update;"
+            }
+            other => panic!(
+                "latest migration {other:?} has no undo SQL in this fixture; add the statements \
+                 that remove the objects it creates"
+            ),
+        };
         assert_eq!(version as usize, hrrdarr::db::latest_schema_version());
-        c.execute_batch(
-            "DROP TABLE wanted_search_receipt_targets; DROP TABLE wanted_search_receipts;",
-        )
-        .await?;
+        c.execute_batch(undo).await?;
         c.execute("DELETE FROM schema_migrations WHERE version=?1", [version])
             .await?;
     }
