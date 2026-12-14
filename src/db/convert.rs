@@ -682,23 +682,39 @@ fn descriptor_alias(
     Err("destination directory path is not UTF-8 and libSQL requires UTF-8 database paths; this platform has no supported descriptor path alias, so choose a UTF-8 destination directory".into())
 }
 
+/// Copy the locked source into a new `source.db` inside `dir`, resolved through that descriptor.
+///
+/// This runs detached on a blocking thread, so it must not depend on anything a cancelled caller
+/// drops: it owns its own duplicates of both descriptors and never resolves a pathname or the
+/// `/proc/self/fd/<n>` alias, whose number could be reused once the caller's descriptor closes.
+pub(super) fn copy_source_into(
+    dir: &std::os::fd::OwnedFd,
+    from: &mut std::fs::File,
+) -> std::io::Result<u64> {
+    let mut to = std::fs::File::from(rustix::fs::openat(
+        dir,
+        SOURCE_COPY,
+        rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )?);
+    std::io::copy(from, &mut to)
+}
+
 async fn convert_in(
     source: &std::fs::File,
-    work: &Path,
+    work: &WorkDir,
 ) -> Result<(PathBuf, ConversionReport), Error> {
-    let copy = work.join(SOURCE_COPY);
-    let target = work.join(CONVERTED);
+    let copy = work.db_root.join(SOURCE_COPY);
+    let target = work.db_root.join(CONVERTED);
     // Clone the locked descriptor, not its pathname: copying cannot switch to an unlocked inode.
-    // A cancelled caller also leaves the ownership lock held until this blocking copy completes.
-    let (mut from, to) = (source.try_clone()?, copy.clone());
-    tokio::task::spawn_blocking(move || -> std::io::Result<u64> {
-        let mut to = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(to)?;
-        std::io::copy(&mut from, &mut to)
-    })
-    .await??;
+    // A cancelled caller also leaves the ownership lock held until this blocking copy completes,
+    // and the copy keeps its own work directory descriptor, so it cannot land anywhere else.
+    let (mut from, dir) = (source.try_clone()?, work.dir.try_clone()?);
+    tokio::task::spawn_blocking(move || copy_source_into(&dir, &mut from)).await??;
     let (lineage, source_version) = prepare_source(&copy).await?;
     let db = Database::open_local(&target).await?;
     let conn = db.connect().await?;
@@ -825,7 +841,7 @@ pub async fn convert_premerge_pr32(
     convert_premerge_pr32_with_hook(source, destination, || {}).await
 }
 
-pub(super) async fn convert_premerge_pr32_with_hook<F: FnOnce()>(
+pub(super) async fn convert_premerge_pr32_with_hook<F: FnOnce() + Send + 'static>(
     source: &Path,
     destination: &Path,
     before_publish: F,
@@ -834,7 +850,31 @@ pub(super) async fn convert_premerge_pr32_with_hook<F: FnOnce()>(
 }
 
 /// `proc_root` is the descriptor alias root; tests substitute missing or wrong roots to prove refusal.
-pub(super) async fn convert_with<F: FnOnce()>(
+///
+/// The conversion runs in its own task, so dropping this future does not stop it. Detached
+/// blocking work (the source copy, `Database::open_local`'s lock-file open) may still resolve
+/// database paths through the work directory's `/proc/self/fd/<n>` alias; the task owns that
+/// descriptor until all of it has finished, and then always removes the work directory. A
+/// cancelled caller therefore cannot let the descriptor number be reused under in-flight work, but
+/// it also does not prove the conversion was abandoned: it completes or fails on its own.
+pub(super) async fn convert_with<F: FnOnce() + Send + 'static>(
+    source: &Path,
+    destination: &Path,
+    proc_root: &Path,
+    before_publish: F,
+) -> Result<ConversionReport, Error> {
+    let (source, destination, proc_root) = (
+        source.to_path_buf(),
+        destination.to_path_buf(),
+        proc_root.to_path_buf(),
+    );
+    tokio::spawn(
+        async move { convert_owned(&source, &destination, &proc_root, before_publish).await },
+    )
+    .await?
+}
+
+async fn convert_owned<F: FnOnce()>(
     source: &Path,
     destination: &Path,
     proc_root: &Path,
@@ -865,7 +905,7 @@ pub(super) async fn convert_with<F: FnOnce()>(
         let (open, root) = (work.clone(), proc_root.to_path_buf());
         // Held until publication: every libSQL path below may resolve through this descriptor.
         let dir = tokio::task::spawn_blocking(move || open_work_dir(&open, &root)).await??;
-        let (built, report) = convert_in(&source_owner, &dir.db_root).await?;
+        let (built, report) = convert_in(&source_owner, &dir).await?;
         let mut wal = built.as_os_str().to_owned();
         wal.push("-wal");
         if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
