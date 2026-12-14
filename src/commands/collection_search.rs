@@ -7,7 +7,9 @@
 //! every search command and background-authority marker, settled as skipped, or left pending with
 //! its error code and a retry time. The settled intent, not retained command history, makes
 //! replays idempotent. Admitted commands carry background (RSS) decision authority, so they never
-//! receive the explicit user-search availability/delay exception.
+//! receive the explicit user-search availability/delay exception. Before its first search an intent
+//! refreshes the movie's metadata (a graph addition knows only title and year) and waits for that
+//! refresh to succeed, so background availability and size rules judge real release facts.
 use super::*;
 use crate::{db::MediaTarget, providers::IndexerOperation, providers::RefreshClient};
 
@@ -22,10 +24,14 @@ const RETRY_SECONDS: i64 = 60;
 const SCHEDULED_HEADROOM: i64 = MAX_COMMANDS / 4;
 /// Most commands one intent may need and still fit beside the reserve.
 const COLLECTION_SEARCH_COMMANDS: i64 = MAX_COMMANDS - SCHEDULED_HEADROOM;
+/// Delay before rechecking an intent whose metadata refresh is queued or running.
+const METADATA_RECHECK_SECONDS: i64 = 5;
 
 enum Outcome {
     Admitted(usize),
     Skipped(&'static str),
+    /// Waiting for the movie's metadata refresh; the wait is recorded and committed.
+    Waiting(&'static str),
     Gone,
 }
 
@@ -62,6 +68,9 @@ pub(super) async fn admit_due(db: &Database, client: &RefreshClient) -> Result<u
             }
             Ok(Outcome::Skipped(reason)) => {
                 eprintln!("event=collection_search_skipped movie_id={movie_id} reason={reason}");
+            }
+            Ok(Outcome::Waiting(code)) => {
+                eprintln!("event=collection_search_waiting movie_id={movie_id} code={code}");
             }
             Ok(Outcome::Gone) => {}
             Err(Error(_, code)) => {
@@ -130,6 +139,9 @@ async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Out
         if command_capacity(&tx).await? + sources.len() as i64 > COLLECTION_SEARCH_COMMANDS {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
         }
+        if let Some(code) = metadata_wait(&tx, movie_id, timestamp).await? {
+            return Ok(Outcome::Waiting(code));
+        }
         let target = MediaTarget::Movie(movie_id);
         let captured = search::identity(&tx, &target).await?;
         for source in &sources {
@@ -160,6 +172,58 @@ async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Out
     }
     .await;
     finish(tx, outcome).await
+}
+
+/// The search waits for one successful metadata refresh of the movie made for this intent. Returns
+/// the recorded wait code, or `None` once that refresh has succeeded. A failed or cancelled refresh
+/// is replaced after the ordinary retry delay; a new one uses the same pool reserve as searches.
+async fn metadata_wait(
+    tx: &Connection,
+    movie_id: i64,
+    timestamp: i64,
+) -> Result<Option<&'static str>> {
+    let row = tx
+        .query(
+            "SELECT mc.status,mc.id FROM collection_search_requests r LEFT JOIN metadata_refresh_commands mc ON mc.id=r.metadata_command_id WHERE r.movie_id=?",
+            [movie_id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?;
+    let (status, current): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
+    drop(row);
+    let (command, code, delay) = match status.as_deref() {
+        Some("succeeded") => return Ok(None),
+        // Every wait reschedules, so waiting intents never hold the oldest due slots.
+        Some("queued" | "running" | "retry_wait") => {
+            (current, "metadata_pending", METADATA_RECHECK_SECONDS)
+        }
+        Some(_) => (None, "metadata_refresh_failed", RETRY_SECONDS),
+        None => {
+            if command_capacity(tx).await? + 1 > COLLECTION_SEARCH_COMMANDS {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+            }
+            let refresh = metadata::enqueue(
+                tx,
+                metadata::MetadataRefreshTarget::Movies { movie_id },
+                CommandPriority::Normal,
+                timestamp,
+            )
+            .await?;
+            (
+                Some(refresh.id.to_string()),
+                "metadata_pending",
+                METADATA_RECHECK_SECONDS,
+            )
+        }
+    };
+    tx.execute(
+        "UPDATE collection_search_requests SET metadata_command_id=?,error_code=?,next_attempt_at=? WHERE movie_id=? AND status='pending'",
+        params![command, code, timestamp + delay, movie_id],
+    )
+    .await?;
+    Ok(Some(code))
 }
 
 /// Enabled movie indexers with automatic search, in priority order, that the search worker would

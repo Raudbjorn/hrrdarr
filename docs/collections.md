@@ -41,7 +41,17 @@ excluded members and replayed additions are skipped by the add itself, and enabl
 later does not search movies that are already in the library.
 
 On every step, before claiming work, the command worker admits up to four due intents. Admission
-makes no network requests. Each intent is handled in one transaction with one of three outcomes:
+makes no network requests itself.
+
+Before its first search, an intent waits for one successful metadata refresh of its movie. A graph
+addition stores only the movie's identity, title and year, and background availability and size
+rules would otherwise reject every release for unknown release dates or runtime. Admission queues an
+ordinary `refresh_movie` command, records it on the intent as `metadata_command_id` and stays
+pending with `metadata_pending`, rechecking every 5 seconds. A failed or cancelled refresh leaves
+`metadata_refresh_failed` and is replaced after 60 seconds. The refresh counts against the same
+768-slot share as the searches. This happens after the release key, indexer and capacity checks,
+so those deferrals are reported first. Admission does not bypass background eligibility; it only
+makes sure those rules judge real facts. Each intent is handled in one transaction with one of three outcomes:
 
 * **admitted**: one automatic search command per enabled movie indexer with automatic search
   (indexers that the search worker would refuse are left out), together with
@@ -50,8 +60,8 @@ makes no network requests. Each intent is handled in one transaction with one of
 * **skipped**: the movie was unmonitored (`not_monitored`) or became an active import exclusion
   (`excluded`) after it was added. No search is made.
 * **still pending**: the intent records `error_code` and retries in 60 seconds. Possible codes
-  are `key_unavailable` (no release key), `no_search_indexer`, `command_history_full` and
-  `search_on_add_target_limit`. `command_history_full` means the intent's commands do not fit in
+  are `key_unavailable` (no release key), `no_search_indexer`, `command_history_full`,
+  `search_on_add_target_limit`, `metadata_pending` and `metadata_refresh_failed`. `command_history_full` means the intent's commands do not fit in
   the part of the shared 1024-command pool that collection searches may use; no partial set is
   admitted. Collection searches use at most 768 slots and leave 256 free. Admission runs before
   the worker's schedulers on every step, so without that reserve a large backlog could keep the

@@ -5,6 +5,9 @@ CREATE TABLE collection_search_requests (
  movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
  collection_id INTEGER REFERENCES movie_collections(id) ON DELETE SET NULL,
  refresh_command_id TEXT REFERENCES collection_refresh_commands(id) ON DELETE SET NULL,
+ -- The metadata refresh that must succeed before the search is admitted: a graph addition only
+ -- knows the movie's title and year, and background decisions need its release facts.
+ metadata_command_id TEXT REFERENCES metadata_refresh_commands(id) ON DELETE SET NULL,
  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','admitted','skipped')),
  skip_reason TEXT CHECK(skip_reason IS NULL OR skip_reason IN ('not_monitored','excluded')),
  next_attempt_at INTEGER NOT NULL CHECK(typeof(next_attempt_at)='integer' AND next_attempt_at>=0),
@@ -35,7 +38,8 @@ CREATE TRIGGER collection_search_requests_update BEFORE UPDATE ON collection_sea
   OR (NEW.refresh_command_id IS NOT OLD.refresh_command_id AND NEW.refresh_command_id IS NOT NULL)
   OR NEW.created_at IS NOT OLD.created_at
   OR (OLD.status!='pending' AND (NEW.status IS NOT OLD.status OR NEW.settled_at IS NOT OLD.settled_at
-   OR NEW.skip_reason IS NOT OLD.skip_reason OR NEW.error_code IS NOT OLD.error_code))
+   OR NEW.skip_reason IS NOT OLD.skip_reason OR NEW.error_code IS NOT OLD.error_code
+   OR (NEW.metadata_command_id IS NOT OLD.metadata_command_id AND NEW.metadata_command_id IS NOT NULL)))
  THEN RAISE(ABORT,'collection search intent is immutable once settled') END;
 END;
 

@@ -95,7 +95,15 @@ pub struct Driver {
 }
 #[doc(hidden)]
 pub async fn start_driven(db: Arc<Database>, client: RefreshClient) -> Result<Driver> {
-    let metadata = default_metadata()?;
+    start_driven_with_metadata(db, client, default_metadata()?).await
+}
+/// As [`start_driven`], with the metadata client the worker's refresh commands use.
+#[doc(hidden)]
+pub async fn start_driven_with_metadata(
+    db: Arc<Database>,
+    client: RefreshClient,
+    metadata: Arc<crate::metadata::MetadataClient>,
+) -> Result<Driver> {
     let owner = acquire(&db, &client).await?;
     Ok(Driver {
         db,

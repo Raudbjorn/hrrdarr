@@ -844,6 +844,15 @@ impl H {
                 2001,
                 json!({"tmdbId":700,"name":"Trilogy"}),
             );
+            // Members the collection adds only become known through its graph; their full facts
+            // come from the metadata refresh search-on-add runs before searching. Beta is
+            // unreleased; Delta was released long ago.
+            p["movie"]["202"] = json!({"tmdbId":202,"title":"Beta Film","year":2003,"runtime":100,
+                "digitalRelease":"2998-01-01T00:00:00Z","physicalRelease":"2998-01-01T00:00:00Z",
+                "collection":{"tmdbId":700,"name":"Trilogy"}});
+            p["movie"]["204"] = json!({"tmdbId":204,"title":"Delta Film","year":2010,"runtime":100,
+                "inCinemas":"2010-03-01T00:00:00Z","digitalRelease":"2010-06-01T00:00:00Z",
+                "collection":{"tmdbId":700,"name":"Trilogy"}});
             p["collection"]["700"] = json!({"tmdbId":700,"name":"Trilogy","parts":[
                 {"tmdbId":201,"title":"Alpha Film","year":2001},
                 {"tmdbId":202,"title":"Beta Film","year":2003}]});
@@ -965,6 +974,10 @@ async fn monitoring_and_refresh_additions_admit_and_execute_background_searches(
         1
     );
     assert_eq!(remote.searched("202"), 1);
+    // The search waited for a successful metadata refresh made for this intent: the peer's 2998
+    // date replaced the 2999 written above before the decision ran.
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests r JOIN metadata_refresh_commands m ON m.id=r.metadata_command_id WHERE r.movie_id={beta} AND m.status='succeeded' AND m.completed_at<=(SELECT min(created_at) FROM search_commands WHERE requested_movie_id={beta})")).await, 1);
+    assert_eq!(h.scalar("SELECT count(*) FROM movie_metadata WHERE tmdb_id=202 AND digital_release LIKE '2998-%'").await, 1);
     assert_eq!(h.scalar(&format!("SELECT count(*) FROM search_results s JOIN search_commands c ON c.id=s.command_id WHERE c.requested_movie_id={beta} AND s.decision_json LIKE '%movie_unavailable%'")).await, 1);
     assert_eq!(
         h.scalar("SELECT count(*) FROM rss_candidates WHERE media_type='movies'")
@@ -1008,6 +1021,12 @@ async fn monitoring_and_refresh_additions_admit_and_execute_background_searches(
         1
     );
     assert_eq!(remote.searched("204"), 1);
+    // Regression (review of #93): the graph only gave Delta's title and year. Its release facts
+    // were refreshed before the search, so the background availability and size rules accepted
+    // an already-released movie instead of rejecting unknown facts.
+    assert_eq!(h.scalar("SELECT count(*) FROM movie_metadata WHERE tmdb_id=204 AND digital_release LIKE '2010-%' AND runtime=100").await, 1);
+    assert!(h.scalar(&format!("SELECT count(*) FROM search_results s JOIN search_commands c ON c.id=s.command_id WHERE c.requested_movie_id={delta}")).await > 0);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM search_results s JOIN search_commands c ON c.id=s.command_id WHERE c.requested_movie_id={delta} AND (s.decision_json LIKE '%movie_unavailable%' OR s.decision_json LIKE '%size_or_runtime_unknown%')")).await, 0);
     // The run's pending count is derived from durable work and settles once the search ran.
     let mut pending = Value::Null;
     for _ in 0..100 {
@@ -1128,9 +1147,10 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
     let c = h.db.connect().await?;
 
     // Restart without any automatic-search indexer: the intent stays pending and says why.
-    let driver = commands::start_driven(h.db.clone(), h.refresh.clone())
-        .await
-        .unwrap();
+    let driver =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
     driver.step().await.unwrap();
     let (_, detail) = h.call("GET", &path, None).await;
     let request = member(&detail, 202)["search_request"].clone();
@@ -1163,6 +1183,20 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
     );
     c.execute_batch(&format!("UPDATE search_commands SET status='cancelled',completed_at=unixepoch(),error_code=NULL WHERE status IN ('queued','retry_wait'); {reset};")).await?;
 
+    // Before any search, the intent refreshes the movie's metadata and waits for it; the same
+    // step's claim runs that refresh. No search exists yet.
+    driver.step().await.unwrap();
+    assert_eq!(h.scalar(&ours).await, 0);
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests r JOIN metadata_refresh_commands m ON m.id=r.metadata_command_id WHERE r.movie_id={beta} AND r.status='pending' AND r.error_code='metadata_pending'")).await, 1);
+    for _ in 0..4 {
+        if h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await == 1 {
+            break;
+        }
+        driver.step().await.unwrap();
+    }
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await, 1);
+    c.execute_batch(&reset).await?;
+
     // An admission interrupted before its commit leaves no partial commands or markers behind.
     c.execute_batch(&format!("CREATE TRIGGER interrupt_admission BEFORE UPDATE ON collection_search_requests WHEN NEW.status='admitted' BEGIN SELECT RAISE(ABORT,'simulated interruption'); END; {reset};")).await?;
     driver.step().await.unwrap();
@@ -1178,9 +1212,10 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
 
     // After another restart the recovered intent is admitted exactly once and executed.
     drop(driver);
-    let driver = commands::start_driven(h.db.clone(), h.refresh.clone())
-        .await
-        .unwrap();
+    let driver =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
     for _ in 0..8 {
         driver.step().await.unwrap();
         if h.scalar(&format!("{ours} AND fetch_complete=1")).await == 1 {
@@ -1194,9 +1229,10 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
 
     // Restarts and loss of command history never re-admit a settled intent.
     drop(driver);
-    let driver = commands::start_driven(h.db.clone(), h.refresh.clone())
-        .await
-        .unwrap();
+    let driver =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
     for _ in 0..3 {
         driver.step().await.unwrap();
     }
