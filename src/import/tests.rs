@@ -791,7 +791,7 @@ async fn durable_path_diagnostics() {
                 }
                 "denied" => std::fs::set_permissions(
                     dir.path("downloads/media"),
-                    std::fs::Permissions::from_mode(0),
+                    std::fs::Permissions::from_mode(0o000),
                 )
                 .unwrap(),
                 "root" => std::fs::rename(
