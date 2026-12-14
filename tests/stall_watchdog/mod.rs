@@ -4,7 +4,8 @@
 //! Three independent signals separate the possible causes of a client timeout:
 //! * a heartbeat task records executor scheduling lag (the runtime thread was not polling);
 //! * an OS-thread watchdog, which does not depend on the runtime, records what the runtime thread
-//!   was doing during a stall (scheduler state, kernel wait channel and syscall);
+//!   was doing during a stall (scheduler state, kernel wait channel, syscall, and on-CPU versus
+//!   run-queue time, which separates executor work from host CPU contention);
 //! * a middleware times API handlers (handler/database time as opposed to client or transport).
 //!
 //! Output carries labels and counters only: no bodies, paths of media or credentials.
@@ -33,6 +34,11 @@ struct Shared {
     epoch: Instant,
     last_beat_ms: AtomicU64,
     max_lag_ms: AtomicU64,
+    // Slowest completed API handler and client round trip: with `max_lag_ms` these split a
+    // request's time between executor scheduling, API/database handling and the HTTP client.
+    max_handler_ms: AtomicU64,
+    max_client_ms: AtomicU64,
+    client_calls: AtomicU64,
     next_id: AtomicU64,
     records: Mutex<Vec<String>>,
     in_flight: Mutex<Vec<(u64, String, Instant)>>,
@@ -89,6 +95,14 @@ fn thread_file(tid: &str, name: &str) -> String {
         .trim()
         .to_owned()
 }
+/// `/proc/<pid>/task/<tid>/schedstat`: nanoseconds on CPU and waiting on a run queue. A stalled
+/// runtime thread in state `R` is either running code on the executor (on-CPU time grows) or
+/// runnable but not scheduled by the host (run-queue wait grows); the deltas tell them apart.
+fn schedstat(tid: &str) -> Option<(u64, u64)> {
+    let text = thread_file(tid, "schedstat");
+    let mut fields = text.split_whitespace().map(|f| f.parse::<u64>().ok());
+    Some((fields.next()??, fields.next()??))
+}
 /// Runtime thread ids come from `/proc/thread-self` -> `<pid>/task/<tid>`.
 fn current_tid() -> Option<String> {
     let link = std::fs::read_link("/proc/thread-self").ok()?;
@@ -108,6 +122,9 @@ impl Watchdog {
             epoch: Instant::now(),
             last_beat_ms: AtomicU64::new(0),
             max_lag_ms: AtomicU64::new(0),
+            max_handler_ms: AtomicU64::new(0),
+            max_client_ms: AtomicU64::new(0),
+            client_calls: AtomicU64::new(0),
             next_id: AtomicU64::new(0),
             records: Mutex::new(Vec::new()),
             in_flight: Mutex::new(Vec::new()),
@@ -130,12 +147,21 @@ impl Watchdog {
         let flag = stop.clone();
         let thread = std::thread::spawn(move || {
             let mut reported = false;
+            // Last sample taken while the heartbeat was fresh: the start of any stall window.
+            let mut healthy = schedstat(&tid);
             while !flag.load(Ordering::Acquire) {
                 std::thread::sleep(WATCH_INTERVAL);
                 let age = shared
                     .now_ms()
                     .saturating_sub(shared.last_beat_ms.load(Ordering::Acquire));
                 if age >= STALL_THRESHOLD_MS && !reported {
+                    let (on_cpu_ms, runqueue_wait_ms) = match (healthy, schedstat(&tid)) {
+                        (Some((cpu0, wait0)), Some((cpu1, wait1))) => (
+                            Some(cpu1.saturating_sub(cpu0) / 1_000_000),
+                            Some(wait1.saturating_sub(wait0) / 1_000_000),
+                        ),
+                        _ => (None, None),
+                    };
                     reported = true;
                     let stat = thread_file(&tid, "stat");
                     // Field 3 of /proc/<pid>/task/<tid>/stat, after the parenthesised name.
@@ -148,11 +174,13 @@ impl Watchdog {
                         serde_json::json!({"event":"executor_stall","stalled_ms":age,
                         "thread_state":state,"wchan":thread_file(&tid, "wchan"),
                         "syscall":syscall_name(syscall.split_whitespace().next().unwrap_or("?")),
+                        "on_cpu_ms":on_cpu_ms,"runqueue_wait_ms":runqueue_wait_ms,
                         "in_flight":shared.in_flight()})
                         .to_string(),
                     );
                 } else if age < STALL_THRESHOLD_MS {
                     reported = false;
+                    healthy = schedstat(&tid);
                 }
             }
         });
@@ -165,6 +193,18 @@ impl Watchdog {
 }
 impl Drop for Watchdog {
     fn drop(&mut self) {
+        // Passing runs record their headroom too, so a margin shrinking toward a request
+        // deadline is visible before it becomes an intermittent failure (issue #60).
+        if let Some(shared) = current() {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"watchdog_summary",
+                "max_executor_lag_ms":shared.max_lag_ms.load(Ordering::Acquire),
+                "max_handler_ms":shared.max_handler_ms.load(Ordering::Acquire),
+                "max_client_call_ms":shared.max_client_ms.load(Ordering::Acquire),
+                "client_calls":shared.client_calls.load(Ordering::Acquire)})
+            );
+        }
         self.stop.store(true, Ordering::Release);
         self.beat.abort();
         if let Some(thread) = self.thread.take() {
@@ -189,6 +229,9 @@ pub async fn track(request: Request, next: Next) -> Response {
     if let Ok(mut flight) = shared.in_flight.lock() {
         flight.retain(|(other, _, _)| *other != id);
     }
+    shared
+        .max_handler_ms
+        .fetch_max(started.elapsed().as_millis() as u64, Ordering::AcqRel);
     if started.elapsed().as_millis() >= SLOW_MS {
         shared.record(
             serde_json::json!({"event":"slow_handler","request":label,
@@ -200,9 +243,14 @@ pub async fn track(request: Request, next: Next) -> Response {
 }
 /// Logs a client call that completed but took suspiciously long (near misses in passing runs).
 pub fn note_client_call(label: &str, elapsed: Duration) {
-    if let Some(shared) = current()
-        && elapsed.as_millis() >= SLOW_MS
-    {
+    let Some(shared) = current() else {
+        return;
+    };
+    shared.client_calls.fetch_add(1, Ordering::Relaxed);
+    shared
+        .max_client_ms
+        .fetch_max(elapsed.as_millis() as u64, Ordering::AcqRel);
+    if elapsed.as_millis() >= SLOW_MS {
         shared.record(
             serde_json::json!({"event":"slow_client_call","request":label,
             "ms":elapsed.as_millis()})
@@ -221,8 +269,10 @@ pub fn report() -> String {
         .map(|r| r.join(" | "))
         .unwrap_or_default();
     format!(
-        "max_executor_lag_ms={} in_flight=[{}] records=[{records}]",
+        "max_executor_lag_ms={} max_handler_ms={} max_client_call_ms={} in_flight=[{}] records=[{records}]",
         shared.max_lag_ms.load(Ordering::Acquire),
+        shared.max_handler_ms.load(Ordering::Acquire),
+        shared.max_client_ms.load(Ordering::Acquire),
         shared.in_flight().join(", ")
     )
 }
