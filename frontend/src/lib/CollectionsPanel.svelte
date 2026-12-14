@@ -11,7 +11,7 @@
   } from './api';
   import {
     AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, draftDirty, draftOf, isActive, lastSyncLabel,
-    libraryMonitorPatch, listQuery, monitorPatch, pageCount, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, searchRequestText, statusText, toggleId,
+    libraryMonitorPatch, listQuery, monitorPatch, pageCount, nextSearchPollDelay, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, SEARCH_POLL_MIN_MS, searchesOutstanding, searchRequestText, statusText, toggleId,
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
 
@@ -26,6 +26,7 @@
   let draft = $state<PolicyDraft>({ qualityProfileId: '', rootFolderId: '', minimumAvailability: '', searchOnAdd: false, tagIds: [] });
   let write = $state<SettingsWriteState>('idle'), writeError = $state(''), notice = $state('');
   let refresh = $state<CollectionRefreshCommand | null>(null), refreshError = $state(''), refreshStarting = $state(false), watching = $state(false);
+  let searchPollError = $state('');
   let listVersion = 0, detailVersion = 0, pollTimer: ReturnType<typeof setTimeout> | undefined, pollVersion = 0, alive = true;
 
   const profileNames = $derived(new Map(profiles.map(p => [p.id, p.name] as [number, string])));
@@ -172,6 +173,36 @@
     if (latest && isActive(latest.status)) watch(latest);
   }
 
+  // Search-on-add progress: re-read the list and the open collection while searches are
+  // outstanding, backing off from 2 s to 30 s; stops at zero or on unmount (effect cleanup).
+  // The settings draft is never reset, writes own their readback, and a newer load wins.
+  async function pollSearchProgress() {
+    if (write !== 'idle') return;
+    const listAt = listVersion, detailAt = detailVersion, id = detailId;
+    const [list, one] = await Promise.all([
+      listCollections(listQuery(filter, appliedText, page)),
+      id === null ? Promise.resolve(null) : getCollection(id),
+    ]);
+    if (!alive || write !== 'idle') return;
+    const failure = !list.ok ? list.error : one && !one.ok ? one.error : '';
+    searchPollError = failure ? `Search progress could not be refreshed (${failure}); trying again.` : '';
+    if (list.ok && listAt === listVersion) { items = list.data.items; total = list.data.total; }
+    if (one?.ok && detailAt === detailVersion && detailId === id) detail = one.data;
+  }
+  const outstanding = $derived(searchesOutstanding(detail, items));
+  $effect(() => {
+    if (!outstanding) { searchPollError = ''; return; }
+    let delay = SEARCH_POLL_MIN_MS, timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
+    const tick = async () => {
+      await pollSearchProgress();
+      if (stopped || !alive) return;
+      delay = nextSearchPollDelay(delay);
+      timer = setTimeout(tick, delay);
+    };
+    timer = setTimeout(tick, delay);
+    return () => { stopped = true; clearTimeout(timer); };
+  });
+
   onMount(() => {
     void loadList(); void loadLookups(); void resumeRefresh();
     return () => { alive = false; ++listVersion; ++detailVersion; stopPolling(); };
@@ -200,6 +231,7 @@
   </form>
 
   {#if lookupError}<p role="alert">{lookupError}</p>{/if}
+  {#if searchPollError}<p role="status" aria-live="polite">{searchPollError}</p>{/if}
   {#if writeError}<p role="alert">{writeError}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if write === 'busy'}<p role="status">Saving…</p>{/if}
@@ -258,7 +290,7 @@
             <label>Minimum availability
               <select bind:value={draft.minimumAvailability}><option value="">Not set</option>{#each AVAILABILITIES as a}<option value={a}>{AVAILABILITY_LABELS[a]}</option>{/each}</select>
             </label>
-            <label><input type="checkbox" bind:checked={draft.searchOnAdd} /> Search on add (recorded and counted as pending; searches are not submitted yet)</label>
+            <label><input type="checkbox" bind:checked={draft.searchOnAdd} /> Search on add (each movie this collection adds is searched automatically)</label>
             <fieldset>
               <legend>Tags applied to added movies</legend>
               {#each tags as t (t.id)}
