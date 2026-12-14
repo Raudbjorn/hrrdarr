@@ -16,7 +16,13 @@
 //!
 //! Device polling is driven by the settings panel but paced here: `next_poll_at` is advanced by a
 //! compare-and-set before each poll, so the service is contacted at most once per interval, never
-//! after the session's expiry, and a slow-down answer widens the interval.
+//! after the session's expiry, and a slow-down answer widens the interval. The poll claim is held
+//! (`poll_claimed_at`) until the outcome is recorded, so a slow exchange that consumed an approved
+//! code cannot be overtaken by a later poll. Start, cancel and disconnect of one list are
+//! serialised in-process, so a slow start never replaces a newer or abandoned session.
+//!
+//! Refreshes always use the saved list's application credentials, never a draft's, and every
+//! refresh write is keyed by the grant (`connection_id`) as well as the revision.
 use super::{
     catalog,
     error::{ApiError, Result},
@@ -45,8 +51,12 @@ const TOKEN_CONTEXT: &str = "trakt-oauth-tokens";
 const DEVICE_CONTEXT: &str = "trakt-oauth-device";
 /// A refresh claim older than this has lost its outcome (crash, cancellation, a stuck write).
 pub const CLAIM_STALE_SECONDS: i64 = 120;
-/// Wall-clock bound on one refresh exchange, well inside the claim's lifetime.
-const REFRESH_DEADLINE: Duration = Duration::from_secs(30);
+/// Last-resort bound on one refresh exchange, well inside the claim's lifetime. The transport
+/// already bounds its queue wait (reported as not sent) and the request itself, so this only fires
+/// if both of those bounds failed; it is treated as an unknown outcome.
+const REFRESH_DEADLINE: Duration = Duration::from_secs(60);
+/// A device poll claim older than this has lost its outcome; another poll may proceed.
+const POLL_CLAIM_STALE_SECONDS: i64 = 120;
 /// Refresh at most this long before expiry, and never later than half of the token's lifetime.
 const REFRESH_MARGIN_SECONDS: i64 = 86_400;
 /// A rejected token issued this recently is not refreshed reactively (a 403 for an inaccessible list
@@ -72,6 +82,7 @@ pub fn schedule(issued: i64, expires_in: i64) -> (i64, i64) {
 }
 
 struct ConnectionRow {
+    connection_id: String,
     revision: i64,
     state: String,
     reason: Option<String>,
@@ -85,7 +96,7 @@ struct ConnectionRow {
 async fn load_connection(c: &Connection, id: &str) -> Result<Option<ConnectionRow>> {
     let mut rows = c
         .query(
-            "SELECT revision,state,reason,credentials,expires_at,refresh_after,refresh_claimed_at,connected_at,refreshed_at FROM import_list_oauth_connections WHERE list_id=?",
+            "SELECT revision,state,reason,credentials,expires_at,refresh_after,refresh_claimed_at,connected_at,refreshed_at,connection_id FROM import_list_oauth_connections WHERE list_id=?",
             [id.to_owned()],
         )
         .await?;
@@ -102,6 +113,7 @@ async fn load_connection(c: &Connection, id: &str) -> Result<Option<ConnectionRo
         refresh_claimed_at: r.get(6)?,
         connected_at: r.get(7)?,
         refreshed_at: r.get(8)?,
+        connection_id: r.get(9)?,
     }))
 }
 
@@ -116,11 +128,12 @@ struct SessionRow {
     next_poll_at: i64,
     error_code: Option<String>,
     created_at: i64,
+    poll_claimed_at: Option<i64>,
 }
 async fn load_session(c: &Connection, id: &str) -> Result<Option<SessionRow>> {
     let mut rows = c
         .query(
-            "SELECT session_id,status,device_code,user_code,verification_url,interval_seconds,expires_at,next_poll_at,error_code,created_at FROM import_list_oauth_sessions WHERE list_id=?",
+            "SELECT session_id,status,device_code,user_code,verification_url,interval_seconds,expires_at,next_poll_at,error_code,created_at,poll_claimed_at FROM import_list_oauth_sessions WHERE list_id=?",
             [id.to_owned()],
         )
         .await?;
@@ -138,6 +151,7 @@ async fn load_session(c: &Connection, id: &str) -> Result<Option<SessionRow>> {
         next_poll_at: r.get(7)?,
         error_code: r.get(8)?,
         created_at: r.get(9)?,
+        poll_claimed_at: r.get(10)?,
     }))
 }
 
@@ -186,18 +200,31 @@ impl OwnedApp {
     }
 }
 
-/// One in-process lock per list identity. Entries live only while a caller holds them.
-fn refresh_lock(id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: LazyLock<Mutex<HashMap<Uuid, Weak<tokio::sync::Mutex<()>>>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
+/// What an in-process per-list lock serialises.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LockKind {
+    /// Token refreshes of the list's connection.
+    Refresh,
+    /// Start, cancel and disconnect of the list's authorization.
+    Session,
+}
+/// One in-process lock per list identity and kind. Entries live only while a caller holds them.
+fn list_lock(kind: LockKind, id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+    type Locks = HashMap<(LockKind, Uuid), Weak<tokio::sync::Mutex<()>>>;
+    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(|| Mutex::new(HashMap::new()));
     let mut locks = LOCKS.lock().unwrap_or_else(|p| p.into_inner());
     locks.retain(|_, lock| lock.strong_count() > 0);
-    if let Some(lock) = locks.get(&id).and_then(Weak::upgrade) {
+    if let Some(lock) = locks.get(&(kind, id)).and_then(Weak::upgrade) {
         return lock;
     }
     let lock = Arc::new(tokio::sync::Mutex::new(()));
-    locks.insert(id, Arc::downgrade(&lock));
+    locks.insert((kind, id), Arc::downgrade(&lock));
     lock
+}
+
+fn session_lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    // `id` is validated by `parse_id`; the nil fallback is unreachable but stays harmless.
+    list_lock(LockKind::Session, Uuid::parse_str(id).unwrap_or_default())
 }
 
 fn with_token(runtime: &ListRuntime, token: &str) -> ListRuntime {
@@ -260,7 +287,7 @@ async fn access(
     rejected: Option<i64>,
 ) -> Result<Access> {
     let id = runtime.id.to_string();
-    let lock = refresh_lock(runtime.id);
+    let lock = list_lock(LockKind::Refresh, runtime.id);
     let _serial = lock.lock().await;
     let c = store.db.connect().await?;
     // Two passes: a claim lost to a concurrent writer re-reads once.
@@ -276,7 +303,15 @@ async fn access(
                     return Ok(Err(FetchError::AuthorizationBusy));
                 }
                 // The claimant's outcome is lost: the token may be spent, so it is not replayed.
-                if give_up(&c, &id, row.revision, "refresh_interrupted").await? {
+                if give_up(
+                    &c,
+                    &id,
+                    &row.connection_id,
+                    row.revision,
+                    "refresh_interrupted",
+                )
+                .await?
+                {
                     return Ok(Err(FetchError::ReconnectRequired));
                 }
                 continue;
@@ -284,7 +319,15 @@ async fn access(
             _ => {}
         }
         let Some(pair) = open_pair(store, &id, row.credentials.as_deref()) else {
-            if give_up(&c, &id, row.revision, "credentials_unreadable").await? {
+            if give_up(
+                &c,
+                &id,
+                &row.connection_id,
+                row.revision,
+                "credentials_unreadable",
+            )
+            .await?
+            {
                 return Ok(Err(FetchError::ReconnectRequired));
             }
             continue;
@@ -296,10 +339,16 @@ async fn access(
         if !due && !reactive {
             return Ok(Ok((pair.access_token, row.revision)));
         }
-        let Some(app) = OwnedApp::of(runtime) else {
-            return Ok(Err(FetchError::InvalidSettings));
+        // The saved list's application credentials, never a draft's: a test of unsaved edits must
+        // not be able to spend (or get rejected) the saved connection's refresh token.
+        let app = match app_of(store, &c, &id).await {
+            Ok(app) => app,
+            Err(error) if error.status == StatusCode::BAD_REQUEST => {
+                return Ok(Err(FetchError::InvalidSettings));
+            }
+            Err(error) => return Err(error),
         };
-        if !claim(&c, &id, row.revision, t).await? {
+        if !claim(&c, &id, &row.connection_id, row.revision, t).await? {
             continue;
         }
         // Owned by its own task: dropping this caller cannot abandon a sent refresh half-handled.
@@ -308,6 +357,7 @@ async fn access(
             transport.clone(),
             app,
             id.clone(),
+            row.connection_id.clone(),
             row.revision + 1,
             pair.refresh_token,
         ));
@@ -320,20 +370,26 @@ async fn access(
     Ok(Err(FetchError::AuthorizationBusy))
 }
 
-async fn claim(c: &Connection, id: &str, revision: i64, t: i64) -> Result<bool> {
+async fn claim(c: &Connection, id: &str, grant: &str, revision: i64, t: i64) -> Result<bool> {
     Ok(c.execute(
-        "UPDATE import_list_oauth_connections SET state='refreshing',refresh_claimed_at=?,updated_at=?,revision=revision+1 WHERE list_id=? AND revision=? AND state='connected'",
-        params![t, t, id, revision],
+        "UPDATE import_list_oauth_connections SET state='refreshing',refresh_claimed_at=?,updated_at=?,revision=revision+1 WHERE list_id=? AND connection_id=? AND revision=? AND state='connected'",
+        params![t, t, id, grant, revision],
     )
     .await?
         == 1)
 }
 
-/// Moves the connection at `revision` to `reconnect_required` and drops its pair.
-async fn give_up(c: &Connection, id: &str, revision: i64, reason: &str) -> Result<bool> {
+/// Moves the grant's connection at `revision` to `reconnect_required` and drops its pair.
+async fn give_up(
+    c: &Connection,
+    id: &str,
+    grant: &str,
+    revision: i64,
+    reason: &str,
+) -> Result<bool> {
     let changed = c.execute(
-        "UPDATE import_list_oauth_connections SET state='reconnect_required',reason=?,credentials=NULL,expires_at=NULL,refresh_after=NULL,refresh_claimed_at=NULL,updated_at=?,revision=revision+1 WHERE list_id=? AND revision=? AND state!='reconnect_required'",
-        params![reason, now(), id, revision],
+        "UPDATE import_list_oauth_connections SET state='reconnect_required',reason=?,credentials=NULL,expires_at=NULL,refresh_after=NULL,refresh_claimed_at=NULL,updated_at=?,revision=revision+1 WHERE list_id=? AND connection_id=? AND revision=? AND state!='reconnect_required'",
+        params![reason, now(), id, grant, revision],
     )
     .await?
         == 1;
@@ -349,6 +405,7 @@ async fn rotate(
     transport: Arc<Transport>,
     app: OwnedApp,
     id: String,
+    grant: String,
     claimed: i64,
     refresh_token: String,
 ) -> Result<Access> {
@@ -365,8 +422,8 @@ async fn rotate(
             let (refresh_after, expires_at) = schedule(t, tokens.expires_in);
             let blob = seal_pair(&store, &id, &tokens)?;
             let stored = c.execute(
-                "UPDATE import_list_oauth_connections SET state='connected',credentials=?,expires_at=?,refresh_after=?,refresh_claimed_at=NULL,refreshed_at=?,updated_at=?,revision=revision+1 WHERE list_id=? AND revision=? AND state='refreshing'",
-                params![blob, expires_at, refresh_after, t, t, id.clone(), claimed],
+                "UPDATE import_list_oauth_connections SET state='connected',credentials=?,expires_at=?,refresh_after=?,refresh_claimed_at=NULL,refreshed_at=?,updated_at=?,revision=revision+1 WHERE list_id=? AND connection_id=? AND revision=? AND state='refreshing'",
+                params![blob, expires_at, refresh_after, t, t, id.clone(), grant, claimed],
             )
             .await?;
             if stored == 1 {
@@ -379,18 +436,18 @@ async fn rotate(
             }
         }
         Refresh::Rejected => {
-            give_up(&c, &id, claimed, "refresh_rejected").await?;
+            give_up(&c, &id, &grant, claimed, "refresh_rejected").await?;
             Ok(Err(FetchError::ReconnectRequired))
         }
         Refresh::Ambiguous => {
-            give_up(&c, &id, claimed, "refresh_ambiguous").await?;
+            give_up(&c, &id, &grant, claimed, "refresh_ambiguous").await?;
             Ok(Err(FetchError::ReconnectRequired))
         }
         Refresh::NotConsumed(error) => {
             // The service never processed it: the stored token is still the valid one.
             c.execute(
-                "UPDATE import_list_oauth_connections SET state='connected',refresh_claimed_at=NULL,updated_at=?,revision=revision+1 WHERE list_id=? AND revision=? AND state='refreshing'",
-                params![now(), id, claimed],
+                "UPDATE import_list_oauth_connections SET state='connected',refresh_claimed_at=NULL,updated_at=?,revision=revision+1 WHERE list_id=? AND connection_id=? AND revision=? AND state='refreshing'",
+                params![now(), id, grant, claimed],
             )
             .await?;
             Ok(Err(error))
@@ -471,6 +528,10 @@ async fn app_of(store: &Store, c: &Connection, id: &str) -> Result<OwnedApp> {
 /// new authorization is approved.
 pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Authorization> {
     let id = parse_id(id)?;
+    // Held across the device-code exchange: a cancel, disconnect or newer start issued meanwhile
+    // takes effect after this one, so a slow start can never resurrect or replace a later action.
+    let lock = session_lock(&id);
+    let _serial = lock.lock().await;
     let c = store.db.connect().await?;
     if super::store::read(&c, &id).await?.is_none() {
         return Err(ApiError::not_found());
@@ -530,7 +591,7 @@ async fn finish_session(
     error: Option<&str>,
 ) -> Result<()> {
     c.execute(
-        "UPDATE import_list_oauth_sessions SET status=?,device_code=NULL,error_code=?,updated_at=? WHERE list_id=? AND session_id=? AND status='pending'",
+        "UPDATE import_list_oauth_sessions SET status=?,device_code=NULL,error_code=?,poll_claimed_at=NULL,updated_at=? WHERE list_id=? AND session_id=? AND status='pending'",
         params![status, error, now(), id, session_id],
     )
     .await?;
@@ -549,17 +610,28 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         return read_status(&c, &id).await;
     }
     let t = now();
+    // A poll still in flight owns the session: its exchange may have consumed an approved code, so
+    // neither a second poll nor a local expiry may record an outcome before it does.
+    let stale = t - POLL_CLAIM_STALE_SECONDS;
+    if session.poll_claimed_at.is_some_and(|at| at >= stale) {
+        return read_status(&c, &id).await;
+    }
     if t >= session.expires_at {
-        finish_session(&c, &id, &session.session_id, "expired", None).await?;
+        c.execute(
+            "UPDATE import_list_oauth_sessions SET status='expired',device_code=NULL,error_code=NULL,poll_claimed_at=NULL,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND (poll_claimed_at IS NULL OR poll_claimed_at<?)",
+            params![t, id.clone(), session.session_id.clone(), stale],
+        )
+        .await?;
         return read_status(&c, &id).await;
     }
     if t < session.next_poll_at {
         return read_status(&c, &id).await;
     }
-    // Claim this poll: concurrent callers that read the same `next_poll_at` lose.
+    // Claim this poll until its outcome is recorded: concurrent callers that read the same
+    // `next_poll_at`, or that arrive while it is in flight, lose.
     let claimed = c.execute(
-        "UPDATE import_list_oauth_sessions SET next_poll_at=?,polls=polls+1,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND next_poll_at=?",
-        params![t + session.interval_seconds, t, id.clone(), session.session_id.clone(), session.next_poll_at],
+        "UPDATE import_list_oauth_sessions SET next_poll_at=?,poll_claimed_at=?,polls=polls+1,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND next_poll_at=? AND (poll_claimed_at IS NULL OR poll_claimed_at<?)",
+        params![t + session.interval_seconds, t, t, id.clone(), session.session_id.clone(), session.next_poll_at, stale],
     )
     .await?;
     if claimed != 1 {
@@ -602,7 +674,7 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         Poll::Approved(tokens) => approve(store, &c, &id, session_id, &tokens).await?,
         Poll::Pending => {
             c.execute(
-                "UPDATE import_list_oauth_sessions SET error_code=NULL WHERE list_id=? AND session_id=? AND status='pending'",
+                "UPDATE import_list_oauth_sessions SET error_code=NULL,poll_claimed_at=NULL WHERE list_id=? AND session_id=? AND status='pending'",
                 params![id.clone(), session_id],
             )
             .await?;
@@ -611,7 +683,7 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
             let interval = (session.interval_seconds + trakt_auth::SLOW_DOWN_STEP_SECONDS)
                 .min(trakt_auth::MAX_POLL_INTERVAL_SECONDS);
             c.execute(
-                "UPDATE import_list_oauth_sessions SET interval_seconds=?,next_poll_at=?,error_code='slow_down',updated_at=? WHERE list_id=? AND session_id=? AND status='pending'",
+                "UPDATE import_list_oauth_sessions SET interval_seconds=?,next_poll_at=?,error_code='slow_down',poll_claimed_at=NULL,updated_at=? WHERE list_id=? AND session_id=? AND status='pending'",
                 params![interval, now() + interval, now(), id.clone(), session_id],
             )
             .await?;
@@ -632,7 +704,7 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         }
         Poll::Unavailable(code) => {
             c.execute(
-                "UPDATE import_list_oauth_sessions SET error_code=? WHERE list_id=? AND session_id=? AND status='pending'",
+                "UPDATE import_list_oauth_sessions SET error_code=?,poll_claimed_at=NULL WHERE list_id=? AND session_id=? AND status='pending'",
                 params![code, id.clone(), session_id],
             )
             .await?;
@@ -651,13 +723,15 @@ async fn approve(
     tokens: &trakt_auth::Tokens,
 ) -> Result<()> {
     let blob = seal_pair(store, id, tokens)?;
+    // A new grant identity: refreshes claimed against any earlier grant can no longer match.
+    let grant = Uuid::new_v4().to_string();
     let t = now();
     let (refresh_after, expires_at) = schedule(t, tokens.expires_in);
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let closed = tx.execute(
-        "UPDATE import_list_oauth_sessions SET status='approved',device_code=NULL,error_code=NULL,updated_at=? WHERE list_id=? AND session_id=? AND status='pending'",
+        "UPDATE import_list_oauth_sessions SET status='approved',device_code=NULL,error_code=NULL,poll_claimed_at=NULL,updated_at=? WHERE list_id=? AND session_id=? AND status='pending'",
         params![t, id, session_id],
     )
     .await?;
@@ -667,14 +741,14 @@ async fn approve(
         return Ok(());
     }
     let updated = tx.execute(
-        "UPDATE import_list_oauth_connections SET state='connected',reason=NULL,credentials=?,expires_at=?,refresh_after=?,refresh_claimed_at=NULL,connected_at=?,refreshed_at=NULL,updated_at=?,revision=revision+1 WHERE list_id=?",
-        params![blob.clone(), expires_at, refresh_after, t, t, id],
+        "UPDATE import_list_oauth_connections SET connection_id=?,state='connected',reason=NULL,credentials=?,expires_at=?,refresh_after=?,refresh_claimed_at=NULL,connected_at=?,refreshed_at=NULL,updated_at=?,revision=revision+1 WHERE list_id=?",
+        params![grant.clone(), blob.clone(), expires_at, refresh_after, t, t, id],
     )
     .await?;
     if updated == 0 {
         tx.execute(
-            "INSERT INTO import_list_oauth_connections(list_id,state,credentials,expires_at,refresh_after,connected_at,updated_at) VALUES(?,'connected',?,?,?,?,?)",
-            params![id, blob, expires_at, refresh_after, t, t],
+            "INSERT INTO import_list_oauth_connections(list_id,connection_id,state,credentials,expires_at,refresh_after,connected_at,updated_at) VALUES(?,?,'connected',?,?,?,?,?)",
+            params![id, grant, blob, expires_at, refresh_after, t, t],
         )
         .await?;
     }
@@ -686,6 +760,8 @@ async fn approve(
 /// Abandons a device authorization; an existing connection is untouched. Local only.
 pub async fn cancel(store: &Store, id: &str) -> Result<Authorization> {
     let id = parse_id(id)?;
+    let lock = session_lock(&id);
+    let _serial = lock.lock().await;
     let c = store.db.connect().await?;
     if super::store::read(&c, &id).await?.is_none() {
         return Err(ApiError::not_found());
@@ -703,6 +779,8 @@ pub async fn cancel(store: &Store, id: &str) -> Result<Authorization> {
 /// service's own application settings). List membership and library data are untouched.
 pub async fn disconnect(store: &Store, id: &str) -> Result<Authorization> {
     let id = parse_id(id)?;
+    let lock = session_lock(&id);
+    let _serial = lock.lock().await;
     let c = store.db.connect().await?;
     if super::store::read(&c, &id).await?.is_none() {
         return Err(ApiError::not_found());

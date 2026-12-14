@@ -7,9 +7,12 @@
 -- exactly one claimant sends it, and the replacement pair and its expiry are written by one
 -- revision-checked UPDATE. A claim whose outcome was lost (crash, cancellation, ambiguous answer)
 -- becomes `reconnect_required` and is never replayed; the sealed pair is cleared at that point.
--- `revision` advances by exactly one on every change.
+-- `revision` advances by exactly one on every change. `connection_id` names one approved grant: it
+-- is replaced on every approval, so a refresh claimed against an earlier grant can never match a
+-- later one, even after a disconnect deleted the row and a new approval restarted `revision` at 1.
 CREATE TABLE import_list_oauth_connections (
  list_id TEXT PRIMARY KEY NOT NULL REFERENCES import_lists(id) ON DELETE CASCADE,
+ connection_id TEXT NOT NULL CHECK(typeof(connection_id)='text' AND length(connection_id)=36),
  state TEXT NOT NULL CHECK(state IN ('connected','refreshing','reconnect_required')),
  reason TEXT CHECK(reason IS NULL OR (length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9_]*')),
  credentials BLOB CHECK(credentials IS NULL OR (typeof(credentials)='blob' AND length(credentials) BETWEEN 29 AND 16384)),
@@ -41,7 +44,9 @@ BEGIN SELECT RAISE(ABORT,'import list implementation has no authorization flow')
 -- secret for the poll endpoint: sealed while pending and cleared once the session ends. The user
 -- code and verification URL are what the user is shown. `next_poll_at` is the server-side pacing
 -- fence: a poll is claimed by advancing it with a compare-and-set, so concurrent callers never poll
--- twice inside one interval, and nothing polls after `expires_at`.
+-- twice inside one interval, and nothing polls after `expires_at`. `poll_claimed_at` holds that claim
+-- until the poll's outcome is recorded: no second poll (and no local expiry) can overtake an
+-- exchange that may have consumed an approved code. A claim older than its stale bound was lost.
 CREATE TABLE import_list_oauth_sessions (
  list_id TEXT PRIMARY KEY NOT NULL REFERENCES import_lists(id) ON DELETE CASCADE,
  session_id TEXT NOT NULL CHECK(typeof(session_id)='text' AND length(session_id)=36),
@@ -52,11 +57,13 @@ CREATE TABLE import_list_oauth_sessions (
  interval_seconds INTEGER NOT NULL CHECK(typeof(interval_seconds)='integer' AND interval_seconds BETWEEN 1 AND 3600),
  expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991),
  next_poll_at INTEGER NOT NULL CHECK(typeof(next_poll_at)='integer' AND next_poll_at BETWEEN 0 AND 9007199254740991),
+ poll_claimed_at INTEGER CHECK(poll_claimed_at IS NULL OR (typeof(poll_claimed_at)='integer' AND poll_claimed_at BETWEEN 0 AND 9007199254740991)),
  polls INTEGER NOT NULL DEFAULT 0 CHECK(typeof(polls)='integer' AND polls BETWEEN 0 AND 100000),
  error_code TEXT CHECK(error_code IS NULL OR (length(error_code) BETWEEN 1 AND 64 AND error_code NOT GLOB '*[^a-z0-9_]*')),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
- CHECK((status='pending')=(device_code IS NOT NULL))
+ CHECK((status='pending')=(device_code IS NOT NULL)),
+ CHECK(status='pending' OR poll_claimed_at IS NULL)
 );
 CREATE TRIGGER import_list_oauth_sessions_implementation BEFORE INSERT ON import_list_oauth_sessions
 WHEN (SELECT implementation FROM import_lists WHERE id=NEW.list_id) IS NOT 'trakt'

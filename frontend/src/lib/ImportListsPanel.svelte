@@ -261,8 +261,11 @@
   async function toggleAuth(l:ImportList) {
     if(authFor===l.id){closeAuth();return;}
     closeAuth();authFor=l.id;
+    // The read belongs to this opening: closing, reopening or any later authorization action
+    // advances authToken, and a stale answer must not overwrite what those showed.
+    const token=authToken;
     const r=await getImportListAuthorization(l.id);
-    if(!alive||authFor!==l.id)return;
+    if(!alive||authFor!==l.id||authToken!==token)return;
     if(!r.ok){authError=r.error;return;}
     setAuth(r.data);
     if(sessionActive(r.data))void pollAuth(l.id);
@@ -292,8 +295,9 @@
   }
   // A lost answer or 5xx may follow a committed change: show what the server now holds, keeping the error.
   async function rereadAuth(id:string) {
+    const token=authToken;
     const r=await getImportListAuthorization(id);
-    if(!alive||authFor!==id||!r.ok)return;
+    if(!alive||authFor!==id||authToken!==token||!r.ok)return;
     setAuth(r.data);
     authError+=' The status below was read again after this failure.';
     if(sessionActive(r.data))void pollAuth(id);

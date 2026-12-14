@@ -68,6 +68,12 @@ struct FakeState {
     refresh: HashSet<String>,
     refresh_mode: RefreshMode,
     refresh_delay: Duration,
+    /// How long device-code creation takes to answer (after being recorded).
+    device_delay: Duration,
+    /// When set, device polls and refreshes are recorded (and decided) on arrival but only answer
+    /// once the test releases them: deterministic in-flight windows, independent of load.
+    hold_polls: Option<Arc<tokio::sync::Notify>>,
+    hold_refresh: Option<Arc<tokio::sync::Notify>>,
     refresh_presented: Vec<String>,
     /// Every private-list read answers 401 (a revoked grant or a list the account cannot read).
     reject_lists: bool,
@@ -89,6 +95,9 @@ impl Trakt {
             refresh: HashSet::new(),
             refresh_mode: RefreshMode::Rotate,
             refresh_delay: Duration::ZERO,
+            device_delay: Duration::ZERO,
+            hold_polls: None,
+            hold_refresh: None,
             refresh_presented: Vec::new(),
             reject_lists: false,
             seen: Vec::new(),
@@ -163,6 +172,8 @@ async fn device_code(
     if !client_ok(&body_json(&body)) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let delay = t.with(|s| s.device_delay);
+    tokio::time::sleep(delay).await;
     t.with(|s| {
         s.devices += 1;
         Json(
@@ -185,21 +196,36 @@ async fn device_token(
     if !client_ok(&request) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    t.with(|s| {
+    // The outcome is decided (and an approved code consumed) on arrival; the answer may be slow.
+    let (response, hold) = t.with(|s| {
         let expected = format!("DEVICE-CODE-SECRET-{}", s.devices);
         if request["code"] != expected {
-            return StatusCode::NOT_FOUND.into_response();
+            return (StatusCode::NOT_FOUND.into_response(), s.hold_polls.clone());
         }
-        match s.poll_script.pop_front().unwrap_or(400) {
+        let response = match s.poll_script.pop_front().unwrap_or(400) {
             200 => Json(issue(s)).into_response(),
             status => StatusCode::from_u16(status).unwrap().into_response(),
-        }
-    })
+        };
+        (response, s.hold_polls.clone())
+    });
+    if let Some(release) = hold {
+        release.notified().await;
+    }
+    response
+}
+/// Occupies one transport send slot for two seconds.
+async fn hang(State(t): State<Trakt>, uri: Uri, headers: HeaderMap) -> Response {
+    record(&t, "GET", &uri, &headers, &Bytes::new());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    StatusCode::NO_CONTENT.into_response()
 }
 async fn token(State(t): State<Trakt>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     record(&t, "POST", &uri, &headers, &body);
-    let delay = t.with(|s| s.refresh_delay);
+    let (delay, hold) = t.with(|s| (s.refresh_delay, s.hold_refresh.clone()));
     tokio::time::sleep(delay).await;
+    if let Some(release) = hold {
+        release.notified().await;
+    }
     let request = body_json(&body);
     if !client_ok(&request)
         || request["grant_type"] != "refresh_token"
@@ -269,6 +295,7 @@ async fn serve(trakt: Trakt) -> String {
         .route("/oauth/token", post(token))
         .route("/users/{user}/watchlist/{kind}", get(private_list))
         .route("/users/{user}/lists/{slug}/items/{kind}", get(private_list))
+        .route("/hang", get(hang))
         .with_state(trakt);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1316,4 +1343,266 @@ async fn a_rejected_token_is_refreshed_once_only_when_it_is_not_brand_new() {
     assert_eq!(test_saved(&h, &id).await["error"], "authentication");
     assert_eq!(trakt.refresh_calls(), 0);
     assert_eq!(status(&h, &id).await["state"], "connected");
+}
+
+/// Waits (bounded) until the fake has recorded `count` requests under `path_prefix`.
+async fn arrived(trakt: &Trakt, path_prefix: &str, count: usize) {
+    for _ in 0..500 {
+        if trakt.seen(path_prefix).len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{path_prefix} never reached {count} requests");
+}
+
+/// Review (#95): a test of unsaved edits must not spend the saved connection's refresh token with
+/// the draft's application credentials (a rejection would drop the saved pair).
+#[tokio::test]
+async fn a_draft_test_refreshes_with_the_saved_application_credentials() {
+    let (h, trakt, _) = setup().await;
+    let saved = private(&h, "Watchlist", "tv", json!({"client_id": CLIENT_ID}));
+    let id = h.create(saved).await;
+    connect(&h, &trakt, &id).await;
+    expire(&h, &id).await;
+    trakt.clear();
+    let draft = private(
+        &h,
+        "Watchlist",
+        "tv",
+        json!({"client_id": "draft-client-id"}),
+    );
+    let (code, body) = h
+        .call(
+            "POST",
+            "/api/v1/importlist/test",
+            json!({"existing_id": id, "draft": draft}),
+        )
+        .await;
+    assert_eq!(code, 200, "{body}");
+    let refresh = trakt.seen("/oauth/token");
+    assert_eq!(refresh.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&refresh[0].body).unwrap()["client_id"],
+        CLIENT_ID,
+        "the saved client id refreshes the saved connection"
+    );
+    // Reasoning: the draft's own list read may fail (its client id is wrong); the saved
+    // connection must stay connected and keep serving the saved list.
+    assert_eq!(status(&h, &id).await["state"], "connected");
+    assert_eq!(test_saved(&h, &id).await["ok"], true);
+    assert_eq!(trakt.refresh_calls(), 1);
+}
+
+/// Review (#95): a refresh that never got a transport send slot was never sent, so the stored pair
+/// stays valid instead of being dropped as an ambiguous outcome.
+#[tokio::test]
+async fn a_refresh_still_queued_for_a_send_slot_keeps_the_token_pair() {
+    let (h, trakt, base) = setup().await;
+    let id = h
+        .create(private(
+            &h,
+            "Watchlist",
+            "tv",
+            json!({"client_id": CLIENT_ID}),
+        ))
+        .await;
+    connect(&h, &trakt, &id).await;
+    expire(&h, &id).await;
+    let transport = Arc::new(
+        Transport::new()
+            .unwrap()
+            .with_origin_map(vec![
+                ("https://auth.trakt.tv".into(), base.clone()),
+                ("https://api.trakt.tv".into(), base.clone()),
+            ])
+            .with_queue_wait(Duration::from_millis(300)),
+    );
+    let key = Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap()));
+    let engine = import_lists::engine(
+        h.db.clone(),
+        key,
+        import_lists::Deps {
+            transport: transport.clone(),
+            metadata: h.deps.metadata.clone(),
+        },
+    );
+    let runtime = {
+        let c = engine.store.db.connect().await.unwrap();
+        engine.store.runtime(&c, &id).await.unwrap().unwrap().1
+    };
+    // Every send slot is busy for two seconds.
+    let mut hangs = Vec::new();
+    for _ in 0..8 {
+        let transport = transport.clone();
+        let url = format!("{base}/hang");
+        hangs.push(tokio::spawn(async move {
+            transport
+                .send(&hrrdarr::notifications::transport::Outgoing::get(url))
+                .await
+        }));
+    }
+    arrived(&trakt, "/hang", 8).await;
+    let queued = authorization::fetch(&engine.store, &engine.transport, &runtime)
+        .await
+        .unwrap();
+    assert!(queued.is_err());
+    assert_ne!(queued.unwrap_err().code(), "reconnect_required");
+    assert_eq!(trakt.refresh_calls(), 0, "nothing was sent");
+    let state = status(&h, &id).await;
+    assert_eq!(state["state"], "connected", "{state}");
+    for hang in hangs {
+        let _ = hang.await;
+    }
+    // Capacity is back: the kept refresh token rotates once and the list resumes.
+    let resumed = authorization::fetch(&engine.store, &engine.transport, &runtime)
+        .await
+        .unwrap();
+    assert_eq!(resumed.unwrap().len(), 2);
+    assert_eq!(
+        trakt.with(|s| s.refresh_presented.clone()),
+        ["REFRESH-TOKEN-SECRET-1"]
+    );
+}
+
+/// Review (#95): a refresh claimed against one grant answers late, after a disconnect and a new
+/// approval have recreated the connection and brought `revision` back to the claimed value. Its
+/// rejection must not clear the new grant.
+#[tokio::test]
+async fn a_late_refresh_outcome_cannot_touch_a_newer_grant() {
+    let (h, trakt, _) = setup().await;
+    let id = h
+        .create(private(
+            &h,
+            "Watchlist",
+            "tv",
+            json!({"client_id": CLIENT_ID}),
+        ))
+        .await;
+    connect(&h, &trakt, &id).await;
+    expire(&h, &id).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    trakt.with(|s| {
+        s.refresh_mode = RefreshMode::Reject;
+        s.hold_refresh = Some(release.clone());
+    });
+    let runtime = {
+        let c = h.engine.store.db.connect().await.unwrap();
+        h.engine.store.runtime(&c, &id).await.unwrap().unwrap().1
+    };
+    let (store, transport) = (h.engine.store.clone(), h.engine.transport.clone());
+    let late =
+        tokio::spawn(async move { authorization::fetch(&store, &transport, &runtime).await });
+    arrived(&trakt, "/oauth/token", 1).await;
+    let claimed = revision(&h, &id).await;
+    let (code, body) = h.call("DELETE", &auth_path(&id), Value::Null).await;
+    assert_eq!(code, 200, "{body}");
+    connect(&h, &trakt, &id).await;
+    while revision(&h, &id).await < claimed {
+        h.sql(&format!(
+            "UPDATE import_list_oauth_connections SET revision=revision+1 WHERE list_id='{id}'"
+        ))
+        .await;
+    }
+    assert_eq!(revision(&h, &id).await, claimed);
+    trakt.with(|s| s.hold_refresh = None);
+    release.notify_one();
+    let outcome = late.await.unwrap().unwrap();
+    assert_eq!(outcome.unwrap_err().code(), "reconnect_required");
+    let state = status(&h, &id).await;
+    assert_eq!(state["state"], "connected", "{state}");
+    assert_eq!(
+        revision(&h, &id).await,
+        claimed,
+        "the new grant was not written"
+    );
+    assert_eq!(test_saved(&h, &id).await["ok"], true);
+    assert_eq!(
+        trakt.bearers().last().unwrap(),
+        "Bearer ACCESS-TOKEN-SECRET-2",
+        "the new grant's token serves the list"
+    );
+}
+
+/// Review (#95): while a device poll is in flight it owns the session. A second poll (another tab
+/// or a manual check) neither contacts the service nor expires the session, so a slow approval that
+/// already consumed the code is kept.
+#[tokio::test]
+async fn an_in_flight_device_poll_owns_the_session_until_its_outcome() {
+    let (h, trakt, _) = setup().await;
+    let id = h
+        .create(private(
+            &h,
+            "Watchlist",
+            "tv",
+            json!({"client_id": CLIENT_ID}),
+        ))
+        .await;
+    start(&h, &id).await;
+    due(&h, &id).await;
+    trakt.script(&[200]);
+    let release = Arc::new(tokio::sync::Notify::new());
+    trakt.with(|s| s.hold_polls = Some(release.clone()));
+    let (store, transport, poll_id) = (
+        h.engine.store.clone(),
+        h.engine.transport.clone(),
+        id.clone(),
+    );
+    let first =
+        tokio::spawn(async move { authorization::poll(&store, &transport, &poll_id).await });
+    arrived(&trakt, "/oauth/device/token", 1).await;
+    due(&h, &id).await;
+    let second = poll(&h, &id).await;
+    assert_eq!(second["session"]["status"], "pending", "{second}");
+    h.sql(&format!(
+        "UPDATE import_list_oauth_sessions SET expires_at=0 WHERE list_id='{id}'"
+    ))
+    .await;
+    let third = poll(&h, &id).await;
+    assert_eq!(third["session"]["status"], "pending", "{third}");
+    assert_eq!(
+        trakt.seen("/oauth/device/token").len(),
+        1,
+        "no second poll while one is in flight"
+    );
+    release.notify_one();
+    let approved = serde_json::to_value(first.await.unwrap().unwrap()).unwrap();
+    assert_eq!(approved["state"], "connected", "{approved}");
+    assert_eq!(approved["session"]["status"], "approved");
+}
+
+/// Review (#95): a cancel issued while a slow start is still talking to the service takes effect
+/// after it; the start cannot bring back the abandoned session.
+#[tokio::test]
+async fn a_cancel_during_a_slow_start_wins() {
+    let (h, trakt, _) = setup().await;
+    let id = h
+        .create(private(
+            &h,
+            "Watchlist",
+            "tv",
+            json!({"client_id": CLIENT_ID}),
+        ))
+        .await;
+    trakt.with(|s| s.device_delay = Duration::from_millis(1000));
+    let (store, transport, start_id) = (
+        h.engine.store.clone(),
+        h.engine.transport.clone(),
+        id.clone(),
+    );
+    let slow =
+        tokio::spawn(async move { authorization::start(&store, &transport, &start_id).await });
+    arrived(&trakt, "/oauth/device/code", 1).await;
+    let (code, body) = h
+        .call(
+            "DELETE",
+            &format!("{}/session", auth_path(&id)),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(code, 200, "{body}");
+    slow.await.unwrap().unwrap();
+    let state = status(&h, &id).await;
+    assert!(state["session"].is_null(), "{state}");
+    assert_eq!(state["state"], "none");
 }

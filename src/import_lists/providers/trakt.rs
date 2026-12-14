@@ -84,7 +84,7 @@ fn fields() -> Vec<Field> {
             "client_secret",
             "Client secret",
             FieldKind::Text,
-            "Optional Trakt application client secret, sent only to Trakt's token endpoints when connecting and refreshing.",
+            "Optional Trakt application client secret, sent only to Trakt's authorization endpoints (device code, device polls and refreshes).",
         )
         .secret(),
         field(

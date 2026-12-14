@@ -151,7 +151,7 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | --- | --- | --- |
 | `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. |
 | `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. DTDs are refused; size, nesting and node counts are bounded. |
-| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist and user list. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` and `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) are sent only to the token endpoints. |
+| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist and user list. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
 | `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. v4 read token as bearer; at most 500 items (20 per page, 25 requests). |
 | `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. |
 | `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. |
@@ -181,35 +181,49 @@ it with `interval` and expiry exactly as returned; the device code itself is sea
 returned, and it is cleared when the session ends. `POST .../poll` contacts Trakt only when the
 session is pending, unexpired and its `next_poll_at` fence has passed; the fence is advanced by a
 compare-and-set before the request, so concurrent callers poll at most once per interval, and
-nothing is sent after expiry (the session becomes `expired` locally). `429` adds five seconds to the
+nothing is sent after expiry (the session becomes `expired` locally). The same update claims the
+poll (`poll_claimed_at`) until its outcome is recorded: while one poll is in flight, other tabs or
+manual checks only read the status, so a slow answer that consumed an approved code is never
+overtaken by a later `409 already used` or a local expiry. A claim older than 120 s counts as
+lost. `429` adds five seconds to the
 interval (RFC 8628) for the rest of the session. `400` keeps waiting; `418` ends as `denied`, `410`
 as `expired`; `409`, `404`, `401/403` and an unusable `200` end as `failed` with `already_used`,
 `invalid_code`, `client_rejected` or `invalid_response`. A server error or transport failure keeps
 the session pending and is reported as its `error_code`. Polling is driven by the open settings
 panel; if the tab is closed the session waits until the panel polls again or it expires. Starting
 again replaces a pending session; an approval that arrives for a replaced session is discarded.
+Start, Cancel and Disconnect of one list are serialised in the process (Start holds the lock
+across its request to Trakt), so a slow Start completes before a later Cancel, Disconnect or Start
+takes effect and can never bring back an abandoned session or replace a newer code.
 
 **Connections** (`import_list_oauth_connections`, one per list). An approval stores the pair,
 sealed with the import-list key under its own AEAD context (not the list's secret envelope), with
 `expires_at = receipt + expires_in` and `refresh_after = expires_at - min(1 day, expires_in / 2)`.
 No token lifetime is assumed; both come from each response. Reconnecting an already connected
-list keeps the old connection working until the new code is approved.
+list keeps the old connection working until the new code is approved. Every approval gives the
+connection a new grant identity (`connection_id`); refresh writes match on it as well as on the
+revision, so a refresh still in flight for an earlier grant cannot touch a connection created
+after a disconnect and reconnect, even though `revision` restarts at 1.
 
 **Refresh.** A sync or test of a connected list refreshes first when `refresh_after` has passed.
+The refresh always uses the saved list's client id, client secret and redirect URI: testing unsaved
+edits of a connected list cannot spend or invalidate its refresh token.
 Refresh tokens are single-use, so refreshes are serialised per list twice: an in-process lock
 makes concurrent syncs, tests and engines of one process wait for the first refresh and then use
 its result, and a revision-checked claim (`state='refreshing'`) admits exactly one claimant across
 processes; a process that finds another's live claim fails the attempt as
 `authorization_refreshing` (retryable). The claimant sends one exchange from its own task (so a
-cancelled caller cannot drop a sent request half-handled) with a 30 s bound, and stores the
+cancelled caller cannot drop a sent request half-handled), and stores the
 replacement pair, expiry and next refresh time in one revision-checked `UPDATE`. A list read that
 the service rejects (`authentication`) with a token older than one hour is refreshed once more and
-retried once.
+retried once. The transport bounds the exchange in two parts: waiting at most 20 s for a free send
+slot (a request still queued then was never sent, so the pair is kept) and 10 s for the request
+itself; a 60 s overall bound is only a last resort and counts as an unknown outcome.
 
 | Refresh outcome | Result |
 | --- | --- |
 | `200` with a valid pair | Stored atomically; the sync continues with the new access token |
-| Connection refused / never sent, or `429` | Claim released, pair kept; the attempt fails retryably (`transport`, `rate_limited`, ...) |
+| Connection refused, still queued after 20 s (never sent), or `429` | Claim released, pair kept; the attempt fails retryably (`transport`, `rate_limited`, ...) |
 | `400` (e.g. `invalid_grant`) or other `4xx` | `reconnect_required`, reason `refresh_rejected` |
 | `5xx`, timeout or transport failure after sending, unreadable `200` | `reconnect_required`, reason `refresh_ambiguous`; never replayed |
 | Claim older than 120 s found (crash, lost write) | `reconnect_required`, reason `refresh_interrupted`; never replayed |

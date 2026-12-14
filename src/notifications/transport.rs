@@ -18,6 +18,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONCURRENT_SENDS: usize = 8;
+/// Longest wait for a free send slot in `exchange`. A request still queued at this point was never
+/// sent, which single-use credentials depend on telling apart from an unknown outcome.
+const EXCHANGE_QUEUE_WAIT: Duration = Duration::from_secs(20);
 pub const MAX_URL_BYTES: usize = 2048;
 const MAX_HEADERS: usize = 16;
 const MAX_HEADER_VALUE_BYTES: usize = 4096;
@@ -270,6 +273,7 @@ pub struct Transport {
     /// (production origin prefix, replacement). Empty in production; lets protocol tests point
     /// fixed-endpoint providers at an in-process fake without a code path that skips policy.
     origin_map: Vec<(String, String)>,
+    queue_wait: Duration,
 }
 impl Transport {
     pub fn new() -> Result<Self, SendError> {
@@ -291,12 +295,19 @@ impl Transport {
             client,
             gate: Arc::new(Semaphore::new(MAX_CONCURRENT_SENDS)),
             origin_map: Vec::new(),
+            queue_wait: EXCHANGE_QUEUE_WAIT,
         })
     }
     /// Test seam: rewrite fixed production origins to a local fake. Not reachable from HTTP.
     #[doc(hidden)]
     pub fn with_origin_map(mut self, map: Vec<(String, String)>) -> Self {
         self.origin_map = map;
+        self
+    }
+    /// Test seam: a shorter wait for a free send slot in `exchange`. Not reachable from HTTP.
+    #[doc(hidden)]
+    pub fn with_queue_wait(mut self, wait: Duration) -> Self {
+        self.queue_wait = wait;
         self
     }
     fn mapped(&self, url: &str) -> String {
@@ -372,10 +383,11 @@ impl Transport {
         max_response: usize,
     ) -> Result<Response, (SendError, Reach)> {
         let request = self.build(out).map_err(|e| (e, Reach::NotSent))?;
-        let _permit = self
-            .gate
-            .acquire()
+        // The queue wait is bounded on its own: a request that never got a slot was never sent,
+        // whatever deadline a caller wraps around the whole exchange.
+        let _permit = tokio::time::timeout(self.queue_wait, self.gate.acquire())
             .await
+            .map_err(|_| (SendError::Timeout, Reach::NotSent))?
             .map_err(|_| (SendError::Transport, Reach::NotSent))?;
         let mut response = self.client.execute(request).await.map_err(|e| {
             // A failed connection (including resolution and the address policy) sent nothing.
