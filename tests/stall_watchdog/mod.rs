@@ -34,8 +34,10 @@ struct Shared {
     epoch: Instant,
     last_beat_ms: AtomicU64,
     max_lag_ms: AtomicU64,
-    // Slowest completed API handler and client round trip: with `max_lag_ms` these split a
-    // request's time between executor scheduling, API/database handling and the HTTP client.
+    // Slowest completed API handler and slowest client round trip. With `max_lag_ms` these are
+    // independent high-water marks, not a breakdown of one request: lag can occur outside any
+    // request, the two maxima can come from different requests, and handler and client wall time
+    // both already include executor delays. Per-request attribution needs the slow_* records.
     max_handler_ms: AtomicU64,
     max_client_ms: AtomicU64,
     client_calls: AtomicU64,
@@ -147,8 +149,11 @@ impl Watchdog {
         let flag = stop.clone();
         let thread = std::thread::spawn(move || {
             let mut reported = false;
-            // Last sample taken while the heartbeat was fresh: the start of any stall window.
+            // Sample taken when the heartbeat last advanced: the start of any stall window. It is
+            // not refreshed while the heartbeat is stuck below the threshold, so the deltas cover
+            // the whole stall (to WATCH_INTERVAL precision), not only its last interval.
             let mut healthy = schedstat(&tid);
+            let mut last_beat = shared.last_beat_ms.load(Ordering::Acquire);
             while !flag.load(Ordering::Acquire) {
                 std::thread::sleep(WATCH_INTERVAL);
                 let age = shared
@@ -180,6 +185,10 @@ impl Watchdog {
                     );
                 } else if age < STALL_THRESHOLD_MS {
                     reported = false;
+                }
+                let beat = shared.last_beat_ms.load(Ordering::Acquire);
+                if beat != last_beat {
+                    last_beat = beat;
                     healthy = schedstat(&tid);
                 }
             }
@@ -194,7 +203,8 @@ impl Watchdog {
 impl Drop for Watchdog {
     fn drop(&mut self) {
         // Passing runs record their headroom too, so a margin shrinking toward a request
-        // deadline is visible before it becomes an intermittent failure (issue #60).
+        // deadline is visible before it becomes an intermittent failure (issue #60). The values
+        // are independent high-water marks; see `Shared`.
         if let Some(shared) = current() {
             eprintln!(
                 "{}",
