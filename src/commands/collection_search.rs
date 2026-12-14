@@ -15,6 +15,13 @@ use crate::{db::MediaTarget, providers::IndexerOperation, providers::RefreshClie
 const REQUESTS_PER_STEP: i64 = 4;
 /// Delay before a deferred intent (queue pressure, missing indexer, locked key) is retried.
 const RETRY_SECONDS: i64 = 60;
+/// Slots of the shared command pool that collection searches never use. Admission runs before the
+/// worker's schedulers on every step, so without this reserve a large backlog could keep the pool
+/// full and make scheduled download refreshes and RSS syncs skip their runs with
+/// `command_history_full`. Collection searches may use at most three quarters of the pool.
+const SCHEDULED_HEADROOM: i64 = MAX_COMMANDS / 4;
+/// Most commands one intent may need and still fit beside the reserve.
+const COLLECTION_SEARCH_COMMANDS: i64 = MAX_COMMANDS - SCHEDULED_HEADROOM;
 
 enum Outcome {
     Admitted(usize),
@@ -113,14 +120,14 @@ async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Out
         if sources.is_empty() {
             return Err(Error(StatusCode::CONFLICT, "no_search_indexer"));
         }
-        if sources.len() > MAX_COMMANDS as usize {
+        if sources.len() as i64 > COLLECTION_SEARCH_COMMANDS {
             return Err(Error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "search_on_add_target_limit",
             ));
         }
-        // All of the intent's commands fit in the shared pool, or none are admitted.
-        if command_capacity(&tx).await? + sources.len() as i64 > MAX_COMMANDS {
+        // All of the intent's commands fit beside the scheduled-work reserve, or none are admitted.
+        if command_capacity(&tx).await? + sources.len() as i64 > COLLECTION_SEARCH_COMMANDS {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
         }
         let target = MediaTarget::Movie(movie_id);

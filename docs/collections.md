@@ -50,9 +50,14 @@ makes no network requests. Each intent is handled in one transaction with one of
 * **skipped**: the movie was unmonitored (`not_monitored`) or became an active import exclusion
   (`excluded`) after it was added. No search is made.
 * **still pending**: the intent records `error_code` and retries in 60 seconds. Possible codes
-  are `key_unavailable` (no release key), `no_search_indexer`, `command_history_full` (the shared
-  1024-command pool cannot hold every command for the intent; no partial set is admitted) and
-  `search_on_add_target_limit`. Storage failures roll back and retry the same way.
+  are `key_unavailable` (no release key), `no_search_indexer`, `command_history_full` and
+  `search_on_add_target_limit`. `command_history_full` means the intent's commands do not fit in
+  the part of the shared 1024-command pool that collection searches may use; no partial set is
+  admitted. Collection searches use at most 768 slots and leave 256 free. Admission runs before
+  the worker's schedulers on every step, so without that reserve a large backlog could keep the
+  pool full and scheduled download refreshes and RSS syncs would skip their runs.
+  `search_on_add_target_limit` means one intent would need more than 768 commands. Storage
+  failures roll back and retry the same way.
 
 Settled intents never change and stay as long as the movie exists. Restarts and deleted command
 history therefore never re-admit them.

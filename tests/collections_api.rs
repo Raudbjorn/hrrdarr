@@ -1143,12 +1143,24 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
     assert_eq!(detail["searches_pending"], 1);
     assert_eq!(h.scalar(&ours).await, 0);
 
-    // Queue pressure: a full shared command pool defers the whole intent, admitting nothing.
+    // Queue pressure: collection searches may use only three quarters of the shared 1024-command
+    // pool. With 768 active commands the whole intent is deferred and nothing is admitted, although
+    // the pool itself still has 256 free slots for scheduled download refreshes, RSS syncs and user
+    // actions. (A plain pool check would admit here: 768 + 1 <= 1024.) The fillers are due in 2100,
+    // so the worker never claims them and the active count stays exact.
     let remote = h.create_indexer().await;
-    c.execute_batch(&format!("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1024) INSERT INTO search_commands(id,mode,decision_context,media_type,requested_movie_id,captured_target_json,indexer_id,indexer_revision,priority,status,attempts,next_attempt_at,created_at,fetched,fetch_complete,selection_kind) SELECT printf('%08x-0000-4000-8000-%012x',x,x),'automatic','user_search','movies',m.id,json_object('media_type','movies','movie_id',m.id,'metadata_id',m.metadata_id),(SELECT id FROM providers WHERE name='search'),1,0,'queued',0,0,0,0,0,'default' FROM n CROSS JOIN movies m WHERE m.id={alpha}; {reset};")).await?;
+    c.execute_batch(&format!("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<768) INSERT INTO search_commands(id,mode,decision_context,media_type,requested_movie_id,captured_target_json,indexer_id,indexer_revision,priority,status,attempts,next_attempt_at,created_at,fetched,fetch_complete,selection_kind) SELECT printf('%08x-0000-4000-8000-%012x',x,x),'automatic','user_search','movies',m.id,json_object('media_type','movies','movie_id',m.id,'metadata_id',m.metadata_id),(SELECT id FROM providers WHERE name='search'),1,0,'queued',0,4102444800,0,0,0,'default' FROM n CROSS JOIN movies m WHERE m.id={alpha}; {reset};")).await?;
     driver.step().await.unwrap();
     assert_eq!(h.scalar(&ours).await, 0);
     assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests WHERE movie_id={beta} AND status='pending' AND error_code='command_history_full'")).await, 1);
+    assert_eq!(
+        h.scalar(
+            "SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait')"
+        )
+        .await,
+        768,
+        "the reserved quarter of the pool stays free"
+    );
     c.execute_batch(&format!("UPDATE search_commands SET status='cancelled',completed_at=unixepoch(),error_code=NULL WHERE status IN ('queued','retry_wait'); {reset};")).await?;
 
     // An admission interrupted before its commit leaves no partial commands or markers behind.

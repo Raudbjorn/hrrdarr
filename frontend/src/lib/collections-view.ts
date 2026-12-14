@@ -4,6 +4,13 @@ import type { CollectionPatch, CollectionRefreshCommand, CollectionSearchRequest
 export const PAGE_SIZE = 25;
 export const POLL_INTERVAL_MS = 1_000;
 export const POLL_MAX_MS = 5 * 60_000;
+/** Search-on-add progress is re-read while searches are outstanding: first after 2 s, then backing off to every 30 s. */
+export const SEARCH_POLL_MIN_MS = 2_000;
+export const SEARCH_POLL_MAX_MS = 30_000;
+export const nextSearchPollDelay = (ms: number): number => Math.min(Math.max(ms, SEARCH_POLL_MIN_MS) * 2, SEARCH_POLL_MAX_MS);
+/** True while the open collection or any listed collection still has search-on-add work outstanding. */
+export const searchesOutstanding = (detail: Pick<MovieCollection, 'searches_pending'> | null, items: readonly Pick<MovieCollection, 'searches_pending'>[]): boolean =>
+  (detail?.searches_pending ?? 0) > 0 || items.some(c => c.searches_pending > 0);
 export const MAX_QUERY_LENGTH = 100;
 export const AVAILABILITIES: readonly MinimumAvailability[] = ['tba', 'announced', 'in_cinemas', 'released'];
 export const AVAILABILITY_LABELS: Record<MinimumAvailability, string> = {
@@ -125,7 +132,7 @@ export function refreshSummary(cmd: CollectionRefreshCommand): string {
 
 const SEARCH_DEFERRALS: Record<string, string> = {
   no_search_indexer: 'no enabled movie indexer has automatic search',
-  command_history_full: 'the command queue is full',
+  command_history_full: 'the command queue has no room for background searches',
   key_unavailable: 'the release key is unavailable',
   search_on_add_target_limit: 'too many indexers for one search',
 };
