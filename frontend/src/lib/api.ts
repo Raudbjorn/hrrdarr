@@ -96,7 +96,7 @@ export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<Librar
 export const editLibrary = (domain:MediaDomain, input: LibraryEditor) =>
   request<LibraryItem[]>(`${collection(domain)}/editor`,input,'PUT',true);
 export const libraryDirectoryType = (path:string) =>
-  request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path})}`, undefined, undefined, true);
+  request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();
 export const lookupLibrary = (domain: MediaDomain, term: string) => request<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, undefined, undefined, true, 35_000);
 export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}) {
@@ -322,7 +322,11 @@ export const deleteSearchCommand = (id:string) => validOperation(id) ? request<v
 // is one addLibrary call), then adopt on-disk files via a rescan command.
 /** Root-folder page size; the backend accepts 1-100 and lists roots by ascending id. */
 export const ROOT_FOLDER_PAGE_SIZE = 50;
-export const listRootFolders = (domain: MediaDomain, offset = 0) => request<ApiPage<RootFolder>>(`/api/v1/${domain}/root-folders?limit=${ROOT_FOLDER_PAGE_SIZE}&offset=${offset}`, undefined, undefined, true);
+export function listRootFolders(domain: MediaDomain, offset = 0, path?: string) {
+  const query = new URLSearchParams({limit:String(ROOT_FOLDER_PAGE_SIZE),offset:String(offset)});
+  if (path !== undefined) query.set('path',path);
+  return request<ApiPage<RootFolder>>(`/api/v1/${domain}/root-folders?${query}`, undefined, undefined, true);
+}
 export const getRootFolder = (domain: MediaDomain, id: number) => validId(id) ? request<RootFolder>(`/api/v1/${domain}/root-folders/${id}`, undefined, undefined, true) : invalid<RootFolder>();
 export const createRootFolder = (domain: MediaDomain, path: string) => path.trim().length > 0 && path.length <= 4096 ? request<RootFolder>(`/api/v1/${domain}/root-folders`, { path }, 'POST', true) : Promise.resolve<Result<RootFolder>>({ ok: false, error: 'Root folder path is required.' });
 export const createRescanCommand = (domain: MediaDomain, targetId: number, priority: CommandPriority = 'normal') => validId(targetId) ? request<RescanBatch>(`/api/v1/${domain}/rescan-commands`, { target_id: targetId, priority }, 'POST', true) : invalid<RescanBatch>();

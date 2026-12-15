@@ -11,26 +11,15 @@ test('root reconciliation matches only the submitted domain and POSIX spelling',
   assert.equal(matchesRoot({ ...root, id: 0 }, 'tv', root.path), false);
 });
 
-test('only a complete ordered page sequence can release a missing root for review', () => {
-  const row = (id) => ({ id, media_type: 'movies', path: '/movies/' + id });
-  const first = { items: [row(1), row(2)], offset: 0, limit: 2, total: 3 };
-  const last = { ...first, offset: 2, items: [row(4)] };
-  const check = (page, cursor) => checkRootPage(page, 'movies', '/movies//4/', 2, cursor);
-  const partial = check(first);
-  assert.equal(partial.kind, 'more');
-  assert.deepEqual(check(last, partial.next), { kind: 'found', root: row(4) });
-  assert.equal(check({ ...last, items: [row(5)] }, partial.next).kind, 'absent');
-  assert.equal(check({ ...first, items: [], total: 0 }).kind, 'absent');
+test('absence needs a complete exact-path response, never the tail of a changing offset scan', () => {
+  const row = { id: 4, media_type: 'movies', path: '/movies/4' };
+  const page = { items: [row], total: 1, offset: 0, limit: 2 };
+  const check = (changes = {}) => checkRootPage({ ...page, ...changes }, 'movies', '/movies//4/', 2);
+  assert.equal(check(), row);
+  assert.equal(check({ total: 0, items: [] }), 'absent');
   for (const invalid of [
-    first,
-    { ...last, offset: 0 },
-    { ...last, total: 4 },
-    { ...last, limit: 1 },
-    { ...last, items: [] },
-    { ...last, items: [row(2)] },
-    { ...last, items: [{ ...row(4), media_type: 'tv' }] },
-    { ...last, items: [null] },
-  ]) {
-    assert.equal(check(invalid, partial.next).kind, 'incomplete');
-  }
+    { offset: 2 }, { total: 2 }, { limit: 1 }, { items: [] }, { items: [null] },
+    { items: [row, row], total: 2 }, { items: [{ ...row, path: '/movies/5' }] },
+    { items: [{ ...row, media_type: 'tv' }] },
+  ]) assert.equal(check(invalid), 'incomplete');
 });

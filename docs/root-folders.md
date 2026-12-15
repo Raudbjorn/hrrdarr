@@ -2,7 +2,7 @@
 
 Native endpoints are scoped to `tv` or `movies`:
 
-- `GET /api/v1/{media}/root-folders?limit=50&offset=0` returns a page (maximum 100).
+- `GET /api/v1/{media}/root-folders?limit=50&offset=0` returns a page (maximum 100). An optional `path` restricts the page and total to that exact normalized path in the requested domain. Use it to reconcile a lost create response without scanning changing pages.
 - `POST /api/v1/{media}/root-folders` accepts only `{"path":"/absolute/directory"}`.
 - `GET /api/v1/{media}/root-folders/{id}` reads one configured root and observations.
 - `DELETE /api/v1/{media}/root-folders/{id}` deletes configuration only, returning 204.

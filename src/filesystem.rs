@@ -66,6 +66,9 @@ pub struct FilesystemLookup {
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct FilesystemPath {
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub require_directory: bool,
     pub path: String,
 }
 #[derive(Deserialize, ts_rs::TS)]
@@ -230,13 +233,20 @@ async fn contents(
 async fn entity_type(
     q: std::result::Result<Query<FilesystemPath>, QueryRejection>,
 ) -> Result<Json<FilesystemType>> {
-    let raw = query(q)?.path;
+    let query = query(q)?;
+    let raw = query.path;
     let p = path(&raw)?;
     let trailing = raw.ends_with('/');
     bounded(
         worker(move |deadline| {
             if Instant::now() >= deadline {
                 return Err(timeout());
+            }
+            if query.require_directory {
+                filesystem_directory(&p).map_err(io)?;
+                return Ok(FilesystemType {
+                    r#type: FilesystemKind::Folder,
+                });
             }
             classify(&p, trailing)
         })

@@ -314,6 +314,25 @@ async fn selected_add_validates_the_scoped_folder_before_creation_without_changi
         })
     };
     std::fs::set_permissions(tv.join("denied"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Some privileged test runners can still open a mode-000 directory. Do not
+    // submit a valid addition in that case, since it would consume the fixture.
+    match std::fs::read_dir(tv.join("denied")) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let (status, error) = request(
+                &client,
+                &base,
+                "POST",
+                series,
+                Some(add(1, tv.join("denied"), false)),
+            )
+            .await;
+            assert_eq!(status, 422);
+            assert_eq!(error["error"]["code"], "library_folder_unavailable");
+            assert!(!error.to_string().contains(scratch.0.to_str().unwrap()));
+        }
+        Err(e) => panic!("permission probe failed: {e}"),
+        Ok(_) => eprintln!("permission denial unavailable for this process"),
+    }
     for (route, body, status, code) in [
         (
             series,
@@ -324,12 +343,6 @@ async fn selected_add_validates_the_scoped_folder_before_creation_without_changi
         (
             series,
             add(1, tv.join("unknown/child"), true),
-            422,
-            "library_folder_unavailable",
-        ),
-        (
-            series,
-            add(1, tv.join("denied"), false),
             422,
             "library_folder_unavailable",
         ),

@@ -355,7 +355,7 @@ export type FilesystemMediaFiles = { path: string, media_type: MediaDomain, file
 
 export type FilesystemMediaQuery = { path: string, media_type: MediaDomain, };
 
-export type FilesystemPath = { path: string, };
+export type FilesystemPath = { require_directory?: boolean, path: string, };
 
 export type FilesystemType = { type: FilesystemKind, };
 
@@ -1179,7 +1179,7 @@ export type RootInput = { path: string, };
 
 export type RootObservationStatus = "available" | "inaccessible" | "timeout" | "busy" | "limited";
 
-export type RootQuery = { limit?: number, offset?: number, };
+export type RootQuery = { path?: string, limit?: number, offset?: number, };
 
 export type RssCandidate = { client_attempts: Array<ClientAttempt>, origin: CandidateOrigin, id: string, command_id: string | null, source: RssTarget, title: string, target: ReleaseTarget | null, status: string, reasons: Array<string>, not_before: number | null, attempts: number, created_at: number, updated_at: number, error_code: string | null, };
 

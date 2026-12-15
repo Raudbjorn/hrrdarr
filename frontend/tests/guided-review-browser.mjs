@@ -35,10 +35,32 @@ try {
   await button('Unmonitor selected').click();
   await page.getByText('Updated monitoring for 2 selected titles.', {exact:true}).waitFor();
   assert.ok(await season.isVisible(), 'a bulk response omits season detail');
+  // Hold one profile page while the operator requests a newer copy.
+  let release, requested;
+  const firstPage = new Promise(resolve => { requested=resolve; });
+  const held = new Promise(resolve => { release=resolve; });
+  let requests=0;
+  await page.route('**/api/v1/tv/quality-profiles?*',async route=>{
+    const offset=Number(new URL(route.request().url()).searchParams.get('offset'));
+    if (offset && ++requests===1) {
+      requested();
+      await held;
+      return route.fulfill({status:500,json:{error:{message:'Old profile page'}}});
+    }
+    await route.fulfill({json:{items:[{id:offset+1,name:offset?'Latest page':'Initial page'}],offset,limit:50,total:51}});
+  });
   await button('Add series').click();
   await page.getByLabel('Search catalogue').fill('Fixture');
   await button('Search').click();
   await page.getByRole('button', {name:/Fixture series .*/}).click();
+  const next=button('Next profiles');
+  await next.click();
+  await firstPage;
+  await next.click();
+  await page.locator('option',{hasText:'Latest page'}).waitFor({state:'attached'});
+  const stale=page.waitForResponse(r=>r.url().includes('/quality-profiles?') && r.status()===500);
+  release();
+  await stale;
   const input = page.getByLabel('Library root path',{exact:true});
   const save = button('Save library root');
   const check = button('Check saved roots');
@@ -62,7 +84,16 @@ try {
   assert.equal(await page.getByLabel('Existing library directory',{exact:true}).inputValue(),root+'/');
   assert.equal(attempts,2);
   assert.ok(await input.isEnabled());
-  console.log('Guided library title order, bulk detail and both lost root outcomes passed.');
+  const directory=page.getByLabel('Existing library directory',{exact:true});
+  await directory.fill(root+'/missing-for-check/');
+  await button('Check folder').click();
+  await page.getByText(/Could not confirm an existing folder/).waitFor();
+  await directory.fill(root+'/');
+  await button('Check folder').click();
+  await page.getByText(/Folder found/).waitFor();
+  assert.equal(await button('Retry profiles').count(),0,'late failure cannot replace a newer profile page');
+  assert.equal(await page.locator('option',{hasText:'Latest page'}).count(),1);
+  console.log('Guided library title order, bulk detail both lost root outcomes, directory checks and stale profile rejection passed.');
 } finally {
   await browser.close();
 }
