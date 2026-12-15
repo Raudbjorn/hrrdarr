@@ -606,28 +606,35 @@ async fn restart_recovery() {
     let db = dir.database().await;
     let permit_id = db.permit_id();
     let lease = acquire(&db, "lease-test").unwrap();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let task = tokio::spawn(async move {
         leased(&lease, move || {
             ready_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
+            release_rx
+                .recv_timeout(PERMIT_WAIT_BUDGET)
+                .expect("abort_keeps_lease: blocking job did not receive release");
             Ok(())
         })
         .await
     });
-    tokio::task::yield_now().await;
-    ready_rx
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    // A blocking receive here can keep the single runtime thread from starting the job.
+    tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
+        .await
+        .expect("abort_keeps_lease: blocking job did not start")
+        .expect("abort_keeps_lease: blocking job dropped its ready signal");
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
+    // A cancelled waiter must not let a deletion race the still-running file job.
+    assert!(acquire_deletion_guard(&db, "during-cancellation").is_err());
     drop(db);
     assert!(Database::open_local(dir.0.join("db")).await.is_err());
     assert!(permit_held(permit_id));
-    release_tx.send(()).unwrap();
+    release_tx
+        .send(())
+        .expect("abort_keeps_lease: blocking job exited before release");
     wait_permit_released(permit_id, None, None).await;
-    drop(dir.database().await);
+    drop(acquire_deletion_guard(&dir.database().await, "after-cancellation").unwrap());
     phase("rescan_conflict");
     // An active rescan for the same series must reject preview->staging as a transient conflict
     // (not a permanent journal failure) and must never persist `error_code` for it -- doing so
