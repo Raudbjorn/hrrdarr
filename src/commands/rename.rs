@@ -790,20 +790,28 @@ async fn resume(
 
 /// A planned item outlives even a terminal command. Alternate single-item recovery
 /// with ordinary work and advance past a blocked owner before trying it again.
-#[derive(Default)]
 pub(super) struct FollowUp {
     after: i64,
     yield_once: bool,
-    retry_at: Option<std::time::Instant>,
+    retry_at: tokio::time::Instant,
+}
+
+impl Default for FollowUp {
+    fn default() -> Self {
+        // Startup just tried these rows. Retrying an unresolved case-only rename immediately
+        // can park its original again before the first ordinary command even runs.
+        Self {
+            after: 0,
+            yield_once: false,
+            retry_at: tokio::time::Instant::now()
+                + std::time::Duration::from_secs(BUSY_RETRY_SECONDS as u64),
+        }
+    }
 }
 
 impl FollowUp {
     pub(super) async fn step(&mut self, db: &Arc<Database>) -> Result<bool> {
-        if std::mem::take(&mut self.yield_once)
-            || self
-                .retry_at
-                .is_some_and(|due| due > std::time::Instant::now())
-        {
+        if std::mem::take(&mut self.yield_once) || self.retry_at > tokio::time::Instant::now() {
             return Ok(false);
         }
         let c = connection(db).await?;
@@ -816,11 +824,7 @@ impl FollowUp {
             .next()
             .await?;
         let Some(row) = row else {
-            self.after = 0;
-            self.retry_at = Some(
-                std::time::Instant::now()
-                    + std::time::Duration::from_secs(BUSY_RETRY_SECONDS as u64),
-            );
+            *self = Self::default();
             return Ok(false);
         };
         let Ok(guard) = crate::import::acquire_deletion_guard(db, "rename-follow-up") else {

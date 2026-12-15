@@ -38,4 +38,4 @@ ts-rs = { version = "=12.0.1", features = ["uuid-impl", "no-serde-warnings"] }
 [dev-dependencies]
 # tests/commands_api.rs spawns a child process. libsql's default features used to enable this
 # tokio feature for the whole build; production code does not need it.
-tokio = { version = "1", features = ["process"] }
+tokio = { version = "1", features = ["process", "test-util"] }

@@ -2444,6 +2444,12 @@ async fn ordinary_worker_settles_terminal_rename_after_startup_without_an_owner_
         )
         .await;
     }
+    // The first pass waits out the post-startup retry interval. Only advance the idle clock.
+    driver.step().await.unwrap();
+    assert_eq!(journal_states(&c).await[0].2, None);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
     for _ in 0..4 {
         driver.step().await.unwrap();
     }
