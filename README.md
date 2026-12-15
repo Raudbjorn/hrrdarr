@@ -44,7 +44,7 @@ and what it does not claim.
   views are listed in [docs/frontend-routes.md](docs/frontend-routes.md).
 
 Many areas are partial or missing: for example metadata consumers (NFO/artwork files),
-authentication and API keys, logs, updates and system status, several download-client and
+account recovery, logs, updates and system status, several download-client and
 notification providers, movie discovery, advanced TV numbering and season packs, and
 deeper failed-download handling. Each gap is a row in the
 [ledger](docs/parity-ledger.md), linked to an issue where one exists.
@@ -115,8 +115,30 @@ listener URL. No Vite process is needed. An absent `web/` gives API-only mode; a
 bundle or symlink in the asset tree stops startup. Other bind addresses never serve the UI.
 
 The installed UI defaults to the bound address and localhost on the actual port. An explicit
-host list overrides these defaults. Browser writes must be same-origin. These checks are not
-authentication; keep the listener private. See [docs/host-api.md](docs/host-api.md).
+host list overrides these defaults. Browser writes must be same-origin. Keep the listener
+private. See [host configuration](docs/host-api.md).
+
+#### Create the local administrator
+
+1. Start the installed application with an embedded database in a private, writable
+   directory. Open the printed loopback URL directly on the server. First-time setup
+   requires a local connection without a proxy.
+2. Open the owner-only file next to the database as the service user. For the default
+   `hrrdarr.db`, the file is `hrrdarr.db.setup`. Paste its contents into **Setup token**.
+   Keep this token out of logs, screenshots and shared terminals.
+3. Choose a username (1 to 64 UTF-8 bytes) and password (12 to 256 UTF-8 bytes).
+   Save the password in a password manager. Select **Create administrator**.
+   The service consumes the token, removes the setup file and signs you in.
+4. Use **Sign out** before leaving a shared browser. Sign back in with the same username
+   and password. Sessions expire after eight hours or when the process restarts. If a
+   session ends during a save, sign in and check the saved state before trying again.
+
+The account and library preferences persist in the database. Removing the web bundle
+does not clear the account. A fresh API-only development database has no administrator
+by default. Use a separate database for the Vite quickstart. The provider encryption
+key is separate from both the password and the one-time setup token.
+
+#### Deployment variables
 
 | Variable | Purpose |
 | --- | --- |
@@ -152,6 +174,12 @@ loaded machine. Browser workflows use the Playwright version locked in
 `frontend/package-lock.json` against a fixture server; `npm --prefix frontend run browser:install`
 downloads its matching Chromium and `npm --prefix frontend run browser:smoke` runs a self-contained
 browser regression (see [browser toolchain](docs/library-ui.md#browser-toolchain)).
+
+To exercise the [installed UI](#installed-loopback-ui) after building the release binary
+and frontend and installing Chromium, run `npm --prefix frontend run browser:installed`.
+It copies `target/release/hrrdarr` and `frontend/dist/` into a temporary directory, uses
+a fresh database and loopback port, and tests setup, login, settings, logout and restart.
+Set `HRRDARR_TEST_BINARY` to an absolute executable path for a different build.
 
 ## Continuous integration
 

@@ -1,0 +1,163 @@
+// Exercise the installed process and its own adjacent assets. Never connect to
+// an operator-provided URL, inherit deployment settings or record form values.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { launchChromium } from './playwright.mjs';
+
+process.umask(0o077);
+const binary = process.env.HRRDARR_TEST_BINARY ?? new URL('../../target/release/hrrdarr', import.meta.url);
+const root = await mkdtemp(join(tmpdir(), 'hrr-auth-'));
+const executable = join(root, 'hrrdarr');
+const database = join(root, 'library.db');
+const setup = database + '.setup';
+const key = randomBytes(32).toString('hex');
+const password = randomBytes(24).toString('hex');
+let token;
+let phase = 'copy binary and frontend/dist';
+let browser;
+let context;
+let leaked = false;
+let unexpectedRequest = false;
+let pageError = false;
+
+// Check the process output again after setup has supplied the one-use token.
+// Playwright error messages can include form contents. Report only the phase.
+function inspect(text) {
+  if ([key, password, token].some(value => value && text.includes(value))) leaked = true;
+}
+
+async function withServer(run) {
+  phase = 'start installed loopback listener';
+  const child = spawn(executable, [], {
+    cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      HOME: root, TMPDIR: root, PATH: process.env.PATH,
+      HRRDARR_PROVIDER_KEY: key, HRRDARR_DATABASE_PATH: database, HRRDARR_BIND: '127.0.0.1:0',
+    },
+  });
+  const exited = new Promise(resolve => child.once('close', resolve));
+  await once(child, 'spawn');
+  const lines = createInterface({ input: child.stdout });
+  let output = '';
+  function capture(chunk) {
+    output += chunk;
+    if (output.length > 1024 * 1024) {
+      child.kill('SIGKILL');
+      output = output.slice(-1024);
+      pageError = true;
+    }
+  }
+  child.stdout.on('data', capture);
+  child.stderr.on('data', capture);
+  const timeout = setTimeout(() => child.kill('SIGKILL'), 30_000);
+  try {
+    for await (const line of lines) {
+      const match = /^hrrdarr listening on (http:\/\/127\.0\.0\.1:\d+)$/.exec(line);
+      if (match) {
+        clearTimeout(timeout);
+        await run(match[1]);
+        return;
+      }
+    }
+    throw Error('Listener unavailable');
+  } finally {
+    clearTimeout(timeout);
+    lines.close();
+    child.kill('SIGTERM');
+    const force = setTimeout(() => child.kill('SIGKILL'), 8_000);
+    try {
+      await exited;
+    } finally {
+      clearTimeout(force);
+      inspect(output);
+    }
+  }
+}
+
+async function check(origin, firstRun) {
+  phase = firstRun ? 'open setup' : 'open after restart';
+  const page = await context.newPage();
+  await page.setViewportSize({ width: firstRun ? 1280 : 390, height: 844 });
+  page.setDefaultTimeout(12_000);
+  page.on('console', message => inspect(message.text()));
+  page.on('pageerror', () => { pageError = true; });
+  await page.route('**/*', route => {
+    const url = route.request().url();
+    inspect(url);
+    if (new URL(url).origin === origin) return route.continue();
+    unexpectedRequest = true;
+    return route.abort();
+  });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByLabel(name, { exact: true });
+  const signOut = async () => {
+    phase = 'sign out and reload';
+    await button('Sign out').click();
+    await button('Sign in').waitFor();
+    await page.reload();
+    await button('Sign in').waitFor();
+  };
+  await page.goto(origin + '/#/settings/ui');
+  if (firstRun) {
+    phase = 'create administrator from owner-only file';
+    assert.equal((await stat(setup)).mode & 0o777, 0o600);
+    token = (await readFile(setup, 'utf8')).trim();
+    assert.ok(token);
+    await field('Setup token').fill(token);
+    await field('Administrator username').fill('owner');
+    await field('New password').fill(password);
+    await button('Create administrator').click();
+    await button('Sign out').waitFor();
+    await signOut();
+  }
+  await assert.rejects(stat(setup), { code: 'ENOENT' });
+  phase = 'sign in';
+  await field('Username').fill('owner');
+  await field('Password').fill(password);
+  await button('Sign in').click();
+  await button('Sign out').waitFor();
+  const library = page.getByLabel('Starting library');
+  if (firstRun) {
+    phase = 'save and reload preferences';
+    await library.selectOption('movies');
+    await button('Save UI settings').click();
+    await page.getByText('Library preferences saved.').waitFor();
+    await page.reload();
+  }
+  phase = 'read saved preference';
+  assert.equal(await library.inputValue(), 'movies');
+  inspect(await page.locator('body').innerText());
+  // Keep the first login active in this browser across the server restart.
+  // The account and settings should survive, while the session should expire.
+  if (!firstRun) await signOut();
+  await page.close();
+}
+
+try {
+  await cp(binary, executable);
+  await cp(new URL('../dist/', import.meta.url), join(root, 'web'), { recursive: true });
+  phase = 'launch Chromium';
+  process.env.TMPDIR = root;
+  browser = await launchChromium();
+  context = await browser.newContext({ serviceWorkers: 'block' });
+  await withServer(origin => check(origin, true));
+  await withServer(origin => check(origin, false));
+  phase = 'check page errors, request origins and credential redaction';
+  assert.ok(!leaked && !unexpectedRequest && !pageError);
+  console.log('Installed administrator setup, login, preferences, logout and restart passed.');
+} catch {
+  console.error('Failed to ' + phase + '.');
+  process.exitCode = 1;
+} finally {
+  try {
+    await browser?.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
