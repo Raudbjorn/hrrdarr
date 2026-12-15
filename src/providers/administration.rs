@@ -33,6 +33,7 @@ impl ProviderKind {
                 ProviderSettings::Qbittorrent { .. }
                     | ProviderSettings::Sabnzbd { .. }
                     | ProviderSettings::UsenetDownloadStation { .. }
+                    | ProviderSettings::NzbVortex { .. }
                     | ProviderSettings::Nzbget { .. }
                     | ProviderSettings::Transmission { .. }
                     | ProviderSettings::Vuze { .. }
@@ -97,6 +98,7 @@ impl ProviderFilter {
                 settings @ (ProviderSettings::Qbittorrent { .. }
                 | ProviderSettings::Sabnzbd { .. }
                 | ProviderSettings::UsenetDownloadStation { .. }
+                | ProviderSettings::NzbVortex { .. }
                 | ProviderSettings::Nzbget { .. }
                 | ProviderSettings::Transmission { .. }
                 | ProviderSettings::Vuze { .. }
@@ -185,6 +187,7 @@ pub enum ProviderImplementation {
     Qbittorrent,
     Sabnzbd,
     UsenetDownloadStation,
+    NzbVortex,
     Torrentrss,
     Nyaa,
     Fanzub,
@@ -314,6 +317,7 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         ProviderImplementation::Qbittorrent
         | ProviderImplementation::Sabnzbd
         | ProviderImplementation::UsenetDownloadStation
+        | ProviderImplementation::NzbVortex
         | ProviderImplementation::Nzbget
         | ProviderImplementation::Transmission
         | ProviderImplementation::Vuze
@@ -522,6 +526,18 @@ pub(super) async fn schema(
                 defaults: ProviderDefaults::UsenetClient {
                     recent_priority: UsenetPriority::Default,
                     older_priority: UsenetPriority::Default,
+                    tags: vec![],
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::NzbVortex,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::UsenetClient {
+                    recent_priority: UsenetPriority::Normal,
+                    older_priority: UsenetPriority::Normal,
                     tags: vec![],
                 },
             },

@@ -659,6 +659,7 @@ pub(super) async fn evaluate(
                 | "downloadstation"
                 | "rqbit"
                 | "usenetdownloadstation"
+                | "nzbvortex"
         ) {
             evidence.record(Err("check_failed"));
             continue;

@@ -2,14 +2,14 @@ include!("support/usenet_flow.rs");
 
 #[tokio::test]
 async fn newznab_to_sabnzbd_grab_refresh_and_import_for_both_domains() {
-    usenet_flow(false).await
+    usenet_flow(UsenetFixture::Sab).await
 }
 #[tokio::test]
 async fn lost_addurl_response_is_reconciled_without_a_second_submission() {
-    lost_usenet_response(false).await
+    lost_usenet_response(UsenetFixture::Sab).await
 }
 async fn app(label: &str) -> App {
-    usenet_app(label, false).await
+    usenet_app(label, UsenetFixture::Sab).await
 }
 #[tokio::test]
 async fn provider_api_validates_and_tests_sabnzbd_configuration() {

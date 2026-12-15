@@ -10,6 +10,7 @@ pub mod indexer;
 mod indexer_backoff;
 pub mod label_client;
 pub mod nzbget;
+pub mod nzbvortex;
 pub mod qbittorrent;
 pub mod rqbit;
 pub mod sabnzbd;
@@ -706,7 +707,7 @@ impl Protocol {
                 Some(Self::Torrent)
             }
             label if LABEL_IMPLEMENTATIONS.contains(&label) => Some(Self::Torrent),
-            "newznab" | "sabnzbd" | "usenetdownloadstation" | "nzbget" | "fanzub" => {
+            "newznab" | "sabnzbd" | "nzbvortex" | "usenetdownloadstation" | "nzbget" | "fanzub" => {
                 Some(Self::Usenet)
             }
             tracker if TrackerKind::from_name(tracker).is_some() => Some(Self::Torrent),
@@ -748,6 +749,14 @@ pub enum ProviderSettings {
     },
     /// DSM web base. Usenet categories are distinct subfolders.
     UsenetDownloadStation {
+        endpoint: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<UsenetScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<UsenetScope>,
+    },
+    /// NZBVortex base URL. The client appends /api.
+    NzbVortex {
         endpoint: String,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<UsenetScope>,
@@ -939,6 +948,7 @@ impl ProviderSettings {
             Self::Torznab { .. } => "torznab",
             Self::Newznab { .. } => "newznab",
             Self::Qbittorrent { .. } => "qbittorrent",
+            Self::NzbVortex { .. } => "nzbvortex",
             Self::UsenetDownloadStation { .. } => "usenetdownloadstation",
             Self::Sabnzbd { .. } => "sabnzbd",
             Self::Nzbget { .. } => "nzbget",
@@ -970,6 +980,7 @@ impl ProviderSettings {
             | Self::Qbittorrent { endpoint, .. }
             | Self::Sabnzbd { endpoint, .. }
             | Self::UsenetDownloadStation { endpoint, .. }
+            | Self::NzbVortex { endpoint, .. }
             | Self::Nzbget { endpoint, .. }
             | Self::Transmission { endpoint, .. }
             | Self::Vuze { endpoint, .. }
@@ -1018,6 +1029,7 @@ impl ProviderSettings {
             | Self::Fanzub { .. }
             | Self::Sabnzbd { .. }
             | Self::UsenetDownloadStation { .. }
+            | Self::NzbVortex { .. }
             | Self::Nzbget { .. } => Protocol::Usenet,
         }
     }
@@ -1027,6 +1039,7 @@ impl ProviderSettings {
             Self::Qbittorrent { .. }
                 | Self::Sabnzbd { .. }
                 | Self::UsenetDownloadStation { .. }
+                | Self::NzbVortex { .. }
                 | Self::Nzbget { .. }
                 | Self::Transmission { .. }
                 | Self::Vuze { .. }
@@ -1241,11 +1254,15 @@ impl ProviderSettings {
             (Self::Qbittorrent { tv, .. }, MediaDomain::Tv) => tv.is_some(),
             (Self::Qbittorrent { movies, .. }, MediaDomain::Movies) => movies.is_some(),
             (
-                Self::Sabnzbd { tv, .. } | Self::UsenetDownloadStation { tv, .. },
+                Self::Sabnzbd { tv, .. }
+                | Self::UsenetDownloadStation { tv, .. }
+                | Self::NzbVortex { tv, .. },
                 MediaDomain::Tv,
             ) => tv.is_some(),
             (
-                Self::Sabnzbd { movies, .. } | Self::UsenetDownloadStation { movies, .. },
+                Self::Sabnzbd { movies, .. }
+                | Self::UsenetDownloadStation { movies, .. }
+                | Self::NzbVortex { movies, .. },
                 MediaDomain::Movies,
             ) => movies.is_some(),
             (Self::Nzbget { tv, .. }, MediaDomain::Tv) => tv.is_some(),
@@ -1385,9 +1402,14 @@ impl ProviderSettings {
                     }
                 }
             }
-            Self::Sabnzbd { tv, movies, .. } | Self::UsenetDownloadStation { tv, movies, .. } => {
+            Self::Sabnzbd { tv, movies, .. }
+            | Self::UsenetDownloadStation { tv, movies, .. }
+            | Self::NzbVortex { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
                     return Err(bad());
+                }
+                if let Self::NzbVortex { endpoint, .. } = self {
+                    nzbvortex::validate_config(endpoint, tv, movies).map_err(|_| bad())?;
                 }
                 // A comma separates SABnzbd category filters and `*` selects the Default
                 // category; neither can identify one isolated domain.
@@ -1623,6 +1645,7 @@ pub enum ProviderTestOutcome {
     Feed(indexer::FeedTest),
     DownloadClient(qbittorrent::ClientTest),
     UsenetClient(sabnzbd::SabnzbdTest),
+    NzbVortexClient(nzbvortex::VortexTest),
     NzbgetClient(nzbget::NzbgetTest),
     TorrentClient(transmission::TransmissionTest),
     LabelClient(label_client::LabelClientTest),
@@ -2143,6 +2166,15 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let status = match &provider.settings {
+                ProviderSettings::NzbVortex { .. } => {
+                    nzbvortex::client_status_snapshot(
+                        &operation,
+                        &provider.settings,
+                        credentials.as_ref(),
+                        domain,
+                    )
+                    .await
+                }
                 ProviderSettings::UsenetDownloadStation { .. } => {
                     usenet_downloadstation::client_status_snapshot(
                         &operation,
@@ -2252,6 +2284,20 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let result = match &provider.settings {
+                ProviderSettings::NzbVortex { .. } => {
+                    match nzbvortex::job(
+                        &operation,
+                        &provider.settings,
+                        credentials.as_ref(),
+                        target,
+                        remote_id,
+                    )
+                    .await
+                    {
+                        Ok(job) => self.usenet_details(job, &host, target).await,
+                        Err(e) => Err(refresh_error(qbit_error(e).0)),
+                    }
+                }
                 ProviderSettings::UsenetDownloadStation { .. } => {
                     match usenet_downloadstation::job(
                         &operation,
@@ -2552,7 +2598,8 @@ impl RefreshClient {
                 }
                 (
                     ProviderSettings::Sabnzbd { .. }
-                    | ProviderSettings::UsenetDownloadStation { .. },
+                    | ProviderSettings::UsenetDownloadStation { .. }
+                    | ProviderSettings::NzbVortex { .. },
                     download::PreparedSubmission::Usenet(prepared),
                 ) => {
                     sabnzbd::submit_classified(
@@ -2664,6 +2711,15 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let result = match &provider.settings {
+                ProviderSettings::NzbVortex { .. } => {
+                    nzbvortex::reconcile(
+                        &operation,
+                        &provider.settings,
+                        credentials.as_ref(),
+                        identity,
+                    )
+                    .await
+                }
                 ProviderSettings::UsenetDownloadStation { .. } => {
                     usenet_downloadstation::reconcile(
                         &operation,
@@ -2878,6 +2934,9 @@ async fn refresh_items(
     domain: MediaDomain,
 ) -> std::result::Result<Vec<qbittorrent::DownloadItem>, qbittorrent::QbitError> {
     match settings {
+        ProviderSettings::NzbVortex { .. } => {
+            nzbvortex::refresh_pages(operation, settings, credentials, domain).await
+        }
         ProviderSettings::UsenetDownloadStation { .. } => {
             usenet_downloadstation::refresh_pages(operation, settings, credentials, domain).await
         }
@@ -3153,7 +3212,10 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             } else {
                 movie_nzbget = Some(item)
             }
-        } else if matches!(implementation.as_str(), "sabnzbd" | "usenetdownloadstation") {
+        } else if matches!(
+            implementation.as_str(),
+            "sabnzbd" | "nzbvortex" | "usenetdownloadstation"
+        ) {
             let item = UsenetScope {
                 category: scope.get(3)?,
                 recent_priority: UsenetPriority::stored(scope.get::<i64>(5)?)?,
@@ -3256,6 +3318,11 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             tv: tv_usenet,
             movies: movie_usenet,
         },
+        "nzbvortex" => ProviderSettings::NzbVortex {
+            endpoint,
+            tv: tv_usenet,
+            movies: movie_usenet,
+        },
         "nzbget" => ProviderSettings::Nzbget {
             endpoint,
             tv: tv_nzbget,
@@ -3349,7 +3416,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             ("movies", movies.as_ref().map(|s| &s.tags)),
         ],
         ProviderSettings::Sabnzbd { tv, movies, .. }
-        | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => [
+        | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
+        | ProviderSettings::NzbVortex { tv, movies, .. } => [
             ("tv", tv.as_ref().map(|s| &s.tags)),
             ("movies", movies.as_ref().map(|s| &s.tags)),
         ],
@@ -3514,7 +3582,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             }
         }
         ProviderSettings::Sabnzbd { tv, movies, .. }
-        | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => {
+        | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
+        | ProviderSettings::NzbVortex { tv, movies, .. } => {
             for (domain, s) in tv
                 .iter()
                 .map(|s| ("tv", s))
@@ -3665,7 +3734,8 @@ impl HealthConfigurationChanges {
                     (&mut self.clients, tv.is_some(), movies.is_some())
                 }
                 ProviderSettings::Sabnzbd { tv, movies, .. }
-                | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => {
+                | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
+                | ProviderSettings::NzbVortex { tv, movies, .. } => {
                     client = true;
                     (&mut self.clients, tv.is_some(), movies.is_some())
                 }
@@ -4441,6 +4511,11 @@ async fn probe(
             .await
             .map(ProviderTestOutcome::NzbgetClient)
             .map_err(nzbget_test_error)
+    } else if matches!(settings, ProviderSettings::NzbVortex { .. }) {
+        nzbvortex::test_connection(operation, settings, credentials.as_ref())
+            .await
+            .map(ProviderTestOutcome::NzbVortexClient)
+            .map_err(qbit_error)
     } else if matches!(settings, ProviderSettings::UsenetDownloadStation { .. }) {
         usenet_downloadstation::test_connection(operation, settings, credentials.as_ref())
             .await
@@ -4602,6 +4677,30 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::LabelClient)
                         .map_err(label_test_error),
+                    None,
+                    observation,
+                )
+            } else if matches!(provider.settings, ProviderSettings::NzbVortex { .. }) {
+                let result = nzbvortex::test_connection(
+                    &operation,
+                    &provider.settings,
+                    credentials.as_ref(),
+                )
+                .await;
+                let observation = match result.as_ref() {
+                    Ok(_) => Some(backoff::Observation::Success),
+                    Err(failure)
+                        if communication_error(*failure)
+                            == CommunicationProbeError::RemoteFailure =>
+                    {
+                        Some(backoff::Observation::Failure)
+                    }
+                    Err(_) => None,
+                };
+                (
+                    result
+                        .map(ProviderTestOutcome::NzbVortexClient)
+                        .map_err(qbit_error),
                     None,
                     observation,
                 )
@@ -4950,6 +5049,9 @@ async fn downloads(
         .map_err(|e| http_error(e).0)?;
     let work = async {
         let result = match &provider.settings {
+            ProviderSettings::NzbVortex { .. } => {
+                nzbvortex::query(&operation, &provider.settings, credentials.as_ref(), &input).await
+            }
             ProviderSettings::UsenetDownloadStation { .. } => {
                 usenet_downloadstation::query(
                     &operation,
@@ -5117,6 +5219,8 @@ pub(crate) async fn import_configuration(
     if let ProviderSettings::Qbittorrent { tv, movies, .. } = &mut settings {
         let scope = tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?;
         scope.tags = download_client_tags;
+    } else if let ProviderSettings::NzbVortex { tv, movies, .. } = &mut settings {
+        tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     }
     if input.enabled {
         return Err(INVALID);
