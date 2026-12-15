@@ -177,6 +177,35 @@ async fn registry_upgrade58_preserves_provider_rows_rolls_back_and_enforces_prot
     // implementation no migration registers (with an otherwise valid row).
     assert!(c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab','unregistered','X',1,1,1,1,'http://x/')", ()).await.is_err());
 
+    // 0114 reserves a single TV subdirectory with started, FIFO semantics.
+    let tribler = uuid::Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)
+         VALUES(?,'tribler','TV magnets',1,1,1,1,'http://localhost:20100/')",
+        [tribler.clone()],
+    ).await?;
+    let insert = "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state)
+                  VALUES(?,'tribler',?,'series',0,0,'started')";
+    assert!(
+        c.execute(insert, params![tribler.clone(), "movies"])
+            .await
+            .is_err()
+    );
+    c.execute(insert, params![tribler.clone(), "tv"]).await?;
+    for change in [
+        "category='..'",
+        "recent_priority=1",
+        "older_priority=1",
+        "initial_state='stopped'",
+        "media_type='movies'",
+    ] {
+        let sql = format!("UPDATE provider_scopes SET {change} WHERE provider_id=?");
+        assert!(
+            c.execute(&sql, [tribler.clone()]).await.is_err(),
+            "{change}"
+        );
+    }
+
     // SABnzbd scopes: category required, no qBittorrent-only columns, usenet priority range.
     let sab = sabnzbd(&c).await?;
     for (column, value) in [

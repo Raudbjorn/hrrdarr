@@ -36,30 +36,55 @@ async fn tv_only_magnets_scoped_to_the_daemon_category() {
     let auth = Some(&credentials);
     let state = Arc::new(Mutex::new(Fixture::default()));
     let fixture = state.clone();
-    let router=Router::new().fallback(move|method:Method,uri:Uri,headers:HeaderMap,bytes:Bytes|{
- let fixture=fixture.clone();
- async move{
- assert_eq!(headers["x-api-key"],KEY);
- let mut f=fixture.lock().unwrap();
- Json(match (method,uri.path()){
- (Method::GET,"/prefix/api/settings")=>json!({"settings":{"libtorrent":{"download_defaults":{"saveas":"/output/"}}}}),
- (Method::GET,"/prefix/api/downloads")=>json!({"downloads":f.rows}),
- (Method::PUT,"/prefix/api/downloads")=>{
- let payload:Value=serde_json::from_slice(&bytes).unwrap();
- assert_eq!(payload,json!({"uri":format!("magnet:?xt=urn:btih:{HASH}"),"destination":"/output/series","anon_hops":1,"safe_seeding":true}));
- f.adds+=1;
- f.rows.push(json!({"name":"Harbor","infohash":HASH,"size":444,"progress":1.0,"status":"SEEDING","destination":"/output/series"}));
- json!({"started":true,"infohash":HASH})
- }
- (Method::GET,path) if path==format!("/prefix/api/downloads/{HASH}/files")=>json!({"files":[{"name":"Harbor.mkv","size":444,"progress":1.0,"included":true}]}),
- (Method::DELETE,path) if path==format!("/prefix/api/downloads/{HASH}")=>{
- assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),json!({"remove_data":false}));
- f.deletes+=1;f.rows.clear();json!({"removed":true,"infohash":HASH})
- }
- other=>panic!("unexpected request {other:?}"),
- })
- }
- });
+    let router = Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, bytes: Bytes| {
+            let fixture = fixture.clone();
+            async move {
+                assert_eq!(headers["x-api-key"], KEY);
+                let mut f = fixture.lock().unwrap();
+                let result = match (method, uri.path()) {
+                    (Method::GET, "/prefix/api/settings") => json!({
+                        "settings": {"libtorrent": {"download_defaults": {"saveas": "/output/"}}}
+                    }),
+                    (Method::GET, "/prefix/api/downloads") => json!({"downloads": f.rows}),
+                    (Method::PUT, "/prefix/api/downloads") => {
+                        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(
+                            payload,
+                            json!({
+                                "uri": format!("magnet:?xt=urn:btih:{HASH}"),
+                                "destination": "/output/series",
+                                "anon_hops": 1,
+                                "safe_seeding": true
+                            })
+                        );
+                        f.adds += 1;
+                        f.rows.push(json!({
+                            "name": "Harbor", "infohash": HASH, "size": 444,
+                            "progress": 1.0, "status": "SEEDING", "destination": "/output/series"
+                        }));
+                        json!({"started": true, "infohash": HASH})
+                    }
+                    (Method::GET, path)
+                        if path == format!("/prefix/api/downloads/{HASH}/files") =>
+                    {
+                        json!({"files": [{
+                            "name": "Harbor.mkv", "size": 444, "progress": 1.0, "included": true
+                        }]})
+                    }
+                    (Method::DELETE, path) if path == format!("/prefix/api/downloads/{HASH}") => {
+                        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(payload, json!({"remove_data": false}));
+                        f.deletes += 1;
+                        f.rows.clear();
+                        json!({"removed": true, "infohash": HASH})
+                    }
+                    other => panic!("unexpected request {other:?}"),
+                };
+                Json(result)
+            }
+        },
+    );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = HttpClient::new().unwrap();
     let operation = || client.operation(Uuid::new_v4()).unwrap();
