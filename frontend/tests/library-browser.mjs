@@ -797,7 +797,11 @@ async function verifyMetadataRefresh() {
   await panel.getByRole('button',{name:'Confirm delete metadata history',exact:true}).click();
   assert.equal((await history('movies')).some(command=>command.status==='cancelled'),false);
   await mode(2);
-  await panel.getByRole('button',{name:'Refresh metadata',exact:true}).click();
+  // A 5s UI poll can land during the next attempt and miss retry_wait entirely.
+  // Check the accepted command and request a UI read while its retry is pending.
+  const retryCommand=await submit(panel.getByRole('button',{name:'Refresh metadata',exact:true}),'/api/v1/metadata-refresh/commands',202);
+  await waitForCommand('/api/v1/metadata-refresh/commands',retryCommand.id,'retry_wait');
+  await panel.getByRole('button',{name:'Check metadata status',exact:true}).click();
   await panel.getByRole('heading',{name:'refresh_movie: retry_wait',exact:true}).waitFor();
   assert.match(await panel.innerText(),/metadata_unavailable/);
   await panel.getByRole('button',{name:'Cancel metadata refresh',exact:true}).click();
