@@ -420,6 +420,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "nzbvortex",
         include_str!("../../migrations/0108_nzbvortex.sql"),
     ),
+    (
+        "hadouken",
+        include_str!("../../migrations/0109_hadouken.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

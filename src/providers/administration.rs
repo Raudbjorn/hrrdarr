@@ -41,6 +41,7 @@ impl ProviderKind {
                     | ProviderSettings::Rtorrent { .. }
                     | ProviderSettings::Downloadstation { .. }
                     | ProviderSettings::Rqbit { .. }
+                    | ProviderSettings::Hadouken { .. }
                     | ProviderSettings::Flood { .. }
                     | ProviderSettings::Aria2 { .. }
                     | ProviderSettings::Utorrent { .. }
@@ -106,6 +107,7 @@ impl ProviderFilter {
                 | ProviderSettings::Rtorrent { .. }
                 | ProviderSettings::Downloadstation { .. }
                 | ProviderSettings::Rqbit { .. }
+                | ProviderSettings::Hadouken { .. }
                 | ProviderSettings::Flood { .. }
                 | ProviderSettings::Aria2 { .. }
                 | ProviderSettings::Utorrent { .. }),
@@ -208,6 +210,7 @@ pub enum ProviderImplementation {
     Flood,
     Downloadstation,
     Rqbit,
+    Hadouken,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "media_type", rename_all = "snake_case")]
@@ -334,6 +337,7 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         | ProviderImplementation::Rtorrent
         | ProviderImplementation::Downloadstation
         | ProviderImplementation::Rqbit
+        | ProviderImplementation::Hadouken
         | ProviderImplementation::Flood
         | ProviderImplementation::Aria2
         | ProviderImplementation::Utorrent
@@ -683,6 +687,20 @@ pub(super) async fn schema(
                     add_paused: false,
                     tags: vec![],
                     endpoint_hint: "http://rqbit.example:3030".into(),
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::Hadouken,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::LabelTorrentClient {
+                    recent_priority: TorrentQueuePriority::Last,
+                    older_priority: TorrentQueuePriority::Last,
+                    add_paused: false,
+                    tags: vec![],
+                    endpoint_hint: "http://hadouken.example:7070".into(),
                 },
             },
         ],

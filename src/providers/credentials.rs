@@ -475,6 +475,7 @@ impl Credentials {
                         | "flood"
                         | "downloadstation"
                         | "rqbit"
+                        | "hadouken"
                         | "usenetdownloadstation"
                 ) && valid(api_key)
             }
@@ -527,6 +528,7 @@ impl Credentials {
                         | "flood"
                         | "downloadstation"
                         | "rqbit"
+                        | "hadouken"
                         | "usenetdownloadstation"
                 ) && valid(username)
                     && valid(password)

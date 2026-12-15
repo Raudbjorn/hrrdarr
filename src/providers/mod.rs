@@ -5,6 +5,7 @@ pub mod categories;
 mod credentials;
 pub(crate) mod download;
 pub mod draft;
+pub mod hadouken;
 pub mod http;
 pub mod indexer;
 mod indexer_backoff;
@@ -691,7 +692,7 @@ pub(crate) enum Protocol {
     Usenet,
 }
 /// Implementations on the shared label-torrent engine, in registry order.
-pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 7] = [
+pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 8] = [
     "deluge",
     "rtorrent",
     "utorrent",
@@ -699,6 +700,7 @@ pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 7] = [
     "flood",
     "downloadstation",
     "rqbit",
+    "hadouken",
 ];
 impl Protocol {
     pub(crate) fn of_implementation(implementation: &str) -> Option<Self> {
@@ -925,6 +927,14 @@ pub enum ProviderSettings {
         #[serde(deserialize_with = "required_nullable")]
         movies: Option<TorrentLabelScope>,
     },
+    /// Hadouken base URL, excluding /api.
+    Hadouken {
+        endpoint: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<TorrentLabelScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<TorrentLabelScope>,
+    },
     /// RQBit API base and a dedicated absolute output root.
     Rqbit {
         endpoint: String,
@@ -969,6 +979,7 @@ impl ProviderSettings {
             Self::Aria2 { .. } => "aria2",
             Self::Flood { .. } => "flood",
             Self::Downloadstation { .. } => "downloadstation",
+            Self::Hadouken { .. } => "hadouken",
             Self::Rqbit { .. } => "rqbit",
             Self::Torrentrss { .. } => "torrentrss",
         }
@@ -996,6 +1007,7 @@ impl ProviderSettings {
             | Self::Deluge { endpoint, .. }
             | Self::Rtorrent { endpoint, .. }
             | Self::Downloadstation { endpoint, .. }
+            | Self::Hadouken { endpoint, .. }
             | Self::Rqbit { endpoint, .. }
             | Self::Flood { endpoint, .. }
             | Self::Aria2 { endpoint, .. }
@@ -1021,6 +1033,7 @@ impl ProviderSettings {
             | Self::Deluge { .. }
             | Self::Rtorrent { .. }
             | Self::Downloadstation { .. }
+            | Self::Hadouken { .. }
             | Self::Rqbit { .. }
             | Self::Flood { .. }
             | Self::Aria2 { .. }
@@ -1127,6 +1140,7 @@ impl ProviderSettings {
             Self::Deluge { tv, movies, .. }
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
+            | Self::Hadouken { tv, movies, .. }
             | Self::Rqbit { tv, movies, .. }
             | Self::Flood { tv, movies, .. }
             | Self::Aria2 { tv, movies, .. }
@@ -1168,6 +1182,11 @@ impl ProviderSettings {
                 movies,
             },
             "downloadstation" => Self::Downloadstation {
+                endpoint,
+                tv,
+                movies,
+            },
+            "hadouken" => Self::Hadouken {
                 endpoint,
                 tv,
                 movies,
@@ -1218,6 +1237,11 @@ impl ProviderSettings {
                 movies,
             }),
             Self::Downloadstation { endpoint, .. } => Some(Self::Downloadstation {
+                endpoint: endpoint.clone(),
+                tv,
+                movies,
+            }),
+            Self::Hadouken { endpoint, .. } => Some(Self::Hadouken {
                 endpoint: endpoint.clone(),
                 tv,
                 movies,
@@ -1481,6 +1505,7 @@ impl ProviderSettings {
             Self::Deluge { tv, movies, .. }
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
+            | Self::Hadouken { tv, movies, .. }
             | Self::Rqbit { tv, movies, .. }
             | Self::Flood { tv, movies, .. }
             | Self::Aria2 { tv, movies, .. }
@@ -3433,6 +3458,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Deluge { tv, movies, .. }
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
+        | ProviderSettings::Hadouken { tv, movies, .. }
         | ProviderSettings::Rqbit { tv, movies, .. }
         | ProviderSettings::Flood { tv, movies, .. }
         | ProviderSettings::Aria2 { tv, movies, .. }
@@ -3605,6 +3631,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Deluge { tv, movies, .. }
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
+        | ProviderSettings::Hadouken { tv, movies, .. }
         | ProviderSettings::Rqbit { tv, movies, .. }
         | ProviderSettings::Flood { tv, movies, .. }
         | ProviderSettings::Aria2 { tv, movies, .. }
@@ -3751,6 +3778,7 @@ impl HealthConfigurationChanges {
                 ProviderSettings::Deluge { tv, movies, .. }
                 | ProviderSettings::Rtorrent { tv, movies, .. }
                 | ProviderSettings::Downloadstation { tv, movies, .. }
+                | ProviderSettings::Hadouken { tv, movies, .. }
                 | ProviderSettings::Rqbit { tv, movies, .. }
                 | ProviderSettings::Flood { tv, movies, .. }
                 | ProviderSettings::Aria2 { tv, movies, .. }
@@ -5219,6 +5247,8 @@ pub(crate) async fn import_configuration(
     if let ProviderSettings::Qbittorrent { tv, movies, .. } = &mut settings {
         let scope = tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?;
         scope.tags = download_client_tags;
+    } else if let ProviderSettings::Hadouken { tv, movies, .. } = &mut settings {
+        tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::NzbVortex { tv, movies, .. } = &mut settings {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     }
@@ -5250,6 +5280,11 @@ pub(crate) async fn import_configuration(
             movies: None,
             ..
         }
+        | ProviderSettings::Hadouken {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
         | ProviderSettings::NzbVortex {
             tv: Some(_),
             movies: None,
@@ -5271,6 +5306,11 @@ pub(crate) async fn import_configuration(
             ..
         }
         | ProviderSettings::Qbittorrent {
+            tv: None,
+            movies: Some(_),
+            ..
+        }
+        | ProviderSettings::Hadouken {
             tv: None,
             movies: Some(_),
             ..

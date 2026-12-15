@@ -840,6 +840,14 @@ macro_rules! with_wire {
                 )?;
                 $body
             }
+            ProviderSettings::Hadouken { endpoint, .. } => {
+                let mut $wire = $crate::providers::hadouken::HadoukenWire::new(
+                    $operation,
+                    endpoint,
+                    $credentials,
+                )?;
+                $body
+            }
             ProviderSettings::Downloadstation { endpoint, .. } => {
                 let mut $wire =
                     $crate::providers::label_client::downloadstation::DownloadStationWire::new(
