@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process Deluge Web JSON-RPC mock on 127.0.0.1:0 only; never a live Deluge.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import {assertLabelReads} from './label-client-observations.mjs';
 import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
@@ -22,7 +23,10 @@ const torrent=(n,name,label,state,done)=>[String(n).padStart(40,'0'),{name,state
 function seed(){
  mock.torrents=[torrent(1,names.tv.active,'tv-dg','Downloading',524288),torrent(2,names.tv.done,'tv-dg','Seeding',1048576),torrent(3,names.movies.active,'movies-dg','Downloading',524288),torrent(4,names.movies.done,'movies-dg','Seeding',1048576),torrent(5,'Foreign.Job.2020','other-app','Downloading',524288),torrent(6,'Foreign.Done.2020','other-app','Seeding',1048576)];
 }
-const cookieClass=value=>value===undefined?'none':value===`_session_id=${SESSION}`?'current':'other';
+// Each successful mock login gets a separate ordinal so concurrent health
+// probes cannot be mistaken for RPCs from the selected provider operation.
+const probes=new Map();
+let backgroundConnections=0;
 const server=createServer((request,response)=>{
  const url=new URL(request.url,'http://127.0.0.1');
  const send=(status,body,headers={})=>{response.writeHead(status,{'content-type':typeof body==='string'?'text/html':'application/json',...headers});response.end(typeof body==='string'?body:JSON.stringify(body));};
@@ -32,11 +36,18 @@ const server=createServer((request,response)=>{
   let body=null;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{}
   // Record only classified credential evidence; the raw password never enters observations.
   const login=body?.method==='auth.login';
-  const row={method:request.method,path:url.pathname,rpc:typeof body?.method==='string'?body.method:null,auth:login?(body.params?.[0]===mock.password?'current':[PASSWORD_ORIGINAL,PASSWORD_ROTATED].includes(body.params?.[0])?'stale':'other'):cookieClass(request.headers.cookie),content_type:request.headers['content-type']};
+  const probe=login ? mock.observations.length+1 : probes.get(request.headers.cookie);
+  const label=body?.method==='core.get_torrents_status'?body.params?.[0]?.label:undefined;
+  const rate=body?.method==='core.get_torrents_status'?1025+mock.observations.length:undefined;
+  const row={probe,label,rate,method:request.method,path:url.pathname,rpc:typeof body?.method==='string'?body.method:null,auth:login?(body.params?.[0]===mock.password?'current':[PASSWORD_ORIGINAL,PASSWORD_ROTATED].includes(body.params?.[0])?'stale':'other'):(probe?'current':'other'),content_type:request.headers['content-type']};
   const reply=(status,payload,headers)=>{row.status=status;if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);send(status,payload,headers);};
   if(overflow||request.method!=='POST'||url.pathname!==RPC_PATH||!body||typeof body.method!=='string'){mock.unexpected.push(row);return reply(404,'<h1>404: Not Found</h1>');}
   if(!READ_ONLY_METHODS.has(row.rpc)){mock.unexpected.push(row);return reply(200,{result:null,error:{message:'method not allowed by owned mock',code:3},id:body.id});}
-  if(login){const good=row.auth==='current';return reply(200,{result:good,error:null,id:body.id},good?{'set-cookie':`_session_id=${SESSION}; Path=/; HttpOnly`}:{});}
+  if(login){
+   const good=row.auth==='current',cookie=`_session_id=${SESSION}-${probe}`;
+   if(good && probe<=MAX_OBSERVATIONS)probes.set(cookie,probe);
+   return reply(200,{result:good,error:null,id:body.id},good?{'set-cookie':`${cookie}; Path=/; HttpOnly`}:{});
+  }
   if(row.auth!=='current')return reply(200,{result:null,error:{message:'Not authenticated',code:1},id:body.id});
   if(['label.get_labels'].includes(row.rpc)&&!mock.labelPlugin)return reply(200,{result:null,error:{message:'Unknown method',code:3},id:body.id});
   const result={
@@ -44,7 +55,7 @@ const server=createServer((request,response)=>{
    'daemon.get_version':()=> '2.1.1',
    'core.get_config_value':()=> '/srv/dg',
    'label.get_labels':()=>['tv-dg','movies-dg'],
-   'core.get_torrents_status':()=>Object.fromEntries(mock.torrents.filter(([,t])=>t.label===body.params[0].label)),
+   'core.get_torrents_status':()=>Object.fromEntries(mock.torrents.filter(([,t])=>t.label===body.params[0].label).map(([hash,t])=>[hash,{...t,download_payload_rate:rate}])),
   }[row.rpc]();
   return reply(200,{result,error:null,id:body.id});
  });
@@ -53,7 +64,6 @@ await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0
 const dgPort=server.address().port,endpoint=`http://127.0.0.1:${dgPort}${URL_BASE}`;
 assert.ok(![8112,58846,9091,8080,8989,7878,8787,8686,9696,8096,32400,8083,5076,9117].includes(dgPort),'Mock must not occupy a live-service or default Deluge port');
 const since=mark=>mock.observations.slice(mark);
-const rpcCalls=rows=>rows.filter(row=>row.status===200).map(row=>row.rpc);
 function assertReadOnly(){assert.deepEqual(mock.unexpected,[],'Mock received a mutation or unexpected request');assert.ok(mock.observations.every(row=>READ_ONLY_METHODS.has(row.rpc)),'Only read methods may be sent');assert.ok(mock.observations.length<MAX_OBSERVATIONS,'Mock observations truncated');}
 
 const browser=await launchChromium();
@@ -157,7 +167,8 @@ try{
  seed();
  let tested=await testSaved(created,200);
  assert.deepEqual(tested.body.result,{client_version:'2.1.1',domains:['tv','movies'],warnings:[]});assert.equal(tested.body.revision,created.revision);
- assert.deepEqual(rpcCalls(tested.calls),['auth.login','web.connected','daemon.get_version','core.get_config_value','label.get_labels','core.get_torrents_status','core.get_torrents_status']);
+ // A saved Test reads both labels using one connection. Root checks only connect.
+ backgroundConnections+=assertLabelReads('deluge',tested.calls,['tv-dg','movies-dg']);
  assertAuth(tested.calls,'current');
  const result=page.getByRole('status').filter({hasText:'Connection test result'});
  await result.getByText(`Tested revision ${created.revision}: tv, movies.`,{exact:true}).waitFor();
@@ -211,9 +222,11 @@ try{
   assert.equal(command.name,'refresh_downloads');assert.deepEqual(command.target,{provider_id:created.id,media_type:domain});assert.equal(command.provider_revision,stored.revision);
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
-  const calls=since(mark).filter(c=>c.status===200);assertAuth(calls,'current');
-  assert.deepEqual(rpcCalls(calls),['auth.login','web.connected','daemon.get_version','core.get_config_value','label.get_labels','core.get_torrents_status'],`Refresh ${domain} connects then reads that label's torrents`);
+  const calls=since(mark);assertAuth(calls,'current');
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
+  // Concurrent root and communication probes can straddle the click. Check
+  // the exact login and scoped list whose synthetic rate this command stored.
+  backgroundConnections+=assertLabelReads('deluge',calls,[category],snapshot.items);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);
@@ -226,7 +239,7 @@ try{
  }
  assert.equal(await activity.locator('p.error').count(),0,'Activity must render without errors');
  assertReadOnly();assert.deepEqual(leaks,[],'Secret leaked into an API response');assert.deepEqual(errors,[]);
- console.log(JSON.stringify({screenshots,mock_requests:mock.observations.length,provider_busy_retries:busyRetries,methods:[...new Set(mock.observations.map(o=>o.rpc))].sort()}));
+ console.log(JSON.stringify({screenshots,backgroundConnections,mock_requests:mock.observations.length,provider_busy_retries:busyRetries,methods:[...new Set(mock.observations.map(o=>o.rpc))].sort()}));
  console.log('PASS Deluge ProviderPanel: UI create with per-domain labels, queue placement and add-paused (invalid and shared labels rejected client-side without contacting the client), password credential, server readback and reload round trip, saved Test success / Label plugin disabled / authentication failure with credential replacement, movie-only edit preserving TV and credentials, draft Test without persistence, and Activity refresh listing only each domain label. Owned 127.0.0.1 mock only; no live Deluge.');
 }catch(error){console.error('PAGESTATE',(await page.locator('body').innerText().catch(()=>'')).slice(0,8000));console.error('MOCK',JSON.stringify(mock.observations.slice(-40)));throw error;}
 finally{try{await browser.close();}finally{const closed=new Promise(done=>server.close(()=>done()));server.closeAllConnections();await closed;}}
