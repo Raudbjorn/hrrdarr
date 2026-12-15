@@ -12,6 +12,13 @@ table and posters, or monitor the selected titles. The detail links
 `#/tv/series/{id}` and `#/movies/{id}` address different libraries. A missing
 record never falls back to a same-number title in the other library.
 
+For TV, choose **Episode monitoring** when adding a title or select series in
+the library and apply a preset. Pilot selects episode one of the first regular
+season without enabling the whole season. Future includes undated episodes and
+keeps the last regular season open for continuing or upcoming shows. Recent
+includes the past 90 days. Specials controls leave regular episode choices alone.
+A preset does not change the series switch or the policy for newly added seasons.
+
 **Add** opens `#/add/tv` or `#/add/movies`. Choose a catalog match and either
 save the path without checking it (catalog only), or select a library root to
 validate the destination for import. **Create folder if missing** creates only

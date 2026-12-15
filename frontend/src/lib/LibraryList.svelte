@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type {LibraryPage, MediaDomain} from './api.generated';
+  import type {EpisodeMonitoringPreset, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
+  import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,loading,locked,selected,onselect,onload,onmonitor,query=$bindable(),sort=$bindable(),descending=$bindable()}:{
-    domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;selected:number|undefined;
-    onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],monitored:boolean)=>Promise<boolean>;
+  let {domain,page,loading,locked,presetLocked,selected,onselect,onload,onmonitor,query=$bindable(),sort=$bindable(),descending=$bindable()}:{
+    domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
+    onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
     query:string;sort:'title'|'year'|'added';descending:boolean;
   }=$props();
   let layout=$state<'table'|'posters'>('table');
@@ -13,7 +14,8 @@
   const collection=$derived(domain==='tv'?'Series':'Movies');
   const ids=$derived(checked.filter(id=>page?.items.some(item=>item.id===id)));
   function load(offset=0) {checked=[];onload(offset);}
-  async function monitor(value:boolean){if(ids.length && await onmonitor(ids,value))checked=[];}
+  let preset=$state<EpisodeMonitoringPreset | ''>('');
+  async function monitor(patch:LibraryPatch){if(ids.length && await onmonitor(ids,patch)){checked=[];preset='';}}
 </script>
 
 <aside aria-label="Library collection" aria-busy={loading}>
@@ -37,8 +39,13 @@
     {#if ids.length}
       <div class="actions" role="group" aria-label="Selected titles">
         <strong>{ids.length} selected</strong>
-        <button disabled={locked} onclick={()=>monitor(true)}>Monitor selected</button>
-        <button disabled={locked} onclick={()=>monitor(false)}>Unmonitor selected</button>
+        <button disabled={locked} onclick={()=>monitor({monitored:true})}>Monitor selected</button>
+        <button disabled={locked} onclick={()=>monitor({monitored:false})}>Unmonitor selected</button>
+        {#if domain==='tv'}
+          <EpisodePreset bind:value={preset} disabled={locked} />
+          <button disabled={locked||presetLocked||!preset} onclick={()=>preset&&monitor({episode_monitor:preset})}>Apply episode monitoring</button>
+          {#if presetLocked}<p>Finish editing or loading the current title before applying a preset.</p>{/if}
+        {/if}
         <button disabled={locked} onclick={()=>checked=[]}>Clear selection</button>
       </div>
     {/if}

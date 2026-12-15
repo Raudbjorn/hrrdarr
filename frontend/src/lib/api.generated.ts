@@ -299,6 +299,8 @@ export type EpisodeMonitor = { monitored: boolean, };
 
 export type EpisodeMonitorMany = { episode_ids: Array<number>, monitored: boolean, };
 
+export type EpisodeMonitoringPreset = "all" | "none" | "future" | "recent" | "missing" | "existing" | "pilot" | "first_season" | "last_season" | "monitor_specials" | "unmonitor_specials";
+
 export type EpisodeQuery = { series_id?: number, season?: number, episode_ids?: string, episode_file_id?: number, offset?: number, limit?: number, include_series?: boolean, include_episode_file?: boolean, include_images?: boolean, };
 
 export type EpisodeSeriesProjection = { runtime: number | null, id: number, tvdb_id: number | null, title: string, year: number | null, path: string, poster: string | null, monitored: boolean, };
@@ -693,7 +695,7 @@ export type LibraryItem = { runtime: number | null, tag_ids: Array<number>, id: 
 
 export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: number, offset: number, };
 
-export type LibraryPatch = { tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
+export type LibraryPatch = { episode_monitor?: EpisodeMonitoringPreset | null, tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
 
 export type LibraryQuery = { limit?: number, offset?: number, ids?: string, tvdb_id?: number, tmdb_id?: number, q?: string, path?: string, sort?: LibrarySort, descending?: boolean, };
 

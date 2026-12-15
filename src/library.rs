@@ -132,10 +132,85 @@ pub enum Availability {
     InCinemas,
     Released,
 }
+#[derive(Clone, Copy, Deserialize, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "EpisodeMonitoringPreset")]
+pub enum EpisodeMonitor {
+    All,
+    None,
+    Future,
+    Recent,
+    Missing,
+    Existing,
+    Pilot,
+    FirstSeason,
+    LastSeason,
+    MonitorSpecials,
+    UnmonitorSpecials,
+}
+
+async fn apply_episode_monitor(c: &Connection, id: i64, mode: EpisodeMonitor) -> Result<()> {
+    use EpisodeMonitor::*;
+    let predicate = match mode {
+        All => "1",
+        None => "0",
+        Future => "air_date_utc IS NULL OR julianday(air_date_utc)>=julianday('now')",
+        Recent => "air_date_utc IS NULL OR julianday(air_date_utc)>=julianday('now','-90 days')",
+        Missing => "episode_file_id IS NULL",
+        Existing => "episode_file_id IS NOT NULL",
+        Pilot => {
+            "number=1 AND season=(SELECT min(number) FROM seasons WHERE series_id=?1 AND number>0)"
+        }
+        FirstSeason => "season=(SELECT min(number) FROM seasons WHERE series_id=?1 AND number>0)",
+        LastSeason => "season=(SELECT max(number) FROM seasons WHERE series_id=?1)",
+        MonitorSpecials | UnmonitorSpecials => {
+            c.execute(
+                "UPDATE episodes SET monitored=? WHERE series_id=? AND season=0",
+                params![i64::from(matches!(mode, MonitorSpecials)), id],
+            )
+            .await?;
+            ""
+        }
+    };
+    if !predicate.is_empty() {
+        c.execute(&format!("UPDATE episodes SET monitored=CASE WHEN season>0 AND ({predicate}) THEN 1 ELSE 0 END WHERE series_id=?1"),[id]).await?;
+    }
+    // The pilot is an episode choice, not a subscription to the whole season.
+    let reserve_latest = match mode {
+        All => true,
+        Future => c
+            .query(
+                "SELECT 1 FROM series WHERE id=? AND status IN ('continuing','upcoming')",
+                [id],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some(),
+        _ => false,
+    };
+    c.execute(
+        "UPDATE seasons SET monitored=(
+        (?2 AND number>0 AND number=(SELECT max(number) FROM seasons WHERE series_id=?1))
+        OR (?3 AND number IN (SELECT season FROM episodes WHERE series_id=?1 AND monitored=1))
+    ) WHERE series_id=?1",
+        params![
+            id,
+            i64::from(reserve_latest),
+            i64::from(!matches!(mode, Pilot))
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "LibraryPatch")]
 pub struct Patch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional=nullable)]
+    pub episode_monitor: Option<EpisodeMonitor>,
     #[serde(
         default,
         deserialize_with = "change",
@@ -803,6 +878,11 @@ fn tag_error(e: crate::qualities::Error) -> Error {
     Error(e.0, e.1, e.2)
 }
 fn patch_fields(d: Domain, p: &Patch) -> Result<Vec<(&'static str, Value)>> {
+    if p.episode_monitor.is_some() && (d != Domain::Tv || p.seasons.is_some()) {
+        return Err(bad(
+            "An episode preset requires TV and cannot override explicit seasons",
+        ));
+    }
     match &p.tags {
         Change::Null => {
             return Err(bad(
@@ -886,6 +966,7 @@ async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) ->
     if !creating
         && fields.is_empty()
         && !changed(&p.monitored)
+        && p.episode_monitor.is_none()
         && !changed(&p.tags)
         && p.seasons.as_ref().is_none_or(Vec::is_empty)
     {
@@ -916,6 +997,9 @@ async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) ->
             params![i64::from(monitored), id],
         )
         .await?;
+    }
+    if let Some(mode) = p.episode_monitor {
+        apply_episode_monitor(c, id, mode).await?;
     }
     if let Some(seasons) = &p.seasons {
         for season in seasons {
@@ -1629,6 +1713,7 @@ async fn add_inner(
     // Every external request completes before opening the write transaction.
     let mut episodes = Vec::new();
     let mut monitoring = BTreeMap::new();
+    let preset = req.settings.episode_monitor.take();
     let mut movie_facts = None;
     let mut collection = crate::metadata::CollectionAssociation::Absent;
     let mut tv_facts = None;
@@ -1806,6 +1891,9 @@ async fn add_inner(
         for episode in episodes {
             let monitored=monitoring.get(&episode.season).ok_or_else(||bad("Episode season is absent from selected catalog"))?;
             tx.execute("INSERT INTO episodes(series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type]).await?;
+        }
+        if let Some(mode) = preset {
+            apply_episode_monitor(&tx,item.id,mode).await?;
         }
         // Refresh association-based counts only after every episode has been inserted.
         fetch(&tx,domain,"r.id=?",vec![item.id.into()],"r.id",1,0,true).await?.pop().ok_or_else(missing)

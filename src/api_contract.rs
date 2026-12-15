@@ -274,6 +274,7 @@ pub fn render() -> String {
         crate::credits::Credit,
         crate::api::ApiPage<crate::credits::Credit>,
         crate::metadata::EpisodeDetails,
+        crate::library::EpisodeMonitor,
         crate::library::Patch,
         crate::library::Bulk,
         crate::library::Editor,

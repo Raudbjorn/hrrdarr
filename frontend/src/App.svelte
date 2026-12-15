@@ -13,6 +13,8 @@
   import LibraryTagsPanel from './lib/LibraryTagsPanel.svelte';
   import CreateTags from './lib/CreateTags.svelte';
   import LibraryList from './lib/LibraryList.svelte';
+  import EpisodePreset from './lib/EpisodePreset.svelte';
+  import type { EpisodeMonitoringPreset } from './lib/api.generated';
   import LibraryDestination from './lib/LibraryDestination.svelte';
   import { editLibrary, findLibraryByExternalId } from './lib/api';
   import { unknownTagWrite } from './lib/tag-draft';
@@ -175,10 +177,12 @@
   let filter=$state(''), sort=$state<'title'|'year'|'added'>('title'), descending=$state(false);
   let rootId=$state<number|null>(null), newProfileId=$state<number|null>(null), rootLocked=$state(false);
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
+  let newPreset=$state<EpisodeMonitoringPreset | ''>('');
   let conflictingItem=$state<LibraryItem|null>(null), searchAddedId:number|null=null;
   let manualOpen=$state(false), scanOpen=$state(false), tagsOpen=$state(false);
   function resetDestination() {
     path='';rootId=null;newProfileId=null;newMonitored=true;createFolder=false;
+    newPreset='';
     openSearch=false;creationIds=[];creationReady=true;conflictingItem=null;
   }
   let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeOffset = $state(0), episodeId: number | null = $state(null);
@@ -252,11 +256,11 @@
     profilesLoading = false;
     if (result.ok) profiles = result.data; else profilesError = result.error;
   }
-  async function monitorTitles(ids:number[], monitored:boolean) {
+  async function monitorTitles(ids:number[], patch:LibraryPatch) {
     if (libraryLocked || !ids.length) return false;
     const scope=domain;
     saving=true; error=''; notice=''; bulkError='';
-    const result=await editLibrary(scope,{ids,patch:{monitored}});
+    const result=await editLibrary(scope,{ids,patch});
     saving=false;
     if(!result.ok) {
       bulkError=result.error;
@@ -270,8 +274,10 @@
     if(detailLoading && selectionOwner && updated.has(selectionOwner.id))
       pendingDetailFlag=updated.get(selectionOwner.id)!.monitored;
     if(page)page={...page,items:page.items.map(item=>updated.get(item.id)??item)};
-    // The editor returns summaries for a bulk patch. Only monitoring changed.
-    if(selected && updated.has(selected.id))selected={...selected,monitored:updated.get(selected.id)!.monitored};
+    if(selected && updated.has(selected.id)){
+      if(patch.episode_monitor) await select(selected.id,episodeOffset);
+      else selected={...selected,monitored:updated.get(selected.id)!.monitored};
+    }
     notice=`Updated monitoring for ${result.data.length} selected titles.`;
     return true;
   }
@@ -329,6 +335,7 @@
     conflictingItem=null;
     const settings:LibraryPatch={tags:{mode:'replace',ids:creationIds},monitored:newMonitored};
     if(newProfileId!==null)settings.quality_profile_id=newProfileId;
+    if(scope==='tv'&&newPreset)settings.episode_monitor=newPreset;
     const result=await addLibrary(scope, externalId, path, settings,
       rootId===null?{}:{root_folder_id:rootId,create_folder:createFolder});
     saving = false;
@@ -487,6 +494,7 @@
             <LibraryDestination {domain} disabled={saving||creationUncertain}
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
+            {#if domain==='tv'}<EpisodePreset bind:value={newPreset} disabled={libraryLocked} />{/if}
             <CreateTags {domain} catalogVersion={tagVersions[domain]} disabled={libraryLocked||tagWrites[domain]!=='idle'} onchange={(ids,ready)=>{creationIds=ids;creationReady=ready;}} />
           {/key}
           <button class="primary" disabled={libraryLocked||!creationReady||tagWrites[domain]!=='idle'}>Add to library</button>
@@ -502,7 +510,7 @@
   {/if}</details>
   <div class="workspace" class:overview={!selectionOwner}>
     {#key domain}
-      <LibraryList {domain} {page} {loading} locked={libraryLocked} selected={selected?.id}
+      <LibraryList {domain} {page} {loading} locked={libraryLocked} presetLocked={settingsDirty||detailLoading} selected={selected?.id}
         bind:query={filter} bind:sort bind:descending onload={load} onmonitor={monitorTitles}
         onselect={id=>transition(libraryHash(domain,id))} />
     {/key}
