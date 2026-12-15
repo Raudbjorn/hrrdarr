@@ -192,6 +192,9 @@ try{
  await page.setViewportSize({width:390,height:844});
  await wanted.getByRole('navigation',{name:'Wanted media type'}).getByRole('button',{name:'TV',exact:true}).click();
  await rowsOf('Missing episodes');
+ // The narrow table must fit its container even when longer titles are populated.
+ assert.ok(await table('Missing episodes').evaluate(node=>node.parentElement.scrollWidth<=node.parentElement.clientWidth));
+ await wanted.getByLabel('Select all on this page',{exact:true}).waitFor();
  if(artifacts)await page.screenshot({path:join(artifacts,'wanted-tv-missing-mobile.png'),fullPage:true});
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({wanted_browser:'passed',episode_commands:[selected.commands[0].command_id,all.commands[0].command_id],movie_command:movieAll.commands[0].command_id}));

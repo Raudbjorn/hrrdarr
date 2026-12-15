@@ -63,6 +63,7 @@ try {
 
   await page.goto(origin+'/#/activity/history');
   await page.getByLabel('Recorded quality contains').fill('ID 2');
+  assert.equal(await page.getByRole('heading',{name:'History',exact:true}).count(),1);
   await page.getByText('1 of 2 events on this page match.').waitFor();
   await page.getByLabel('Recorded languages contain').fill('ID 1');
   await page.getByText('0 of 2 events on this page match.').waitFor();
