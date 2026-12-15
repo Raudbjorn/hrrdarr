@@ -104,7 +104,8 @@
   }
   function transition(hash: string): boolean {
     const parsed = parseHash(hash);
-    const next:Route = parsed.kind==='view' && parsed.view==='library' ? {kind:'collection',domain} : parsed;
+    // Returning from another workspace resumes its draft. Home within Library closes the detail.
+    const next:Route = view==='library' && parsed.kind==='view' && parsed.view==='library' ? {kind:'collection',domain} : parsed;
     if (next.kind==='collection'||next.kind==='detail'||next.kind==='add') {
       const nextId = next.kind==='detail' ? next.id : null;
       const changesOwner = next.domain!==domain || nextId!==(selectionOwner?.id??null);
