@@ -530,7 +530,11 @@
               <p>{implementation === 'vuze' ? labels.vuze : labels.transmission} {result.transmission_version}; RPC {result.rpc_version}. {result.labels_supported ? 'Labels identify each domain’s category torrents.' : 'This version has no labels; category torrents are recognised by their download folder.'}</p>
               {#each result.warnings as warning(warning)}<p role="alert">{warning === 'labels_unsupported' ? 'This client uses subfolders to isolate categories because labels are unavailable.' : 'A scope moves new torrents to the top of the queue, but the Transmission download queue is disabled.'}</p>{/each}
             {:else if 'client_version' in result}
-              <p>{implementation==='rtorrent'?'rTorrent':implementation==='utorrent'?'uTorrent':implementation==='aria2'?'Aria2':implementation==='flood'?'Flood':(implementation==='downloadstation'||implementation==='usenetdownloadstation')?'Download Station':'Deluge'} {result.client_version}. {implementation==='deluge'?'The Label plugin is enabled and torrent lists are readable for each configured label.':'Torrent lists are readable for each configured label.'}</p>
+              {#if implementation==='usenetdownloadstation'}
+                <p>Download Station {result.client_version}. NZB task lists are readable for each configured category.</p>
+              {:else}
+                <p>{implementation==='rtorrent'?'rTorrent':implementation==='utorrent'?'uTorrent':implementation==='aria2'?'Aria2':implementation==='flood'?'Flood':implementation==='downloadstation'?'Download Station':'Deluge'} {result.client_version}. {implementation==='deluge'?'The Label plugin is enabled and torrent lists are readable for each configured label.':'Torrent lists are readable for each configured label.'}</p>
+              {/if}
             {:else if 'missing_categories' in result}
               <p>qBittorrent {result.application_version}; API {result.api_version}. Queueing {result.queueing_enabled ? 'enabled' : 'disabled'}.</p>
               <p>{result.missing_categories.length ? `Missing categories: ${result.missing_categories.join(', ')}. These were not created by this test.` : 'Configured categories exist.'}</p>
