@@ -264,7 +264,10 @@ async fn run() -> Result<(), ProcessFailure> {
         eprintln!("event=web_ui_disabled mode=api_only reason=non_loopback");
         app
     };
-    let app = host.apply(app, bound);
+    let app = host
+        .apply_with_identity(app, bound, state.db.clone())
+        .await
+        .map_err(|e| ProcessFailure::at("identity", e))?;
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;
@@ -349,7 +352,7 @@ fn with_web_ui(
         fs,
         io::{Error, ErrorKind},
     };
-    use tower_http::services::{ServeDir, ServeFile};
+    use tower_http::services::ServeDir;
 
     if !bound.ip().is_loopback() {
         return Ok(app);
@@ -362,7 +365,8 @@ fn with_web_ui(
             return Err(invalid());
         }
     }
-    if !fs::symlink_metadata(&index)?.is_file() {
+    let metadata = fs::symlink_metadata(&index)?;
+    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
         return Err(invalid());
     }
     for entry in fs::read_dir(&assets)? {
@@ -387,9 +391,16 @@ fn with_web_ui(
         return Err(invalid());
     }
 
+    let marker = r#"<meta name="hrrdarr-auth" content="required">"#;
+    let html = if html.contains("<head>") {
+        html.replacen("<head>", &format!("<head>{marker}"), 1)
+    } else {
+        format!("{marker}{html}")
+    };
+    let index = axum::routing::get(move || async move { axum::response::Html(html) });
     let ui = Router::new()
-        .route_service("/", ServeFile::new(&index))
-        .route_service("/index.html", ServeFile::new(index))
+        .route("/", index.clone())
+        .route("/index.html", index)
         .nest_service(
             "/assets",
             ServeDir::new(assets).append_index_html_on_directories(false),

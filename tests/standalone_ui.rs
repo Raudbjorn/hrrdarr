@@ -142,7 +142,12 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
             let r = client.get(format!("{origin}{url}")).send().await.unwrap();
             assert_eq!(r.status(), 200);
             assert_eq!(r.headers()[CACHE_CONTROL], "no-cache");
-            assert_eq!(r.text().await.unwrap(), html);
+            // Installed HTML carries a bootstrap marker. The bundle content remains intact.
+            let marked = r.text().await.unwrap();
+            assert_eq!(
+                marked.strip_prefix(r#"<meta name="hrrdarr-auth" content="required">"#),
+                Some(html)
+            );
             let head = client.head(format!("{origin}{url}")).send().await.unwrap();
             assert_eq!(head.status(), 200);
             assert!(head.bytes().await.unwrap().is_empty());
@@ -215,13 +220,138 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
                 .status(),
             200
         );
+        // Installation requires the local bootstrap secret before exposing either library.
+        let public = client
+            .get(format!("{origin}/api/v1/movies"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(public.status(), 401);
+        let setup_path = install.0.join("data/library.db.setup");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&setup_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let token = fs::read_to_string(&setup_path).unwrap();
+        let password = uuid::Uuid::new_v4().to_string();
+        let payload =
+            serde_json::json!({"username":"owner","password":password,"setup_token":token.trim()});
+        let setup = || {
+            client
+                .post(format!("{origin}/api/v1/auth/setup"))
+                .header(ORIGIN, &origin)
+                .header(CONTENT_TYPE, "application/json")
+                .body(payload.to_string())
+        };
+        assert_eq!(
+            setup()
+                .header("x-forwarded-for", "127.0.0.1")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let accepted = setup().send().await.unwrap();
+        assert_eq!(accepted.status(), 200);
+        assert!(!setup_path.exists());
+        assert_eq!(setup().send().await.unwrap().status(), 403);
+        let set_cookie = accepted.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
+        let cookie = set_cookie.split(';').next().unwrap();
+        let status: serde_json::Value =
+            serde_json::from_slice(&accepted.bytes().await.unwrap()).unwrap();
+        assert_eq!(status["authenticated"], true);
+        let csrf = status["csrf_token"].as_str().unwrap();
+        let mutation = || {
+            client
+                .post(format!("{origin}/api/v1/tv/autotagging/reapply"))
+                .header("cookie", cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body("{}")
+        };
+        assert_eq!(
+            mutation()
+                .header(ORIGIN, &origin)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            mutation()
+                .header("x-csrf-token", csrf)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        // With both guards present the handler reaches input validation.
+        assert_eq!(
+            mutation()
+                .header(ORIGIN, &origin)
+                .header("x-csrf-token", csrf)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
         for path in ["/api/v1/tv/series", "/api/v1/movies"] {
-            let res = client.get(format!("{origin}{path}")).send().await.unwrap();
+            let res = client
+                .get(format!("{origin}{path}"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(res.status(), 200);
             let body: serde_json::Value =
                 serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
             assert_eq!(body["total"], 0);
         }
+        let logout = client
+            .post(format!("{origin}/api/v1/auth/logout"))
+            .header(ORIGIN, &origin)
+            .header("cookie", cookie)
+            .header("x-csrf-token", csrf)
+            .header(CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(logout.status(), 200);
+        assert_eq!(
+            client
+                .get(format!("{origin}/api/v1/movies"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        let login = client
+            .post(format!("{origin}/api/v1/auth/login"))
+            .header(ORIGIN, &origin)
+            .header(CONTENT_TYPE, "application/json")
+            .body(serde_json::json!({"username":"owner","password":password}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), 200);
+        let log = install.log();
+        assert!(
+            !log.contains(token.trim())
+                && !log.contains(&password)
+                && !log.contains(cookie)
+                && !log.contains(csrf)
+        );
         for (sender, expected) in [
             ("https://foreign.invalid", StatusCode::FORBIDDEN),
             ("null", StatusCode::FORBIDDEN),

@@ -35,6 +35,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 ts-rs = { version = "=12.0.1", features = ["uuid-impl", "no-serde-warnings"] }
+argon2 = "=0.5.3"
+subtle = "=2.6.1"
 
 [dev-dependencies]
 # tests/commands_api.rs spawns a child process. libsql's default features used to enable this
