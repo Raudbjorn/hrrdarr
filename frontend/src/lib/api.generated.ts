@@ -1305,6 +1305,12 @@ export type SourceHistoryEventType = "grabbed" | "series_folder_imported" | "dow
 
 export type SourceHistoryIdentity = { application: SnapshotApplication, fingerprint: string, source_id: number, };
 
+export type SystemDisk = { roots: Array<SystemRoot>, free_bytes: number | null, total_bytes: number | null, };
+
+export type SystemRoot = { media_type: MediaDomain, id: number, path: string, };
+
+export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, };
+
 export type Tag = { id: number, media_type: MediaDomain, label: string, };
 
 export type TagAssignment = { mode: TagAssignmentMode, ids: Array<number>, };

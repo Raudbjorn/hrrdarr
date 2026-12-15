@@ -34,6 +34,7 @@
   import DownloadedScanPanel from './lib/DownloadedScanPanel.svelte';
   import ProviderPanel from './lib/ProviderPanel.svelte';
   import HealthPanel from './lib/HealthPanel.svelte';
+  import SystemStatusPanel from './lib/SystemStatusPanel.svelte';
   import BackupPanel from './lib/BackupPanel.svelte';
   import GeneralSettingsPanel from './lib/GeneralSettingsPanel.svelte';
   import HistoryPanel from './lib/HistoryPanel.svelte';
@@ -68,7 +69,7 @@
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
     'import-existing':'Import existing', calendar:'Calendar', collections:'Collections',
     'wanted-missing':'Missing', 'wanted-cutoff':'Cutoff unmet', activity:'Queue',
-    blocklist:'Blocklist', history:'History', health:'Health', backup:'Backup', rss:'RSS'
+    blocklist:'Blocklist', history:'History', status:'System status', health:'Health', backup:'Backup', rss:'RSS'
   };
   const title = $derived.by(() => {
     if (route.kind==='receipt') return 'Download receipt';
@@ -467,6 +468,7 @@
   {#if providersVisited}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
   {#if activityVisited}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state} onscan={openScan}/></div>{/if}
   {#if healthVisited}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
+  {#if view==='status'}<SystemStatusPanel/>{/if}
   {#if view==='backup'}<BackupPanel/>{/if}
   {#if healthNavigation&&view==='activity'}<p role="status">{healthNavigation}</p>{/if}
   {#if view === 'blocklist'}<BlocklistPanel />{/if}
