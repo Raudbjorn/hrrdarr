@@ -113,75 +113,110 @@ async fn seed(
 ) -> String {
     let id = Uuid::new_v4().to_string();
     let active = matches!(status, "queued" | "running" | "retry_wait");
-    let attempts = if status == "queued" { 0 } else { 1 };
-    let started = if status == "queued" {
-        "NULL".to_owned()
-    } else {
-        created.to_string()
+    let started = (status != "queued").then_some(created);
+    let done = (!active).then_some(completed);
+    let error = matches!(status, "failed" | "retry_wait").then_some("interrupted");
+    let (series, movie) = match domain {
+        "tv" => ("1", "NULL"),
+        "movies" => ("NULL", "1"),
+        other => panic!("unknown domain {other}"),
     };
-    let done = if active {
-        "NULL".to_owned()
-    } else {
-        completed.to_string()
-    };
-    let error = if matches!(status, "failed" | "retry_wait") {
-        "'interrupted'"
-    } else {
-        "NULL"
-    };
-    let series = i64::from(domain == "tv");
-    let movie = i64::from(domain == "movies");
-    let common = format!(
-        "status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,id) VALUES('{status}',{attempts},0,{created},{started},{done},{error},'{id}'"
-    );
-    let sql = match table {
-        "commands" => format!(
-            "INSERT INTO commands(name,provider_id,media_type,provider_revision,items_observed,{common})"
-        ).replace("VALUES('", &format!("VALUES('refresh_downloads','{}','{domain}',1,0,'", Uuid::new_v4())),
+    let fetched = i64::from(status == "succeeded");
+    let (columns, values) = match table {
+        "commands" => (
+            "name,provider_id,media_type,provider_revision,items_observed",
+            format!("'refresh_downloads','{}','{domain}',1,0", Uuid::new_v4()),
+        ),
         "metadata_refresh_commands" => {
-            let (name, s, m, md) = if domain == "tv" {
-                ("refresh_series", "1", "NULL", "NULL")
+            let name = if domain == "tv" {
+                "refresh_series"
             } else {
-                ("refresh_movie", "NULL", "1", "1")
+                "refresh_movie"
             };
-            format!("INSERT INTO metadata_refresh_commands(name,media_type,series_id,movie_id,metadata_id,external_id,{common})")
-                .replace("VALUES('", &format!("VALUES('{name}','{domain}',{s},{m},{md},{},'", created.max(1)))
+            (
+                "name,media_type,series_id,movie_id,metadata_id,external_id",
+                format!(
+                    "'{name}','{domain}',{series},{movie},{movie},{}",
+                    created.max(1)
+                ),
+            )
         }
-        "blocklist_clear_commands" => format!(
-            "INSERT INTO blocklist_clear_commands(name,media_type,{common})"
-        ).replace("VALUES('", &format!("VALUES('clear_blocklist','{domain}','")),
-        "rss_commands" => format!(
-            "INSERT INTO rss_commands(name,media_type,indexer_id,indexer_revision,client_id,client_revision,fetch_complete,{common})"
-        ).replace("VALUES('", &format!("VALUES('rss_sync','{domain}','{}',1,'{}',1,{},'", Uuid::new_v4(), Uuid::new_v4(), i64::from(status == "succeeded"))),
-        "search_commands" => format!(
-            "INSERT INTO search_commands(mode,captured_target_json,media_type,requested_episode_id,requested_movie_id,indexer_id,indexer_revision,client_id,client_revision,fetch_complete,{common})"
-        ).replace("VALUES('", &format!("VALUES('interactive','{{}}','{domain}',{},{},'{}',1,'{}',1,{},'", if domain=="tv" {"1"} else {"NULL"}, if domain=="tv" {"NULL"} else {"1"}, Uuid::new_v4(), Uuid::new_v4(), i64::from(status == "succeeded"))),
-        "manual_import_commands" => format!(
-            "INSERT INTO manual_import_commands(batch_id,operation_id,{common})"
-        ).replace("VALUES('", &format!("VALUES('{}','{}','", Uuid::new_v4(), op_for(domain))),
-        "quality_reset_commands" => format!(
-            "INSERT INTO quality_reset_commands(media_type,reset_titles,definitions_reset,{common})"
-        ).replace("VALUES('", &format!("VALUES('{domain}',0,{},'", if status == "succeeded" { "0" } else { "NULL" })),
+        "blocklist_clear_commands" => ("name,media_type", format!("'clear_blocklist','{domain}'")),
+        "rss_commands" => (
+            "name,media_type,indexer_id,indexer_revision,client_id,client_revision,fetch_complete",
+            format!(
+                "'rss_sync','{domain}','{}',1,'{}',1,{fetched}",
+                Uuid::new_v4(),
+                Uuid::new_v4()
+            ),
+        ),
+        "search_commands" => (
+            "mode,captured_target_json,media_type,requested_episode_id,requested_movie_id,indexer_id,indexer_revision,client_id,client_revision,fetch_complete",
+            format!(
+                "'interactive','{{}}','{domain}',{series},{movie},'{}',1,'{}',1,{fetched}",
+                Uuid::new_v4(),
+                Uuid::new_v4()
+            ),
+        ),
+        "manual_import_commands" => (
+            "batch_id,operation_id",
+            format!("'{}','{}'", Uuid::new_v4(), op_for(domain)),
+        ),
+        "quality_reset_commands" => (
+            "media_type,reset_titles,definitions_reset",
+            format!(
+                "'{domain}',0,{}",
+                if status == "succeeded" { "0" } else { "NULL" }
+            ),
+        ),
         "rescan_commands" => {
             let extra = match status {
                 "succeeded" => "0,0,NULL",
                 "skipped" => "NULL,NULL,'root_empty'",
                 _ => "NULL,NULL,NULL",
             };
-            format!("INSERT INTO rescan_commands(media_type,series_id,movie_id,files_adopted,files_removed,skip_reason,{common})")
-                .replace("VALUES('", &format!("VALUES('{domain}',{},{},{extra},'", if series == 1 {"1"} else {"NULL"}, if movie == 1 {"1"} else {"NULL"}))
+            (
+                "media_type,series_id,movie_id,files_adopted,files_removed,skip_reason",
+                format!("'{domain}',{series},{movie},{extra}"),
+            )
         }
-        "recycle_bin_cleanup_commands" => format!(
-            "INSERT INTO recycle_bin_cleanup_commands(name,media_type,origin,outcome,{common})"
-        ).replace("VALUES('", &format!("VALUES('clean_up_recycle_bin','{domain}','manual',{},'", if status == "succeeded" { "'not_configured'" } else { "NULL" })),
-        "rename_commands" => format!(
-            "INSERT INTO rename_commands(name,media_type,{common})"
-        ).replace("VALUES('", &format!("VALUES('{}','{domain}','", if domain == "tv" { "rename_series" } else { "rename_movie" })),
+        "recycle_bin_cleanup_commands" => (
+            "name,media_type,origin,outcome",
+            format!(
+                "'clean_up_recycle_bin','{domain}','manual',{}",
+                if status == "succeeded" {
+                    "'not_configured'"
+                } else {
+                    "NULL"
+                }
+            ),
+        ),
+        "rename_commands" => {
+            let name = if domain == "tv" {
+                "rename_series"
+            } else {
+                "rename_movie"
+            };
+            ("name,media_type", format!("'{name}','{domain}'"))
+        }
         other => panic!("unknown table {other}"),
     };
-    c.execute(&sql, ())
-        .await
-        .unwrap_or_else(|e| panic!("{table} {status}: {e}\n{sql}"));
+    let sql = format!("INSERT INTO {table}({columns},status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,id)
+                       VALUES({values},?,?,0,?,?,?,?,?)");
+    c.execute(
+        &sql,
+        params![
+            status,
+            i64::from(started.is_some()),
+            created,
+            started,
+            done,
+            error,
+            id.clone()
+        ],
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{table} {status}: {e}\n{sql}"));
     id
 }
 async fn count(c: &Connection, table: &str, domain: &str) -> i64 {
