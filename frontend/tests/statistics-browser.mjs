@@ -20,18 +20,24 @@ try {
   await page.route(offline,r=>r.abort('internetdisconnected'));
   await page.reload();
   await movies.getByRole('alert').waitFor();
-  await tv.getByText('4',{exact:true}).waitFor();
+  await tv.locator('dl').getByText('4',{exact:true}).waitFor();
   await page.unroute(offline);
   await movies.getByRole('button',{name:'Retry statistics'}).click();
-  await movies.getByText('2',{exact:true}).waitFor();
+  await movies.locator('dl').getByText('2',{exact:true}).waitFor();
+  for (const section of [tv,movies]) {
+    for (const label of ['Quality profiles','Tags']) {
+      await section.getByText(label,{exact:true}).press('Enter');
+      await section.getByRole('table',{name:label}).getByRole('rowheader').first().waitFor();
+    }
+  }
   const filter=page.getByRole('searchbox',{name:'Filter titles',exact:true});
   await filter.fill('Harbor');await filter.press('Enter');
   await movies.getByText('No matching titles.').waitFor();
-  await tv.getByText('3',{exact:true}).waitFor();
+  await tv.locator('dl').getByText('3',{exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>innerWidth===390&&document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1440,height:900});
   await page.getByRole('button',{name:'Clear filter'}).click();
-  await movies.getByText('2',{exact:true}).waitFor();
+  await movies.locator('dl').getByText('2',{exact:true}).waitFor();
   assert.equal(new URL(page.url()).hash,'#/statistics');
   console.log('PASS filtered statistics, separate errors, scoped counts and phone reflow');
 } finally { await browser.close(); }

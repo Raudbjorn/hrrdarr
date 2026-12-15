@@ -1,5 +1,6 @@
 <script lang="ts">
   import type {EpisodeMonitoringPreset, LibraryItem, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
+  import {formatBytes} from './backup-view';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
@@ -63,18 +64,25 @@
     {#snippet title(item:LibraryItem)}
       <span class="name" id={`title-${domain}-${item.id}`}>{item.title}<small>{item.year??'Year unknown'}</small></span>
     {/snippet}
+    {#snippet details(item:LibraryItem)}
+      <span class="metadata">
+        <span>{item.settings.profile_name ?? 'No profile'}</span>
+        <small>{item.statistics.size_on_disk===null?'Size unknown':formatBytes(item.statistics.size_on_disk)}</small>
+      </span>
+    {/snippet}
     {#snippet facts(item:LibraryItem)}
       <span class="facts" id={`facts-${domain}-${item.id}`}>{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}<small>{item.monitored?'Monitored':'Unmonitored'}</small></span>
     {/snippet}
     {#if layout==='table'}
       <table aria-label={collection}>
-        <thead><tr><th scope="col">Select</th><th scope="col">Title</th><th scope="col">Files</th></tr></thead>
+        <thead><tr><th scope="col">Select</th><th scope="col">Title</th><th scope="col" class="extra">Profile and size</th><th scope="col">Files</th></tr></thead>
         <tbody>
           {#each page.items as item (item.id)}
             <tr>
               <td>{@render checkbox(item)}</td>
               <td><button class="item" disabled={locked} aria-current={selected===item.id?'true':undefined}
                 aria-labelledby={`title-${domain}-${item.id} facts-${domain}-${item.id}`} onclick={()=>onselect(item.id)}>{@render title(item)}</button></td>
+              <td class="extra">{@render details(item)}</td>
               <td>{@render facts(item)}</td>
             </tr>
           {/each}
@@ -94,6 +102,7 @@
               </span>
               {@render title(item)}
               {@render facts(item)}
+              {@render details(item)}
             </button>
           </li>
         {/each}
@@ -128,6 +137,8 @@
   th:last-child,td:last-child{width:min(35%,8rem);text-align:end}td{border-top:1px solid #d7e0e7}
   .item{width:100%;border:0;text-align:start;font-size:1rem;padding:.65rem}
   .name{font-weight:650;overflow-wrap:anywhere}.facts{font-size:.9rem}small{display:block;color:#4b6173;font-weight:400}
+  .metadata{overflow-wrap:anywhere;font-size:.9rem}
+  @container(max-width:36rem){.extra{display:none}}
   .posters{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,9rem),1fr));gap:.75rem}
   .posters li{position:relative;min-width:0}.posters input{position:absolute;top:1rem;left:1rem;z-index:1}
   .posters .item{display:flex;flex-direction:column;align-items:start;gap:.6rem}

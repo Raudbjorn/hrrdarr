@@ -176,6 +176,16 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
     ] {
         assert_eq!(request(addr, "GET", path, "").await.0, status);
     }
+    // Two matching aliases on one movie must not inflate any group.
+    let (status, filtered) = request(addr, "GET", "/api/v1/movies/statistics?q=Harbor", "").await;
+    assert_eq!(status, 200, "{filtered}");
+    assert_eq!(filtered["titles"], 2);
+    assert_eq!(
+        filtered["profiles"],
+        json!([{"id":null,"name":null,"titles":2,"files":0,"bytes":0}])
+    );
+    assert_eq!(filtered["tags"], filtered["profiles"]);
+    assert_eq!(filtered["qualities"], json!([]));
     for (route, domain, other) in [("tv/series", "tv", "movies"), ("movies", "movies", "tv")] {
         for (query, total, ids) in [
             ("q=match&sort=title&limit=1", 3, vec![2]),
@@ -303,11 +313,30 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     assert_eq!(stats["file_count"], 2);
     assert_eq!(stats["size_on_disk"], 150);
     assert_eq!(stats["season_count"], 1);
+    conn.execute_batch(&format!("INSERT INTO tags(id,media_type,label) VALUES(1,'tv','shared'),(2,'tv','second'),(3,'movies','shared');
+        INSERT INTO series_tags(series_id,tag_id) VALUES({sid},1),({sid},2);
+        INSERT INTO movie_tags(movie_id,tag_id) VALUES({mid},3);
+        UPDATE file_metadata SET quality_id=7 WHERE media_type='tv';")).await?;
     let (status, totals) = request(address, "GET", "/api/v1/tv/statistics", "").await;
     assert_eq!(status, 200, "{totals}");
     assert_eq!(totals["episodes"], 3);
     assert_eq!(totals["files"], 2, "shared files are counted only once");
     assert_eq!(totals["bytes"], 150);
+    assert_eq!(
+        totals["profiles"],
+        json!([{"id":1,"name":"TV","titles":1,"files":2,"bytes":150}])
+    );
+    assert_eq!(totals["qualities"][0]["id"], 7);
+    assert_eq!(totals["qualities"][0]["titles"], 1);
+    assert_eq!(totals["qualities"][0]["files"], 2);
+    // Overlapping tags count each file once per group, never twice in the summary.
+    assert_eq!(
+        totals["tags"],
+        json!([
+            {"id":2,"name":"second","titles":1,"files":2,"bytes":150},
+            {"id":1,"name":"shared","titles":1,"files":2,"bytes":150}
+        ])
+    );
     // Setting an unchanged season flag preserves the individual episode override.
     for patch in [
         json!({"monitored":false}),
@@ -492,9 +521,23 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     assert_eq!(totals["files"], 1);
     assert!(totals["bytes"].is_null());
     assert!(totals["episodes"].is_null());
+    assert_eq!(
+        totals["qualities"],
+        json!([{"id":null,"name":null,"titles":1,"files":1,"bytes":null}])
+    );
+    assert_eq!(
+        totals["tags"],
+        json!([
+            {"id":null,"name":null,"titles":1,"files":0,"bytes":0},
+            {"id":3,"name":"shared","titles":1,"files":1,"bytes":null}
+        ])
+    );
     let (_, empty) = request(address, "GET", "/api/v1/movies/statistics?q=absent-919", "").await;
     assert_eq!(empty["titles"], 0);
     assert_eq!(empty["bytes"], 0);
+    for key in ["profiles", "qualities", "tags"] {
+        assert_eq!(empty[key], json!([]));
+    }
     let (status, updated) = request(address,"PUT",&format!("{movies}/bulk"),&json!({"items":[{"id":mid,"patch":{"minimum_availability":null}},{"id":second_id,"patch":{"minimum_availability":"in_cinemas"}}]}).to_string()).await;
     assert_eq!(status, 200, "{updated}");
     assert!(updated[0]["settings"]["minimum_availability"].is_null());

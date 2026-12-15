@@ -518,6 +518,18 @@ pub struct LibraryTotals {
     episodes: Option<i64>,
     files: i64,
     bytes: Option<i64>,
+    profiles: Vec<LibraryBreakdown>,
+    qualities: Vec<LibraryBreakdown>,
+    tags: Vec<LibraryBreakdown>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct LibraryBreakdown {
+    id: Option<i64>,
+    name: Option<String>,
+    titles: i64,
+    files: i64,
+    bytes: Option<i64>,
 }
 
 #[derive(Deserialize, ts_rs::TS)]
@@ -561,33 +573,84 @@ async fn statistics(
             "movie_file_id",
         ),
     };
+    // Aggregate files before joining tags. A shared file counts once per tag and once overall.
+    const MAX_GROUPS: usize = 4096;
     let sql = format!(
         "WITH owners AS (
-        SELECT r.id,r.monitored FROM {} r {join} WHERE ?1 IS NULL OR {}
-    ) SELECT (SELECT count(*) FROM owners),(SELECT count(*) FROM owners WHERE monitored=1),
-        {episodes},count(*),CASE WHEN count(*)=count(meta.size) THEN coalesce(sum(meta.size),0) END
-        FROM {files} f JOIN owners ON owners.id=f.{}
-        LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2 WHERE {}",
-        d.table(),
-        title_filter(d, 1),
-        d.target(),
-        crate::media_files::active_file_sql(d.name())
+            SELECT r.id,r.monitored,s.quality_profile_id FROM {table} r {join}
+            LEFT JOIN library_settings s ON s.{owner}=r.id AND s.media_type=?2
+            WHERE ?1 IS NULL OR {filter}
+        ), active AS (
+            SELECT f.{owner} AS owner,meta.quality_id,meta.size FROM {files} f
+            JOIN owners ON owners.id=f.{owner}
+            LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2
+            WHERE {active}
+        ), per_title AS (
+            SELECT o.id,o.monitored,o.quality_profile_id,count(a.owner) AS files,
+                   CASE WHEN count(a.owner)=count(a.size) THEN coalesce(sum(a.size),0) END AS bytes
+            FROM owners o LEFT JOIN active a ON a.owner=o.id GROUP BY o.id
+        )
+        SELECT 'all' AS kind,NULL AS id,NULL AS name,count(*) AS titles,
+               coalesce(sum(files),0),CASE WHEN count(*)=count(bytes) THEN coalesce(sum(bytes),0) END,
+               coalesce(sum(monitored),0),{episodes} FROM per_title
+        UNION ALL
+        SELECT 'profile',p.id,p.name,count(*),sum(t.files),{size},NULL,NULL FROM per_title t
+            LEFT JOIN quality_profiles p ON p.id=t.quality_profile_id AND p.media_type=?2 GROUP BY p.id
+        UNION ALL
+        SELECT 'quality',q.quality_id,q.title,count(DISTINCT a.owner),count(*),
+               CASE WHEN count(*)=count(a.size) THEN sum(a.size) END,NULL,NULL FROM active a
+            LEFT JOIN quality_definitions q ON q.quality_id=a.quality_id AND q.media_type=?2 GROUP BY q.quality_id
+        UNION ALL
+        SELECT 'tag',g.id,g.label,count(*),sum(t.files),{size},NULL,NULL FROM per_title t
+            LEFT JOIN {tags} x ON x.{owner}=t.id
+            LEFT JOIN tags g ON g.id=x.tag_id AND g.media_type=?2 GROUP BY g.id
+        ORDER BY kind,name,id LIMIT {limit}",
+        table=d.table(),
+        owner=d.target(),
+        filter=title_filter(d, 1),
+        active=crate::media_files::active_file_sql(d.name()),
+        tags=if d == Domain::Tv { "series_tags" } else { "movie_tags" },
+        size="CASE WHEN count(*)=count(t.bytes) THEN sum(t.bytes) END",
+        limit=MAX_GROUPS+2,
     );
     let c = ctx.db.connect().await?;
-    let row = c
-        .query(&sql, params![term, d.name()])
-        .await?
-        .next()
-        .await?
-        .ok_or_else(missing)?;
-    Ok(Json(LibraryTotals {
+    let mut rows = c.query(&sql, params![term, d.name()]).await?;
+    let row = rows.next().await?.ok_or_else(missing)?;
+    let mut result = LibraryTotals {
         media_type: d,
-        titles: row.get(0)?,
-        monitored: row.get(1)?,
-        episodes: row.get(2)?,
-        files: row.get(3)?,
-        bytes: row.get(4)?,
-    }))
+        titles: row.get(3)?,
+        monitored: row.get(6)?,
+        episodes: row.get(7)?,
+        files: row.get(4)?,
+        bytes: row.get(5)?,
+        profiles: Vec::new(),
+        qualities: Vec::new(),
+        tags: Vec::new(),
+    };
+    while let Some(row) = rows.next().await? {
+        if result.profiles.len() + result.qualities.len() + result.tags.len() >= MAX_GROUPS {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "statistics_group_limit",
+                "Too many groups. Narrow the title filter.",
+            ));
+        }
+        let groups = match row.get::<String>(0)?.as_str() {
+            "profile" => &mut result.profiles,
+            "quality" => &mut result.qualities,
+            "tag" => &mut result.tags,
+            _ => return Err(bad("Invalid statistics group")),
+        };
+        groups.push(LibraryBreakdown {
+            id: row.get(1)?,
+            name: row.get(2)?,
+            titles: row.get(3)?,
+            files: row.get(4)?,
+            bytes: row.get(5)?,
+        });
+    }
+    budget(&result)?;
+    Ok(Json(result))
 }
 
 async fn list(

@@ -18,6 +18,16 @@ Open **Statistics** (`#/statistics`) for title, monitoring, episode, active
 file and recorded size totals across all matching pages. TV and movies load
 independently. If any file has no recorded size, its library total is unknown.
 A shared episode file contributes one file and one size, not one per episode.
+Expand Quality profiles, File qualities or Tags to see the distinct titles,
+active files and recorded size in each group. A title with multiple tags or
+file qualities appears in each applicable group. Unassigned profiles and
+untagged titles are included even when no files are present. An unknown file
+size affects only groups containing that file. Narrow the title filter if
+the result exceeds 4,096 groups across the three breakdowns.
+
+The poster view and wide table show the selected profile and recorded file
+size. Poster tiles use a local API image when supplied and show title initials
+when absent or unreadable. The movie catalog currently has no poster field.
 
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular
