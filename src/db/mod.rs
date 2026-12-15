@@ -994,10 +994,11 @@ async fn check_import_upgrade(
         let sql = format!("SELECT EXISTS(
             SELECT 1 FROM {table} r JOIN import_journal j ON j.operation_id=r.operation_id
             JOIN operations o ON o.id=r.operation_id
-            WHERE j.phase!='complete' AND r.retirement_state='pending' AND r.old_file_json IS NOT NULL
+            WHERE j.phase!='complete' AND r.retirement_state IN ('pending','quarantined') AND r.old_file_json IS NOT NULL
             AND (json_type(r.old_file_json,'$.sha256') IS NOT 'text'
-                OR (r.retirement_json IS NOT NULL AND json_type(r.retirement_json,'$.generation') IS NOT 'object'))
-            AND (json_extract(r.old_file_json,'$.path')=o.destination OR NOT EXISTS(
+                OR ((r.retirement_state='quarantined' OR r.retirement_json IS NOT NULL)
+                    AND json_type(r.retirement_json,'$.generation') IS NOT 'object'))
+            AND (r.retirement_state='quarantined' OR json_extract(r.old_file_json,'$.path')=o.destination OR NOT EXISTS(
                 SELECT 1 FROM episodes e WHERE o.media_type='episode'
                 AND e.episode_file_id=r.old_episode_file_id AND {outside_selection})))");
         if scalar(conn,&sql).await? != 0 {
@@ -1406,6 +1407,28 @@ pub(crate) mod tests {
                     .to_string()
                     .contains("original digest")
             );
+            // Retirement has moved the original, but recycle settlement still needs both proofs.
+            c.execute_batch(&format!(r#"UPDATE {table} SET retirement_state='quarantined',retirement_json='{{"directory":{{}}}}'"#)).await?;
+            assert!(check().await.is_err());
+            c.execute_batch(&format!(
+                r#"UPDATE {table} SET old_file_json='{{"path":"old","sha256":"recorded"}}'"#
+            ))
+            .await?;
+            assert!(check().await.is_err(), "missing retirement generation");
+            c.execute_batch(&format!(
+                r#"UPDATE {table} SET retirement_json='{{"generation":{{}}}}'"#
+            ))
+            .await?;
+            check().await?;
+            c.execute_batch(&format!(
+                r#"UPDATE {table} SET old_file_json='{{"path":"old"}}'"#
+            ))
+            .await?;
+            assert!(check().await.is_err(), "missing original digest");
+            c.execute_batch("UPDATE import_journal SET phase='complete'")
+                .await?;
+            check().await?;
+            c.execute_batch(&format!("UPDATE import_journal SET phase='committed'; UPDATE {table} SET retirement_state='pending',retirement_json=NULL")).await?;
             c.execute_batch("INSERT INTO episodes VALUES(2,4)").await?;
             check().await?;
             if table == "scan_import_replacements" {
