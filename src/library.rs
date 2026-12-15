@@ -1,4 +1,5 @@
 //! Paths are declarations unless a selected catalog add explicitly names a local root.
+pub(crate) mod covers;
 mod folder;
 pub mod refresh;
 use crate::db::Database;
@@ -431,6 +432,10 @@ pub fn router(db: Arc<Database>) -> Router {
         .route("/api/v1/tv/series/bulk", put(bulk))
         .route("/api/v1/tv/series/editor", put(editor))
         .route("/api/v1/tv/series/{id}", get(detail).put(update))
+        .route(
+            "/api/v1/tv/series/{id}/artwork/{filename}",
+            get(covers::read),
+        )
         .route("/api/v1/series", get(legacy))
         .with_state(Context {
             db: db.clone(),
@@ -446,6 +451,7 @@ pub fn router(db: Arc<Database>) -> Router {
             get(alternative_titles),
         )
         .route("/api/v1/movies/{id}", get(detail).put(update))
+        .route("/api/v1/movies/{id}/artwork/{filename}", get(covers::read))
         .with_state(Context {
             db,
             domain: Domain::Movies,
