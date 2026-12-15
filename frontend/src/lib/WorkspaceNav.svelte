@@ -40,6 +40,7 @@
         {@render link('Add', `#/add/${domain}`)}
         {@render link('Import existing', hashFor('import-existing'))}
         {@render link('Collections', hashFor('collections'))}
+        {@render link('Statistics', hashFor('statistics'))}
       </div>
       <div class="section">
         {@render link('Calendar', hashFor('calendar'))}

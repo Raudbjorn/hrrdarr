@@ -13,6 +13,7 @@
   import LibraryTagsPanel from './lib/LibraryTagsPanel.svelte';
   import CreateTags from './lib/CreateTags.svelte';
   import LibraryList from './lib/LibraryList.svelte';
+  import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import type { EpisodeMonitoringPreset } from './lib/api.generated';
   import LibraryDestination from './lib/LibraryDestination.svelte';
@@ -63,6 +64,7 @@
   let content: HTMLElement;
   let settingsDirty = $state(false);
   const labels: Partial<Record<ViewId,string>> = {
+    statistics:'Statistics',
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
     'import-existing':'Import existing', calendar:'Calendar', collections:'Collections',
     'wanted-missing':'Missing', 'wanted-cutoff':'Cutoff unmet', activity:'Queue',
@@ -457,6 +459,7 @@
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
   {#if view === 'rss'}<RssPanel />{/if}
   {#if view === 'calendar'}<CalendarPanel />{/if}
+  {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
   {#if view === 'collections'}<CollectionsPanel />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}

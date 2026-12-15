@@ -709,6 +709,10 @@ export type LibrarySort = "title" | "year" | "added";
 
 export type LibraryStatistics = { total_episode_count: number | null, episode_count: number | null, episode_file_count: number | null, file_count: number, known_size_file_count: number, size_on_disk: number | null, season_count: number | null, };
 
+export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, files: number, bytes: number | null, };
+
+export type LibraryTotalsQuery = { q?: string, };
+
 export type LibraryUpdate = { id: number, patch: LibraryPatch, };
 
 export type LookupResult = { media_type: MediaDomain, external_id: number, title: string, year: number | null, imdb_id: string | null, };

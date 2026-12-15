@@ -14,6 +14,11 @@ record never falls back to a same-number title in the other library.
 Movie filters also match stored alternative titles. A movie appears only once,
 even if several of its names match, and sorts by its main title.
 
+Open **Statistics** (`#/statistics`) for title, monitoring, episode, active
+file and recorded size totals across all matching pages. TV and movies load
+independently. If any file has no recorded size, its library total is unknown.
+A shared episode file contributes one file and one size, not one per episode.
+
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular
 season without enabling the whole season. Future includes undated episodes and

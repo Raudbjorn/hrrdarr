@@ -421,6 +421,7 @@ pub struct LegacySeries {
 
 pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
+        .route("/api/v1/tv/statistics", get(statistics))
         .route("/api/v1/tv/series", get(list).post(create))
         .route("/api/v1/tv/series/bulk", put(bulk))
         .route("/api/v1/tv/series/editor", put(editor))
@@ -431,6 +432,7 @@ pub fn router(db: Arc<Database>) -> Router {
             domain: Domain::Tv,
         });
     let movies = Router::new()
+        .route("/api/v1/movies/statistics", get(statistics))
         .route("/api/v1/movies", get(list).post(create))
         .route("/api/v1/movies/bulk", put(bulk))
         .route("/api/v1/movies/editor", put(editor))
@@ -500,6 +502,86 @@ fn budget<T: Serialize>(value: &T) -> Result<()> {
 const STORED_PATH: &str = "CASE WHEN instr(r.path,'//')=0 THEN rtrim(r.path,'/')
     ELSE rtrim(replace(replace(replace(r.path,'/','/'||char(1)),char(1)||'/',''),char(1),''),'/') END";
 
+#[derive(Serialize, ts_rs::TS)]
+pub struct LibraryTotals {
+    media_type: Domain,
+    titles: i64,
+    monitored: i64,
+    episodes: Option<i64>,
+    files: i64,
+    bytes: Option<i64>,
+}
+
+#[derive(Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryTotalsQuery {
+    #[ts(optional)]
+    q: Option<String>,
+}
+
+fn title_filter(domain: Domain, parameter: usize) -> String {
+    match domain {
+        Domain::Tv => format!("instr(lower(r.title),lower(?{parameter}))>0"),
+        Domain::Movies => format!(
+            "(instr(lower(m.title),lower(?{parameter}))>0 OR EXISTS(
+            SELECT 1 FROM movie_alternative_titles a WHERE a.metadata_id=m.id
+            AND instr(lower(a.title),lower(?{parameter}))>0))"
+        ),
+    }
+}
+
+async fn statistics(
+    State(ctx): State<Context>,
+    q: std::result::Result<Query<LibraryTotalsQuery>, QueryRejection>,
+) -> Result<Json<LibraryTotals>> {
+    let term = q.map_err(|_| bad("Invalid statistics query"))?.0.q;
+    if let Some(value) = &term {
+        title(Some(value))?;
+    }
+    let d = ctx.domain;
+    let (join, episodes, files, key) = match d {
+        Domain::Tv => (
+            "",
+            "(SELECT count(*) FROM episodes JOIN owners ON owners.id=episodes.series_id)",
+            "episode_files",
+            "episode_file_id",
+        ),
+        Domain::Movies => (
+            "JOIN movie_metadata m ON m.id=r.metadata_id",
+            "NULL",
+            "movie_files",
+            "movie_file_id",
+        ),
+    };
+    let sql = format!(
+        "WITH owners AS (
+        SELECT r.id,r.monitored FROM {} r {join} WHERE ?1 IS NULL OR {}
+    ) SELECT (SELECT count(*) FROM owners),(SELECT count(*) FROM owners WHERE monitored=1),
+        {episodes},count(*),CASE WHEN count(*)=count(meta.size) THEN coalesce(sum(meta.size),0) END
+        FROM {files} f JOIN owners ON owners.id=f.{}
+        LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2 WHERE {}",
+        d.table(),
+        title_filter(d, 1),
+        d.target(),
+        crate::media_files::active_file_sql(d.name())
+    );
+    let c = ctx.db.connect().await?;
+    let row = c
+        .query(&sql, params![term, d.name()])
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?;
+    Ok(Json(LibraryTotals {
+        media_type: d,
+        titles: row.get(0)?,
+        monitored: row.get(1)?,
+        episodes: row.get(2)?,
+        files: row.get(3)?,
+        bytes: row.get(4)?,
+    }))
+}
+
 async fn list(
     State(ctx): State<Context>,
     q: std::result::Result<Query<Page>, QueryRejection>,
@@ -546,14 +628,8 @@ async fn list(
     let facts = if ctx.domain == Domain::Tv { "r" } else { "m" };
     if let Some(term) = q.q {
         title(Some(&term))?;
-        let parameter = values.len() + 1;
-        filter.push_str(&format!(
-            " AND (instr(lower({facts}.title),lower(?{parameter}))>0"
-        ));
-        if ctx.domain == Domain::Movies {
-            filter.push_str(&format!(" OR EXISTS(SELECT 1 FROM movie_alternative_titles a WHERE a.metadata_id=m.id AND instr(lower(a.title),lower(?{parameter}))>0)"));
-        }
-        filter.push(')');
+        filter.push_str(" AND ");
+        filter.push_str(&title_filter(ctx.domain, values.len() + 1));
         values.push(Value::Text(term));
     }
     let direction = if q.descending.unwrap_or(false) {

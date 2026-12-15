@@ -277,6 +277,11 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     assert_eq!(stats["file_count"], 2);
     assert_eq!(stats["size_on_disk"], 150);
     assert_eq!(stats["season_count"], 1);
+    let (status, totals) = request(address, "GET", "/api/v1/tv/statistics", "").await;
+    assert_eq!(status, 200, "{totals}");
+    assert_eq!(totals["episodes"], 3);
+    assert_eq!(totals["files"], 2, "shared files are counted only once");
+    assert_eq!(totals["bytes"], 150);
     // Setting an unchanged season flag preserves the individual episode override.
     for patch in [
         json!({"monitored":false}),
@@ -456,6 +461,14 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     let (_, item) = request(address, "GET", &format!("{movies}/{mid}"), "").await;
     assert!(item["statistics"]["size_on_disk"].is_null());
     assert_eq!(item["statistics"]["known_size_file_count"], 0);
+    let (status, totals) = request(address, "GET", "/api/v1/movies/statistics", "").await;
+    assert_eq!(status, 200, "{totals}");
+    assert_eq!(totals["files"], 1);
+    assert!(totals["bytes"].is_null());
+    assert!(totals["episodes"].is_null());
+    let (_, empty) = request(address, "GET", "/api/v1/movies/statistics?q=absent-919", "").await;
+    assert_eq!(empty["titles"], 0);
+    assert_eq!(empty["bytes"], 0);
     let (status, updated) = request(address,"PUT",&format!("{movies}/bulk"),&json!({"items":[{"id":mid,"patch":{"minimum_availability":null}},{"id":second_id,"patch":{"minimum_availability":"in_cinemas"}}]}).to_string()).await;
     assert_eq!(status, 200, "{updated}");
     assert!(updated[0]["settings"]["minimum_availability"].is_null());
