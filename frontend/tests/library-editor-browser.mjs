@@ -26,6 +26,42 @@ async function save(action,path) {
   assert.equal(reply.status(),200,await reply.text());
   return reply.request().postDataJSON();
 }
+// Hold the PUT until Refresh library has read the old rows, then deliver the
+// older GET after the successful write. Both responses come from the real API.
+async function saveDuringRefresh(action,path,profile) {
+  const write=origin+'/api/v1/'+path+'/editor';
+  const list=url=>url.pathname==='/api/v1/'+path;
+  const allowWrite=Promise.withResolvers(), deliverRead=Promise.withResolvers();
+  await page.route(write, async route=>{
+    await allowWrite.promise;
+    await route.continue();
+  });
+  await page.route(list, async route=>{
+    const response=await route.fetch();
+    allowWrite.resolve();
+    await deliverRead.promise;
+    await route.fulfill({response});
+  });
+  try {
+    const started=page.waitForRequest(write);
+    const saved=save(action,path+'/editor');
+    await started;
+    await button(collection,'Refresh library').click();
+    const request=await saved;
+    await page.getByText('Saved settings for 2 selected titles.',{exact:true}).waitFor();
+    assert.equal(await collection.getByText(profile.name,{exact:true}).count(),2);
+    deliverRead.resolve();
+    await collection.and(page.locator('[aria-busy="false"]')).waitFor();
+    assert.equal(await collection.getByText(profile.name,{exact:true}).count(),2,
+      'An older collection response must preserve both newly assigned profiles');
+    return request;
+  } finally {
+    allowWrite.resolve();
+    deliverRead.resolve();
+    await page.unroute(write);
+    await page.unroute(list);
+  }
+}
 try {
   const seed=await page.request.post(origin+'/api/fixture/season-editor-seed');
   assert.equal(seed.status(),200,await seed.text());
@@ -45,6 +81,22 @@ try {
   await detail.getByText('Edit multiple seasons',{exact:true}).press('Enter');
   await button(seasons,'Monitor all seasons').click();
   await seasons.getByLabel(/^Season 1/).selectOption('unmonitor');
+  // Episode paging reloads the title. The mixed selection belongs to that
+  // series and must still be editable after the child component remounts.
+  await button(detail,'Next episodes').click();
+  await detail.getByRole('checkbox',{name:'Select S2 E23 Harbor followup 23'}).waitFor();
+  assert.ok(await button(seasons,'Save season changes (3)').isVisible(),
+    'The mixed season draft must survive paging');
+  await button(detail,'Previous episodes').click();
+  await button(seasons,'Save season changes (3)').waitFor();
+  assert.ok(await button(detail,'Season 1: monitored').isDisabled(),
+    'An individual season edit must not overwrite a pending mixed selection');
+  const other=collection.getByRole('button',{name:/^Calendar Daily/});
+  let discard='';
+  page.once('dialog',async dialog=>{discard=dialog.message();await dialog.dismiss();});
+  await other.click();
+  assert.equal(discard,'Discard unsaved season changes?');
+  assert.ok(await button(seasons,'Save season changes (3)').isVisible());
   const mixed=await save(button(seasons,'Save season changes (3)'),'tv/series/'+series.harbor);
   assert.deepEqual(mixed.seasons,[{number:0,monitored:true},{number:1,monitored:false},{number:2,monitored:true}]);
   const all=async()=> (await api('episodes?series_id='+series.harbor+'&limit=100')).items;
@@ -65,6 +117,19 @@ try {
   assert.deepEqual(second.episode_ids,rows.slice(25).map(e=>e.id));
   for(const [i,e] of (await all()).entries()) assert.equal(e.monitored,i<25&&(e.season!==1||e.id===episodes.pilot));
   assert.equal((await api('tv/series/'+series.harbor)).seasons.find(s=>s.number===1).monitored,false);
+
+  // Confirmation must clear the previous owner's choices, including on return.
+  await detail.getByText('Edit multiple seasons',{exact:true}).press('Enter');
+  await seasons.getByLabel(/^Specials/).selectOption('unmonitor');
+  assert.ok(await button(seasons,'Save season changes (1)').isVisible());
+  let confirmed='';
+  page.once('dialog',async dialog=>{confirmed=dialog.message();await dialog.accept();});
+  await other.click();
+  assert.equal(confirmed,'Discard unsaved season changes?');
+  await detail.getByRole('heading',{name:'Calendar Daily',exact:true}).waitFor();
+  await collection.getByRole('button',{name:/^Calendar Harbor/}).click();
+  await detail.getByText('Edit multiple seasons',{exact:true}).press('Enter');
+  assert.ok(await button(seasons,'Reset changes').isDisabled());
 
   for(const domain of ['tv','movies']) {
     const isTv=domain==='tv';
@@ -101,7 +166,7 @@ try {
       patch.minimum_availability='released';
     }
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    const bulk=await save(button(editor,'Save selected titles'),path+'/editor');
+    const bulk=await saveDuringRefresh(button(editor,'Save selected titles'),path,profile);
     assert.deepEqual(bulk.patch,patch);
     assert.deepEqual(bulk.ids.sort(),[series.harbor,series.daily].sort());
     await page.getByText('Saved settings for 2 selected titles.',{exact:true}).waitFor();
@@ -109,6 +174,15 @@ try {
       for(const [key,value] of Object.entries(patch)) assert.equal(item.settings[key],value);
     }
     if(isTv) assert.equal((await api('movies/'+movies.triple)).settings.quality_profile_id,null);
+
+    // The local edit protects only the overlapping read. A later refresh must
+    // observe a profile removed through a separate API request.
+    const later=await page.request.put(origin+'/api/v1/'+path+'/'+bulk.ids[0],{data:{quality_profile_id:null}});
+    assert.equal(later.status(),200,await later.text());
+    await button(collection,'Refresh library').click();
+    await collection.and(page.locator('[aria-busy="false"]')).waitFor();
+    assert.equal(await collection.getByText(profile.name,{exact:true}).count(),1);
+
     await button(collection,'Select titles on this page').click();
     if (isTv) {
       // Equal numeric IDs do not make a movie response a valid TV assignment.

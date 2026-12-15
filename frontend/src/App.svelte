@@ -1,7 +1,7 @@
 <script lang="ts">
   import MediaFilesPanel from './lib/MediaFilesPanel.svelte';
   import MovieRenamePreviewPanel from './lib/MovieRenamePreviewPanel.svelte';
-  import SeasonEditor from './lib/SeasonEditor.svelte';
+  import SeasonEditor, {type SeasonChoices} from './lib/SeasonEditor.svelte';
   import SeriesRenamePanel from './lib/SeriesRenamePanel.svelte';
   import ReleaseProfilesPanel from './lib/ReleaseProfilesPanel.svelte';
   import DelayProfilesPanel from './lib/DelayProfilesPanel.svelte';
@@ -71,6 +71,9 @@
   let acceptedHash = '';
   let content: HTMLElement;
   let settingsDirty = $state(false);
+  // The detail unmounts while paging through a series. Keep its draft with the owner.
+  let seasonChoices = $state<SeasonChoices>({});
+  const seasonDirty = $derived(Object.values(seasonChoices).some(Boolean));
   const labels: Partial<Record<ViewId,string>> = {
     statistics:'Statistics',
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
@@ -121,9 +124,10 @@
       if ((changesOwner || closeAdd || (next.kind==='add' && !adding)) && libraryLocked) return false;
       if (closeAdd && (choice || term) && !window.confirm('Discard the current add form?')) return false;
       if (changesOwner && settingsDirty && !window.confirm('Discard unsaved library settings?')) return false;
+      if (changesOwner && seasonDirty && !window.confirm('Discard unsaved season changes?')) return false;
       if (changesOwner && !admitFileOwner(next.domain,nextId)) return false;
       if (changesOwner) {
-        settingsDirty=false;
+        settingsDirty=false; seasonChoices={};
         selectionOwner=null; selected=null; fileTarget=null; searchTarget=null;
         ++detailVersion; detailLoading=false; episodes=[]; episodeId=null;
         notice=''; error='';
@@ -277,18 +281,20 @@
   function fields(item: LibraryItem) { profileId = item.settings.quality_profile_id; seriesType = item.settings.series_type ?? ''; seasonFolder = item.settings.season_folder === null ? '' : String(item.settings.season_folder); sceneNumbering = item.settings.use_scene_numbering === null ? '' : String(item.settings.use_scene_numbering); newItems = item.settings.monitor_new_items ?? ''; availability = item.settings.minimum_availability ?? ''; }
   // Track only writes that land during the current reads. A fresh read starts
   // with no overrides, so later changes from other clients remain observable.
-  let pendingListFlags = new Map<number,boolean>();
+  const pendingListEdits = new Map<number, {monitored:boolean; settings?:LibraryItem['settings']}>();
   let pendingDetailFlag:boolean|undefined;
   let bulkError=$state('');
   async function load(offset = 0) {
-    pendingListFlags.clear();
+    pendingListEdits.clear();
     const version = ++listVersion, scope = domain; loading = true; error = '';
     const result = await listLibrary(scope, offset, libraryQuery());
     if (!alive || version !== listVersion) return;
     loading = false;
     if (result.ok) {
-      page={...result.data,items:result.data.items.map(item=>pendingListFlags.has(item.id)
-        ? {...item,monitored:pendingListFlags.get(item.id)!} : item)};
+      page={...result.data,items:result.data.items.map(item=>{
+        const edit=pendingListEdits.get(item.id);
+        return edit ? {...item,...edit} : item;
+      })};
     } else error=result.error;
   }
   async function loadProfiles(offset = 0) {
@@ -330,7 +336,7 @@
   }
   async function monitorTitles(ids:number[], patch:LibraryPatch) {
     const settingsEdit=Object.keys(patch).some(key=>key!=='monitored');
-    if (libraryLocked || !ids.length || !page || (settingsEdit && (settingsDirty || detailLoading)) ||
+    if (libraryLocked || !ids.length || !page || (settingsEdit && (settingsDirty || seasonDirty || detailLoading)) ||
         !ids.every(id=>page?.items.some(item=>item.id===id && item.media_type===domain))) return false;
     ++importReadEpoch;
     const scope=domain;
@@ -355,7 +361,15 @@
       return false;
     }
     const updated=new Map(result.data.map(item=>[item.id,item]));
-    if(loading)for(const item of result.data)pendingListFlags.set(item.id,item.monitored);
+    if(loading)for(const item of result.data) {
+      // An older GET may still own the page order and statistics. Preserve
+      // settings acknowledged during that read, even across a later flag edit.
+      pendingListEdits.set(item.id,{
+        ...pendingListEdits.get(item.id),
+        monitored:item.monitored,
+        ...(settingsEdit ? {settings:item.settings} : {}),
+      });
+    }
     if(detailLoading && selectionOwner && updated.has(selectionOwner.id))
       pendingDetailFlag=updated.get(selectionOwner.id)!.monitored;
     if(page)page={...page,items:page.items.map(item=>updated.get(item.id)??item)};
@@ -451,6 +465,7 @@
     const result = await updateLibrary(item.media_type, item.id, patch); saving = false;
     if (!alive || version !== detailVersion) return;
     if (!result.ok) {error = result.error; return;}
+    if(patch.seasons)seasonChoices={};
     notice = 'Changes saved.'; await select(item.id, episodeOffset); void load(page?.offset ?? 0);
   }
   async function monitorSelectedEpisodes(monitored:boolean) {
@@ -636,7 +651,7 @@
         {#if view === 'library'}{#key `${selected.media_type}:${selected.id}`}<MetadataRefreshPanel target={selected.media_type === 'tv' ? {media_type:'tv',series_id:selected.id} : {media_type:'movies',movie_id:selected.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
         {#if view === 'library' && selected.media_type === 'movies'}{#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}{/if}
         <details><summary>Library settings</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
-          <fieldset disabled={saving}>
+          <fieldset disabled={saving||seasonDirty}>
           {#if domain === 'tv'}<label>Series type<select aria-label="Series type" bind:value={seriesType}><option value="">Unknown</option><option value="standard">Standard</option><option value="daily">Daily</option><option value="anime">Anime</option></select></label><label>Season folders<select aria-label="Season folders" bind:value={seasonFolder}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Scene numbering<select aria-label="Scene numbering" bind:value={sceneNumbering}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Monitor new seasons<select aria-label="Monitor new seasons" bind:value={newItems}><option value="">Unknown</option><option value="all">All</option><option value="none">None</option></select></label>
           {:else}<label>Minimum availability<select aria-label="Minimum availability" bind:value={availability}><option value="">Unknown</option><option value="tba">To be announced</option><option value="announced">Announced</option><option value="in_cinemas">In cinemas</option><option value="released">Released</option></select></label><p>Background release decisions use this policy and the known release dates.</p>{/if}
           <label>Quality profile<select aria-label="Quality profile" bind:value={profileId} disabled={profilesLoading}>
@@ -656,8 +671,8 @@
         {/if}
         {#if domain === 'tv'}
           {#key `tv:${selected.id}`}<SeriesRenamePanel seriesId={selected.id} onrenamed={() => void renamed()} />{/key}
-          <h2>Seasons</h2><p class="muted">Changing a season updates its episodes. Series monitoring leaves individual flags intact.</p><div class="seasons">{#each selected.seasons ?? [] as season (season.number)}<button disabled={libraryLocked||settingsDirty} aria-pressed={season.monitored} onclick={() => patch({seasons:[{number:season.number,monitored:!season.monitored}]})}>{season.number === 0 ? 'Specials' : `Season ${season.number}`}: {season.monitored ? 'monitored' : 'unmonitored'}</button>{/each}</div>
-          <SeasonEditor seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty} save={seasons=>patch({seasons})}/>
+          <h2>Seasons</h2><p class="muted">Changing a season updates its episodes. Series monitoring leaves individual flags intact.</p><div class="seasons">{#each selected.seasons ?? [] as season (season.number)}<button disabled={libraryLocked||settingsDirty||seasonDirty} aria-pressed={season.monitored} onclick={() => patch({seasons:[{number:season.number,monitored:!season.monitored}]})}>{season.number === 0 ? 'Specials' : `Season ${season.number}`}: {season.monitored ? 'monitored' : 'unmonitored'}</button>{/each}</div>
+          <SeasonEditor bind:choices={seasonChoices} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty} save={seasons=>patch({seasons})}/>
           <h2>Episodes</h2>
           {#if episodes.length}
             <div class="actions" role="group" aria-label="Episode selection">
@@ -682,7 +697,7 @@
       </div>{/if}
     </article>
     {#key domain}
-      <LibraryList {domain} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} presetLocked={settingsDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+      <LibraryList {domain} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
         bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
         onselect={id=>transition(libraryHash(domain,id))} />
     {/key}

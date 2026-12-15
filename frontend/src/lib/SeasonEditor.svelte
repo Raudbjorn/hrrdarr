@@ -1,9 +1,15 @@
+<script module lang="ts">
+  export type SeasonChoices = Record<number, '' | 'monitor' | 'unmonitor'>;
+</script>
+
 <script lang="ts">
+  import {untrack} from 'svelte';
   import type { LibrarySeason, LibrarySeasonInput } from './api.generated';
-  let { seasons, disabled, save }: {
+  let { choices = $bindable(), seasons, disabled, save }: {
+    choices: SeasonChoices;
     seasons:LibrarySeason[]; disabled:boolean; save:(changes:LibrarySeasonInput[])=>Promise<void>;
   } = $props();
-  let choices = $state<Record<number, '' | 'monitor' | 'unmonitor'>>({});
+  let expanded = $state(untrack(() => Object.values(choices).some(Boolean)));
   const changes = $derived(seasons.filter(s => choices[s.number] && (choices[s.number]==='monitor')!==s.monitored).map(s => ({
     number: s.number, monitored: choices[s.number] === 'monitor'
   })));
@@ -13,11 +19,14 @@
 </script>
 
 {#if seasons.length}
-  <details>
+  <details bind:open={expanded}>
     <summary>Edit multiple seasons</summary>
     <fieldset disabled={disabled}>
       <legend>Season monitoring</legend>
       <p>Changing a season also updates its episodes. Unchanged seasons keep individual episode choices.</p>
+      {#if Object.values(choices).some(Boolean)}
+        <p>Save or reset these choices before editing individual seasons or title settings.</p>
+      {/if}
       <button onclick={()=>chooseAll('monitor')}>Monitor all seasons</button>
       <button onclick={()=>chooseAll('unmonitor')}>Unmonitor all seasons</button>
       {#each seasons as season (season.number)}

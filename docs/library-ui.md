@@ -33,6 +33,8 @@ Select titles individually or choose **Select titles on this page**. Open
 **Edit selected titles** to assign a quality profile, set the TV series type,
 season folder preference and new-season policy, or change movie availability.
 Only fields you change are sent. Changing the selection resets the editor.
+A library refresh that started before a save finished keeps the settings
+you just saved. A later refresh shows any newer changes from other clients.
 **Edit tags for selection** opens the tag editor for up to 25 owners and
 loads their current assignments before you choose add, remove or replace.
 If the response identifies different owners or another domain, reload tags
@@ -42,7 +44,9 @@ On a series detail page, **Edit multiple seasons** saves mixed season flags
 together. Changing a flag updates every episode in that season. Leaving a
 season unchanged preserves its episode exceptions. Select individual episodes
 or the current page to change those episodes without toggling the season.
-Moving to another page clears the episode selection.
+Moving to another episode page clears the episode selection and retains your
+unsaved season choices. Save or reset those choices before editing individual
+seasons or title settings. Switching titles asks before discarding the draft.
 
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular
