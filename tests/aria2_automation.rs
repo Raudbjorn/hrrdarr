@@ -334,16 +334,25 @@ thread_local! {
     // was waiting for; the request deadline keeps the same host-load allowance as other waits.
     static CLIENT: reqwest::Client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(hang(REQUEST_TIMEOUT.as_secs()))
         .build()
         .unwrap();
 }
 async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    request_with_timeout(base, method, path, body, hang(REQUEST_TIMEOUT.as_secs())).await
+}
+async fn request_with_timeout(
+    base: &str,
+    method: &str,
+    path: &str,
+    body: Value,
+    timeout: Duration,
+) -> (u16, Value) {
     let started = std::time::Instant::now();
     let client = CLIENT.with(reqwest::Client::clone);
     let built = started.elapsed();
     let response = client
         .request(method.parse().unwrap(), format!("{base}{path}"))
+        .timeout(timeout)
         .header("content-type", "application/json")
         .body(body.to_string())
         .send()
@@ -360,7 +369,16 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
             )
         });
     let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
+    let headers = started.elapsed();
+    let text = response.text().await.unwrap_or_else(|e| {
+        panic!(
+            "{method} {path}: body failed after {} ms (headers_ms={}, timeout={}); {}",
+            started.elapsed().as_millis(),
+            headers.as_millis(),
+            e.is_timeout(),
+            stall_watchdog::report()
+        )
+    });
     stall_watchdog::note_client_call(
         &format!("{method} {path} client_build_ms={}", built.as_millis()),
         started.elapsed(),
@@ -574,17 +592,33 @@ async fn command_states(db: &Database) -> String {
 }
 /// Polls the candidate list until one has a wanted status. On budget exhaustion it names the last
 /// candidate states, command states, executor lag and slow handlers instead of `Elapsed(())`.
-async fn wait_candidate(app: &App, what: &str, budget: Duration, wanted: &[&str]) -> Value {
+async fn wait_candidate(
+    app: &App,
+    what: &str,
+    budget: Duration,
+    request_timeout: Duration,
+    wanted: &[&str],
+) -> Value {
     let started = std::time::Instant::now();
     loop {
-        let (_, v) = request(&app.base, "GET", "/api/v1/rss/candidates", Value::Null).await;
+        let (_, v) = request_with_timeout(
+            &app.base,
+            "GET",
+            "/api/v1/rss/candidates",
+            Value::Null,
+            request_timeout.min(budget.saturating_sub(started.elapsed())),
+        )
+        .await;
         let items = v["items"].as_array().cloned().unwrap_or_default();
-        if let Some(item) = items
-            .iter()
-            .find(|i| wanted.contains(&i["status"].as_str().unwrap_or("")))
+        if started.elapsed() < budget
+            && let Some(item) = items
+                .iter()
+                .find(|i| wanted.contains(&i["status"].as_str().unwrap_or("")))
         {
             return item.clone();
         }
+        let remaining = budget.saturating_sub(started.elapsed());
+        tokio::time::sleep(Duration::from_millis(40).min(remaining)).await;
         if started.elapsed() >= budget {
             let seen: Vec<_> = items
                 .iter()
@@ -599,7 +633,6 @@ async fn wait_candidate(app: &App, what: &str, budget: Duration, wanted: &[&str]
                 stall_watchdog::report()
             );
         }
-        tokio::time::sleep(Duration::from_millis(40)).await;
     }
 }
 async fn wait_command(base: &str, id: &Value, status: &str) -> Value {
@@ -820,7 +853,9 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     let receipt = wait_candidate(
         &app,
         "an unconfirmed add must surface for attention",
-        hang(90),
+        // Exercise the original #60 deadlines independently of the #38 load allowance.
+        Duration::from_secs(90),
+        REQUEST_TIMEOUT,
         &["needs_attention"],
     )
     .await;
@@ -986,6 +1021,7 @@ async fn stored_cross_protocol_binding_is_rejected_at_dispatch_without_submissio
         &app,
         "the cross-protocol preference must be a visible rejection",
         hang(30),
+        hang(REQUEST_TIMEOUT.as_secs()),
         &["rejected", "needs_attention"],
     )
     .await;
