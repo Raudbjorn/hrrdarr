@@ -585,7 +585,12 @@ async fn insert_captured(
     Ok(())
 }
 
-async fn capture_feed(db: &Database, client: &RefreshClient, command: &RssCommand) -> Result<()> {
+async fn capture_feed(
+    db: &Database,
+    client: &RefreshClient,
+    command: &RssCommand,
+    progress: worker::FetchProgress,
+) -> Result<()> {
     let t = command.target;
     let mut operation = crate::search::operation_evidence()
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
@@ -605,7 +610,7 @@ async fn capture_feed(db: &Database, client: &RefreshClient, command: &RssComman
         .await?
         .is_some();
     let limit = if feed { indexer::FEED_PAGE_LIMIT } else { 100 };
-    for page_number in 0..10 {
+    for page_number in 0..worker::MAX_FETCH_PAGES {
         let page = client
             .raw_search(
                 &t.indexer_id.to_string(),
@@ -645,11 +650,14 @@ async fn capture_feed(db: &Database, client: &RefreshClient, command: &RssComman
             releases.push(bytes);
         }
         let Some(next) = page.next_query else { break };
-        if page_number == 9
+        if page_number + 1 == worker::MAX_FETCH_PAGES
             || next.query_index < query_index
             || (next.query_index == query_index && next.offset <= offset)
         {
             return Err(Error(StatusCode::BAD_GATEWAY, "refresh_limit"));
+        }
+        if page.next_window_paced {
+            progress.paced_window();
         }
         query_index = next.query_index;
         offset = next.offset;
@@ -2024,15 +2032,12 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
 }
 pub(super) async fn run(db: &Database, client: &RefreshClient, command: RssCommand) -> Result<()> {
     if !command.fetch_complete {
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(35),
-            capture_feed(db, client, &command),
-        )
-        .await;
+        let result =
+            worker::with_fetch_deadline(|progress| capture_feed(db, client, &command, progress))
+                .await;
         return match result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => settle_error(db, &command, error.1).await,
-            Err(_) => settle_error(db, &command, "refresh_timeout").await,
+            Ok(()) => Ok(()),
+            Err(error) => settle_error(db, &command, error.1).await,
         };
     }
     let c = connection(db).await?;

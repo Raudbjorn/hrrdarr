@@ -13,6 +13,7 @@ const XML_BYTES: usize = 1024 * 1024;
 const MAX_ITEMS: u32 = 500;
 /// One RSS request covers a whole generic feed document, so it is fetched once per capture.
 pub(crate) const FEED_PAGE_LIMIT: u32 = feed::FEED_MAX_ITEMS as u32;
+pub(crate) const BTN_WINDOW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 const MAX_QUERY_TEXT_BYTES: usize = 8192;
 const MAX_QUERIES: usize = 70;
 const NEWZNAB: &str = "http://www.newznab.com/DTD/2010/feeds/attributes/";
@@ -340,6 +341,8 @@ pub(crate) struct RawIndexerPage {
     pub next_offset: Option<u32>,
     /// Generic feeds drop malformed items individually; native Torznab/Newznab pages do not.
     pub tolerates_item_warnings: bool,
+    /// The next cursor starts another remotely paced window, even if this one filtered to zero.
+    pub next_window_paced: bool,
 }
 pub struct ReleasePage {
     pub warnings: Vec<IndexerItemWarning>,
@@ -2185,6 +2188,7 @@ pub(crate) async fn raw_search(
     let mut page = page;
     redact_secrets(&mut page.items, access, None);
     Ok(RawIndexerPage {
+        next_window_paced: false,
         tolerates_item_warnings: false,
         warnings: page.warnings,
         query_index: selected as u32,
@@ -2304,6 +2308,7 @@ async fn raw_feed(
     items = items.drain(start as usize..end as usize).collect();
     redact_secrets(&mut items, access, None);
     Ok(RawIndexerPage {
+        next_window_paced: false,
         tolerates_item_warnings: true,
         warnings: if start == 0 { warnings } else { Vec::new() },
         query_index: 0,

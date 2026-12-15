@@ -4,7 +4,7 @@
 //! None of these trackers publishes a Torznab capability document. Each one is implemented from its
 //! public protocol (RSS 2.0 feeds, BroadcastheNet JSON-RPC, FileList / HDBits / PassThePopcorn /
 //! TorrentPotato JSON), independently of the reference applications. A tracker answers one bounded
-//! document per request (the transport caps bodies at 1 MiB); the document is paged locally with the
+//! document per request (the transport caps bodies at 1 MiB). BTN also advances remote windows via the
 //! shared `offset`/`limit` contract. Every request goes through the shared transport, so redirects,
 //! timeouts, body caps, per-provider lanes and the rate-limit cooldown apply unchanged.
 //!
@@ -48,6 +48,8 @@ pub(super) struct Fetched {
     pub items: Vec<Release>,
     pub warnings: Vec<IndexerItemWarning>,
     pub below_minimum_seeders: u32,
+    window: u32,
+    next_window: Option<u32>,
 }
 
 struct Target<'a> {
@@ -747,7 +749,10 @@ fn btn_resolution_category(resolution: &str) -> u32 {
         _ => 5040,
     }
 }
-fn parse_btn(body: &[u8], domain: MediaDomain) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
+fn parse_btn(
+    body: &[u8],
+    domain: MediaDomain,
+) -> Result<(Vec<Release>, Vec<IndexerItemWarning>, Option<u32>)> {
     let value = json_body(body)?;
     if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
         return Err(match error.get("code").and_then(Value::as_i64) {
@@ -765,7 +770,10 @@ fn parse_btn(body: &[u8], domain: MediaDomain) -> Result<(Vec<Release>, Vec<Inde
         Some(Value::Array(list)) if list.is_empty() => Vec::new(),
         _ => return Err(IndexerError::InvalidResponse),
     };
-    rows_to_releases(rows.into_iter(), domain, |row| {
+    if rows.len() > FETCH_CEILING as usize {
+        return Err(IndexerError::InvalidResponse);
+    }
+    let (items, warnings) = rows_to_releases(rows.into_iter(), domain, |row| {
         let origin = string(row, "Origin").unwrap_or_default();
         Ok(Row {
             kind: TrackerKind::Broadcasthenet,
@@ -785,23 +793,29 @@ fn parse_btn(body: &[u8], domain: MediaDomain) -> Result<(Vec<Release>, Vec<Inde
             scene: Some(origin == "Scene"),
             category: btn_resolution_category(&string(row, "Resolution").unwrap_or_default()),
         })
-    })
+    })?;
+    Ok((items, warnings, count(result, "results")?))
 }
 async fn fetch_btn(
     operation: &HttpOperation<'_>,
     t: &Target<'_>,
     access: &IndexerAccess<'_>,
     request: &IndexerSearch,
-    fetch_size: u32,
-) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
+    window: u32,
+) -> Result<(Vec<Release>, Vec<IndexerItemWarning>, Option<u32>)> {
     let key = access.api_key.ok_or(IndexerError::Authentication)?;
     let body = json!({
         "jsonrpc": "2.0",
         "id": "hrrdarr",
         "method": "getTorrents",
-        "params": [key, btn_criteria(request)?, fetch_size, 0],
+        "params": [key, btn_criteria(request)?, FETCH_CEILING, window],
     });
-    let bytes = post_json(operation, t.endpoint, &[], &body).await?;
+    let payload = serde_json::to_vec(&body).map_err(|_| IndexerError::InvalidRequest)?;
+    let bytes = body_of(
+        operation
+            .paced_json(t.endpoint, payload, super::BTN_WINDOW_INTERVAL)
+            .await?,
+    )?;
     cooldown(operation, parse_btn(&bytes, t.domain))
 }
 
@@ -1303,7 +1317,7 @@ pub(super) async fn fetch(
         return Err(IndexerError::InvalidRequest);
     }
     let t = target(settings, request_domain(request))?;
-    let (_, query_index, limit) = request_paging(request);
+    let (offset, query_index, limit) = request_paging(request);
     if limit == 0 || limit > MAX_ITEMS || query_index != 0 {
         return Err(IndexerError::InvalidRequest);
     }
@@ -1316,13 +1330,27 @@ pub(super) async fn fetch(
     {
         return Err(IndexerError::Unsupported);
     }
+    let mut window = 0;
+    let mut next_window = None;
     let (mut items, warnings) = match t.kind {
         TrackerKind::Nyaa
         | TrackerKind::Fanzub
         | TrackerKind::Iptorrents
         | TrackerKind::Torrentleech => fetch_rss(operation, &t, access, request).await?,
         TrackerKind::Broadcasthenet => {
-            fetch_btn(operation, &t, access, request, fetch_size).await?
+            // Keep raw page boundaries even when invalid items and low seeders disappear.
+            window = offset - offset % FETCH_CEILING;
+            let (items, warnings, results) =
+                fetch_btn(operation, &t, access, request, window).await?;
+            let end = window
+                .checked_add(FETCH_CEILING)
+                .ok_or(IndexerError::InvalidRequest)?;
+            if items.len() + warnings.len() == FETCH_CEILING as usize
+                && results.is_none_or(|n| n > end)
+            {
+                next_window = Some(end);
+            }
+            (items, warnings)
         }
         TrackerKind::Filelist => fetch_filelist(operation, &t, access, request).await?,
         TrackerKind::Hdbits => fetch_hdbits(operation, &t, access, request, fetch_size).await?,
@@ -1334,6 +1362,8 @@ pub(super) async fn fetch(
         items.retain(|release| release.metadata.seeders.is_none_or(|n| n >= minimum));
     }
     Ok(Fetched {
+        window,
+        next_window,
         below_minimum_seeders: (before - items.len()) as u32,
         items,
         warnings,
@@ -1366,8 +1396,13 @@ pub(super) async fn raw_search(
     let (offset, _, limit) = request_paging(request);
     let mut items = fetched.items;
     let total = items.len() as u32;
-    let start = offset.min(total);
+    let start = (offset - fetched.window).min(total);
     let end = start.saturating_add(limit).min(total);
+    let next_offset = if end < total {
+        Some(fetched.window + end)
+    } else {
+        fetched.next_window
+    };
     items = items.drain(start as usize..end as usize).collect();
     redact_secrets(
         &mut items,
@@ -1375,6 +1410,7 @@ pub(super) async fn raw_search(
         settings.tracker_parts().map(|(kind, _, _)| kind),
     );
     Ok(RawIndexerPage {
+        next_window_paced: fetched.next_window.is_some() && next_offset == fetched.next_window,
         tolerates_item_warnings: true,
         warnings: if start == 0 {
             fetched.warnings
@@ -1383,16 +1419,16 @@ pub(super) async fn raw_search(
         },
         query_index: 0,
         query_count: 1,
-        next_query: (end < total).then_some(IndexerContinuation {
+        next_query: next_offset.map(|offset| IndexerContinuation {
             query_index: 0,
-            offset: end,
+            offset,
         }),
         media_type: request_domain(request),
         items,
-        offset: start,
+        offset: fetched.window + start,
         limit,
-        total: Some(total),
-        next_offset: (end < total).then_some(end),
+        total: (fetched.window == 0 && fetched.next_window.is_none()).then_some(total),
+        next_offset,
     })
 }
 

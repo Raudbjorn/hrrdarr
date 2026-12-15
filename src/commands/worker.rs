@@ -375,8 +375,55 @@ async fn step(
 // The worker's storage deadline is an idle deadline during file verification.
 // Each file still has the independent byte and elapsed limits in import::fs::stream.
 pub(super) async fn with_hash_progress<T>(
+    rx: tokio::sync::watch::Receiver<()>,
+    idle: Duration,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    with_idle_deadline(
+        rx,
+        idle,
+        None,
+        Error(StatusCode::SERVICE_UNAVAILABLE, "command_storage_timeout"),
+        work,
+    )
+    .await
+}
+
+pub(super) const MAX_FETCH_PAGES: u32 = 10;
+
+pub(super) struct FetchProgress(tokio::sync::watch::Sender<()>);
+
+impl FetchProgress {
+    // The caller has validated a strictly advancing, bounded remote cursor. Pacing,
+    // retries and local pages alone must never keep a stalled worker alive.
+    pub(super) fn paced_window(&self) {
+        self.0.send_replace(());
+        let _ = crate::import::WORKER_HASH.try_with(|worker| worker.send_replace(()));
+    }
+}
+
+pub(super) async fn with_fetch_deadline<T, F: Future<Output = Result<T>>>(
+    fetch: impl FnOnce(FetchProgress) -> F,
+) -> Result<T> {
+    const FETCH_IDLE: Duration = Duration::from_secs(35);
+    // At most nine inter-window waits. Progress cannot hold the single worker indefinitely.
+    let cap = FETCH_IDLE + crate::providers::indexer::BTN_WINDOW_INTERVAL * (MAX_FETCH_PAGES - 1);
+    let (progress, rx) = tokio::sync::watch::channel(());
+    with_idle_deadline(
+        rx,
+        FETCH_IDLE,
+        Some(tokio::time::Instant::now() + cap),
+        Error(StatusCode::GATEWAY_TIMEOUT, "refresh_timeout"),
+        fetch(FetchProgress(progress)),
+    )
+    .await
+}
+
+async fn with_idle_deadline<T>(
     mut rx: tokio::sync::watch::Receiver<()>,
     idle: Duration,
+    cap: Option<tokio::time::Instant>,
+    timeout: Error,
     work: impl Future<Output = Result<T>>,
 ) -> Result<T> {
     tokio::pin!(work);
@@ -386,8 +433,11 @@ pub(super) async fn with_hash_progress<T>(
         tokio::select! {
             biased;
             result = &mut work => return result,
-            Ok(()) = rx.changed() => delay.as_mut().reset(tokio::time::Instant::now()+idle),
-            _ = &mut delay => return Err(Error(StatusCode::SERVICE_UNAVAILABLE,"command_storage_timeout")),
+            Ok(()) = rx.changed() => {
+                let renewed = tokio::time::Instant::now() + idle;
+                delay.as_mut().reset(cap.map_or(renewed, |end| renewed.min(end)));
+            },
+            _ = &mut delay => return Err(timeout),
         }
     }
 }
@@ -568,6 +618,48 @@ mod tests {
         }
         (Scratch(path), db, c, provider)
     }
+    #[tokio::test(start_paused = true)]
+    async fn paced_fetch_has_an_absolute_cap_even_with_progress() {
+        let start = tokio::time::Instant::now();
+        let result = with_fetch_deadline(|progress| async move {
+            for _ in 0..MAX_FETCH_PAGES - 1 {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                progress.paced_window();
+            }
+            Ok(())
+        })
+        .await;
+        assert!(matches!(result, Err(Error(_, "refresh_timeout"))));
+        assert_eq!(start.elapsed().as_secs(), 80);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_stalls_time_out_after_35_seconds_with_or_without_prior_progress() {
+        for paced in [false, true] {
+            let start = tokio::time::Instant::now();
+            let (tx, rx) = tokio::sync::watch::channel(());
+            let result = with_hash_progress(
+                rx,
+                Duration::from_secs(45),
+                crate::import::WORKER_HASH.scope(
+                    tx,
+                    with_fetch_deadline(|progress| async move {
+                        tokio::time::sleep(Duration::from_secs(20)).await;
+                        if paced {
+                            progress.paced_window();
+                        }
+                        std::future::pending::<Result<()>>().await
+                    }),
+                ),
+            )
+            .await;
+            assert!(matches!(result, Err(Error(_, "refresh_timeout"))));
+            // Without a continuation the original 35 s fetch budget stays absolute.
+            // With one, both clocks advance but stalled work must still expire.
+            assert_eq!(start.elapsed().as_secs(), if paced { 55 } else { 35 });
+        }
+    }
+
     #[tokio::test]
     async fn rename_verification_renews_only_on_read_progress_and_stops_when_abandoned() {
         let (scratch, db, _, _) = health_refresh_fixture().await;

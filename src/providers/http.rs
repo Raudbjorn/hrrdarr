@@ -244,7 +244,7 @@ impl HttpOperation<'_> {
         headers: &[(String, String)],
         body: HttpRequestBody,
     ) -> Result<HttpResponse, HttpError> {
-        self.request_inner(endpoint, query, headers, body, None)
+        self.request_inner(endpoint, query, headers, body, None, MIN_REQUEST_INTERVAL)
             .await
     }
 
@@ -264,6 +264,24 @@ impl HttpOperation<'_> {
             headers,
             body,
             Some(certificate_trust_failure),
+            MIN_REQUEST_INTERVAL,
+        )
+        .await
+    }
+
+    pub(super) async fn paced_json(
+        &self,
+        endpoint: &str,
+        body: Vec<u8>,
+        interval: Duration,
+    ) -> Result<HttpResponse, HttpError> {
+        self.request_inner(
+            endpoint,
+            &[],
+            &[],
+            HttpRequestBody::Json(body),
+            None,
+            interval.max(MIN_REQUEST_INTERVAL),
         )
         .await
     }
@@ -275,6 +293,7 @@ impl HttpOperation<'_> {
         headers: &[(String, String)],
         body: HttpRequestBody,
         certificate_trust_failure: Option<&AtomicBool>,
+        interval: Duration,
     ) -> Result<HttpResponse, HttpError> {
         if endpoint.trim() != endpoint
             || endpoint.contains('\\')
@@ -429,7 +448,7 @@ impl HttpOperation<'_> {
                     .lock()
                     .map_err(|_| HttpError::LocalUnavailable { timeout: false })?;
                 let start = state.next.max(Instant::now());
-                state.next = start + MIN_REQUEST_INTERVAL;
+                state.next = start + interval;
                 state.used = Instant::now();
                 start
             };

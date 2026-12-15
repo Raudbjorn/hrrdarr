@@ -118,7 +118,7 @@ fn btn_response_maps_flags_and_drops_bad_rows() {
         "1002":{"TorrentID":"1002","Seeders":0,"Leechers":0,"Resolution":"SD","Origin":"Internal","ReleaseName":"The.Show.S02E06.SD","Size":734003200,"Time":1704153600,
             "DownloadURL":"https://btn.example/torrents.php?action=download&id=1002"},
         "1003":{"TorrentID":"1003","ReleaseName":"No.Time.Or.Link"}}}});
-    let (items, warnings) = parse_btn(body.to_string().as_bytes(), MediaDomain::Tv).unwrap();
+    let (items, warnings, _) = parse_btn(body.to_string().as_bytes(), MediaDomain::Tv).unwrap();
     assert_eq!(items.len(), 2);
     assert_eq!(warnings.len(), 1);
     let first = items
@@ -156,7 +156,7 @@ fn btn_response_maps_flags_and_drops_bad_rows() {
 fn btn_empty_results_and_error_codes() {
     // PHP serializes an empty map as [].
     let empty = json!({"result":{"results":"0","torrents":[]}}).to_string();
-    let (items, warnings) = parse_btn(empty.as_bytes(), MediaDomain::Tv).unwrap();
+    let (items, warnings, _) = parse_btn(empty.as_bytes(), MediaDomain::Tv).unwrap();
     assert!(items.is_empty() && warnings.is_empty());
     let auth = json!({"error":{"code":-32001,"message":"Invalid API Key"}}).to_string();
     assert!(matches!(
@@ -651,7 +651,7 @@ fn json_trackers_require_explicit_result_containers() {
         ));
     }
     for torrents in [json!({}), json!([])] {
-        let (items, warnings) = parse_btn(
+        let (items, warnings, _) = parse_btn(
             json!({"result":{"torrents":torrents}})
                 .to_string()
                 .as_bytes(),
