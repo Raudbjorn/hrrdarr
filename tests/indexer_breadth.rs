@@ -67,6 +67,7 @@ const OVERSIZED: u8 = 6;
 const EMPTY: u8 = 7;
 const PAGED: u8 = 8;
 const BTN_WINDOWS: u8 = 9;
+const BTN_TEN_WINDOWS: u8 = 10;
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -377,10 +378,14 @@ async fn remote(
                 return axum::Json(json!({"result":{"results":"0","torrents":[]}})).into_response();
             }
             let mode = s.mode.load(Ordering::SeqCst);
-            if matches!(mode, PAGED | BTN_WINDOWS) {
+            if matches!(mode, PAGED | BTN_WINDOWS | BTN_TEN_WINDOWS) {
                 let template = btn_doc(&base)["result"]["torrents"]["4001"].clone();
                 let mut torrents = serde_json::Map::new();
-                let count = if mode == BTN_WINDOWS { 102 } else { 31 };
+                let (count, below_minimum) = match mode {
+                    BTN_TEN_WINDOWS => (901, 900),
+                    BTN_WINDOWS => (102, 2),
+                    _ => (31, 2),
+                };
                 for (index, id) in (70..70 + count)
                     .rev()
                     .enumerate()
@@ -389,8 +394,10 @@ async fn remote(
                 {
                     let mut row = template.clone();
                     row["TorrentID"] = json!(id.to_string());
-                    row["ReleaseName"] = json!(format!("Harbor.S01E01.Release{id}"));
-                    row["Seeders"] = json!(if index < 2 { 0 } else { 20 });
+                    if mode != BTN_TEN_WINDOWS {
+                        row["ReleaseName"] = json!(format!("Harbor.S01E01.Release{id}"));
+                    }
+                    row["Seeders"] = json!(if index < below_minimum { 0 } else { 20 });
                     torrents.insert(id.to_string(), row);
                 }
                 return axum::Json(
@@ -564,6 +571,7 @@ async fn harness() -> Harness {
     let (base, server) = serve(
         router
             .merge(commands::router(db.clone()))
+            .merge(hrrdarr::search::router(db.clone(), client.clone()))
             .merge(hrrdarr::delay_profiles::router(db.clone()))
             .merge(hrrdarr::release_profiles::router(db.clone())),
     )
@@ -2019,4 +2027,84 @@ async fn btn_advances_remote_windows_after_filtering_and_paces_requests() {
         })
         .collect();
     assert_eq!(offsets, [0, 100]);
+}
+
+// The tenth remote request cannot start until 45 s after the first. A single
+// worker step must publish its only qualifying release without a retry from zero.
+#[tokio::test]
+async fn btn_search_and_rss_commands_publish_the_tenth_paced_window() {
+    async fn exercise(rss: bool) {
+        let h = harness().await;
+        seed(&h.db).await;
+        h.state.mode(BTN_TEN_WINDOWS);
+        let client = create_client(&h).await;
+        let spec = specs()
+            .into_iter()
+            .find(|s| s.kind == "broadcasthenet")
+            .unwrap();
+        let mut input = body(&h, &spec);
+        input["settings"]["tv"]["minimum_seeders"] = json!(10);
+        let (code, indexer) = request(&h.base, "POST", "/api/v1/providers", input).await;
+        assert_eq!(code, 201, "{indexer}");
+        let driver = commands::start_driven(h.db.clone(), h.client.clone())
+            .await
+            .unwrap();
+        let (path, payload) = if rss {
+            (
+                "/api/v1/rss/commands",
+                json!({"priority":"high","target":target(&indexer,&client,"tv")}),
+            )
+        } else {
+            (
+                "/api/v1/search/commands",
+                json!({
+                    "request_id":uuid::Uuid::new_v4(),"priority":"high","mode":"interactive",
+                    "target":{"media_type":"episode","id":1},
+                    "indexer_id":indexer["id"],"indexer_revision":indexer["revision"],
+                    "client_id":client["id"],"client_revision":client["revision"]
+                }),
+            )
+        };
+        let (code, command) = request(&h.base, "POST", path, payload).await;
+        assert_eq!(code, 202, "{command}");
+        let id = command["id"].as_str().unwrap();
+        let step = tokio::time::timeout(Duration::from_secs(100), Box::pin(driver.step()))
+            .await
+            .unwrap();
+        let (code, row) = request(&h.base, "GET", &format!("{path}/{id}"), Value::Null).await;
+        assert_eq!(code, 200, "{row}");
+        assert!(step.unwrap(), "{path}: {row}");
+        assert_eq!(row["fetch_complete"], true, "{path}: {row}");
+        assert_eq!(row["attempts"], 1, "{row}");
+        assert_eq!(row["fetched"], 1, "{row}");
+        let offsets: Vec<_> = h
+            .state
+            .hits("/btn/")
+            .iter()
+            .map(|hit| {
+                serde_json::from_str::<Value>(&hit.body).unwrap()["params"][3]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(offsets, (0..1000).step_by(100).collect::<Vec<u64>>());
+        let results = if rss {
+            format!("/api/v1/rss/candidates?command_id={id}")
+        } else {
+            format!("{path}/{id}/results")
+        };
+        let (code, page) = request(&h.base, "GET", &results, Value::Null).await;
+        assert_eq!(code, 200, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        let release = &page["items"][0];
+        let title = if rss {
+            &release["title"]
+        } else {
+            &release["metadata"]["title"]
+        };
+        assert_eq!(title, "Harbor.S01E01.1080p.WEB-DL", "{page}");
+        assert!(h.state.adds.lock().unwrap().is_empty());
+    }
+    // Keep the independent worker futures off the test thread's stack.
+    tokio::join!(Box::pin(exercise(false)), Box::pin(exercise(true)));
 }

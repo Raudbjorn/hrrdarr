@@ -1443,6 +1443,7 @@ async fn fetch(
     client: &RefreshClient,
     command: &SearchCommand,
     issued: &std::sync::atomic::AtomicBool,
+    progress: worker::FetchProgress,
 ) -> Result<Vec<Vec<u8>>> {
     let c = connection(db).await?;
     check_identity(&c, command).await?;
@@ -1453,7 +1454,7 @@ async fn fetch(
     let mut offset = 0;
     let mut releases = Vec::new();
     let mut bytes_total = 0usize;
-    for page_number in 0..10 {
+    for page_number in 0..worker::MAX_FETCH_PAGES {
         let (request, _) =
             crate::search::target_request(&c, &command.target, offset, query_index, 100)
                 .await
@@ -1494,11 +1495,14 @@ async fn fetch(
         let Some(next) = page.next_query else {
             return Ok(releases);
         };
-        if page_number == 9
+        if page_number + 1 == worker::MAX_FETCH_PAGES
             || next.query_index < query_index
             || (next.query_index == query_index && next.offset <= offset)
         {
             return Err(Error(StatusCode::BAD_GATEWAY, "search_limit"));
+        }
+        if page.next_window_paced {
+            progress.paced_window();
         }
         query_index = next.query_index;
         offset = next.offset;
@@ -1593,15 +1597,9 @@ pub(super) async fn run(
     command: SearchCommand,
 ) -> Result<()> {
     let issued = std::sync::atomic::AtomicBool::new(false);
-    let fetched = match tokio::time::timeout(
-        std::time::Duration::from_secs(35),
-        fetch(db, client, &command, &issued),
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(Error(StatusCode::GATEWAY_TIMEOUT, "refresh_timeout")),
-    };
+    let fetched =
+        worker::with_fetch_deadline(|progress| fetch(db, client, &command, &issued, progress))
+            .await;
     // Pre-dispatch refusals (identity, provider revision/policy, backoff) issued nothing.
     let recorded = if issued.load(std::sync::atomic::Ordering::SeqCst) {
         record_dispatch(db, &command).await.map(|recorded| {

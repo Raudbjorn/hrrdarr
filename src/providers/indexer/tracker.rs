@@ -813,7 +813,7 @@ async fn fetch_btn(
     let payload = serde_json::to_vec(&body).map_err(|_| IndexerError::InvalidRequest)?;
     let bytes = body_of(
         operation
-            .paced_json(t.endpoint, payload, std::time::Duration::from_secs(5))
+            .paced_json(t.endpoint, payload, super::BTN_WINDOW_INTERVAL)
             .await?,
     )?;
     cooldown(operation, parse_btn(&bytes, t.domain))
@@ -1410,6 +1410,7 @@ pub(super) async fn raw_search(
         settings.tracker_parts().map(|(kind, _, _)| kind),
     );
     Ok(RawIndexerPage {
+        next_window_paced: fetched.next_window.is_some() && next_offset == fetched.next_window,
         tolerates_item_warnings: true,
         warnings: if start == 0 {
             fetched.warnings

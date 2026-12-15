@@ -19,7 +19,7 @@ API requests have an 8 KiB body limit, five-second deadline and 1 MiB response l
 
 ## Selection and dispatch
 
-The complete capture is limited to 10 pages, 1000 releases, 4 MiB serialized private release data and a 35-second network deadline. Unsupported or malformed feed warnings and an unfinished continuation at those limits fail the capture without a grab. Later pages participate in selection; the first eligible row is not automatically the winner.
+The complete capture is limited to 10 pages, 1000 releases, 4 MiB serialized private release data and a 35-second network deadline. Only a validated, advancing BroadcastheNet window renews the 35-second fetch and 45-second worker deadlines. Even a fully filtered window can advance. The ten-page limit, 30-second per-operation budget and 80-second overall capture cap still apply. Unsupported or malformed feed warnings and an unfinished continuation at those limits fail the capture without a grab. Later pages participate in selection; the first eligible row is not automatically the winner.
 
 Automatic ranking uses the existing profile's ordered quality groups, with group members sharing a rank. Higher rank wins, then factual REAL/version preference (omitted under DoNotPrefer), custom-format score, explicitly configured preferred protocol, seed count, publication time and a stable discovery fingerprint. The same preference boundary ranks RSS pending offers. Numeric quality IDs are not ranks. Only accepted, exact singleton targets with supported torrent facts participate. If the selected release later fails preparation or submission, the receipt reports that failure; the command does not silently choose another result or claim a successful grab.
 
