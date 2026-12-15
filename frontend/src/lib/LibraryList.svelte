@@ -1,15 +1,14 @@
 <script lang="ts">
-  import type {EpisodeMonitoringPreset, LibraryItem, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
+  import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
   import {formatBytes} from './backup-view';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,loading,locked:parentLocked,presetLocked,selected,onselect,onload,onmonitor,query=$bindable(),sort=$bindable(),descending=$bindable()}:{
+  let {domain,page,loading,locked:parentLocked,presetLocked,selected,onselect,onload,onmonitor,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
     onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
-    query:string;sort:'title'|'year'|'added';descending:boolean;
+    query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
   }=$props();
-  let layout=$state<'table'|'posters'>('table');
   let checked=$state<number[]>([]);
   let search=$state('');
   const collection=$derived(domain==='tv'?'Series':'Movies');
@@ -36,6 +35,16 @@
       <button disabled={loading}>Filter</button>
       {#if query}<button type="button" onclick={()=>{query=search='';load();}}>Clear filter</button>{/if}
     </form>
+    <div class="row">
+      {#if filters.length}
+        <label>Saved title filter<select value={filters.includes(query)?query:''} disabled={loading}
+          onchange={event=>{query=search=event.currentTarget.value;load();}}>
+          <option value="">All titles</option>
+          {#each filters as saved}<option value={saved}>{saved}</option>{/each}
+        </select></label>
+      {/if}
+      <a href={hashFor('ui')}>Manage saved filters</a>
+    </div>
     <div class="row">
       <label>Sort by<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}><option value="title">Title</option><option value="year">Year</option><option value="added">Date added</option></select></label>
       <button aria-pressed={descending} onclick={()=>{descending=!descending;load();}}>Descending</button>

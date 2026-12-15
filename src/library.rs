@@ -317,7 +317,7 @@ pub struct Editor {
     ids: Vec<i64>,
     patch: Patch,
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 enum LibrarySort {
     Title,
@@ -425,6 +425,7 @@ pub struct LegacySeries {
 
 pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
+        .route("/api/v1/config/ui", get(ui_settings).put(save_ui_settings))
         .route("/api/v1/tv/statistics", get(statistics))
         .route("/api/v1/tv/series", get(list).post(create))
         .route("/api/v1/tv/series/bulk", put(bulk))
@@ -450,6 +451,134 @@ pub fn router(db: Arc<Database>) -> Router {
             domain: Domain::Movies,
         });
     tv.merge(movies).layer(DefaultBodyLimit::max(256 * 1024))
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+enum LibraryLayout {
+    Table,
+    Posters,
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+struct LibraryView {
+    layout: LibraryLayout,
+    limit: u16,
+    sort: LibrarySort,
+    descending: bool,
+    filters: Vec<String>,
+}
+impl Default for LibraryView {
+    fn default() -> Self {
+        Self {
+            layout: LibraryLayout::Table,
+            limit: 25,
+            sort: LibrarySort::Title,
+            descending: false,
+            filters: Vec::new(),
+        }
+    }
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+struct LibraryPreferences {
+    default_domain: Domain,
+    tv: LibraryView,
+    movies: LibraryView,
+}
+impl LibraryPreferences {
+    fn validate(&self) -> Result<()> {
+        for view in [&self.tv, &self.movies] {
+            if !matches!(view.limit, 10 | 25 | 50 | 100) {
+                return Err(bad("Choose 10, 25, 50 or 100 titles per page"));
+            }
+            let mut seen = BTreeSet::new();
+            if view.filters.len() > 32
+                || view.filters.iter().any(|q| {
+                    q.is_empty()
+                        || q.trim() != q
+                        || q.chars().any(char::is_control)
+                        || q.encode_utf16().count() > 120
+                        || !seen.insert(q.to_ascii_lowercase())
+                })
+            {
+                return Err(bad(
+                    "Use at most 32 distinct title filters of 1 to 120 characters per library",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct UiSettings {
+    revision: i64,
+    library: LibraryPreferences,
+}
+async fn ui_settings(query: RawQuery, State(ctx): State<Context>) -> Result<Json<UiSettings>> {
+    no_query(query)?;
+    let c = ctx.db.connect().await?;
+    let Some(row) = c
+        .query(
+            "SELECT revision,settings FROM library_preferences WHERE id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(Json(UiSettings {
+            revision: 0,
+            library: LibraryPreferences {
+                default_domain: Domain::Tv,
+                tv: LibraryView::default(),
+                movies: LibraryView::default(),
+            },
+        }));
+    };
+    let invalid = || {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ui_settings_invalid",
+            "Stored library preferences are invalid",
+        )
+    };
+    let library: LibraryPreferences =
+        serde_json::from_str(&row.get::<String>(1)?).map_err(|_| invalid())?;
+    library.validate().map_err(|_| invalid())?;
+    Ok(Json(UiSettings {
+        revision: row.get(0)?,
+        library,
+    }))
+}
+async fn save_ui_settings(
+    query: RawQuery,
+    State(ctx): State<Context>,
+    b: std::result::Result<Json<UiSettings>, JsonRejection>,
+) -> Result<Json<UiSettings>> {
+    no_query(query)?;
+    let mut settings = body(b)?;
+    settings.library.validate()?;
+    if !(0..9_007_199_254_740_991).contains(&settings.revision) {
+        return Err(bad("Invalid settings revision"));
+    }
+    let json =
+        serde_json::to_string(&settings.library).map_err(|_| bad("Invalid library preferences"))?;
+    let c = ctx.db.connect().await?;
+    let changed = if settings.revision == 0 {
+        c.execute("INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?) ON CONFLICT(id) DO NOTHING",[json]).await?
+    } else {
+        c.execute("UPDATE library_preferences SET revision=revision+1,settings=? WHERE id=1 AND revision=?",params![json,settings.revision]).await?
+    };
+    if changed != 1 {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "ui_settings_conflict",
+            "Library preferences changed. Reload before saving.",
+        ));
+    }
+    settings.revision += 1;
+    Ok(Json(settings))
 }
 fn no_query(query: RawQuery) -> Result<()> {
     if query.0.is_some_and(|q| !q.is_empty()) {

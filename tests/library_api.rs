@@ -661,3 +661,46 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn library_preferences_validate_scope_and_reject_stale_writes() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("prefs.db")).await?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = library::router(db);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let path = "/api/v1/config/ui";
+    let (status, mut settings) = request(addr, "GET", path, "").await;
+    assert_eq!(status, 200);
+    assert_eq!(settings["revision"], 0);
+    assert_eq!(settings["library"]["default_domain"], "tv");
+    settings["library"]["default_domain"] = json!("movies");
+    settings["library"]["movies"] =
+        json!({"layout":"posters","sort":"year","descending":true,"limit":10,"filters":["Harbor"]});
+    for (field, value) in [
+        ("limit", json!(501)),
+        ("sort", json!("path")),
+        ("layout", json!("oversize")),
+        ("filters", json!(["a", "A"])),
+        ("filters", json!(vec!["a"; 33])),
+    ] {
+        let mut invalid = settings.clone();
+        invalid["library"]["tv"][field] = value;
+        assert_eq!(
+            request(addr, "PUT", path, &invalid.to_string()).await.0,
+            400
+        );
+    }
+    for version in 1..=2 {
+        let input = settings.to_string();
+        let (status, saved) = request(addr, "PUT", path, &input).await;
+        assert_eq!(status, 200, "{saved}");
+        settings["revision"] = json!(version);
+        assert_eq!(saved, settings);
+        assert_eq!(request(addr, "PUT", path, &input).await.0, 409);
+        assert_eq!(request(addr, "GET", path, "").await.1, settings);
+    }
+    server.abort();
+    Ok(())
+}

@@ -403,6 +403,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0102_download_failures.sql"),
     ),
     ("vuze", include_str!("../../migrations/0103_vuze.sql")),
+    (
+        "library_preferences",
+        include_str!("../../migrations/0104_library_preferences.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

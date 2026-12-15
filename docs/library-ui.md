@@ -220,3 +220,14 @@ external Playwright installation (1.63.0), not a project-pinned browser toolchai
 No live services, production media, upstream runtime equivalence, full accessibility
 audit, multi-tab recovery or production deployment was tested. The browser scenario
 uses same-device copy; deeper transfer and recovery evidence remains in Rust tests.
+
+Under **Settings > UI settings** choose a starting library, then choose
+table or poster layout, sort order and page size separately for TV and
+movies. Add up to 32 title filters to each library and select **Save UI
+settings**. In Library, choose a saved filter or clear it to show all titles.
+Explicit links take precedence over the starting library.
+
+Preferences are shared server-wide. GET and PUT `/api/v1/config/ui` read
+and replace the current preferences. The initial revision is zero. A stale
+revision returns 409. Reload before saving after a conflict or an uncertain
+response. These changes require no restart.

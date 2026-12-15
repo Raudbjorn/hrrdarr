@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import {launchChromium} from './playwright.mjs';
+const origin=process.env.UI_URL;
+assert.equal(new URL(origin).hostname,'127.0.0.1');
+assert.equal(new URL(JSON.parse(process.env.UI_FIXTURE_JSON).api).hostname,'127.0.0.1');
+const browser=await launchChromium();
+try {
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(10000);
+  assert.equal((await page.request.post(origin+'/api/fixture/calendar-seed')).status(),200);
+  await page.goto(origin+'/#/settings/ui');
+  const movies=page.getByRole('group',{name:'Movies',exact:true});
+  await page.getByLabel('Starting library').selectOption('movies');
+  await movies.getByLabel('Titles per page').selectOption({label:'10'});
+  await movies.getByRole('combobox',{name:'View',exact:true}).selectOption('posters');
+  await movies.getByLabel('Sort by').selectOption('year');
+  await movies.getByLabel('Descending').check();
+  await movies.getByLabel('Title contains').fill('Harbor');
+  await movies.getByLabel('Title contains').press('Enter');
+  await page.getByRole('button',{name:'Save UI settings'}).click();
+  await page.getByText('Library preferences saved.').waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const requested=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/v1/movies');
+  await page.goto(origin+'/');
+  await page.reload();
+  const query=new URL((await requested).url()).searchParams;
+  assert.equal(query.get('limit'),'10');
+  assert.equal(query.get('sort'),'year');
+  assert.equal(query.get('descending'),'true');
+  await page.getByRole('button',{name:'Posters',pressed:true}).waitFor();
+  await page.getByLabel('Saved title filter').selectOption('Harbor');
+  await page.getByText('0 matches',{exact:true}).waitFor();
+  await page.goto(origin+'/#/tv/series');
+  await page.getByRole('button',{name:'Table',pressed:true}).waitFor();
+  assert.equal(await page.getByLabel('Saved title filter').count(),0);
+} finally {await browser.close();}

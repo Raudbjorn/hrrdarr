@@ -1933,6 +1933,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_ownership
             }
+            "library_preferences" => "DROP TABLE library_preferences;",
             "irish_language" => {
                 // Replay the same lossless column and policy rebuild with the pre-Irish bounds.
                 previous_bounds = include_str!("../migrations/0101_irish_language.sql")

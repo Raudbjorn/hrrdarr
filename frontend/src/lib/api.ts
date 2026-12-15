@@ -1,6 +1,6 @@
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
-import type { LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus } from './api.generated';
+import type { LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
 import type { FilesystemType, LibraryEditor, LibraryQuery, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
@@ -103,6 +103,8 @@ export const previewImport = (body: ImportRequest) =>
 const collection = (domain: MediaDomain) => domain === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies';
 const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
 const invalid = <T>(): Promise<Result<T>> => Promise.resolve({ ok: false, error: 'ID must be a positive safe integer.' });
+export const getUiSettings = () => request<UiSettings>('/api/v1/config/ui', undefined, undefined, true, 2500);
+export const saveUiSettings = (input: UiSettings) => request<UiSettings>('/api/v1/config/ui', input, 'PUT', true);
 export async function getSystemStatus(): Promise<Result<SystemStatus>> {
   const result = await send<SystemStatus>('/api/v1/system/status', { cache: 'no-store' }, undefined, true, REQUEST_TIMEOUT_MS);
   if (!result.ok) return result;
@@ -121,8 +123,8 @@ export async function getSystemStatus(): Promise<Result<SystemStatus>> {
   return result;
 }
 
-export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'sort'|'descending'|'path'> = {}) {
-  const params = new URLSearchParams({limit:'25',offset:String(offset)});
+export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'sort'|'descending'|'path'|'limit'> = {}) {
+  const params = new URLSearchParams({limit:String(filter.limit ?? 25),offset:String(offset)});
   if (filter.q) params.set('q',filter.q);
   if (filter.sort) params.set('sort',filter.sort);
   if (filter.descending) params.set('descending','true');

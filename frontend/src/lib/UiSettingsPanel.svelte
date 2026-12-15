@@ -1,0 +1,87 @@
+<script lang="ts">
+  import type { UiSettings, MediaDomain } from './api.generated';
+  import { getUiSettings, saveUiSettings, type Result } from './api';
+  import { untrack } from 'svelte';
+
+  let { initialSettings, onapply }: { initialSettings: Result<UiSettings>; onapply: (value: UiSettings) => void } = $props();
+  const initial = untrack(() => initialSettings);
+  const domains: MediaDomain[] = ['tv','movies'];
+  let draft = $state(initial.ok ? structuredClone(initial.data) : null);
+  let error = $state(initial.ok ? '' : initial.error);
+  let busy = $state(false), stale = $state(false), dirty = $state(false), notice = $state('');
+  let pending = $state({ tv:'', movies:'' });
+
+  function edit() { dirty = true; notice = ''; }
+  function add(domain: MediaDomain) {
+    if (!draft) return;
+    const value = pending[domain].trim();
+    const filters = draft.library[domain].filters;
+    if (!value || filters.includes(value)) {
+      error = 'Choose a new non-empty title filter.';
+      return;
+    }
+    filters.push(value);
+    pending[domain] = '';
+    error = '';
+    edit();
+  }
+  async function submit(save: boolean) {
+    if (busy || (save && (!draft || stale))) return;
+    if (!save && dirty && !window.confirm('Discard unsaved UI settings and reload?')) return;
+    busy = true; error = ''; notice = '';
+    const result = save && draft ? await saveUiSettings(draft) : await getUiSettings();
+    busy = false;
+    if (!result.ok) {
+      if (save && (!result.status || result.status >= 500 || result.status === 409)) stale = true;
+      error = result.error;
+      return;
+    }
+    draft = structuredClone(result.data);
+    pending = {tv:'',movies:''};
+    stale = dirty = false;
+    notice = save ? 'Library preferences saved.' : 'Library preferences reloaded.';
+    onapply(result.data);
+  }
+</script>
+<svelte:window onbeforeunload={event=>{if(dirty || busy){event.preventDefault();event.returnValue='';}}}/>
+<h1>UI settings</h1>
+<p>Library defaults and saved filters are shared by everyone using this server. The starting library applies on the next visit without a specific library link.</p>
+{#if busy}<p role="status">Updating preferences…</p>{/if}
+{#if notice}<p role="status">{notice}</p>{/if}
+{#if error}<p role="alert">{error}</p>{/if}
+{#if stale}<p role="alert">The saved version may have changed. Reload settings before saving again.</p>{/if}
+<button disabled={busy} onclick={()=>submit(false)}>Reload UI settings</button>
+{#if draft}
+  <fieldset disabled={busy || stale} oninput={edit}>
+    <legend>Library preferences</legend>
+    <label>Starting library<select bind:value={draft.library.default_domain}><option value="tv">TV</option><option value="movies">Movies</option></select></label>
+    {#each domains as domain}
+      {@const view = draft.library[domain]}
+      <fieldset>
+        <legend>{domain==='tv'?'TV series':'Movies'}</legend>
+        <div class="fields">
+          <label>View<select bind:value={view.layout}><option value="table">Table</option><option value="posters">Posters</option></select></label>
+          <label>Titles per page<select bind:value={view.limit}>{#each [10,25,50,100] as size}<option value={size}>{size}</option>{/each}</select></label>
+          <label>Sort by<select bind:value={view.sort}><option value="title">Title</option><option value="added">Date added</option><option value="year">Year</option></select></label>
+          <label><input type="checkbox" bind:checked={view.descending}/>Descending</label>
+        </div>
+        <form onsubmit={event=>{event.preventDefault();add(domain);}}>
+          <label>Title contains<input maxlength="120" bind:value={pending[domain]} /></label>
+          <button disabled={view.filters.length>=32 || !pending[domain].trim()}>Add filter</button>
+        </form>
+        <p>{view.filters.length} of 32 saved filters</p>
+        <ul>{#each view.filters as filter, index}
+          <li>{filter} <button aria-label={`Remove filter ${filter}`} onclick={()=>{view.filters.splice(index,1);edit();}}>Remove</button></li>
+        {/each}</ul>
+      </fieldset>
+    {/each}
+    {#if pending.tv || pending.movies}<p>Add or clear the typed filters before saving.</p>{/if}
+    <button class="primary" disabled={!dirty || !!pending.tv || !!pending.movies} onclick={()=>submit(true)}>Save UI settings</button>
+  </fieldset>
+{/if}
+<style>
+  fieldset{min-width:0;max-width:52rem;border:1px solid #cbd5de;background:white;padding:1rem;margin:1rem 0}
+  legend{font-weight:650}label{min-width:0}li{margin:.4rem 0}
+  .fields,form{display:flex;align-items:end;gap:.75rem;flex-wrap:wrap}
+  label{flex:1 1 8rem}form label{flex-basis:14rem}
+</style>

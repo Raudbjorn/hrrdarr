@@ -409,4 +409,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0102_download_failures.sql"),
     ),
     ("vuze", include_str!("../../migrations/0103_vuze.sql")),
+    (
+        "library_preferences",
+        include_str!("../../migrations/0104_library_preferences.sql"),
+    ),
 ];
