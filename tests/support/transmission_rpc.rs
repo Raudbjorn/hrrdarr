@@ -1032,6 +1032,11 @@ pub async fn cross_protocol(client_kind: Client) {
             adds[0]["output_folder"],
             format!("/remote/tv-hrrdarr/{}", tv_torrent().1)
         ),
+        // The Hadouken list response encodes label and save path in positional fields.
+        Client::Hadouken => {
+            assert_eq!(adds[0][11], "tv-hrrdarr");
+            assert_eq!(adds[0][26], "/remote/tv-hrrdarr");
+        }
         Client::Transmission | Client::Vuze => {
             assert_eq!(adds[0]["download-dir"], "/remote/tv-hrrdarr");
         }
