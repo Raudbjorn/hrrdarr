@@ -422,6 +422,9 @@ pub(super) async fn finalize(
         return Ok(false);
     }
     handback(tx, command, timestamp).await?;
+    if matches!(terminal, Terminal::Succeeded) {
+        crate::notifications::events::completion::settled_scan(tx, command).await?;
+    }
     Ok(true)
 }
 

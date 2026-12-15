@@ -269,6 +269,18 @@ pub fn run_blocking(
 ) -> Result<Output, ScriptError> {
     check_allowed(path, allowlist)?;
     let args = split_arguments(arguments)?;
+    run_argv(path, &args, env, allowlist)
+}
+
+/// Local adapters pass already separated arguments. File names are never
+/// reinterpreted as a shell fragment or a custom-script argument string.
+pub(super) fn run_argv(
+    path: &str,
+    args: &[String],
+    env: &[(String, String)],
+    allowlist: &[String],
+) -> Result<Output, ScriptError> {
+    check_allowed(path, allowlist)?;
     let metadata = std::fs::metadata(Path::new(path)).map_err(|_| ScriptError::NotExecutable)?;
     {
         use std::os::unix::fs::PermissionsExt;
@@ -278,7 +290,7 @@ pub fn run_blocking(
     }
     let mut command = Command::new(path);
     command
-        .args(&args)
+        .args(args)
         .env_clear()
         .env("PATH", SAFE_PATH)
         .current_dir("/")

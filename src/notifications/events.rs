@@ -7,12 +7,15 @@ use crate::api::MediaDomain;
 use libsql::{Connection, params};
 use serde_json::{Value, json};
 
+pub(crate) mod completion;
+
 pub const INSTANCE_NAME: &str = "hrrdarr";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Grab,
     Import,
+    ImportComplete,
     Rename,
     Add,
     Delete,
@@ -28,6 +31,7 @@ impl EventKind {
         Some(match value {
             "grab" => Self::Grab,
             "import" => Self::Import,
+            "import_complete" => Self::ImportComplete,
             "rename" => Self::Rename,
             "add" => Self::Add,
             "delete" => Self::Delete,
@@ -43,6 +47,7 @@ impl EventKind {
         match self {
             Self::Grab => "grab",
             Self::Import => "import",
+            Self::ImportComplete => "import_complete",
             Self::Rename => "rename",
             Self::Add => "add",
             Self::Delete => "delete",
@@ -521,6 +526,8 @@ pub async fn build(
             paths = Vec::new();
             severity = None;
         }
+        (EventKind::ImportComplete, MediaDomain::Tv) => return completion::render(c, event).await,
+        (EventKind::ImportComplete, _) => return Err(BuildError::Storage),
         (EventKind::Import, _) => {
             let is_upgrade = i(payload, "is_upgrade") == Some(1);
             let path = s(payload, "path").unwrap_or_default();
@@ -638,11 +645,9 @@ pub async fn build(
                 .into();
                 text = v.title.clone();
                 json = json!({"eventType":tv_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv","series":series_json(&v,!add)});
-                paths = if add {
-                    Vec::new()
-                } else {
-                    vec![v.path.clone()]
-                };
+                // A series-add refresh is scoped to its directory, even though
+                // the public SeriesAdd webhook omits the filesystem path.
+                paths = vec![v.path.clone()];
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
                 let mut v = movie(c, id, payload).await?;
                 if event.kind == EventKind::Delete
@@ -848,7 +853,8 @@ pub async fn emit(
         EventKind::HealthIssue => "on_health_issue",
         EventKind::HealthRestored => "on_health_restored",
         EventKind::ManualInteraction => "on_manual_interaction",
-        EventKind::Test => return Ok(None),
+        // Only downloaded scan settlement may publish grouped receipts.
+        EventKind::Test | EventKind::ImportComplete => return Ok(None),
     };
     // `flag` is chosen from the closed list above, never from input.
     let sql = format!(

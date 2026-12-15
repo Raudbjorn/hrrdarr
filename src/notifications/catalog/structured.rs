@@ -36,9 +36,11 @@ fn apprise_type(m: &Message) -> &'static str {
             }
         }
         EventKind::ManualInteraction => "warning",
-        EventKind::Import | EventKind::Add | EventKind::Test | EventKind::HealthRestored => {
-            "success"
-        }
+        EventKind::Import
+        | EventKind::ImportComplete
+        | EventKind::Add
+        | EventKind::Test
+        | EventKind::HealthRestored => "success",
         _ => "info",
     }
 }

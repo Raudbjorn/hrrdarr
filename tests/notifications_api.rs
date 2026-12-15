@@ -20,6 +20,8 @@ use std::{
 
 const KEY_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const FIXED_ORIGINS: &[&str] = &[
+    "https://api.trakt.tv",
+    "https://api.x.com",
     "https://api.telegram.org",
     "https://api.pushover.net",
     "https://api.pushbullet.com",
@@ -84,6 +86,51 @@ async fn fake_handler(
     if target.contains("/fail") || String::from_utf8_lossy(&body).contains("FAILME") {
         let status = *fake.fail_status.lock().unwrap();
         return (StatusCode::from_u16(status).unwrap(), "no").into_response();
+    }
+    if matches!(uri.path(), "/2/users/me" | "/2/tweets") {
+        return json!({"data":{"id":"614"}}).to_string().into_response();
+    }
+    if uri.path() == "/2/dm_conversations/with/42/messages" {
+        return json!({"data":{"dm_event_id":"718"}})
+            .to_string()
+            .into_response();
+    }
+    if uri.path() == "/users/settings" {
+        return json!({"user":{"username":"fixture"}})
+            .to_string()
+            .into_response();
+    }
+    if uri.path() == "/sync/collection" {
+        return json!({"added":{"movies":1},"existing":{"movies":0},"updated":{"movies":0},"not_found":{"movies":[]}}).to_string().into_response();
+    }
+    if uri.path().ends_with("/jsonrpc") {
+        // HTTP 200 alone cannot distinguish a command acknowledgement from
+        // an RPC error, or a receipt for another operation.
+        let rpc: Value = serde_json::from_slice(&body).unwrap();
+        let result = match uri.path() {
+            "/rpc-error/jsonrpc" => {
+                json!({"jsonrpc":"2.0","id":rpc["id"],"error":{"message":"private-sentinel"}})
+            }
+            "/wrong-id/jsonrpc" => json!({"jsonrpc":"2.0","id":4242,"result":"OK"}),
+            _ => {
+                json!({"jsonrpc":"2.0","id":rpc["id"],"result":if rpc["method"]=="JSONRPC.Ping"{"pong"}else{"OK"}})
+            }
+        };
+        return result.to_string().into_response();
+    }
+    if headers.get("x-plex-token").and_then(|v| v.to_str().ok()) == Some("retry-fixture") {
+        if uri.path() == "/library/sections" {
+            return json!({"MediaContainer":{"Directory":[
+                {"key":"1","type":"show","Location":[{"path":"/tv"}]},
+                {"key":"4","type":"show","Location":[{"path":"/tv"}]}
+            ]}})
+            .to_string()
+            .into_response();
+        }
+        if uri.path() == "/library/sections/4/refresh" {
+            let status = *fake.fail_status.lock().unwrap();
+            return StatusCode::from_u16(status).unwrap().into_response();
+        }
     }
     if uri.path() == "/library/sections" {
         return (
@@ -252,6 +299,10 @@ async fn crud_redacts_secrets_and_validates_strictly() {
         "apprise",
         "signal",
         "custom_script",
+        "email",
+        "synology_indexer",
+        "twitter",
+        "trakt",
         "kodi",
         "media_browser",
         "plex",
@@ -2110,4 +2161,465 @@ async fn unlisted_script_test_is_refused_without_waiting_for_busy_script_slots()
     );
     assert!(!busy.is_finished(), "the slow scripts were still running");
     assert_eq!(busy.await.unwrap(), 200);
+}
+
+#[tokio::test]
+async fn synology_indexer_refuses_custom_commands_and_holds_unlisted_work() {
+    let h = harness().await;
+    let draft = input(
+        "Local index",
+        "synology_indexer",
+        json!({}),
+        json!({}),
+        both(json!({"on_series_add":true}), json!({"on_import":true})),
+    );
+    for setting in ["path", "arguments"] {
+        let mut unsafe_draft = draft.clone();
+        unsafe_draft["settings"][setting] = json!("/tmp/other");
+        assert_eq!(
+            h.call("POST", "/api/v1/notifications", unsafe_draft)
+                .await
+                .0,
+            400
+        );
+    }
+    let (code, result) = h
+        .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+        .await;
+    assert_eq!(code, 200, "{result}");
+    let results = result["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    for result in results {
+        assert_eq!(
+            result["error"],
+            if cfg!(target_os = "linux") {
+                "script_not_allowed"
+            } else {
+                "unsupported_platform"
+            }
+        );
+    }
+    let (code, created) = h.call("POST", "/api/v1/notifications", draft).await;
+    assert_eq!(code, 201, "{created}");
+    assert_eq!(created["settings"], json!({"update_library":true}));
+    h.sql("INSERT INTO series(id,title,path)VALUES(91,'Index','/tv/Index');")
+        .await;
+    h.pump().await;
+    if cfg!(target_os = "linux") {
+        assert_eq!(h.count("SELECT count(*) FROM notification_deliveries WHERE state='pending' AND attempts=0 AND last_error='script_not_allowed' AND lease_until=0 AND lease_owner IS NULL").await,1);
+        assert_eq!(h.dispatcher.deliver_due().await.unwrap(), 0);
+    }
+    assert!(h.seen().is_empty());
+}
+
+#[tokio::test]
+async fn trakt_account_test_is_read_only_and_movie_receipt_uses_tmdb() {
+    let h = harness().await;
+    let draft = input(
+        "Collection",
+        "trakt",
+        json!({}),
+        json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+        both(json!({"on_import":true}), json!({"on_import":true})),
+    );
+    let (code, result) = h
+        .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+        .await;
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(h.seen().len(), 2);
+    for request in h.seen() {
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.target, "/users/settings");
+    }
+    assert!(
+        result["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["status"] == "delivered")
+    );
+    h.clear();
+    let (code, saved) = h.call("POST", "/api/v1/notifications", draft).await;
+    assert_eq!(code, 201, "{saved}");
+    assert!(!saved.to_string().contains("fixture-"));
+    h.sql("INSERT INTO movie_metadata(id,tmdb_id,title,year)VALUES(1,201,'Film',2000);INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies/film');\
+           INSERT INTO operations VALUES('op1','movie',NULL,1,'/downloads/film.mkv','copy','/movies/film/film.mkv','preview','');\
+           INSERT INTO import_journal(operation_id,plan_json,phase,stage_json)VALUES('op1','{}','staging','{}');\
+           INSERT INTO movie_files(id,movie_id,path)VALUES(1,1,'/movies/film/film.mkv');\
+           INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256)VALUES('op1','movie',1,1,'/downloads/film.mkv','/movies/film/film.mkv',1234,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');").await;
+    h.pump().await;
+    h.pump().await;
+    let seen = h.seen();
+    assert_eq!(seen.len(), 1);
+    let request = &seen[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.target, "/sync/collection");
+    assert_eq!(request.headers["authorization"], "Bearer fixture-user");
+    assert_eq!(request.headers["trakt-api-key"], "fixture-app");
+    assert_eq!(request.headers["trakt-api-version"], "2");
+    assert_eq!(request.json(), json!({"movies":[{"ids":{"tmdb":201}}]}));
+    assert_eq!(h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered' AND json_array_length(sent_parts)=1").await,1);
+}
+
+#[tokio::test]
+async fn twitter_distinguishes_private_and_public_and_tests_without_posting() {
+    let h = harness().await;
+    let draft = |name: &str, settings: Value, scope: Value| {
+        input(
+            name,
+            "twitter",
+            settings,
+            json!({"access_token":"fixture-user"}),
+            scope,
+        )
+    };
+    let tv = tv_only(json!({"on_series_add":true}));
+    for invalid in [
+        json!({}),
+        json!({"recipient_id":"../1"}),
+        json!({"recipient_id":"42","delivery":"public"}),
+        json!({"delivery":"public","mention":"user @other"}),
+    ] {
+        assert_eq!(
+            h.call(
+                "POST",
+                "/api/v1/notifications",
+                draft("Invalid", invalid, tv.clone())
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    let direct = draft("Private", json!({"recipient_id":"42"}), tv);
+    let public = draft(
+        "Public",
+        json!({"delivery":"public","mention":"viewer"}),
+        json!({"movies":{"triggers":{"on_movie_added":true}}}),
+    );
+    for v in [direct, public] {
+        let (code, result) = h
+            .call("POST", "/api/v1/notifications/test", json!({"draft":v}))
+            .await;
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result["results"][0]["status"], "delivered", "{result}");
+        let (code, saved) = h.call("POST", "/api/v1/notifications", v).await;
+        assert_eq!(code, 201, "{saved}");
+        assert!(!saved.to_string().contains("fixture-user"));
+    }
+    for request in h.seen() {
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.target, "/2/users/me");
+    }
+    h.clear();
+    h.sql(
+        "INSERT INTO series(id,title,year,path)VALUES(1,'Cartoon',2020,'/tv/private');
+           INSERT INTO movie_metadata(id,tmdb_id,title,year)VALUES(1,500,'Film @other',2001);
+           INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies/private');",
+    )
+    .await;
+    h.pump().await;
+    let seen = h.seen();
+    assert_eq!(seen.len(), 2);
+    for request in &seen {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.headers["authorization"], "Bearer fixture-user");
+        assert!(!request.body.contains("private"));
+    }
+    let dm = seen
+        .iter()
+        .find(|r| r.target == "/2/dm_conversations/with/42/messages")
+        .unwrap();
+    assert_eq!(dm.json()["text"], "Series Added - Cartoon");
+    let post = seen.iter().find(|r| r.target == "/2/tweets").unwrap();
+    assert_eq!(post.json()["text"], "@viewer Movie Added - Film  other");
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
+            .await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn email_refuses_cleartext_and_binds_saved_password_to_relay() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let h = harness().await;
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = relay.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let (stream, _) = relay.accept().await.unwrap();
+        let mut client = BufReader::new(stream);
+        client.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
+        let mut line = String::new();
+        client.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("EHLO "));
+        // Even an explicit AUTH offer must not allow sending a password or
+        // envelope when the relay omits the requested STARTTLS capability.
+        client
+            .write_all(b"250-fixture\r\n250 AUTH PLAIN LOGIN\r\n")
+            .await
+            .unwrap();
+        line.clear();
+        if client.read_line(&mut line).await.unwrap() != 0 {
+            assert_eq!(line.trim(), "QUIT");
+            let _ = client.write_all(b"221 bye\r\n").await;
+        }
+    });
+    let mut draft = input(
+        "Relay",
+        "email",
+        json!({"server":"127.0.0.1","port":port,"username":"account","from":"sender@example.com","to":"recipient@example.com"}),
+        json!({"password":"fixture-password"}),
+        tv_only(json!({"on_import":true})),
+    );
+    for (setting, bad) in [
+        ("server", "169.254.169.254"),
+        ("encryption", "none"),
+        ("to", "bad"),
+        ("bcc", "recipient@example.com"),
+    ] {
+        let mut invalid = draft.clone();
+        invalid["settings"][setting] = json!(bad);
+        assert_eq!(
+            h.call("POST", "/api/v1/notifications", invalid).await.0,
+            400
+        );
+    }
+    let (code, result) = h
+        .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+        .await;
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(result["results"][0]["status"], "failed");
+    assert!(!result.to_string().contains("fixture-password"));
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let (code, saved) = h.call("POST", "/api/v1/notifications", draft.clone()).await;
+    assert_eq!(code, 201, "{saved}");
+    assert!(!saved.to_string().contains("fixture-password"));
+    assert_eq!(saved["settings"]["encryption"], "starttls");
+    draft["secrets"] = json!({});
+    draft["revision"] = saved["revision"].clone();
+    draft["settings"]["server"] = json!("other.invalid");
+    let id = saved["id"].as_str().unwrap();
+    assert_eq!(
+        h.call(
+            "POST",
+            "/api/v1/notifications/test",
+            json!({"draft":draft,"existing_id":id})
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        h.call("PUT", &format!("/api/v1/notifications/{id}"), draft)
+            .await
+            .0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn media_server_tests_never_scan_and_validate_kodi_receipts() {
+    let h = harness().await;
+    let base = h.fake_base.clone();
+    for (implementation, settings, secrets, path) in [
+        (
+            "kodi",
+            json!({"url":base,"notify":false,"clean_library":true}),
+            json!({}),
+            "/jsonrpc",
+        ),
+        (
+            "media_browser",
+            json!({"url":base}),
+            json!({"api_key":"test-only"}),
+            "/System/Info",
+        ),
+        (
+            "plex",
+            json!({"url":base}),
+            json!({"auth_token":"test-only"}),
+            "/library/sections",
+        ),
+    ] {
+        h.clear();
+        let draft = input(
+            "Check",
+            implementation,
+            settings,
+            secrets,
+            both(json!({}), json!({})),
+        );
+        let (code, result) = h
+            .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+            .await;
+        assert_eq!(code, 200, "{result}");
+        let results = result["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(
+            results.iter().all(|row| row["status"] == "delivered"),
+            "{result}"
+        );
+        let seen = h.seen();
+        assert_eq!(seen.len(), 2);
+        for request in seen {
+            assert_eq!(request.target, path);
+            if implementation == "kodi" {
+                assert_eq!(request.json()["method"], "JSONRPC.Ping");
+            } else {
+                assert_eq!(request.method, "GET");
+            }
+        }
+    }
+    for suffix in ["rpc-error", "wrong-id"] {
+        let draft = input(
+            "Check",
+            "kodi",
+            json!({"url":format!("{base}/{suffix}")}),
+            json!({}),
+            tv_only(json!({})),
+        );
+        let (_, result) = h
+            .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+            .await;
+        assert_eq!(result["results"][0]["error"], "invalid_receipt");
+        assert!(!result.to_string().contains("private-sentinel"));
+    }
+}
+
+#[tokio::test]
+async fn media_server_delivery_scopes_series_add_and_movie_import() {
+    let h = harness().await;
+    let base = h.fake_base.clone();
+    for (implementation, settings, secrets) in [
+        (
+            "kodi",
+            json!({"url":base,"notify":false,"clean_library":true}),
+            json!({}),
+        ),
+        (
+            "media_browser",
+            json!({"url":base}),
+            json!({"api_key":"media-token"}),
+        ),
+        (
+            "plex",
+            json!({"url":base}),
+            json!({"auth_token":"plex-token"}),
+        ),
+    ] {
+        let draft = input(
+            implementation,
+            implementation,
+            settings,
+            secrets,
+            both(json!({"on_series_add":true}), json!({"on_import":true})),
+        );
+        let (code, result) = h.call("POST", "/api/v1/notifications", draft).await;
+        assert_eq!(code, 201, "{result}");
+    }
+    h.sql("INSERT INTO series(id,title,path) VALUES(7,'Catalog','/tv/series');")
+        .await;
+    h.pump().await;
+    let seen = h.seen();
+    let methods: Vec<_> = seen
+        .iter()
+        .filter(|r| r.target == "/jsonrpc")
+        .map(|r| r.json()["method"].clone())
+        .collect();
+    assert_eq!(
+        methods,
+        vec![json!("VideoLibrary.Scan"), json!("VideoLibrary.Clean")]
+    );
+    let change = seen
+        .iter()
+        .find(|r| r.target == "/Library/Media/Updated")
+        .unwrap();
+    assert_eq!(change.headers["x-emby-token"], "media-token");
+    assert_eq!(
+        change.json()["Updates"],
+        json!([{"Path":"/tv/series","UpdateType":"Created"}])
+    );
+    let refresh: Vec<_> = seen
+        .iter()
+        .filter(|r| r.target.contains("/refresh"))
+        .collect();
+    assert_eq!(refresh.len(), 1);
+    assert_eq!(
+        refresh[0].target,
+        "/library/sections/1/refresh?path=%2Ftv%2Fseries"
+    );
+    h.clear();
+    h.sql("INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(7,207,'Film',2025);
+           INSERT INTO movies(id,metadata_id,path)VALUES(7,7,'/movies/film');
+           INSERT INTO operations VALUES('media-job','movie',NULL,7,'/incoming/film.mkv','copy','/movies/film/film.mkv','preview','');
+           INSERT INTO import_journal(operation_id,plan_json,phase,stage_json)VALUES('media-job','{}','staging','{}');
+           INSERT INTO movie_files(id,movie_id,path)VALUES(7,7,'/movies/film/film.mkv');
+           INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256)VALUES('media-job','movie',7,7,'/incoming/film.mkv','/movies/film/film.mkv',12,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');").await;
+    h.pump().await;
+    let seen = h.seen();
+    let rpc: Vec<_> = seen.iter().filter(|r| r.target == "/jsonrpc").collect();
+    assert_eq!(rpc.len(), 1);
+    assert_eq!(rpc[0].json()["method"], "VideoLibrary.Scan");
+    let change = seen
+        .iter()
+        .find(|r| r.target == "/Library/Media/Updated")
+        .unwrap();
+    assert_eq!(
+        change.json()["Updates"],
+        json!([{"Path":"/movies/film/film.mkv","UpdateType":"Created"}])
+    );
+    let refresh: Vec<_> = seen
+        .iter()
+        .filter(|r| r.target.contains("/refresh"))
+        .collect();
+    assert_eq!(refresh.len(), 1);
+    assert_eq!(
+        refresh[0].target,
+        "/library/sections/2/refresh?path=%2Fmovies%2Ffilm"
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
+            .await,
+        6
+    );
+}
+
+#[tokio::test]
+async fn media_server_plex_retry_skips_the_acknowledged_section() {
+    let h = harness().await;
+    let cfg = input(
+        "Plex",
+        "plex",
+        json!({"url":h.fake_base}),
+        json!({"auth_token":"retry-fixture"}),
+        tv_only(json!({"on_series_add":true})),
+    );
+    let (status, saved) = h.call("POST", "/api/v1/notifications", cfg).await;
+    assert_eq!(status, 201, "{saved}");
+    h.sql("INSERT INTO series(id,title,path) VALUES(1,'Show','/tv/show');")
+        .await;
+    h.pump().await;
+    assert_eq!(h.count("SELECT state='pending' AND json_array_length(sent_parts)=1 FROM notification_deliveries").await,1);
+    *h.fake.fail_status.lock().unwrap() = 200;
+    h.sql("UPDATE notification_deliveries SET next_attempt_at=0")
+        .await;
+    h.pump().await;
+    assert_eq!(h.count("SELECT state='delivered' AND json_array_length(sent_parts)=2 FROM notification_deliveries").await,1);
+    let seen = h.seen();
+    assert_eq!(
+        seen.iter()
+            .filter(|r| r.target.starts_with("/library/sections/1/refresh"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|r| r.target.starts_with("/library/sections/4/refresh"))
+            .count(),
+        2
+    );
 }

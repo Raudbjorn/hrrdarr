@@ -9,9 +9,13 @@ use super::{
 use crate::api::MediaDomain;
 use std::{collections::BTreeMap, sync::OnceLock};
 
+pub(crate) mod email;
 mod library;
 mod push;
 mod structured;
+pub(crate) mod synology;
+mod trakt;
+pub(crate) mod twitter;
 
 const BOTH: &[MediaDomain] = &[MediaDomain::Tv, MediaDomain::Movies];
 const MAX_TEXT_BYTES: u32 = 512;
@@ -139,16 +143,22 @@ impl Config<'_> {
     }
 }
 
-pub use library::run_plex as plex;
+pub use library::plex_requests as plex;
 
+pub type HttpAck = fn(&Config, &Message, &Outgoing, &serde_json::Value) -> bool;
 pub type HttpBuild = fn(&Config, &Message) -> Result<Vec<Outgoing>, &'static str>;
 
 #[derive(Clone, Copy)]
 pub enum Build {
     /// Pure request construction; the dispatcher performs the I/O.
     Http(HttpBuild),
+    /// An HTTP success alone does not establish provider acceptance.
+    CheckedHttp(HttpBuild, HttpAck),
     /// Executes a local program (no shell) with the event environment.
     Script,
+    Email,
+    /// Fixed local executable with event-derived argument boundaries.
+    Synology,
     /// Plex needs a section lookup before it can refresh, so it has its own flow.
     Plex,
 }
@@ -170,6 +180,10 @@ fn registry() -> &'static [Implementation] {
         all.extend(structured::implementations());
         all.extend(push::implementations());
         all.extend(library::implementations());
+        all.push(synology::implementation());
+        all.push(email::implementation());
+        all.push(trakt::implementation());
+        all.push(twitter::implementation());
         all.sort_by_key(|i| i.name);
         all
     })
@@ -196,11 +210,11 @@ pub fn changes_library(kind: EventKind) -> bool {
     matches!(
         kind,
         EventKind::Import
+            | EventKind::ImportComplete
             | EventKind::Rename
             | EventKind::Delete
             | EventKind::FileDelete
             | EventKind::Add
-            | EventKind::Test
     )
 }
 

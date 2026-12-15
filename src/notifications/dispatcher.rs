@@ -225,47 +225,77 @@ impl Dispatcher {
             secrets: &rt.secrets,
         };
         enum Plan {
-            Http(Vec<super::transport::Outgoing>),
+            Http(Vec<super::transport::Outgoing>, Option<catalog::HttpAck>),
             Plex,
-            Script,
+            Email,
+            Local {
+                path: String,
+                args: Vec<String>,
+                env: Vec<(String, String)>,
+                index_update: bool,
+            },
         }
         // Resolved synchronously so no fn-pointer type is held across an await point.
         let plan = {
             let implementation = catalog::find(&rt.notification.implementation)
                 .ok_or_else(|| permanent("unknown_implementation"))?;
             match implementation.build {
-                Build::Http(build) => Plan::Http(build(&config, msg).map_err(permanent)?),
+                Build::Http(build) => Plan::Http(build(&config, msg).map_err(permanent)?, None),
+                Build::CheckedHttp(build, ack) => {
+                    Plan::Http(build(&config, msg).map_err(permanent)?, Some(ack))
+                }
+                Build::Email => Plan::Email,
                 Build::Plex => Plan::Plex,
-                Build::Script => Plan::Script,
+                Build::Script => {
+                    let path = config.text("path");
+                    script::check_allowed(path, &self.script_allowlist)?;
+                    Plan::Local {
+                        path: path.to_owned(),
+                        args: script::split_arguments(config.text("arguments"))?,
+                        env: msg.env.clone(),
+                        index_update: false,
+                    }
+                }
+                Build::Synology => {
+                    let Some(args) =
+                        catalog::synology::arguments(&config, msg).map_err(permanent)?
+                    else {
+                        return Ok(false);
+                    };
+                    if !cfg!(target_os = "linux") {
+                        return Err(permanent("unsupported_platform"));
+                    }
+                    let path = catalog::synology::EXECUTABLE;
+                    script::check_allowed(path, &self.script_allowlist)?;
+                    Plan::Local {
+                        path: path.to_owned(),
+                        args,
+                        env: Vec::new(),
+                        index_update: msg.kind != EventKind::Test,
+                    }
+                }
             }
         };
-        match plan {
-            Plan::Http(requests) => {
-                if requests.is_empty() {
-                    return Ok(false);
+        let (requests, ack) = match plan {
+            Plan::Http(requests, ack) => (requests, ack),
+            // Rediscover sections on retry, then skip already accepted refreshes
+            // using the delivery's persisted request identities below.
+            Plan::Plex => {
+                let requests = catalog::plex(&self.transport, &config, msg).await?;
+                if msg.kind == EventKind::Test {
+                    return Ok(!requests.is_empty());
                 }
-                for request in &requests {
-                    let Some(progress) = progress.as_mut() else {
-                        self.transport.send(request).await?;
-                        continue;
-                    };
-                    let part = request.part_id(self.store.key.as_deref());
-                    if progress.sent.contains(&part) {
-                        continue;
-                    }
-                    self.transport.send(request).await?;
-                    progress.record(part).await?;
-                }
-                Ok(true)
+                (requests, None)
             }
-            Plan::Plex => Ok(catalog_plex(&self.transport, &config, msg).await?),
-            Plan::Script => {
-                let path = config.text("path").to_owned();
-                // Refused before waiting for a script slot, so a refusal is reported as such rather
-                // than as a timeout behind running scripts. `run_blocking` checks again.
-                script::check_allowed(&path, &self.script_allowlist)?;
-                let args = config.text("arguments").to_owned();
-                let env = msg.env.clone();
+            Plan::Email => return catalog::email::send(&config, msg).await,
+            Plan::Local {
+                path,
+                args,
+                env,
+                index_update,
+            } => {
+                // Authorization precedes the semaphore. The worker checks the
+                // same allowance again before touching the filesystem.
                 let allowlist = self.script_allowlist.clone();
                 let permit = self
                     .scripts
@@ -275,16 +305,53 @@ impl Dispatcher {
                     .map_err(|_| permanent("script_unavailable"))?;
                 // The permit moves into the blocking task: a caller's timeout drops this future
                 // but cannot stop the script, so the slot stays taken until the script exits.
-                tokio::task::spawn_blocking(move || {
+                let output = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    script::run_blocking(&path, &args, &env, &allowlist)
+                    script::run_argv(&path, &args, &env, &allowlist)
                 })
                 .await
                 .map_err(|_| permanent("script_failed"))?
                 .map_err(DeliveryError::from)?;
-                Ok(true)
+                // DSM can report failures as text even when it exits zero.
+                if index_update && (!output.stderr.is_empty() || !output.stdout.is_empty()) {
+                    return Err(permanent("script_failed"));
+                }
+                return Ok(true);
+            }
+        };
+        if requests.is_empty() {
+            return Ok(false);
+        }
+        for request in &requests {
+            let part = progress
+                .as_ref()
+                .map(|_| request.part_id(self.store.key.as_deref()));
+            if let (Some(progress), Some(part)) = (&progress, &part)
+                && progress.sent.contains(part)
+            {
+                continue;
+            }
+            if let Some(accepted) = ack {
+                // Use strict overflow rejection for receipts. Generic status-only
+                // responses can be discarded once their smaller limit is reached.
+                const MAX_RECEIPT_BYTES: usize = 128 * 1024;
+                let response = self
+                    .transport
+                    .send_limited(request, MAX_RECEIPT_BYTES)
+                    .await?;
+                let body = serde_json::from_slice(&response.body)
+                    .map_err(|_| permanent("invalid_receipt"))?;
+                if !accepted(&config, msg, request, &body) {
+                    return Err(permanent("invalid_receipt"));
+                }
+            } else {
+                self.transport.send(request).await?;
+            }
+            if let (Some(progress), Some(part)) = (progress.as_mut(), part) {
+                progress.record(part).await?;
             }
         }
+        Ok(true)
     }
 
     /// Sends a synthetic Test event for every configured domain of a runtime definition, within
@@ -342,7 +409,7 @@ impl Dispatcher {
         {
             let mut rows = c
                 .query(
-                    "SELECT sequence,kind,scope,subject_id,payload_json,tag_ids_json FROM notification_events WHERE fanned_out=0 ORDER BY sequence LIMIT ?",
+                    &format!("SELECT sequence,{},scope,subject_id,payload_json,tag_ids_json FROM notification_events e WHERE fanned_out=0 ORDER BY sequence LIMIT ?",events::completion::EVENT_KIND_SQL),
                     [FAN_OUT_BATCH],
                 )
                 .await?;
@@ -412,8 +479,8 @@ impl Dispatcher {
         {
             let mut rows = c
                 .query(
-                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT (d.last_error IS 'script_not_allowed' AND coalesce(json_extract(n.settings_json,'$.path'),'') NOT IN (SELECT value FROM json_each(?3))) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
-                    params![t, DELIVERY_BATCH, allowlist],
+                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT (d.last_error IS 'script_not_allowed' AND CASE WHEN n.implementation='synology_indexer' THEN ?4 ELSE coalesce(json_extract(n.settings_json,'$.path'),'') END NOT IN (SELECT value FROM json_each(?3))) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
+                    params![t, DELIVERY_BATCH, allowlist,catalog::synology::EXECUTABLE],
                 )
                 .await?;
             while let Some(r) = rows.next().await? {
@@ -613,7 +680,7 @@ impl Dispatcher {
         let event = {
             let mut rows = c
                 .query(
-                    "SELECT kind,scope,subject_id,payload_json,tag_ids_json FROM notification_events WHERE sequence=?",
+                    &format!("SELECT {},scope,subject_id,payload_json,tag_ids_json FROM notification_events e WHERE sequence=?",events::completion::EVENT_KIND_SQL),
                     [claim.sequence],
                 )
                 .await
@@ -644,11 +711,30 @@ impl Dispatcher {
             Scope::Domain(d) => d,
             Scope::System => domain,
         };
-        let message = events::build(c, &event, domain)
+        let mut message = events::build(c, &event, domain)
             .await
             .map_err(|_| storage())?;
+        if rt.notification.implementation == "synology_indexer"
+            && domain == MediaDomain::Tv
+            && event.kind == EventKind::Add
+        {
+            // The public SeriesAdd webhook intentionally omits the local folder.
+            // Only this local adapter needs the path captured at insertion.
+            message.paths = event.payload["path"]
+                .as_str()
+                .map(str::to_owned)
+                .into_iter()
+                .collect();
+        }
         let progress = Progress { c, claim, sent };
-        self.send_tracked(&rt, &message, Some(progress)).await?;
+        match self.send_tracked(&rt, &message, Some(progress)).await {
+            Err(error) if error.code == "script_not_allowed" => {
+                return Ok(Outcome::ScriptNotAllowed);
+            }
+            result => {
+                result?;
+            }
+        }
         Ok(Outcome::Done)
     }
 
@@ -669,15 +755,6 @@ impl Dispatcher {
     }
 }
 
-async fn catalog_plex(
-    transport: &Transport,
-    config: &Config<'_>,
-    msg: &Message,
-) -> Result<bool, DeliveryError> {
-    let n = catalog::plex(transport, config, msg).await?;
-    Ok(n > 0)
-}
-
 /// Notifications that should receive this event, each with the scope that matched: enabled,
 /// scoped to the event domain, trigger flag set, tag scope satisfied. One entry per notification;
 /// when both scopes of a system event match, TV wins.
@@ -688,6 +765,7 @@ pub async fn matching(
     let flag = match event.kind {
         EventKind::Grab => "on_grab",
         EventKind::Import => "on_import",
+        EventKind::ImportComplete => "on_import_complete",
         EventKind::Rename => "on_rename",
         EventKind::Add => "on_add",
         EventKind::Delete => "on_delete",

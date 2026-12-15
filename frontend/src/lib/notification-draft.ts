@@ -8,7 +8,7 @@ export const TV_TRIGGERS: readonly TriggerDef<TvNotificationTriggers>[] = [
   { key: 'on_grab', label: 'On grab' },
   { key: 'on_import', label: 'On import' },
   { key: 'on_upgrade', label: 'On upgrade', requires: 'on_import' },
-  { key: 'on_import_complete', label: 'On import complete (stored, not yet emitted)' },
+  { key: 'on_import_complete', label: 'On import complete (settled TV download scans)' },
   { key: 'on_rename', label: 'On rename' },
   { key: 'on_series_add', label: 'On series add' },
   { key: 'on_series_delete', label: 'On series delete' },

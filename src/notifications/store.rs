@@ -25,6 +25,26 @@ pub struct Validated {
     pub movies: Option<MovieScope>,
 }
 
+/// A draft test and a saved update must bind an unchanged SMTP password
+/// to the same server, transport and user.
+pub(super) fn check_destination(
+    v: &Validated,
+    previous: &BTreeMap<String, SettingValue>,
+) -> Result<()> {
+    if v.implementation == "email"
+        && v.settings.contains_key("username")
+        && !v.secret_changes.contains_key("password")
+        && ["server", "port", "encryption", "username"]
+            .iter()
+            .any(|field| previous.get(*field) != v.settings.get(*field))
+    {
+        return Err(ApiError::invalid(
+            "Re-enter the password to change SMTP connection settings",
+        ));
+    }
+    Ok(())
+}
+
 fn no_control(value: &str) -> bool {
     !value.chars().any(char::is_control)
 }
@@ -223,6 +243,15 @@ pub fn validate(input: &NotificationInput, stored_secrets: &BTreeSet<String>) ->
             )));
         }
     }
+    if implementation.name == "email" {
+        let password = secret_changes
+            .get("password")
+            .map_or_else(|| stored_secrets.contains("password"), Option::is_some);
+        catalog::email::validate(&settings, password).map_err(ApiError::invalid)?;
+    }
+    if implementation.name == "twitter" {
+        super::catalog::twitter::validate(&settings).map_err(ApiError::invalid)?;
+    }
     Ok(Validated {
         name: name.to_owned(),
         implementation: implementation.name,
@@ -332,10 +361,10 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let (implementation, revision, names_json, blob) = {
+        let (implementation, revision, names_json, blob, old_settings) = {
             let mut rows = tx
                 .query(
-                    "SELECT implementation,revision,secret_names,credentials FROM notifications WHERE id=?",
+                    "SELECT implementation,revision,secret_names,credentials,settings_json FROM notifications WHERE id=?",
                     [id.clone()],
                 )
                 .await?;
@@ -345,6 +374,7 @@ impl Store {
                 r.get::<i64>(1)?,
                 r.get::<String>(2)?,
                 r.get::<Option<Vec<u8>>>(3)?,
+                r.get::<String>(4)?,
             )
         };
         if input.implementation != implementation {
@@ -367,6 +397,11 @@ impl Store {
             .into_iter()
             .collect();
         let v = validate(input, &stored)?;
+        if implementation == "email" {
+            let previous = serde_json::from_str(&old_settings)
+                .map_err(|_| ApiError::invalid("Invalid stored SMTP settings"))?;
+            check_destination(&v, &previous)?;
+        }
         let existing = match (&blob, v.secret_changes.is_empty()) {
             (_, true) => None,
             (Some(blob), false) => Some(self.open(&id, &implementation, blob)?),

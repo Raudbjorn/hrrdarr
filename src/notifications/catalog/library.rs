@@ -5,7 +5,7 @@ use crate::{
     notifications::{
         events::{EventKind, Message},
         model::{Field, ImplementationKind},
-        transport::{Method, Outgoing, SendError, Transport, basic_auth},
+        transport::{Body, Method, Outgoing, SendError, Transport, basic_auth},
     },
 };
 use serde_json::{Value, json};
@@ -18,7 +18,33 @@ fn join_path(base: &str, tail: &str) -> String {
     )
 }
 
+fn supported(m: &Message) -> bool {
+    !matches!(
+        (m.domain, m.kind),
+        (
+            MediaDomain::Movies,
+            EventKind::Add | EventKind::ImportComplete
+        )
+    )
+}
+fn kodi_receipt(_: &Config, _: &Message, request: &Outgoing, body: &Value) -> bool {
+    let Body::Json(rpc) = &request.body else {
+        return false;
+    };
+    let expected = if rpc["method"] == "JSONRPC.Ping" {
+        "pong"
+    } else {
+        "OK"
+    };
+    body["jsonrpc"] == "2.0"
+        && body["id"] == rpc["id"]
+        && body.get("error").is_none()
+        && body["result"] == expected
+}
 fn kodi(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
+    if !supported(m) {
+        return Ok(vec![]);
+    }
     let url = join_path(c.text("url"), "jsonrpc");
     let rpc = |method: &str, params: Value, id: u32| {
         let mut request = Outgoing::post_json(
@@ -31,7 +57,7 @@ fn kodi(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         request
     };
     let mut out = Vec::new();
-    if c.bool("notify") && !matches!(m.kind, EventKind::Delete | EventKind::FileDelete) {
+    if c.bool("notify") && m.kind != EventKind::Rename {
         out.push(rpc(
             "GUI.ShowNotification",
             json!({"title":clip(&m.title,120),"message":clip(&m.text,500),
@@ -39,20 +65,18 @@ fn kodi(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
             1,
         ));
     }
+    if m.kind == EventKind::Test && out.is_empty() {
+        out.push(rpc("JSONRPC.Ping", json!({}), 4));
+    }
     if changes_library(m.kind) {
-        if c.bool("update_library")
-            && matches!(
-                m.kind,
-                EventKind::Import | EventKind::Rename | EventKind::Add | EventKind::Test
-            )
-        {
+        if c.bool("update_library") {
             out.push(rpc("VideoLibrary.Scan", json!({}), 2));
         }
         if c.bool("clean_library")
-            && matches!(
+            && (matches!(
                 m.kind,
-                EventKind::Delete | EventKind::FileDelete | EventKind::Rename
-            )
+                EventKind::Delete | EventKind::FileDelete | EventKind::Add
+            ) || (m.kind == EventKind::Import && m.json["isUpgrade"] == true))
         {
             out.push(rpc("VideoLibrary.Clean", json!({}), 3));
         }
@@ -61,16 +85,25 @@ fn kodi(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
 }
 
 fn media_browser(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
+    if !supported(m) || m.kind == EventKind::ManualInteraction {
+        return Ok(vec![]);
+    }
     let token = c.text("api_key").to_owned();
     let authed = |request: Outgoing| request.header("X-Emby-Token", token.clone());
     let mut out = Vec::new();
-    if c.bool("notify") && !matches!(m.kind, EventKind::Delete | EventKind::FileDelete) {
+    if c.bool("notify") && m.kind != EventKind::Rename {
         out.push(authed(Outgoing::post_json(
             join_path(c.text("url"), "Notifications/Admin"),
             json!({"Name":clip(&m.title,120),"Description":clip(&m.text,500),"Level":"Normal"}),
         )));
     }
-    if c.bool("update_library") && changes_library(m.kind) && m.kind != EventKind::Test {
+    if m.kind == EventKind::Test && out.is_empty() && c.bool("update_library") {
+        out.push(authed(Outgoing::get(join_path(
+            c.text("url"),
+            "System/Info",
+        ))));
+    }
+    if c.bool("update_library") && changes_library(m.kind) {
         if m.paths.is_empty() {
             out.push(authed(Outgoing {
                 method: Method::Post,
@@ -104,15 +137,18 @@ fn parent(path: &str) -> &str {
 }
 
 /// Plex flow: list library sections, then refresh each section whose location contains an event
-/// path (or every section of the right type when the event has no path). Returns the number of
-/// refresh requests issued.
-pub async fn run_plex(
+/// path. A test only discovers matching sections. The dispatcher sends real
+/// refreshes through the durable per-request acknowledgement path.
+pub async fn plex_requests(
     transport: &Transport,
     c: &Config<'_>,
     m: &Message,
-) -> Result<usize, SendError> {
-    if !c.bool("update_library") || !changes_library(m.kind) {
-        return Ok(0);
+) -> Result<Vec<Outgoing>, SendError> {
+    if !c.bool("update_library")
+        || !supported(m)
+        || (m.kind != EventKind::Test && (!changes_library(m.kind) || m.paths.is_empty()))
+    {
+        return Ok(vec![]);
     }
     let base = c.text("url").to_owned();
     let token = c.text("auth_token").to_owned();
@@ -131,10 +167,10 @@ pub async fn run_plex(
     };
     let sections = document["MediaContainer"]["Directory"]
         .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let mut requests = Vec::new();
-    for section in sections.iter().take(64) {
+        .filter(|rows| rows.len() <= 64)
+        .ok_or(SendError::Rejected)?;
+    let mut requests = std::collections::BTreeSet::new();
+    for section in sections {
         if section["type"].as_str() != Some(want) {
             continue;
         }
@@ -142,7 +178,7 @@ pub async fn run_plex(
             .as_str()
             .filter(|k| k.bytes().all(|b| b.is_ascii_digit()) && !k.is_empty())
         else {
-            continue;
+            return Err(SendError::Rejected);
         };
         let locations: Vec<&str> = section["Location"]
             .as_array()
@@ -150,36 +186,48 @@ pub async fn run_plex(
             .unwrap_or_default();
         let refresh = join_path(&base, &format!("library/sections/{key}/refresh"));
         if m.paths.is_empty() {
-            requests.push(refresh);
+            requests.insert(refresh);
             continue;
         }
         for path in &m.paths {
+            let dir = if matches!(
+                m.kind,
+                EventKind::Import
+                    | EventKind::ImportComplete
+                    | EventKind::FileDelete
+                    | EventKind::Rename
+            ) {
+                parent(path)
+            } else {
+                path.as_str()
+            };
             let inside = locations.iter().any(|root| {
+                if !root.starts_with('/')
+                    || !dir.starts_with('/')
+                    || path.split('/').any(|p| matches!(p, "." | ".."))
+                {
+                    return false;
+                }
                 let root = root.trim_end_matches('/');
-                path.strip_prefix(root)
-                    .is_some_and(|rest| rest.starts_with('/'))
+                dir == root
+                    || dir
+                        .strip_prefix(root)
+                        .is_some_and(|rest| rest.starts_with('/'))
             });
             if inside {
                 let mut url = url::Url::parse(&refresh).map_err(|_| SendError::InvalidRequest)?;
-                let dir = if m.kind == EventKind::Import {
-                    parent(path)
-                } else {
-                    path.as_str()
-                };
                 url.query_pairs_mut().append_pair("path", dir);
-                requests.push(url.into());
+                requests.insert(url.to_string());
+                if requests.len() > 32 {
+                    return Err(SendError::Rejected);
+                }
             }
         }
     }
-    requests.sort();
-    requests.dedup();
-    requests.truncate(32);
-    for url in &requests {
-        transport
-            .send(&Outgoing::get(url.clone()).header("X-Plex-Token", token.clone()))
-            .await?;
-    }
-    Ok(requests.len())
+    Ok(requests
+        .into_iter()
+        .map(|url| Outgoing::get(url).header("X-Plex-Token", token.clone()))
+        .collect())
 }
 
 pub fn implementations() -> Vec<Implementation> {
@@ -188,7 +236,7 @@ pub fn implementations() -> Vec<Implementation> {
         Implementation {
             name: "kodi",
             label: "Kodi (XBMC)",
-            description: "Show a GUI notification and ask Kodi to scan or clean its video library over JSON-RPC.",
+            description: "Show a GUI notification and scan or clean the Kodi video library. Test sends a GUI message or pings Kodi without scanning or cleaning.",
             kind: library,
             domains: BOTH,
             fields: || {
@@ -204,12 +252,12 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::boolean("clean_library", "Clean library on delete", false),
                 ]
             },
-            build: Build::Http(kodi),
+            build: Build::CheckedHttp(kodi, kodi_receipt),
         },
         Implementation {
             name: "media_browser",
             label: "Emby / Jellyfin",
-            description: "Report changed paths to an Emby or Jellyfin server (library update and optional admin notification).",
+            description: "Report changed paths to Emby or Jellyfin. Test sends an enabled admin message or reads server info without refreshing the library.",
             kind: library,
             domains: BOTH,
             fields: || {
@@ -225,7 +273,7 @@ pub fn implementations() -> Vec<Implementation> {
         Implementation {
             name: "plex",
             label: "Plex Media Server",
-            description: "Refresh the Plex library sections that contain changed files.",
+            description: "Refresh matching Plex sections. Test reads the section list without refreshing any library.",
             kind: library,
             domains: BOTH,
             fields: || {

@@ -49,7 +49,11 @@ try {
 		.getByLabel("Add notification")
 		.locator("option")
 		.allTextContents();
-	assert.ok(options.includes("Webhook"), `options: ${options}`);
+	// Every new destination must be selectable in Settings. Only the local
+	// webhook is exercised here, so the browser never contacts a vendor.
+	for (const label of ["Webhook", "Email (SMTP)", "Synology Indexer", "Trakt", "Twitter / X"]) {
+		assert.ok(options.includes(label), `missing ${label} in ${options}`);
+	}
 	await panel.getByLabel("Add notification").selectOption({ label: "Webhook" });
 	await panel.getByLabel("Name", { exact: true }).fill("Hook");
 	await panel.getByLabel(/^URL/).fill(`${hook}/events`);
