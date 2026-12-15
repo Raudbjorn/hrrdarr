@@ -1881,3 +1881,253 @@ async fn applicable_release_restrictions_and_precise_tv_time_rules() {
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn tv_numbering_corpus_keeps_scene_identity_pack_policy_and_movie_ownership_separate() {
+    let _permit = TERM_ADMISSION.lock().await;
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-tv-decisions-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let path = scratch.0.join("library");
+    let db = Database::open_local(&path).await.unwrap();
+    let c = db.connect().await.unwrap();
+    let indexer = fixture_indexer(&c).await;
+    c.execute_batch(r#"
+        INSERT INTO series(id,tvdb_id,title,path) VALUES
+            (1,101,'Harbor','/tv/harbor'),(2,102,'Lighthouse','/tv/light'),
+            (3,103,'Quasar','/tv/quasar'),(4,104,'Bulletin','/tv/news');
+        INSERT INTO seasons(series_id,number,monitored) VALUES
+            (1,1,0),(2,0,1),(2,1,1),(3,1,1),(4,0,1),(4,1,1);
+        INSERT INTO episodes(id,series_id,season,number,title,runtime,monitored) VALUES
+            (1,1,1,1,'Pilot',45,1),(2,1,1,2,'Second',45,0),
+            (21,2,1,1,'First',45,1),(22,2,1,2,'Second',45,1),(23,2,0,1,'Special',45,1),
+            (31,3,1,1,'First',45,1),(32,3,1,2,'Second',45,1),
+            (41,4,1,1,'News',45,1),(42,4,0,1,'Extra',45,1),(43,4,0,2,'Anniversary',45,1);
+        UPDATE episodes SET air_date='2026-01-01',air_date_utc='2026-01-01 12:00:00';
+        UPDATE episodes SET air_date='2026-01-02',air_date_utc='2026-01-02 12:00:00' WHERE id=43;
+        UPDATE episodes SET scene_season_number=6,scene_episode_number=number+6 WHERE id IN (21,22);
+        UPDATE episodes SET scene_season_number=0,scene_episode_number=4 WHERE id=23;
+        UPDATE episodes SET absolute_episode_number=51,scene_absolute_episode_number=99 WHERE id=31;
+        UPDATE episodes SET absolute_episode_number=99 WHERE id=32;
+        INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,digital_release) VALUES(1,101,'Harbor',2026,90,'2026-01-01 00:00:00');
+        INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor');
+        INSERT INTO movie_alternative_titles VALUES(1,'Port');
+        INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD');
+        INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)
+            VALUES(1,'tv',3,0,1),(2,'movies',3,0,1);
+        INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)
+            VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1);
+        INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES
+            ('tv',1,1,'standard',0),('tv',2,1,'standard',1),('tv',3,1,'anime',1),('tv',4,1,'daily',0);
+        INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability) VALUES('movies',1,2,'released');
+        INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);
+        INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES
+            (1,'tv','Episode',0,'[{"name":"Single","required":false,"negate":false,"condition":{"kind":"release_type","value":1}}]'),
+            (2,'tv','Multi',0,'[{"name":"Range","required":false,"negate":false,"condition":{"kind":"release_type","value":2}}]'),
+            (3,'tv','Season',0,'[{"name":"Pack","required":false,"negate":false,"condition":{"kind":"release_type","value":3}}]');
+        INSERT INTO quality_profile_format_scores VALUES(1,1,'tv',11),(1,2,'tv',22),(1,3,'tv',33);
+    "#).await.unwrap();
+    const NOW: i64 = 1_790_253_000;
+    let decide = async |stem: &str, tvdb: Option<u32>, context: SearchContext| {
+        let mut item = release(&format!("{stem}.1080p.WEB-DL"), true);
+        let indexer::ReleaseIdentifiers::Tv { tvdb_id, .. } = &mut item.facts.identifiers else {
+            panic!("TV fixture")
+        };
+        *tvdb_id = tvdb;
+        search::evaluate(&c, MediaDomain::Tv, indexer, &item, context, NOW)
+            .await
+            .unwrap()
+    };
+    for context in [SearchContext::Rss, SearchContext::UserSearch] {
+        // The pilot overrides an unmonitored season. A pack still includes every member.
+        for (stem, tvdb, series, ids, score) in [
+            ("Harbor.S01E01", None, 1, vec![1], 11),
+            ("Port.S01E01", Some(101), 1, vec![1], 11),
+            ("Harbor.S01", None, 1, vec![1, 2], 33),
+            ("Lighthouse.S06E07", None, 2, vec![21], 11),
+            ("Lighthouse.S06E07-E08", None, 2, vec![21, 22], 22),
+            ("Lighthouse.S06.Complete", None, 2, vec![21, 22], 33),
+            ("Lighthouse.S00E04", None, 2, vec![23], 11),
+            ("Lighthouse.S00", None, 2, vec![23], 33),
+            ("Quasar - 099", None, 3, vec![31], 11),
+            ("Bulletin.2026.01.01", None, 4, vec![41], 11),
+            ("Bulletin.2026-01-02", None, 4, vec![43], 11),
+        ] {
+            let result = decide(stem, tvdb, context).await;
+            assert_eq!(
+                result.target,
+                Some(ReleaseTarget::Tv {
+                    series_id: series,
+                    episode_ids: ids
+                }),
+                "{stem} {result:?}"
+            );
+            assert_eq!(
+                result.custom_formats.as_ref().unwrap().score,
+                score,
+                "{stem}"
+            );
+            if series == 1 && score == 33 && context == SearchContext::Rss {
+                assert_eq!(result.reasons, ["not_monitored"]);
+                assert_eq!(result.disposition, Disposition::Reject);
+            } else {
+                assert_eq!(result.disposition, Disposition::Accept, "{stem} {result:?}");
+                assert!(result.reasons.is_empty());
+            }
+        }
+        for (stem, tvdb) in [
+            ("Port.S01E01", None),
+            ("Harbor.S01E01", Some(999)),
+            ("Lighthouse.S01E01", None),
+            ("Lighthouse.S06E07-E09", None),
+        ] {
+            let rejected = decide(stem, tvdb, context).await;
+            assert_eq!(rejected.reasons, ["no_library_match"], "{stem}");
+            assert!(rejected.target.is_none());
+        }
+    }
+    c.execute("UPDATE series SET monitored=0 WHERE id=1", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        decide("Harbor.S01E01", None, SearchContext::Rss)
+            .await
+            .reasons,
+        ["not_monitored"]
+    );
+    assert_eq!(
+        decide("Harbor.S01E01", None, SearchContext::UserSearch)
+            .await
+            .disposition,
+        Disposition::Accept
+    );
+    c.execute("UPDATE series SET monitored=1 WHERE id=1", ())
+        .await
+        .unwrap();
+    // A unique scene-absolute match wins over a different plain match, but it
+    // must never authorize a release once the mapping has become unverified.
+    c.execute_batch(
+        "UPDATE episodes SET unverified_scene_numbering=1 WHERE id IN (21,31);
+        UPDATE episodes SET scene_episode_number=NULL WHERE id=23;",
+    )
+    .await
+    .unwrap();
+    for context in [SearchContext::Rss, SearchContext::UserSearch] {
+        for (stem, reason) in [
+            ("Quasar - 099", "scene_mapping_unverified"),
+            ("Lighthouse.S06E07", "scene_mapping_unverified"),
+            ("Lighthouse.S06", "scene_mapping_unverified"),
+            ("Lighthouse.S00", "scene_mapping_incomplete"),
+        ] {
+            let result = decide(stem, None, context).await;
+            assert_eq!(result.disposition, Disposition::Reject, "{stem} {result:?}");
+            assert_eq!(result.reasons, [reason], "{stem}");
+            assert!(result.target.is_none());
+        }
+        // The unverified scene override is irrelevant when the plain number resolves.
+        assert_eq!(
+            decide("Quasar - 051", None, context).await.target,
+            Some(ReleaseTarget::Tv {
+                series_id: 3,
+                episode_ids: vec![31]
+            })
+        );
+    }
+    // One coordinate naming two episodes cannot authorize a single-episode receipt.
+    // Episode 21 is also unverified. The duplicated coordinate takes precedence
+    // in both this decision and scene_numbered_import_requires_one_verified_mapping.
+    c.execute("UPDATE episodes SET scene_episode_number=7 WHERE id=22", ())
+        .await
+        .unwrap();
+    let ambiguous = decide("Lighthouse.S06E07", None, SearchContext::Rss).await;
+    assert_eq!(ambiguous.reasons, ["ambiguous_scene_number"]);
+    assert!(ambiguous.target.is_none());
+    // A rejected coordinate is still a plausible identity. A TVDb ID can
+    // distinguish the second series, but its title alone must not do so.
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(5,105,'Lighthouse','/tv/light2');
+         INSERT INTO seasons(series_id,number) VALUES(5,6);
+         INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)
+            VALUES(51,5,6,7,'Another show',45,'2026-01-01 12:00:00');
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)
+            VALUES('tv',5,1,'standard',0);"
+    ).await.unwrap();
+    for context in [SearchContext::Rss, SearchContext::UserSearch] {
+        let by_title = decide("Lighthouse.S06E07", None, context).await;
+        assert_eq!(by_title.reasons, ["ambiguous_library_match"]);
+        assert!(by_title.target.is_none());
+        let identified = decide("Lighthouse.S06E07", Some(105), context).await;
+        assert_eq!(
+            identified.target,
+            Some(ReleaseTarget::Tv {
+                series_id: 5,
+                episode_ids: vec![51]
+            })
+        );
+        assert_eq!(
+            identified.disposition,
+            Disposition::Accept,
+            "{identified:?}"
+        );
+    }
+    c.execute_batch(
+        r#"UPDATE episodes SET monitored=1 WHERE id=2;
+        INSERT INTO episode_files(id,series_id,path) VALUES(1,1,'/tv/harbor/old.mkv');
+        UPDATE episodes SET episode_file_id=1 WHERE id=1;
+        INSERT INTO file_metadata(media_type,episode_file_id,quality_id,revision_json,date_added)
+            VALUES('tv',1,3,'{"version":1,"real":0,"is_repack":false}','2026-09-24T00:00:00Z');"#,
+    )
+    .await
+    .unwrap();
+    let pack = decide("Harbor.S01", None, SearchContext::Rss).await;
+    assert_eq!(
+        pack.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1, 2]
+        })
+    );
+    assert_eq!(pack.reasons, ["cutoff_met"]);
+    assert_eq!(pack.disposition, Disposition::Reject);
+    drop(c);
+    drop(db);
+    let db = Database::open_local(&path).await.unwrap();
+    let c = db.connect().await.unwrap();
+    let movie = search::evaluate(
+        &c,
+        MediaDomain::Movies,
+        indexer,
+        &release("Port.2026.1080p.WEB-DL", false),
+        SearchContext::Rss,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(movie.target, Some(ReleaseTarget::Movies { movie_id: 1 }));
+    assert_eq!(movie.disposition, Disposition::Accept, "{movie:?}");
+    assert_eq!(movie.custom_formats.unwrap().score, 0);
+    let mut rows = c
+        .query("SELECT id,episode_file_id FROM episodes ORDER BY id", ())
+        .await
+        .unwrap();
+    let mut count = 0;
+    while let Some(row) = rows.next().await.unwrap() {
+        let id = row.get::<i64>(0).unwrap();
+        assert_eq!(row.get::<Option<i64>>(1).unwrap(), (id == 1).then_some(1));
+        count += 1;
+    }
+    assert_eq!(count, 11);
+    assert_eq!(
+        c.query("SELECT count(*) FROM movie_files", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap(),
+        0
+    );
+}
