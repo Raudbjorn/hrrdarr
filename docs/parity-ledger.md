@@ -470,7 +470,7 @@ A scenario is Verified only when automated tests exercise it for both domains.
 
 Each entry is an independent wire obligation. The native ID links to the functional work above; native evidence alone cannot verify these routes. Operation keys below are relative to `/sonarr/api/v3/` (TV) or `/radarr/api/v3/` (Movie). Controller paths are relative to S `src/Sonarr.Api.V3/` or R `src/Radarr.Api.V3/`. Reference: the pinned `openapi.json` in each directory, HTTP method keys only. Controllers include shared bases and calendar feed handlers; neither creates an extra V3 method by declaration alone. Calendar feeds, base API and ping are additional contracts outside those counts.
 
-No adapter or client tests at native revision `2a31516`. Planned owner: `src/compat_v3/<module>.rs`; both domain suites must pass `cargo test --locked --test v3_contract` with their own keys and positive and negative cases. No native UI owner for these client endpoints. Source controls: S 66 controller files, 155 paths, 226 methods; R 68 files, 156 paths, 228 methods.
+The table below doubles as the offline method/path manifest for [the inventory test](../tests/v3_contract/main.rs). Set `SONARR_V3_OPENAPI` and `RADARR_V3_OPENAPI` to the pinned OpenAPI files to check exact set equality. Inventory checks leave every HTTP operation unverified. Planned owner: `src/compat_v3/<module>.rs`; both domain suites must pass `cargo test --locked --test v3_contract` with their own keys and positive and negative cases. No native UI owner for these client endpoints. Source controls: S 66 controller files, 155 paths, 226 methods; R 68 files, 156 paths, 228 methods.
 
 | ID | Domain | Reference controllers | Module | Native ID | Slice | Status | Method and path |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1060,13 +1060,101 @@ All eight derive from `MetadataBase`. `meta.002` (Kometa) is historical only: no
 
 ## Deferred work: open issues
 
-GitHub state checked 2026-12-15. [#89](https://github.com/Raudbjorn/hrrdarr/pull/89) and #91–99 merged. Issues #41, #51, #55, #64, #66, #67, #69, #70, #71, #75, #76, #77, #78 and #90 closed completed. [#82](https://github.com/Raudbjorn/hrrdarr/issues/82) closed **not planned**, not remediated. The #40 serial library test and #60 Aria2 target passed at `2a31516`; neither run identifies the historical cause. Pending [#100](https://github.com/Raudbjorn/hrrdarr/pull/100) is not evidence of issue closure.
+[Tracker #101][i101] coordinates these deliverables. Each ID range is inclusive and follows the December domain assignments. An issue can require verification of implemented behavior. [#124][i124] and [#132][i132] are shared prerequisites or safeguards across multiple rows. A provider or command issue covers only its listed domains.
+
+| Issue | Deliverable | Ledger IDs |
+| --- | --- | --- |
+| [#106][i106] | Ledger, build pins and generated types | `fnd.003–006`, `fnd.014` |
+| [#107][i107] | Snapshot import, backup, restore and file recovery | `fnd.001–002`, `fnd.007–008`, `fnd.010–011`, `fnd.017`, `job.002`, `job.004`, `per.001–002`, `per.006`, `ui.020` |
+| [#108][i108] | Automation, receipts and restart | `cmd.003–004`, `fnd.009`, `job.008`, `per.004` |
+| [#109][i109] | Installed application and first journeys | `fnd.012`, `sys.002`, `ui.007`, `ui.028–029`, `ui.036` |
+| [#110][i110] | Library editing, monitoring, tags and moves | `api.001–002`, `api.027`, `api.029`, `api.033–035`, `api.040`, `cmd.016`, `cmd.028`, `fnd.015`, `fnd.018`, `job.010`, `job.013`, `ui.001`, `ui.005`, `ui.018`, `ui.030–032`, `ui.038`, `ui.040`, `ui.047` |
+| [#111][i111] | TV numbering and packs | `grb.005`, `job.011` |
+| [#112][i112] | Movie identity and availability | `api.049`, `grb.006` |
+| [#113][i113] | Quality, scoring, profiles and delays | `api.008`, `api.022–024`, `api.045–047`, `api.051`, `cmd.015`, `grb.001–004`, `ui.009`, `ui.016–017` |
+| [#114][i114] | Grouped search, RSS, grabs and release push | `api.031`, `api.042`, `cmd.005–006`, `cmd.018–023`, `job.009`, `ui.026–027`, `ui.042`, `ui.048` |
+| [#115][i115] | Failure, blocklisting and replacement | `api.003`, `api.013`, `api.025`, `cmd.001`, `ui.002–004` |
+| [#116][i116] | File editing, import, rename, rescan and removal | `api.011`, `api.018`, `api.032`, `api.038–039`, `api.044`, `api.048`, `cmd.009–014`, `cmd.027`, `fnd.013`, `fnd.019`, `ui.014`, `ui.041`, `ui.043–046` |
+| [#117][i117] | Indexers | `api.015`, `fnd.016`, `idx.001–012`, `ui.013` |
+| [#118][i118] | Existing download clients | `api.010`, `api.026`, `dlc.001–002`, `dlc.004–006`, `dlc.009`, `dlc.013–015`, `dlc.017`, `ui.010` |
+| [#119][i119] | Missing torrent clients | `dlc.003`, `dlc.007–008`, `dlc.012`, `dlc.016`, `dlc.018` |
+| [#120][i120] | Missing Usenet clients | `dlc.010–011`, `dlc.019–020` |
+| [#121][i121] | List providers and sync | `api.014`, `job.006`, `lst.001–028`, `ui.012` |
+| [#122][i122] | Discovery, collections, credits and artwork | `api.019`, `api.036–037`, `api.050`, `job.012`, `ui.035`, `ui.037` |
+| [#123][i123] | Authentication and credentials | `cmd.002`, `per.005`, `sys.001` |
+| [#124][i124] | Opt-in list cleanup | Consent and reconciliation across `api.014`, `ui.012` and `scn.006` |
+| [#125][i125] | Notifications | `api.021`, `ntf.001–026`, `ui.008` |
+| [#126][i126] | Metadata writers | `api.020`, `meta.001`, `meta.003–006`, `ui.015` |
+| [#127][i127] | Host settings, scheduling and housekeeping | `api.005–006`, `cmd.029–030`, `job.005`, `job.007`, `job.014`, `per.003`, `ui.011` |
+| [#128][i128] | System, logs and process controls | `api.009`, `api.017`, `api.028`, `cmd.007–008`, `cmd.024–026`, `ui.021–024`, `ui.039` |
+| [#129][i129] | Updates and rollback | `api.030`, `cmd.017`, `job.001`, `ui.025` |
+| [#130][i130] | Health and recovery | `api.012`, `hc.001–014`, `hc.016–036`, `hc.038–044`, `job.003` |
+| [#131][i131] | Preferences, calendar, metadata language and statistics | `api.004`, `api.007`, `api.016`, `ui.006`, `ui.019`, `ui.033–034` |
+| [#132][i132] | V3 routing and identity | Routing and identity across `api.052–137` |
+| [#133][i133] | V3 system and access | `api.043`, `api.052–070` |
+| [#134][i134] | V3 library and files | `api.071–092` |
+| [#135][i135] | V3 discovery and providers | `api.093–101` |
+| [#136][i136] | V3 releases and decisions | `api.102–117` |
+| [#137][i137] | V3 activity | `api.118–133` |
+| [#138][i138] | V3 indexers and clients | `api.134–137` |
+| [#139][i139] | Eight release scenarios | `scn.001–008` |
+
+### Maintenance and integration
+
+
+GitHub state checked 2026-12-15. [#89](https://github.com/Raudbjorn/hrrdarr/pull/89) and #91–99 merged. Issues #41, #51, #55, #64, #66, #67, #69, #70, #71, #75, #76, #77, #78 and #90 closed completed. [#82](https://github.com/Raudbjorn/hrrdarr/issues/82) closed **not planned**, not remediated. [PR #105][pr105] merged at `d75fdda`. [PR #100][pr100] merged at `85e8294` and closed [#52][i52] and [#65][i65]. Three isolated restart runs, the serial library binary and three isolated Aria2 lost-response runs passed on the combined tree. These results do not diagnose the historical stalls.
 
 | Issue | Title | Labels | Ledger rows |
 | --- | --- | --- | --- |
 | [#60](https://github.com/Raudbjorn/hrrdarr/issues/60) | Diagnose intermittent local candidate API timeout in Aria2 lost-response integration test | — | dlc.002 |
 | [#40](https://github.com/Raudbjorn/hrrdarr/issues/40) | Bound and diagnose the import-recovery test's wait for the global execution permit | — | per.001 |
-| [#52](https://github.com/Raudbjorn/hrrdarr/issues/52) | Recovery fairness across blocked journals | — | per.001, scn.005 |
-| [#65](https://github.com/Raudbjorn/hrrdarr/issues/65) | Preserve waiting cleanup attempts | — | job.004 |
+| [#102][i102] | Housekeeping rename fixture corrected in [#105][pr105] | tests | job.005 |
+| [#103][i103] | Import-list capacity reason checked before and after a due attempt in [#105][pr105] | tests | api.014 |
+| [#104][i104] | Startup and runtime logging pass with isolated build output | tests | api.017 |
 
 Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependabot alert #1) remains and is assessed in [security-advisories.md](security-advisories.md); the legacy rustls/webpki stack was removed.
+
+[pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
+[pr105]: https://github.com/Raudbjorn/hrrdarr/pull/105
+[i40]: https://github.com/Raudbjorn/hrrdarr/issues/40
+[i52]: https://github.com/Raudbjorn/hrrdarr/issues/52
+[i60]: https://github.com/Raudbjorn/hrrdarr/issues/60
+[i65]: https://github.com/Raudbjorn/hrrdarr/issues/65
+[i101]: https://github.com/Raudbjorn/hrrdarr/issues/101
+[i102]: https://github.com/Raudbjorn/hrrdarr/issues/102
+[i103]: https://github.com/Raudbjorn/hrrdarr/issues/103
+[i104]: https://github.com/Raudbjorn/hrrdarr/issues/104
+[i106]: https://github.com/Raudbjorn/hrrdarr/issues/106
+[i107]: https://github.com/Raudbjorn/hrrdarr/issues/107
+[i108]: https://github.com/Raudbjorn/hrrdarr/issues/108
+[i109]: https://github.com/Raudbjorn/hrrdarr/issues/109
+[i110]: https://github.com/Raudbjorn/hrrdarr/issues/110
+[i111]: https://github.com/Raudbjorn/hrrdarr/issues/111
+[i112]: https://github.com/Raudbjorn/hrrdarr/issues/112
+[i113]: https://github.com/Raudbjorn/hrrdarr/issues/113
+[i114]: https://github.com/Raudbjorn/hrrdarr/issues/114
+[i115]: https://github.com/Raudbjorn/hrrdarr/issues/115
+[i116]: https://github.com/Raudbjorn/hrrdarr/issues/116
+[i117]: https://github.com/Raudbjorn/hrrdarr/issues/117
+[i118]: https://github.com/Raudbjorn/hrrdarr/issues/118
+[i119]: https://github.com/Raudbjorn/hrrdarr/issues/119
+[i120]: https://github.com/Raudbjorn/hrrdarr/issues/120
+[i121]: https://github.com/Raudbjorn/hrrdarr/issues/121
+[i122]: https://github.com/Raudbjorn/hrrdarr/issues/122
+[i123]: https://github.com/Raudbjorn/hrrdarr/issues/123
+[i124]: https://github.com/Raudbjorn/hrrdarr/issues/124
+[i125]: https://github.com/Raudbjorn/hrrdarr/issues/125
+[i126]: https://github.com/Raudbjorn/hrrdarr/issues/126
+[i127]: https://github.com/Raudbjorn/hrrdarr/issues/127
+[i128]: https://github.com/Raudbjorn/hrrdarr/issues/128
+[i129]: https://github.com/Raudbjorn/hrrdarr/issues/129
+[i130]: https://github.com/Raudbjorn/hrrdarr/issues/130
+[i131]: https://github.com/Raudbjorn/hrrdarr/issues/131
+[i132]: https://github.com/Raudbjorn/hrrdarr/issues/132
+[i133]: https://github.com/Raudbjorn/hrrdarr/issues/133
+[i134]: https://github.com/Raudbjorn/hrrdarr/issues/134
+[i135]: https://github.com/Raudbjorn/hrrdarr/issues/135
+[i136]: https://github.com/Raudbjorn/hrrdarr/issues/136
+[i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
+[i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
+[i139]: https://github.com/Raudbjorn/hrrdarr/issues/139
