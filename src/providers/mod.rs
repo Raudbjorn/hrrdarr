@@ -2988,7 +2988,7 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             } else {
                 movie_tracker = Some(item)
             }
-        } else if matches!(implementation, "transmission" | "vuze") {
+        } else if matches!(implementation.as_str(), "transmission" | "vuze") {
             let directory: Option<String> = conn
                 .query(
                     "SELECT directory FROM provider_scope_directories WHERE provider_id=? AND media_type=?",
