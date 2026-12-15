@@ -761,10 +761,11 @@ async fn restart_with_processing_backlog(case: CapacityCase) {
     ).await.unwrap();
     // Capture the TV receipt under the real processing fence. A legacy recovery
     // UPDATE against this queued row would violate the scan's ownership.
+    // Keep the scan itself asleep while the driver advances queued movies.
     c.execute(
         "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,
            requested_remote_id,ready_order_at,next_attempt_at,created_at)
-         SELECT ?1,'tv',?2,'copy',client_id,observed_hash,100,100,100 FROM rss_candidates WHERE media_type='tv'",
+         SELECT ?1,'tv',?2,'copy',client_id,observed_hash,100,9007199254740991,100 FROM rss_candidates WHERE media_type='tv'",
         libsql::params![uuid::Uuid::new_v4().to_string(),case.scratch.0.join("scan").to_str().unwrap()]
     ).await.unwrap();
     c.execute_batch(
@@ -807,7 +808,34 @@ async fn restart_with_processing_backlog(case: CapacityCase) {
     );
     let (base, _server, client) = app(db.clone()).await;
     let c = db.connect().await.unwrap();
-    let _driver = commands::start_driven(db, client).await.unwrap();
+    let driver = commands::start_driven(db, client).await.unwrap();
+    // Acquisition recovers only the interrupted check. Queued receipts have
+    // no attempt to unwind and must not make startup traverse 1,025 rows.
+    let queued =
+        "SELECT count(*) FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id
+                WHERE d.status='queued' AND r.media_type='movies'";
+    let mut remaining = scalar(&c, queued).await;
+    assert_eq!(remaining, 1025);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM download_processing WHERE status='checking'"
+        )
+        .await,
+        0
+    );
+    // Each ordinary claim commits at most 16 disabled receipts. All prior
+    // attempt counts remain unchanged, including one interrupted attempt.
+    for _ in 0..96 {
+        if remaining == 0 {
+            break;
+        }
+        assert!(driver.step().await.unwrap());
+        let next = scalar(&c, queued).await;
+        assert!((0..=16).contains(&(remaining - next)));
+        remaining = next;
+    }
+    assert_eq!(remaining, 0);
     let (code, tail) = request(
         &base,
         "GET",

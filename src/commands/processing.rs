@@ -644,43 +644,74 @@ pub(super) async fn observe(
     }
     Ok(())
 }
-pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Result<()> {
+// One page per transaction, both at startup and before each worker turn.
+// The ready index serves this order. A checking receipt leaves that state on
+// recovery, so the committed state is the cursor even across another restart.
+const RECOVERY_PAGE: i64 = 16;
+pub(super) async fn recover(c: &Connection, _timestamp: i64, code: &str) -> Result<()> {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
-        // Observed receipts can outlive many dispatch pools. Page by immutable ID, not
-        // offset: recovering an item can remove it from the next page's predicate.
-        const PAGE: usize = 128;
-        let sql = format!("SELECT candidate_id FROM download_processing WHERE candidate_id>?1 AND status IN ('checking','queued') AND NOT {SCAN_RESERVED} ORDER BY candidate_id LIMIT ?2");
-        let mut after = String::new();
-        let mut ids = Vec::new();
-        loop {
-            let mut rows = tx.query(&sql, params![after.as_str(), PAGE as i64]).await?;
-            while let Some(row) = rows.next().await? {
-                after = row.get(0)?;
-                ids.push(Uuid::parse_str(&after).map_err(|_| bad())?);
-            }
-            drop(rows);
-            let last = ids.len() < PAGE;
-            for id in ids.drain(..) {
-            let item = read(&tx,id).await?;
-            if matches!(item.status,ProcessingStatus::Checking) {
-                failure_in(&tx,&item,code,vec![code.into()],None,true,None).await?;
-            } else if let Err(error) = authorization(&tx,&item).await {
-                if !matches!(error.1,"provider_changed"|"processing_disabled") { return Err(error); }
-                let reasons = path_reasons(&item.reasons,&[],PathReasonChange::Preserve)?;
-                tx.execute("UPDATE download_processing SET status='blocked',error_code='processing_disabled',reasons_json=?,updated_at=? WHERE candidate_id=? AND status='queued' AND total_preflight_attempts=?",params![encoded_reasons(&reasons)?,timestamp,id.to_string(),item.total_preflight_attempts]).await?;
-                changed(&tx,&item,crate::health::PathDiagnosticChange::Progress).await?;
-            }
-            }
-            if last {
-                break;
-            }
+        let mut rows=tx.query(&format!(
+            "SELECT candidate_id FROM download_processing WHERE status='checking' AND NOT {SCAN_RESERVED}
+             ORDER BY next_attempt_at,created_at,candidate_id LIMIT ?"
+        ),[RECOVERY_PAGE]).await?;
+        let mut ids=Vec::new();
+        while let Some(row)=rows.next().await? {
+            ids.push(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_|bad())?);
+        }
+        drop(rows);
+        for id in ids {
+            let item=read(&tx,id).await?;
+            failure_in(&tx,&item,code,vec![code.into()],None,true,None).await?;
         }
         Ok(())
     }.await;
     finish(tx, outcome).await
+}
+
+// Queued work has no interrupted attempt. Revalidate it when selected instead
+// of sweeping all authorized (including deferred) receipts on every turn.
+async fn park_disabled(c: &Connection, item: &DownloadProcessing, timestamp: i64) -> Result<()> {
+    let reasons = path_reasons(&item.reasons, &[], PathReasonChange::Preserve)?;
+    if c.execute(
+        "UPDATE download_processing SET status='blocked',error_code='processing_disabled',reasons_json=?,updated_at=?
+         WHERE candidate_id=? AND status='queued' AND total_preflight_attempts=?",
+        params![encoded_reasons(&reasons)?,timestamp,item.receipt_id.to_string(),item.total_preflight_attempts]
+    ).await?!=1 {return Err(conflict());}
+    changed(c, item, crate::health::PathDiagnosticChange::Progress).await
+}
+
+// Once the scheduler selects a disabled receipt, amortize the transaction
+// over adjacent due receipts. Stop at the first authorized item. No other
+// receipt is claimed or dispatched outside normal scheduling order.
+async fn park_due_page(c: &Connection, first: &DownloadProcessing, timestamp: i64) -> Result<()> {
+    park_disabled(c, first, timestamp).await?;
+    let mut rows=c.query(
+        "SELECT candidate_id FROM download_processing WHERE status='queued' AND next_attempt_at<=?
+         ORDER BY next_attempt_at,created_at,candidate_id LIMIT ?",
+        params![timestamp,RECOVERY_PAGE-1]
+    ).await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?);
+    }
+    drop(rows);
+    for id in ids {
+        if scan_reserved(c, id).await? {
+            continue;
+        }
+        let item = read(c, id).await?;
+        match authorization(c, &item).await {
+            Ok(_) => break,
+            Err(error) if matches!(error.1, "provider_changed" | "processing_disabled") => {
+                park_disabled(c, &item, timestamp).await?
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 pub(super) async fn claim(c: &Connection, id: Uuid, timestamp: i64) -> Result<DownloadProcessing> {
     if c.is_autocommit() {
@@ -690,15 +721,22 @@ pub(super) async fn claim(c: &Connection, id: Uuid, timestamp: i64) -> Result<Do
     if matches!(item.status, ProcessingStatus::Importing) {
         return Ok(item);
     }
-    if !matches!(item.status, ProcessingStatus::Queued)
-        || item.total_preflight_attempts >= MAX_REVISION
-    {
+    if !matches!(item.status, ProcessingStatus::Queued) {
         return Err(conflict());
     }
     if scan_reserved(c, id).await? {
         return Err(reserved_by_scan());
     }
-    authorization(c, &item).await?;
+    if let Err(error) = authorization(c, &item).await {
+        if !matches!(error.1, "provider_changed" | "processing_disabled") {
+            return Err(error);
+        }
+        park_due_page(c, &item, timestamp).await?;
+        return read(c, id).await;
+    }
+    if item.total_preflight_attempts >= MAX_REVISION {
+        return Err(conflict());
+    }
     let reasons = path_reasons(&item.reasons, &[], PathReasonChange::Admission)?;
     if c.execute("UPDATE download_processing SET status='checking',preflight_attempts=preflight_attempts+1,total_preflight_attempts=total_preflight_attempts+1,error_code=NULL,reasons_json=?,updated_at=? WHERE candidate_id=? AND status='queued' AND total_preflight_attempts=?",params![encoded_reasons(&reasons)?,timestamp,id.to_string(),item.total_preflight_attempts]).await? != 1 { return Err(conflict()); }
     changed(c, &item, crate::health::PathDiagnosticChange::Admission).await?;
@@ -849,6 +887,10 @@ pub(super) async fn run(
     client: &crate::providers::RefreshClient,
     item: DownloadProcessing,
 ) -> Result<()> {
+    // A disabled claim commits a terminal transition without external I/O.
+    if matches!(item.status, ProcessingStatus::Blocked) {
+        return Ok(());
+    }
     let c = connection(db).await?;
     if item.operation_id.is_some() {
         return advance_import(db, &c, item).await;
@@ -1425,6 +1467,50 @@ mod path_diagnostics_tests {
         }
         Ok(())
     }
+    #[tokio::test]
+    async fn disabled_queue_claim_is_atomic_and_leaves_authorized_receipts_unspent()
+    -> std::result::Result<(), crate::db::Error> {
+        let (_scratch, db, c) = fixture().await?;
+        let tv = receipt(&c, MediaDomain::Tv).await?;
+        let movie = receipt(&c, MediaDomain::Movies).await?;
+        retry(&db, &tv).await?;
+        retry(&db, &movie).await?;
+        c.execute("UPDATE download_processing_policies SET revision=revision+1,enabled=0,enabled_override=0 WHERE media_type='tv'",()).await?;
+        recover(&c, now()?, "interrupted").await?;
+        assert!(matches!(
+            read(&c, tv.receipt_id).await?.status,
+            ProcessingStatus::Queued
+        ));
+        // Health publication participates in the same transaction as parking.
+        c.execute_batch("CREATE TRIGGER reject_path_health BEFORE UPDATE ON health_checks WHEN OLD.scope='tv' AND OLD.check_key='remote_path_mapping' BEGIN SELECT RAISE(ABORT,'fixture generation write failure'); END;").await?;
+        assert!(admitted(&c, tv.receipt_id).await.is_err());
+        assert!(matches!(
+            read(&c, tv.receipt_id).await?.status,
+            ProcessingStatus::Queued
+        ));
+        c.execute("DROP TRIGGER reject_path_health", ()).await?;
+        let blocked = admitted(&c, tv.receipt_id).await?;
+        assert!(matches!(blocked.status, ProcessingStatus::Blocked));
+        assert_eq!(blocked.error_code.as_deref(), Some("processing_disabled"));
+        assert_eq!(
+            blocked.total_preflight_attempts,
+            tv.total_preflight_attempts
+        );
+        assert_eq!(blocked.preflight_attempts, 0);
+        assert_eq!(blocked.reasons, vec![PATH_MARKER]);
+        let deferred = read(&c, movie.receipt_id).await?;
+        assert!(matches!(deferred.status, ProcessingStatus::Queued));
+        assert_eq!(
+            deferred.total_preflight_attempts,
+            movie.total_preflight_attempts
+        );
+        assert!(matches!(
+            admitted(&c, movie.receipt_id).await?.status,
+            ProcessingStatus::Checking
+        ));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn storage_failure_rolls_back_admission_and_failure_keeps_durable_marker()
     -> std::result::Result<(), crate::db::Error> {
