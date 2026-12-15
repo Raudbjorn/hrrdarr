@@ -441,6 +441,7 @@ pub fn router(db: Arc<Database>) -> Router {
             Router::new()
                 .route(&p, get(list).post(create))
                 .route(&format!("{p}/resolve"), post(preview))
+                .route(&format!("{p}/lookup"), post(lookup))
                 .route(
                     &format!("{p}/{{id}}"),
                     get(detail).put(update).delete(delete),
@@ -531,6 +532,36 @@ async fn write(
         }
     }
 }
+async fn lookup(
+    State(db): State<Arc<Database>>,
+    Extension(media): Extension<MediaDomain>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+    input: std::result::Result<Json<MappingInput>, JsonRejection>,
+) -> Result<Json<Mapping>> {
+    q.map_err(|_| bad())?;
+    let (input, _, key) = normalize(input.map_err(|_| bad())?.0).map_err(|_| bad())?;
+    // Translation may select an older parent mapping. A lost save needs the exact row.
+    let saved = connection(&db)
+        .await?
+        .query(
+            "SELECT id,host,remote_path,local_path,revision,remote_kind,remote_key
+         FROM remote_path_mappings WHERE media_type=? AND host=? AND remote_key=?
+         AND remote_path=? AND local_path=?",
+            params![
+                name(media),
+                input.host,
+                key,
+                input.remote_path,
+                input.local_path
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::NOT_FOUND, "mapping_not_found"))?;
+    bounded(row(saved, media)?)
+}
+
 async fn create(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<MediaDomain>,

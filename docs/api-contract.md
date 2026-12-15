@@ -67,6 +67,7 @@ All paths below start with `/api/v1`. `{media}` is `tv` or `movies`; library `{b
 | GET `/{media}/remote-path-mappings/{id}` | none | `Mapping` |
 | PUT `/{media}/remote-path-mappings/{id}` | `MappingUpdate` | `Mapping` |
 | DELETE `/{media}/remote-path-mappings/{id}` | `MappingRevision` query | empty (204; configuration only) |
+| POST `/{media}/remote-path-mappings/lookup` | `MappingInput` | `Mapping` (404 if absent) |
 | POST `/{media}/remote-path-mappings/resolve` | `ResolveInput` | `Resolution` |
 | GET `/providers/schema` | `ProviderFilter` query | `ProviderSchema` |
 | PUT `/providers/bulk` | `ProviderBulkUpdate` | `ProviderBulkResult` |

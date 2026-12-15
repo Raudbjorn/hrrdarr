@@ -8,6 +8,7 @@ can map to different local directories in each domain.
 - `GET /api/v1/{media}/remote-path-mappings/{id}` returns one mapping.
 - `PUT /api/v1/{media}/remote-path-mappings/{id}` accepts the full configuration plus its current `revision`.
 - `DELETE /api/v1/{media}/remote-path-mappings/{id}?revision=1` deletes configuration only.
+- `POST /api/v1/{media}/remote-path-mappings/lookup` reads the exact saved configuration after applying the same normalization as a write. It accepts the creation fields and returns the current mapping and revision or 404. It does not probe the filesystem or fall back to a parent mapping.
 - `POST /api/v1/{media}/remote-path-mappings/resolve` accepts `host`, `path`, and `direction` (`remote_to_local` or `local_to_remote`).
 
 Here `{media}` is `tv` or `movies`. Responses include native IDs and revisions.

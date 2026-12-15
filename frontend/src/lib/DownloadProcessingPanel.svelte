@@ -57,7 +57,7 @@
 
 <section class="surface" aria-labelledby="processing-heading">
   <h2 id="processing-heading">Completed downloads</h2>
-  <p>Import confirmed {media==='tv'?'TV':'movie'} downloads from {provider.name}. Enabled processing uses download refreshes to find completed downloads. Configure a remote path mapping when client paths differ from library host paths.</p>
+  <p>Import confirmed {media==='tv'?'TV':'movie'} downloads from {provider.name}. Enabled processing uses download refreshes to find completed downloads. In Providers, open Remote path mappings and map the download directory for this library, even when both paths are identical.</p>
   <p>Copy and hardlink preserve torrent source files. Replacements keep the previous file in a private recovery location; shared TV files stay in place.</p>
   {#if reading}<p role="status">Reading processing status…</p>{/if}
   {#if saving}<p role="status">Saving processing request…</p>{/if}

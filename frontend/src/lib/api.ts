@@ -1,3 +1,4 @@
+import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryTotals, LibraryTotalsQuery } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
@@ -72,6 +73,22 @@ async function send<T>(path: string, init: RequestInit, method: string | undefin
     return { ok: false, error: error instanceof Error ? error.message : 'API request failed.' };
   }
 }
+
+const mappingsPath = (domain: MediaDomain) => `/api/v1/${domain}/remote-path-mappings`;
+export const fetchMappings = (domain: MediaDomain, offset: number) =>
+  request<ApiPage<Mapping>>(`${mappingsPath(domain)}?limit=10&offset=${offset}`, undefined, undefined, true);
+export const fetchMapping = (domain: MediaDomain, id: number) =>
+  request<Mapping>(`${mappingsPath(domain)}/${id}`, undefined, undefined, true);
+export const lookupMapping = (domain: MediaDomain, input: MappingInput) =>
+  request<Mapping>(`${mappingsPath(domain)}/lookup`, input, 'POST', true);
+export const createMapping = (domain: MediaDomain, input: MappingInput) =>
+  request<Mapping>(mappingsPath(domain), input, 'POST', true);
+export const updateMapping = (domain: MediaDomain, id: number, input: MappingUpdate) =>
+  request<Mapping>(`${mappingsPath(domain)}/${id}`, input, 'PUT', true);
+export const deleteMapping = (row: Mapping) =>
+  request<void>(`${mappingsPath(row.media_type)}/${row.id}?revision=${row.revision}`, undefined, 'DELETE', true);
+export const previewMapping = (domain: MediaDomain, input: ResolveInput) =>
+  request<Resolution>(`${mappingsPath(domain)}/resolve`, input, 'POST', true);
 
 export const loadSeries = () => request<LegacySeries[]>('/api/v1/series');
 export const loadEpisodes = (seriesId: number): Promise<Result<LegacyEpisode[]>> =>

@@ -193,6 +193,15 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         json!({"host":"client.example","remote_path":r"C:\Ä\Downloads\nested","local_path":movie}),
     )
     .await;
+    // Lost-save readback must find the exact child despite translation preferring the parent.
+    let lookup = "/tv/remote-path-mappings/lookup";
+    let mut draft = json!({"host":"CLIENT.Example","remote_path":"c:/Ä/Downloads/nested/","local_path":format!("{}/", movie.display())});
+    assert_eq!(
+        call(&client, &base, "POST", lookup, draft.clone()).await,
+        (200, nested.clone())
+    );
+    draft["local_path"] = json!(tv);
+    assert_eq!(call(&client, &base, "POST", lookup, draft).await.0, 404);
     let (_,r)=call(&client,&base,"POST","/tv/remote-path-mappings/resolve",json!({"host":"client.example","path":r"C:\Ä\Downloads\nested\file","direction":"remote_to_local"})).await;
     assert_eq!(r["mapping_id"], ids[0]);
     assert_eq!(r["output"], tv.join("nested/file").to_str().unwrap());

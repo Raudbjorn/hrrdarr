@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import RemotePathMappings from './RemotePathMappings.svelte';
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentLabelScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
@@ -8,7 +9,8 @@
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
   let {relatedWrite='idle',tagVersions={tv:0,movies:0},onwrite=()=>{},onchange=()=>{}}:{relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;onwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
-  $effect(()=>onwrite(busy?'busy':uncertain?'uncertain':'idle'));
+  let mappingWrite=$state<SettingsWriteState>('idle');
+  $effect(()=>onwrite(busy?'busy':uncertain?'uncertain':mappingWrite));
   function discard(){return !busy&&relatedWrite==='idle'&&(!dirty||window.confirm('Discard unsaved provider changes?'));}
   let pendingCreation=$state<PendingProvider|null>(null);
   let page: ApiPage<Provider> | null = $state(null), templates: ProviderTemplate[] = $state([]), selected: Provider | null = $state(null);
@@ -67,7 +69,7 @@
   let credentialAction = $state('preserve'), credentialKind = $state<'api_key' | 'username_password'>('api_key'), apiKey = $state(''), username = $state(''), password = $state('');
   let loading = $state(false), busy = $state(false), dirty = $state(false), confirmingDelete = $state(false), conflict = $state(false), uncertain = $state(false);
   let error = $state(''), notice = $state(''), testResult: ProviderTestResult | ProviderDraftResult | null = $state(null);
-  const locked=$derived(busy||uncertain||relatedWrite!=='idle');
+  const locked=$derived(busy||uncertain||relatedWrite!=='idle'||mappingWrite!=='idle');
   const cannotSubmit=$derived(locked||loading||conflict||!template||(isClient&&(!tagLoaded||tagLoading||tagsStale||!!tagError)));
   let alive = true, selectionVersion = 0, listVersion = 0;
   function clearSecrets() { apiKey = ''; username = ''; password = ''; trkSecrets={apiKey:'',username:'',password:'',cookie:'',tvParameters:'',movieParameters:''}; }
@@ -404,6 +406,7 @@
   <div class="heading"><div><h1 id="providers-heading">Providers</h1><p>Configure indexers and download clients for TV, movies or both.</p></div><button class="primary" disabled={locked || loading || !templates.length} onclick={() => {if(!discard())return;++selectionVersion; implementation = templates.find(t=>t.implementation==='torznab')?.implementation??templates[0].implementation; fill(null);}}>New provider</button></div>
   {#if schemaError}<p class="error" role="alert">Provider types unavailable: {schemaError}</p><button disabled={schemaLoading||busy} onclick={loadSchema}>Retry provider types</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
+  <RemotePathMappings locked={busy||uncertain||relatedWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
   <div class="providers-workspace">
     <aside aria-label="Saved providers">
       <button disabled={loading||busy} onclick={() => load(page?.offset??0,true)}>Refresh providers</button>

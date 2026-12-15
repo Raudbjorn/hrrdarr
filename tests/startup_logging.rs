@@ -292,3 +292,25 @@ fn script_allowlist_state_is_logged_once_at_startup_without_paths() {
         assert!(!output.contains("sentinel"), "{output}");
     }
 }
+
+#[test]
+fn installed_catalog_fixture_rejects_external_origins_and_nonlocal_instances() {
+    let local = "http://127.0.0.1:31234/";
+    for config in [
+        vec![("HRRDARR_TEST_METADATA_ORIGIN", "https://example.invalid/")],
+        vec![
+            ("HRRDARR_TEST_METADATA_ORIGIN", local),
+            ("TURSO_DATABASE_URL", SECRET),
+        ],
+        vec![
+            ("HRRDARR_TEST_METADATA_ORIGIN", local),
+            ("HRRDARR_BIND", "0.0.0.0:0"),
+        ],
+    ] {
+        let (status, output) = run(&config);
+        assert!(!status.success());
+        assert!(!output.contains(SECRET) && !output.contains("example.invalid"));
+        let event: Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["phase"], "metadata_client");
+    }
+}
