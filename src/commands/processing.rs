@@ -1497,17 +1497,42 @@ mod path_diagnostics_tests {
             tv.total_preflight_attempts
         );
         assert_eq!(blocked.preflight_attempts, 0);
-        assert_eq!(blocked.reasons, vec![PATH_MARKER]);
+        // This fixture started with an ordinary failure and no path marker.
+        // Parking a queued row preserves markers, but only a real admission
+        // can create the unresolved-attempt marker.
+        assert!(blocked.reasons.is_empty());
         let deferred = read(&c, movie.receipt_id).await?;
         assert!(matches!(deferred.status, ProcessingStatus::Queued));
         assert_eq!(
             deferred.total_preflight_attempts,
             movie.total_preflight_attempts
         );
-        assert!(matches!(
-            admitted(&c, movie.receipt_id).await?.status,
-            ProcessingStatus::Checking
-        ));
+        let checked = admitted(&c, movie.receipt_id).await?;
+        assert!(matches!(checked.status, ProcessingStatus::Checking));
+        assert_eq!(checked.reasons, vec![PATH_MARKER]);
+
+        // Conversely, parking must retain measured evidence from a prior
+        // attempt, even after the operator queued another round.
+        let marker = "hc021_source_missing_prepare";
+        persist_failure(
+            &c,
+            &checked,
+            "source_unavailable",
+            vec!["source_unavailable".into()],
+            Some(marker),
+            false,
+            None,
+        )
+        .await?;
+        retry(&db, &checked).await?;
+        c.execute("UPDATE download_processing_policies SET revision=revision+1,enabled=0,enabled_override=0 WHERE media_type='movies'",()).await?;
+        let parked = admitted(&c, movie.receipt_id).await?;
+        assert!(matches!(parked.status, ProcessingStatus::Blocked));
+        assert_eq!(parked.reasons, vec![marker]);
+        assert_eq!(
+            parked.total_preflight_attempts,
+            checked.total_preflight_attempts
+        );
         Ok(())
     }
 
