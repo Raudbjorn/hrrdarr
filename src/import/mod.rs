@@ -577,9 +577,7 @@ fn json<T: Serialize>(v: &T) -> Result<String> {
     serde_json::to_string(v).map_err(|_| Error::internal())
 }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| Error::internal())?
+    file_task(f).await.map_err(|_| Error::internal())?
 }
 pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation> {
     local(&db)?;
@@ -832,9 +830,19 @@ pub(crate) fn acquire_cleanup_guard(db: &Arc<Database>, command_id: &str) -> Res
             )
         })
 }
-// Worker-scoped progress follows a rename into its blocking file operations only.
+// Tokio task locals do not propagate to the blocking pool.
 tokio::task_local! {
-    pub(crate) static RENAME_HASH: tokio::sync::watch::Sender<()>;
+    pub(crate) static WORKER_HASH: tokio::sync::watch::Sender<()>;
+}
+
+fn file_task<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let progress = WORKER_HASH.try_with(Clone::clone).ok();
+    tokio::task::spawn_blocking(move || match progress {
+        Some(sender) => WORKER_HASH.sync_scope(sender, f),
+        None => f(),
+    })
 }
 
 /// Explicit library-file deletion and recycle-bin cleanup share the single global effect
@@ -852,13 +860,9 @@ impl DeletionGuard {
         f: impl FnOnce() -> T + Send + 'static,
     ) -> std::result::Result<T, tokio::task::JoinError> {
         let lease = self._permit.clone();
-        let progress = RENAME_HASH.try_with(Clone::clone).ok();
-        tokio::task::spawn_blocking(move || {
+        file_task(move || {
             let _lease = lease;
-            match progress {
-                Some(sender) => RENAME_HASH.sync_scope(sender, f),
-                None => f(),
-            }
+            f()
         })
         .await
     }

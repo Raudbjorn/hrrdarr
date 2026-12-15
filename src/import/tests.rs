@@ -1052,3 +1052,32 @@ async fn durable_path_diagnostics() {
     assert!(acquire_resume_guard(&db).is_err());
     drop(active);
 }
+
+#[tokio::test]
+async fn replacement_admission_reports_progress_for_owned_and_scan_originals() {
+    let dir = Scratch::new();
+    for scan in [false, true] {
+        let root = dir.path("tv");
+        let path = dir.path("tv/original.mkv");
+        std::fs::write(&path, b"original content").unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(());
+        // Import admission crosses the blocking pool before it can persist a digest.
+        WORKER_HASH
+            .scope(
+                tx.clone(),
+                blocking(move || {
+                    if scan {
+                        fs::OldFile::capture_scan(1, path, serde_json::Value::Null, &root, "scan")
+                    } else {
+                        fs::OldFile::capture(1, path, serde_json::Value::Null, &root, "owned")
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            rx.has_changed().unwrap(),
+            "original-file digest did not renew the worker deadline (scan={scan})"
+        );
+    }
+}

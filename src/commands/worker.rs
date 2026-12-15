@@ -354,14 +354,15 @@ async fn step(
         let Some(command) = claim(db).await? else {
             return Ok(false);
         };
-        run_claimed(db, client, metadata_client, command, progress)
+        crate::import::WORKER_HASH
+            .scope(progress, run_claimed(db, client, metadata_client, command))
             .await
             .map(|()| true)
     })
     .await
 }
 
-// The worker's storage deadline is an idle deadline during rename verification.
+// The worker's storage deadline is an idle deadline during file verification.
 // Each file still has the independent byte and elapsed limits in import::fs::stream.
 async fn with_hash_progress<T>(
     mut rx: tokio::sync::watch::Receiver<()>,
@@ -385,7 +386,6 @@ async fn run_claimed(
     client: &RefreshClient,
     metadata_client: &crate::metadata::MetadataClient,
     command: Claimed,
-    progress: tokio::sync::watch::Sender<()>,
 ) -> Result<()> {
     let command = match command {
         Claimed::Downloads(command) => command,
@@ -405,11 +405,7 @@ async fn run_claimed(
         Claimed::CollectionRefresh(command) => {
             return collection_refresh::run(db, metadata_client, command).await;
         }
-        Claimed::Rename(command) => {
-            return crate::import::RENAME_HASH
-                .scope(progress, rename::run(db, command))
-                .await;
-        }
+        Claimed::Rename(command) => return rename::run(db, command).await,
         Claimed::Backup(command) => return backup::run(db, command).await,
         Claimed::Health(command) => {
             return crate::health::run(db, client, command)
@@ -574,7 +570,7 @@ mod tests {
         let result = with_hash_progress(
             rx,
             Duration::from_secs(2),
-            crate::import::RENAME_HASH.scope(tx, async {
+            crate::import::WORKER_HASH.scope(tx, async {
                 guard
                     .run_blocking(move || {
                         let mut media = std::fs::File::open(source).unwrap();
@@ -600,7 +596,7 @@ mod tests {
         .await;
         assert!(matches!(stalled, Err(Error(_, "command_storage_timeout"))));
         // A blocking read returning after the watchdog expired must not continue hashing.
-        let refused = crate::import::RENAME_HASH
+        let refused = crate::import::WORKER_HASH
             .scope(
                 tx,
                 guard.run_blocking(move || {
