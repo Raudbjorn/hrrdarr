@@ -506,7 +506,7 @@ impl OpenFolders {
                     .filter(|v| *v <= MAX_FILE_BYTES)
                     .ok_or(Error::InvalidResponse)?;
                 if bytes == 0
-                    || meta.st_ctime.max(meta.st_mtime) > cutoff
+                    || i128::from(meta.st_ctime.max(meta.st_mtime)) > i128::from(cutoff)
                     || name.starts_with('.')
                     || [".part", ".partial", ".tmp", ".!qb"]
                         .iter()
