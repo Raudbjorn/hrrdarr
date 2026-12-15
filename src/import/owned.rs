@@ -494,6 +494,7 @@ pub(super) async fn retire(
         let p = plan.clone();
         let s = stage.clone();
         let checkpoint = leased(lease, move || {
+            p.verify_original_root(&original)?;
             if original.path == p.destination {
                 original.prepare_exchange_retirement(&p, &s)
             } else {
@@ -511,6 +512,7 @@ pub(super) async fn retire(
     let checkpoint = facts.retirement.ok_or_else(Error::internal)?;
     leased(lease, move || {
         p.verify_destination(&s)?;
+        p.verify_original_root(&original)?;
         if original.path == p.destination {
             original.retire_exchanged(&p, &s, &checkpoint)
         } else {
@@ -574,6 +576,7 @@ pub(super) async fn quarantined(
     Ok(match facts.old {
         Some(old) if facts.retirement_state == "quarantined" => vec![super::recycle::Retired {
             old,
+            checkpoint: facts.retirement.ok_or_else(Error::internal)?,
             targets: vec![match target {
                 MediaTarget::Episode(id) => MediaTarget::Episode(*id),
                 MediaTarget::Movie(id) => MediaTarget::Movie(*id),
@@ -621,6 +624,43 @@ pub(super) async fn destination_available(
     }
     Ok(())
 }
+/// Recheck before publication, including recovery of a published but uncommitted operation.
+/// A same-path original may already be in staging; `exchange` verifies that orientation.
+pub(super) async fn verify_originals(
+    c: &Connection,
+    operation: &str,
+    plan: &Plan,
+    lease: &Arc<Permit>,
+) -> Result<bool> {
+    let originals = if super::scan_owned::is_scan(c, operation).await? {
+        super::scan_owned::replacement_files(c, operation).await?
+    } else {
+        facts(c, operation)
+            .await?
+            .and_then(|f| f.old)
+            .into_iter()
+            .collect()
+    };
+    if originals.is_empty() {
+        return Ok(false);
+    }
+    let plan = plan.clone();
+    leased(lease, move || {
+        let mut same_path = false;
+        for old in originals {
+            plan.verify_original_root(&old)?;
+            if old.path == plan.destination {
+                old.digest().map_err(|e| e.at(PathRole::Destination))?;
+                same_path = true;
+            } else {
+                old.verify_original(PathRole::Destination)?;
+            }
+        }
+        Ok(same_path)
+    })
+    .await
+}
+
 pub(super) async fn placement_old(
     c: &Connection,
     operation: &str,

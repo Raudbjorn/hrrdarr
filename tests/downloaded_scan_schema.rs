@@ -334,6 +334,16 @@ async fn schema54_actual53_upgrade_backup_reopen_and_exact_admission_sql() -> Re
             .await?
             .ok_or("missing preserved object")?
             .get(0)?;
+        // 0099 changes only slot and ciphertext accounting. Restore just those expressions
+        // for this comparison so origin, identity and transfer guards must still match.
+        let actual = actual
+            .replace("NEW.status='pending' AND (SELECT count(*) FROM rss_dispatch_slots)>=1024", "(SELECT count(*) FROM rss_candidates)>=1024")
+            .replace("NEW.private_payload IS NOT NULL AND (SELECT count(*) FROM search_offer_slots)>=1024", "(SELECT count(*) FROM search_results)>=1024");
+        let actual = match name.as_str() {
+            "rss_candidate_admit" => actual.replace("(SELECT bytes FROM release_payload_usage)", "(SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)+(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)"),
+            "search_results_admit" => actual.replace("(SELECT bytes FROM release_payload_usage)", "(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)+(SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)"),
+            _ => actual,
+        };
         // Reasoning: 0058 otherwise changes only the client predicate, now resolved through the
         // provider_implementations registry (protocol-matched for RSS/search); map it back.
         // Reasoning: 0090 widens only these indexer lists; preserve the remaining admission SQL exactly.
@@ -1050,12 +1060,31 @@ async fn schema54_missing_json_keys_canonical_inodes_and_resume_generations() ->
         .await?;
     tx.execute_batch("DROP TRIGGER downloaded_scan_transition;")
         .await?;
-    let valid = serde_json::json!({"version":1,"root_identity":{"dev":1,"ino":2},"parent_identity":{"dev":1,"ino":3},"phase":"observed","reason":null});
+    let generation = serde_json::json!({"created":{"secs_since_epoch":1,"nanos_since_epoch":2},"inode_version":3});
+    let valid = serde_json::json!({"version":1,"root_identity":{"dev":1,"ino":2,"generation":generation},"parent_identity":{"dev":1,"ino":3,"generation":generation},"phase":"observed","reason":null});
     tx.execute(
         "UPDATE downloaded_scan_commands SET cleanup_state='pending',cleanup_json=? WHERE id=?",
         params![valid.to_string(), parent.clone()],
     )
     .await?;
+    // Generation evidence is semantic: rewriting equivalent JSON is fine, swapping either
+    // directory for another generation or stripping its witness is not.
+    tx.execute(
+        "UPDATE downloaded_scan_commands SET cleanup_json=? WHERE id=?",
+        params![serde_json::to_string_pretty(&valid)?, parent.clone()],
+    )
+    .await?;
+    for role in ["root_identity", "parent_identity"] {
+        for suffix in [
+            "",
+            ".created.secs_since_epoch",
+            ".created.nanos_since_epoch",
+            ".inode_version",
+        ] {
+            assert!(tx.execute("UPDATE downloaded_scan_commands SET cleanup_json=json_remove(cleanup_json,?) WHERE id=?",
+                params![format!("$.{role}.generation{suffix}"),parent.clone()]).await.is_err(), "removed {role} generation{suffix}");
+        }
+    }
     for key in [
         "version",
         "root_identity",

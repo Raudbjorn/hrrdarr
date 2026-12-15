@@ -344,7 +344,14 @@ async fn interrupted_boundaries() {
 
 async fn hostile_destination() {
     for movie in [false, true] {
-        for mutation in ["file", "symlink", "parent", "stage"] {
+        for mutation in [
+            "file",
+            "symlink",
+            "parent",
+            "stage",
+            "original",
+            "before_exchange",
+        ] {
             let dir = Scratch::new();
             let db = dir.database().await;
             let input = fixture(&dir, &db, movie, Mode::Copy, false).await;
@@ -368,6 +375,19 @@ async fn hostile_destination() {
             )
             .await
             .unwrap();
+            if mutation == "before_exchange" {
+                owned_cases::rewrite_original(
+                    std::path::Path::new(&destination),
+                    b"impostor-media",
+                );
+                drop(c);
+                drop(db);
+                let db = dir.database().await;
+                assert!(execute(db.clone(), &op).await.is_err());
+                assert_eq!(std::fs::read(&destination).unwrap(), b"impostor-media");
+                assert_eq!(count(&db, "import_history").await, 0);
+                continue;
+            }
             plan.exchange(&stage, &old).unwrap();
             let plan_json = serde_json::to_value(&plan).unwrap();
             let parent = std::path::Path::new(&destination).parent().unwrap();
@@ -376,6 +396,10 @@ async fn hostile_destination() {
             let displaced = dir.path("displaced-new");
             let original_witness;
             match mutation {
+                "original" => {
+                    owned_cases::rewrite_original(&original_path, b"impostor-media");
+                    original_witness = original_path;
+                }
                 "parent" => {
                     let moved = dir.0.join("moved-parent");
                     std::fs::rename(parent, &moved).unwrap();
@@ -407,13 +431,20 @@ async fn hostile_destination() {
             assert!(plan.exchange(&stage, &old).is_err(), "{mutation}");
             assert_eq!(
                 std::fs::read(&destination).unwrap(),
-                if mutation == "stage" {
+                if matches!(mutation, "stage" | "original") {
                     b"new-media-content".as_slice()
                 } else {
                     b"unrelated-inode".as_slice()
                 }
             );
-            assert_eq!(std::fs::read(original_witness).unwrap(), b"original-media");
+            assert_eq!(
+                std::fs::read(original_witness).unwrap(),
+                if mutation == "original" {
+                    b"impostor-media"
+                } else {
+                    b"original-media"
+                }
+            );
             // No ambiguous filesystem orientation may become a committed library/history fact.
             assert_eq!(count(&db, "import_history").await, 0);
         }

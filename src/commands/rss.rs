@@ -290,7 +290,7 @@ pub(super) fn router(db: Arc<Database>) -> Router {
         .route("/api/v1/rss/candidates", get(candidates))
         .route(
             "/api/v1/rss/candidates/{id}",
-            axum::routing::delete(delete_candidate),
+            get(candidate_detail).delete(delete_candidate),
         )
         .route("/api/v1/rss/schedules", get(schedules).post(save_schedule))
         .route(
@@ -456,6 +456,18 @@ fn singleton(target: &Option<ReleaseTarget>) -> bool {
     matches!(target, Some(ReleaseTarget::Movies { .. }))
         || matches!(target,Some(ReleaseTarget::Tv{episode_ids,..}) if episode_ids.len()==1)
 }
+/// Called inside the same immediate transaction as capture or selection. The storage
+/// triggers enforce these limits for every writer, including the atomic offer transfer.
+pub(super) async fn check_dispatch_capacity(c: &Connection, extra_bytes: i64) -> Result<()> {
+    if c.query(
+        "SELECT (SELECT count(*) FROM rss_dispatch_slots)>=1024 OR bytes+?>16777216 FROM release_payload_usage",
+        [extra_bytes],
+    ).await?.next().await?.ok_or_else(bad)?.get::<bool>(0)? {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "candidate_limit"));
+    }
+    Ok(())
+}
+
 struct CapturedRelease {
     id: Uuid,
     fingerprint: String,
@@ -507,11 +519,22 @@ async fn insert_captured(
         bytes.fill(0);
         Some(sealed.map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.code))?)
     };
-    if let Some(existing)=c.query("SELECT id,status FROM rss_candidates WHERE indexer_id=? AND indexer_revision=? AND selection_kind=? AND (selection_kind='default' OR (client_id IS ? AND client_revision IS ?)) AND media_type=? AND fingerprint=?",params![t.indexer_id.to_string(),t.indexer_revision,t.selection_kind.text(),t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint.clone()]).await?.next().await?{
-                let existing_id:String=existing.get(0)?;let status:String=existing.get(1)?;
-                if matches!(status.as_str(),"rejected"|"cancelled") {c.execute("DELETE FROM rss_candidates WHERE id=?",[existing_id]).await?;}else{return Ok(())}
-            }
-    if c.query("SELECT count(*)>=1024 OR COALESCE(sum(length(private_payload)),0)+(SELECT COALESCE(sum(length(private_payload)),0) FROM search_results)+?>16777216 FROM rss_candidates",[payload.as_ref().map_or(0,Vec::len) as i64]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?==1{return Err(Error(StatusCode::TOO_MANY_REQUESTS,"candidate_limit"))}
+    let existing = c.query("SELECT id,status,search_result_id FROM rss_candidates WHERE indexer_id=? AND indexer_revision=? AND selection_kind=? AND (selection_kind='default' OR (client_id IS ? AND client_revision IS ?)) AND media_type=? AND fingerprint=?",params![t.indexer_id.to_string(),t.indexer_revision,t.selection_kind.text(),t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint.clone()]).await?.next().await?;
+    if let Some(row) = existing {
+        if row.get::<Option<String>>(2)?.is_some()
+            || !matches!(row.get::<String>(1)?.as_str(), "rejected" | "cancelled")
+        {
+            return Ok(());
+        }
+        c.execute(
+            "DELETE FROM rss_candidates WHERE id=?",
+            [row.get::<String>(0)?],
+        )
+        .await?;
+    }
+    if let Some(bytes) = &payload {
+        check_dispatch_capacity(c, bytes.len() as i64).await?;
+    }
     let (series, movie, episode) = match decision.target {
         Some(ReleaseTarget::Tv {
             series_id,
@@ -660,6 +683,7 @@ async fn capture_feed(db: &Database, client: &RefreshClient, command: &RssComman
             return Err(Error(StatusCode::CONFLICT, "provider_changed"));
         }
         let count = captured.len() as i64;
+        super::search::expire_payloads(&tx).await?;
         for item in captured {
             insert_captured(&tx, client, command, item, timestamp, &mut operation).await?;
         }
@@ -996,6 +1020,29 @@ fn automatic_selection(p: &RssCandidate) -> bool {
                 }
         )
 }
+// Match both target-ownership triggers in 0054. Coverage must belong to this exact
+// prior receipt. Neither a terminal scan status nor a matching path releases a target.
+async fn target_owned(c: &Connection, id: Uuid, target: &ReleaseTarget) -> Result<bool> {
+    let (source, key) = match target {
+        ReleaseTarget::Movies { movie_id } => ("rss_candidates c WHERE c.movie_id=?", *movie_id),
+        ReleaseTarget::Tv { episode_ids, .. } => (
+            "rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE e.episode_id=?",
+            *episode_ids.first().ok_or_else(bad)?,
+        ),
+    };
+    let sql = format!(
+        "SELECT 1 FROM {source} AND c.id!=? AND c.status IN ('prepared','submitting','reconciling','observed','needs_attention')
+         AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
+             JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete')
+         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id) LIMIT 1"
+    );
+    Ok(c.query(&sql, params![key, id.to_string()])
+        .await?
+        .next()
+        .await?
+        .is_some())
+}
+
 // A protocol failure belongs to this RSS decision batch. Preserve delayed or
 // rejected siblings and never infer permission to retry another command.
 async fn park_batch(
@@ -1054,11 +1101,7 @@ async fn park_batch(
         {
             continue;
         }
-        let collision=match decision.target.as_ref().ok_or_else(bad)? {
-            ReleaseTarget::Movies{movie_id}=>c.query("SELECT 1 FROM rss_candidates c WHERE movie_id=? AND id!=? AND status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete') LIMIT 1",params![*movie_id,id.to_string()]).await?.next().await?.is_some(),
-            ReleaseTarget::Tv{episode_ids,..}=>c.query("SELECT 1 FROM rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE e.episode_id=? AND c.id!=? AND c.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete') LIMIT 1",params![episode_ids[0],id.to_string()]).await?.next().await?.is_some(),
-        };
-        if collision {
+        if target_owned(c, id, decision.target.as_ref().ok_or_else(bad)?).await? {
             continue;
         }
         c.execute("UPDATE rss_candidates SET selection_strict=1,error_code='download_client_unavailable',decision_reasons_json='[\"download_client_unavailable\"]',not_before=max(coalesce(not_before,0),?),updated_at=? WHERE id=?",params![timestamp+60,timestamp,id.to_string()]).await?;
@@ -1605,12 +1648,7 @@ async fn process_candidate(
             candidate_state(&tx,p.id,"rejected",Some("target_changed"),None).await?;return Ok(false)
         }
         if p.status=="pending" {
-            let collision=if let Some(movie)=movie {
-                tx.query("SELECT 1 FROM rss_candidates c WHERE movie_id=? AND id!=? AND status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete') LIMIT 1",params![movie,p.id.to_string()]).await?.next().await?.is_some()
-            }else{
-                tx.query("SELECT 1 FROM rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE e.episode_id=? AND c.id!=? AND c.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete') LIMIT 1",params![episode,p.id.to_string()]).await?.next().await?.is_some()
-            };
-            if collision{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
+            if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
             if matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             tx.execute("DELETE FROM rss_candidate_episodes WHERE candidate_id=?",[p.id.to_string()]).await?;
             tx.execute("UPDATE rss_candidates SET series_id=?,movie_id=?,updated_at=? WHERE id=?",params![series,movie,now()?,p.id.to_string()]).await?;
@@ -1796,6 +1834,20 @@ async fn candidates(
         let mut items=Vec::new();for id in ids{items.push(candidate(&tx,id).await?.public)}
         bounded(ApiPage{items,total,limit:q.limit,offset:q.offset})
     }.await;
+    finish(tx, outcome).await
+}
+async fn candidate_detail(
+    State(db): State<Arc<Database>>,
+    Path(id): Path<String>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+) -> Result<Json<RssCandidate>> {
+    q.map_err(|_| bad())?;
+    let id = Uuid::parse_str(&id).map_err(|_| bad())?;
+    let c = connection(&db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::ReadOnly)
+        .await?;
+    let outcome = public_candidate(&tx, id).await.and_then(bounded);
     finish(tx, outcome).await
 }
 async fn delete_candidate(

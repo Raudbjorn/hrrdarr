@@ -136,7 +136,8 @@ mtime) and the chosen bin destination. Phases: `admitted` → (`copied`, cross-d
 import `complete` while any row is `admitted` or `copied`. No database transaction spans a transfer.
 Each later run of the same import (an explicit resume, or a downloaded-scan resume) and the command
 worker's startup recovery (under the same global file-effect permit as deletions) reconcile a row
-from the journal and the observed disk state. Startup recovery takes at most 64 rows per pass with
+from the journal, captured original digest and observed disk state. Missing or mismatched
+content evidence cannot justify removing an artifact. Startup recovery takes at most 64 rows per pass with
 the same attempt-count ordering and backoff as deletion recovery (above), so unsettled rows that
 cannot be resolved do not hide later ones:
 
@@ -151,7 +152,7 @@ cannot be resolved do not hide later ones:
   A failed import commit leaves the original at its library path with its association (the
   recycle step never runs before commit).
 
-Recycling never loses a file. Any filesystem refusal or failure (bin missing or unwritable, bin path
+A filesystem refusal or failure (bin missing or unwritable, bin path
 traversing a symlink, occupied destination, changed or missing artifact, transfer limit) settles the
 row as `retained` with an `error_code` (`recycle_bin_unavailable`, `recycle_bin_unwritable`,
 `recycle_bin_unsafe`, `recycle_destination_exists`, `recycle_source_changed`,

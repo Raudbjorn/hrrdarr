@@ -564,10 +564,19 @@ async fn import_journal_upgrade_rollback_domain_history_and_reopen() -> Result<(
     tx.execute_batch("INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256) VALUES('tv','episode',1,7,'/source/tv','/tv/new',12,printf('%064d',0));
         INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256) VALUES('movie','movie',1,7,'/source/movie','/movie/new',34,printf('%064d',1));
         UPDATE import_journal SET phase='committed';
-        UPDATE import_journal SET stage_json='{\"quarantine\":{\"dev\":1,\"ino\":2},\"source_retired\":false}' WHERE operation_id='movie';
+        UPDATE import_journal SET stage_json='{\"quarantine\":{\"dev\":1,\"ino\":2},\"quarantine_generation\":{\"created\":{\"secs_since_epoch\":1,\"nanos_since_epoch\":2},\"inode_version\":3},\"source_retired\":false}' WHERE operation_id='movie';
+        UPDATE import_journal SET stage_json='{\"source_retired\": false, \"quarantine_generation\": {\"inode_version\":3,\"created\":{\"nanos_since_epoch\":2,\"secs_since_epoch\":1}},\"quarantine\":{\"ino\":2,\"dev\":1}}' WHERE operation_id='movie';
         UPDATE import_journal SET stage_json=json_set(stage_json,'$.source_retired',json('true')) WHERE operation_id='movie';
         UPDATE import_journal SET phase='complete'; UPDATE operations SET status='complete';").await?;
     tx.commit().await?;
+    for field in [
+        "created.secs_since_epoch",
+        "created.nanos_since_epoch",
+        "inode_version",
+    ] {
+        assert!(c.execute("UPDATE import_journal SET stage_json=json_set(stage_json,?,99) WHERE operation_id='movie'",
+            [format!("$.quarantine_generation.{field}")]).await.is_err(), "rewrote quarantine {field}");
+    }
     assert!(
         c.execute(
             "UPDATE import_history SET size=99 WHERE operation_id='tv'",

@@ -304,14 +304,17 @@ not_needed`. It runs after every child has settled (no ready/importing child and
 failed child), one checkpoint per worker turn, before the parent settles:
 
 1. **observed** (`not_needed -> pending`): on a blocking thread the scanned folder must still be the
-   inventory root (same device/inode, a directory, no symlink); its parent's identity is recorded.
+   inventory root (same directory generation, device and inode, no symlink). Its parent must
+   match the inventory too. Generation evidence includes creation time and, where available,
+   the Linux inode version. Without a generation, cleanup retains the directory.
    No effect. A root that is gone, replaced, denied or not a directory settles at once as
    `retained` (`identity_changed`, `path_denied`, `path_invalid`, `cleanup_io`) with nothing
    removed and the parent identity recorded as the unmeasured sentinel 0/0.
 2. **remove_intent**: under the single global effect permit (the import permit, owner
    `scan-cleanup-{id}`; `import_busy` polls again in 5 s) the intent is committed together with a
    Health generation bump, then the walk runs (20 s budget, depth 32, 20,000 visited entries):
-   parent and root identities are re-checked; only directories whose device/inode is a published
+   parent and root identities are re-checked; only directories matching the exact path and
+   generation of a published
    inventory directory, or an imported child's `.hrrdarr-move-{operation}` directory matched by
    name **and** its journal-recorded identity, are entered; each is removed with `rmdir`
    semantics (`AT_REMOVEDIR`) only after its own contents were pruned, so the kernel refuses any

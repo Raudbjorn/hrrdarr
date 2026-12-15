@@ -6,8 +6,8 @@
 //! from the domain's settings (no bin: nothing is written and the artifact is retained exactly as
 //! before) → journal intent with the artifact identity and the bin destination → one transfer
 //! (same-device no-replace rename, or cross-device copy, verify, publish, then artifact removal)
-//! → one transaction that records history and completes. Any failure that is not a storage
-//! error settles the row as `retained`: the artifact keeps the bytes and the code says why. A
+//! → one transaction that records history and completes. A refused bin transfer can settle
+//! as `retained` only with a verified artifact; uncertain identities never settle. A
 //! crash anywhere is reconciled from the journal and observed disk state on the next run of the
 //! same import or at worker startup. No transaction is held across a transfer.
 use super::*;
@@ -19,13 +19,32 @@ use fs::OldFile;
 
 pub(super) struct Retired {
     pub old: OldFile,
+    pub checkpoint: fs::Retirement,
     pub targets: Vec<MediaTarget>,
+}
+
+impl Retired {
+    fn source(&self, plan: &Plan) -> Result<Source> {
+        plan.verify_original_root(&self.old)?;
+        let dir = self
+            .old
+            .recovery_directory(&self.checkpoint)
+            .map_err(|error| error.at(PathRole::Retirement))?;
+        fsops::inspect_at(dir, "original".into()).map_err(source_error)
+    }
+    fn verify(&self, source: &fsops::Present) -> Result<fsops::Verified> {
+        if source.identity.size != self.old.bin_identity().size {
+            return Err(source_error(FsError::Changed));
+        }
+        fsops::Verified::open(source, self.old.digest()?).map_err(source_error)
+    }
 }
 
 struct Row {
     id: Uuid,
     media: MediaDomain,
     old_file_id: i64,
+    owner_id: i64,
     original_path: String,
     source: String,
     destination: Option<String>,
@@ -51,8 +70,23 @@ fn source_code(error: FsError) -> &'static str {
         FsError::Changed | FsError::NotRegular => "recycle_source_changed",
         FsError::Denied => "recycle_source_denied",
         FsError::Unsafe => "recycle_source_unsafe",
+        FsError::Limit => "transfer_limit",
         _ => "recycle_filesystem_error",
     }
+}
+fn source_error(error: FsError) -> Error {
+    let mut conflict = Error::conflict(
+        source_code(error),
+        "Cannot verify the replaced file or its recycled copy; inspect the retained journal",
+    );
+    conflict.path_kind = Some(match error {
+        FsError::Missing => PathKind::Missing,
+        FsError::Changed => PathKind::Changed,
+        FsError::Denied => PathKind::Denied,
+        FsError::NotRegular | FsError::Unsafe => PathKind::Invalid,
+        _ => PathKind::Io,
+    });
+    conflict.at(PathRole::Retirement)
 }
 fn label(media: MediaDomain) -> &'static str {
     crate::recycle_bin::domain(media)
@@ -68,32 +102,41 @@ fn settings_error(error: crate::recycle_bin::Error) -> Error {
     Error::internal()
 }
 
-/// Settles every quarantined original of this committed operation. Storage failures propagate so
-/// the operation stays committed and is resumed; filesystem outcomes settle as rows.
+async fn verify_replacement(plan: &Plan, stage: &Stage, lease: &Arc<Permit>) -> Result<()> {
+    let (p, s) = (plan.clone(), stage.clone());
+    leased(lease, move || p.verify_destination(&s)).await
+}
+
+/// A resumed committed operation may already have quarantined every original. Verify the
+/// live replacement again before relying on it, even if `retire` had nothing left to do.
 pub(super) async fn settle(
     c: &Connection,
     opid: &str,
     target: &MediaTarget,
     plan: &Plan,
+    stage: &Stage,
     lease: &Arc<Permit>,
 ) -> Result<()> {
     let media = super::media(target);
-    for retired in owned::quarantined(c, opid, target).await? {
+    let originals = owned::quarantined(c, opid, target).await?;
+    if !originals.is_empty() {
+        verify_replacement(plan, stage, lease).await?;
+    }
+    for retired in originals {
+        let retired = Arc::new(retired);
         let row = match load(c, opid, media, retired.old.file_id).await? {
             Some(row) => row,
-            None => {
-                match admit(c, opid, media, plan.owner_id, &plan.root, &retired, lease).await? {
-                    Some(row) => row,
-                    None => continue,
-                }
-            }
+            None => match admit(c, opid, media, plan, &retired, lease).await? {
+                Some(row) => row,
+                None => continue,
+            },
         };
-        drive(c, row, &retired.targets, lease).await?;
+        drive(c, row, retired, plan, lease).await?;
     }
     Ok(())
 }
 
-const COLUMNS: &str = "id,media_type,old_file_id,original_path,source,destination,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,dest_dev,dest_ino,phase";
+const COLUMNS: &str = "id,media_type,old_file_id,original_path,source,destination,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,dest_dev,dest_ino,phase,owner_id";
 fn parse_row(r: &libsql::Row) -> Result<Row> {
     let number = |v: Option<String>| -> Result<Option<u64>> {
         v.map(|s| s.parse::<u64>().map_err(|_| Error::internal()))
@@ -131,6 +174,7 @@ fn parse_row(r: &libsql::Row) -> Result<Row> {
         identity,
         dest,
         phase: r.get(13)?,
+        owner_id: r.get(14)?,
     })
 }
 async fn load(
@@ -162,55 +206,48 @@ async fn reload(c: &Connection, id: Uuid) -> Result<Row> {
     parse_row(&row)
 }
 
-/// Prepared outside any transaction: the artifact still is the captured original and a free
-/// destination exists in the bin (`bin/<series or movie folder>/<relative folders>/<name>`).
-fn prepare(
-    source: &str,
-    expected: Identity,
-    bin: &str,
-    layout: std::result::Result<(Vec<String>, String), &'static str>,
-) -> std::result::Result<(Identity, String), (&'static str, Option<Identity>)> {
-    let present = match fsops::inspect(source) {
-        Ok(Source::Present(present)) => present,
-        Ok(Source::Absent) => return Err(("recycle_source_missing", None)),
-        Err(error) => return Err((source_code(error), None)),
-    };
-    if present.identity != expected {
-        return Err(("recycle_source_changed", None));
-    }
-    let identity = present.identity;
-    let (subfolder, leaf) = layout.map_err(|code| (code, Some(identity)))?;
-    fsops::prepare_destination(bin, &subfolder, &leaf)
-        .map(|destination| (identity, destination.path))
-        .map_err(|error| (bin_code(error), Some(identity)))
-}
-
 async fn admit(
     c: &Connection,
     opid: &str,
     media: MediaDomain,
-    owner_id: i64,
-    owner_path: &str,
-    retired: &Retired,
+    plan: &Plan,
+    retired: &Arc<Retired>,
     lease: &Arc<Permit>,
 ) -> Result<Option<Row>> {
     let settings = crate::recycle_bin::read(c, media)
         .await
         .map_err(settings_error)?;
-    // No bin configured: permanent retirement semantics are unchanged; nothing is recorded.
-    let Some(bin) = settings.path else {
-        return Ok(None);
-    };
     let old = &retired.old;
     let source = old.recovery_path()?;
-    let expected = old.bin_identity();
-    let layout = crate::recycle_bin::deletion::layout(owner_path, &old.path).map_err(|e| e.code());
-    let (s, b) = (source.clone(), bin.clone());
-    let prepared = leased(lease, move || Ok(prepare(&s, expected, &b, layout))).await?;
+    let identity = old.bin_identity();
+    let (original, p, bin) = (Arc::clone(retired), plan.clone(), settings.path.clone());
+    let prepared = leased(lease, move || {
+        let Source::Present(present) = original.source(&p)? else {
+            return Err(source_error(FsError::Missing));
+        };
+        if present.identity != identity {
+            return Err(source_error(FsError::Changed));
+        }
+        original.verify(&present)?;
+        let Some(bin) = bin else { return Ok(None) };
+        let layout =
+            crate::recycle_bin::deletion::layout(&p.root, &original.old.path).map_err(|e| e.code());
+        Ok(Some(layout.and_then(|(folders, leaf)| {
+            fsops::prepare_destination(&bin, &folders, &leaf)
+                .map(|d| d.path)
+                .map_err(bin_code)
+        })))
+    })
+    .await?;
+    // Without a bin the verified private artifact is the permanent retirement.
+    let Some(prepared) = prepared else {
+        return Ok(None);
+    };
+    let bin = settings.path.ok_or_else(Error::internal)?;
     let id = Uuid::new_v4();
-    let (destination, identity, phase, code) = match prepared {
-        Ok((identity, destination)) => (Some(destination), Some(identity), "admitted", None),
-        Err((code, identity)) => (None, identity, "retained", Some(code)),
+    let (destination, phase, code) = match prepared {
+        Ok(destination) => (Some(destination), "admitted", None),
+        Err(code) => (None, "retained", Some(code)),
     };
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -229,8 +266,7 @@ async fn admit(
             ));
         }
         let timestamp = now()?;
-        // A destination is recorded only for an admitted transfer; a retained row keeps the
-        // identity it could measure so the artifact remains attributable.
+        // An unavailable bin retains the verified artifact without a destination.
         tx.execute(
             "INSERT INTO upgrade_recycles(id,operation_id,media_type,old_file_id,owner_id,original_path,source,bin_path,destination,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,phase,error_code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
@@ -238,16 +274,16 @@ async fn admit(
                 opid,
                 label(media),
                 old.file_id,
-                owner_id,
+                plan.owner_id,
                 old.path.clone(),
-                source.clone(),
-                bin.clone(),
-                destination.clone(),
-                identity.map(|v| v.dev.to_string()),
-                identity.map(|v| v.ino.to_string()),
-                identity.map(|v| v.size as i64),
-                identity.map(|v| v.mtime),
-                identity.map(|v| v.mtime_ns),
+                source,
+                bin,
+                destination,
+                identity.dev.to_string(),
+                identity.ino.to_string(),
+                identity.size as i64,
+                identity.mtime,
+                identity.mtime_ns,
                 phase,
                 code,
                 timestamp,
@@ -284,146 +320,173 @@ fn log_retained(id: Uuid, media: MediaDomain, file_id: i64, code: &str) {
     );
 }
 
-/// Drives one row to a terminal phase from the journal and observed disk state.
-/// `copied` → artifact removal → complete; `admitted` → transfer or reconciliation.
+/// The original proof is immutable in the producer sidecar, not inferred from the
+/// recycle destination or regenerated from the bytes found at restart.
 async fn drive(
     c: &Connection,
-    mut row: Row,
-    targets: &[MediaTarget],
+    row: Row,
+    retired: Arc<Retired>,
+    plan: &Plan,
     lease: &Arc<Permit>,
 ) -> Result<()> {
-    let mut failure: Option<&'static str> = None;
-    // Each pass either settles, or performs the single transfer and re-observes once.
-    for _ in 0..3 {
-        match row.phase.as_str() {
-            "complete" | "retained" => return Ok(()),
-            "copied" => return finish_copy(c, &row, targets, lease).await,
-            "admitted" => {}
-            _ => return Err(Error::internal()),
-        }
-        let identity = row.identity.ok_or_else(Error::internal)?;
-        let destination = row.destination.clone().ok_or_else(Error::internal)?;
-        let (s, d) = (row.source.clone(), destination.clone());
-        let observed = leased(lease, move || Ok((fsops::observe(&s), fsops::observe(&d)))).await?;
-        let source_now = match observed.0 {
-            Ok(v) => v,
-            Err(error) => return retain(c, &row, source_code(error)).await,
-        };
-        let dest_now = match observed.1 {
-            Ok(v) => v,
-            Err(error) => return retain(c, &row, bin_code(error)).await,
-        };
-        let ours = dest_now.is_some_and(|v| v.same_inode(identity.dev, identity.ino));
-        match (source_now, ours) {
-            (None, true) => return complete(c, &row, "rename", None, targets).await,
-            (Some(found), true) if found.same_inode(identity.dev, identity.ino) => {
-                // Interrupted no-replace link fallback: both names are the same inode.
-                let s = row.source.clone();
-                let removed = leased(lease, move || {
-                    Ok(fsops::remove_linked_original(
-                        &s,
-                        identity.dev,
-                        identity.ino,
-                    ))
-                })
-                .await?;
-                let code = removed.err().map(|_| "recycle_source_retained");
-                return complete(c, &row, "link", code, targets).await;
-            }
-            (Some(found), false) if found == identity => {
-                let (d, id) = (destination.clone(), row.id.to_string());
-                if let Err(error) =
-                    leased(lease, move || Ok(fsops::remove_partial(&d, &id))).await?
-                {
-                    return retain(c, &row, bin_code(error)).await;
-                }
-                if dest_now.is_some() {
-                    // Never replace or adopt an unrecorded file at the destination.
-                    return retain(c, &row, "recycle_destination_exists").await;
-                }
-                if let Some(code) = failure {
-                    return retain(c, &row, code).await;
-                }
-                match transfer(&row, identity, &destination, lease).await? {
-                    Ok(Moved::Rename) => {
-                        crash_point(&row.original_path)?;
-                        return complete(c, &row, "rename", None, targets).await;
-                    }
-                    Ok(Moved::Link) => {
-                        crash_point(&row.original_path)?;
-                        return complete(c, &row, "link", None, targets).await;
-                    }
-                    Ok(Moved::Copy { dev, ino }) => {
-                        checkpoint_copied(c, &row, dev, ino).await?;
-                        crash_point(&row.original_path)?;
-                        row = reload(c, row.id).await?;
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "event=upgrade_recycle_transfer_failed recycle_id={} code={}",
-                            row.id,
-                            error.code()
-                        );
-                        failure = Some(bin_code(error));
-                    }
-                }
-            }
-            (Some(_), _) => return retain(c, &row, "recycle_source_changed").await,
-            (None, false) => return retain(c, &row, "recycle_source_missing").await,
-        }
+    if matches!(row.phase.as_str(), "complete" | "retained") {
+        return Ok(());
     }
-    Err(Error::internal())
+    let old = &retired.old;
+    if plan.owner_id != row.owner_id
+        || old.file_id != row.old_file_id
+        || old.path != row.original_path
+        || old.recovery_path()? != row.source
+        || Some(old.bin_identity()) != row.identity
+    {
+        return Err(source_error(FsError::Changed));
+    }
+    old.digest().map_err(|e| e.at(PathRole::Retirement))?;
+    let destination = row.destination.as_ref().ok_or_else(Error::internal)?;
+    let (dev, ino) = match row.phase.as_str() {
+        "copied" => row.dest.ok_or_else(Error::internal)?,
+        "admitted" => {
+            let (r, p, d, id) = (
+                Arc::clone(&retired),
+                plan.clone(),
+                destination.clone(),
+                row.id,
+            );
+            let moved = leased(lease, move || transfer(&r, &p, &d, id)).await?;
+            match moved {
+                Err(code) => return retain(c, &row, code).await,
+                Ok(Moved::Copy { dev, ino }) => {
+                    checkpoint_copied(c, &row, dev, ino).await?;
+                    crash_point(&row.original_path)?;
+                    (dev, ino)
+                }
+                Ok(method) => {
+                    crash_point(&row.original_path)?;
+                    let transfer = if method == Moved::Link {
+                        "link"
+                    } else {
+                        "rename"
+                    };
+                    return complete(c, &row, transfer, &retired.targets).await;
+                }
+            }
+        }
+        _ => return Err(Error::internal()),
+    };
+    let (r, p, d) = (Arc::clone(&retired), plan.clone(), destination.clone());
+    leased(lease, move || finish_copy(&r, &p, &d, dev, ino)).await?;
+    complete(c, &row, "copy", &retired.targets).await
 }
-async fn transfer(
-    row: &Row,
-    identity: Identity,
+
+/// The retention timestamp changes on publication. A renamed/linked inode must still
+/// have the captured length and digest; an unrelated destination is never adopted.
+fn transfer(
+    retired: &Retired,
+    plan: &Plan,
     destination: &str,
-    lease: &Arc<Permit>,
-) -> Result<std::result::Result<Moved, FsError>> {
-    let (source, destination, id) = (
-        row.source.clone(),
-        destination.to_owned(),
-        row.id.to_string(),
-    );
-    leased(lease, move || {
-        Ok((|| {
-            let present = match fsops::inspect(&source)? {
-                Source::Present(present) if present.identity == identity => present,
-                _ => return Err(FsError::Changed),
+    id: Uuid,
+) -> Result<std::result::Result<Moved, &'static str>> {
+    let identity = retired.old.bin_identity();
+    let mut failure = None;
+    loop {
+        let source = retired.source(plan)?;
+        let bin = fsops::inspect(destination);
+        if let Ok(Source::Present(found)) = &bin
+            && found.identity.same_inode(identity.dev, identity.ino)
+        {
+            let proof = retired.verify(found)?;
+            let Source::Present(live) = fsops::inspect(destination).map_err(source_error)? else {
+                return Err(source_error(FsError::Missing));
             };
-            let (parent, name) = fsops::split(&destination)?;
-            let target = fsops::Destination {
-                dir: fsops::open_dir(&parent)?,
-                name,
-                path: destination,
+            proof.recheck(&live).map_err(source_error)?;
+            return match retired.source(plan)? {
+                Source::Absent => Ok(Ok(Moved::Rename)),
+                Source::Present(link) if link.identity == found.identity => {
+                    // Both names must remain attached to the same verified handle.
+                    proof.recheck(&link).map_err(source_error)?;
+                    proof.recheck(&live).map_err(source_error)?;
+                    fsops::unlink_source(&link).map_err(source_error)?;
+                    Ok(Ok(Moved::Link))
+                }
+                _ => Err(source_error(FsError::Changed)),
             };
-            fsops::move_into_bin(&present, &target, &id)
-        })())
-    })
-    .await
-}
-async fn finish_copy(
-    c: &Connection,
-    row: &Row,
-    targets: &[MediaTarget],
-    lease: &Arc<Permit>,
-) -> Result<()> {
-    let identity = row.identity.ok_or_else(Error::internal)?;
-    let (dev, ino) = row.dest.ok_or_else(Error::internal)?;
-    let destination = row.destination.clone().ok_or_else(Error::internal)?;
-    let observed = leased(lease, move || Ok(fsops::observe(&destination))).await?;
-    match observed {
-        Ok(Some(found)) if found.same_inode(dev, ino) => {
-            // The verified copy is in the bin; remove the artifact only if it is still ours.
-            let s = row.source.clone();
-            let removed = leased(lease, move || Ok(fsops::remove_original(&s, &identity))).await?;
-            let code = removed.err().map(|_| "recycle_source_retained");
-            complete(c, row, "copy", code, targets).await
         }
-        Ok(_) => retain(c, row, "recycled_copy_missing").await,
-        Err(error) => retain(c, row, bin_code(error)).await,
+        let Source::Present(present) = source else {
+            return Err(source_error(FsError::Missing));
+        };
+        if present.identity != identity {
+            return Err(source_error(FsError::Changed));
+        }
+        let proof = retired.verify(&present)?;
+        match bin {
+            Ok(Source::Absent) => {}
+            Ok(Source::Present(_)) => return Ok(Err("recycle_destination_exists")),
+            Err(error) => return Ok(Err(bin_code(error))),
+        }
+        if let Some(code) = failure {
+            return Ok(Err(code));
+        }
+        let (parent, name) = fsops::split(destination).map_err(source_error)?;
+        let dir = match fsops::open_dir(&parent) {
+            Ok(dir) => dir,
+            Err(error) => return Ok(Err(bin_code(error))),
+        };
+        let target = fsops::Destination {
+            dir,
+            name,
+            path: destination.to_owned(),
+        };
+        // Only the transfer that exclusively created a partial may clean it up.
+        // A prior uncheckpointed partial is not deletion authority.
+        let Source::Present(live) = retired.source(plan)? else {
+            return Err(source_error(FsError::Missing));
+        };
+        match proof.move_into_bin(&live, &target, &id.to_string()) {
+            Ok(moved) => return Ok(Ok(moved)),
+            Err(error) => {
+                // A fallback link can publish before reporting failure. Observe once
+                // more before deciding whether a verified original was retained.
+                failure = Some(bin_code(error));
+            }
+        }
     }
 }
+
+fn finish_copy(
+    retired: &Retired,
+    plan: &Plan,
+    destination: &str,
+    dev: u64,
+    ino: u64,
+) -> Result<()> {
+    let Source::Present(copy) = fsops::inspect(destination).map_err(source_error)? else {
+        return Err(source_error(FsError::Missing));
+    };
+    if !copy.identity.same_inode(dev, ino) {
+        return Err(source_error(FsError::Changed));
+    }
+    let copied = retired.verify(&copy)?;
+    let Source::Present(original) = retired.source(plan)? else {
+        // A crash after unlink is distinguishable from a missing or replaced parent.
+        return Ok(());
+    };
+    if original.identity != retired.old.bin_identity() {
+        return Err(source_error(FsError::Changed));
+    }
+    let source = retired.verify(&original)?;
+    // The two reads can be long. Resolve both names through their roots once more
+    // while both verified inodes remain pinned, immediately before unlink.
+    let Source::Present(live_copy) = fsops::inspect(destination).map_err(source_error)? else {
+        return Err(source_error(FsError::Missing));
+    };
+    let Source::Present(live_original) = retired.source(plan)? else {
+        return Err(source_error(FsError::Missing));
+    };
+    copied.recheck(&live_copy).map_err(source_error)?;
+    source.recheck(&live_original).map_err(source_error)?;
+    fsops::unlink_source(&live_original).map_err(source_error)
+}
+
 async fn checkpoint_copied(c: &Connection, row: &Row, dev: u64, ino: u64) -> Result<()> {
     let changed = c
         .execute(
@@ -441,7 +504,6 @@ async fn complete(
     c: &Connection,
     row: &Row,
     transfer: &str,
-    code: Option<&str>,
     targets: &[MediaTarget],
 ) -> Result<()> {
     let destination = row.destination.clone().ok_or_else(Error::internal)?;
@@ -471,8 +533,8 @@ async fn complete(
         }
         let changed = tx
             .execute(
-                "UPDATE upgrade_recycles SET phase='complete',transfer=coalesce(transfer,?),error_code=?,updated_at=? WHERE id=? AND phase IN ('admitted','copied')",
-                params![transfer, code, now()?, row.id.to_string()],
+                "UPDATE upgrade_recycles SET phase='complete',transfer=coalesce(transfer,?),error_code=NULL,updated_at=? WHERE id=? AND phase IN ('admitted','copied')",
+                params![transfer, now()?, row.id.to_string()],
             )
             .await?;
         if changed != 1 {
@@ -486,7 +548,7 @@ async fn complete(
             tx.commit().await?;
             eprintln!(
                 "{}",
-                serde_json::json!({"level":"INFO","component":"upgrade_recycle","event":"replaced_file_recycled","recycle_id":row.id,"media_type":label(row.media),"file_id":row.old_file_id,"transfer":transfer,"targets":targets.len(),"code":code})
+                serde_json::json!({"level":"INFO","component":"upgrade_recycle","event":"replaced_file_recycled","recycle_id":row.id,"media_type":label(row.media),"file_id":row.old_file_id,"transfer":transfer,"targets":targets.len()})
             );
             Ok(())
         }
@@ -555,14 +617,25 @@ pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> 
         // One unresolvable row never prevents the others from rolling forward.
         let outcome = async {
             let row = reload(&c, id).await?;
+            let record = super::load(&c, &opid).await?;
+            if record.phase != "committed" || row.media != super::media(&target) {
+                return Err(source_error(FsError::Changed));
+            }
+            let plan = record.plan.ok_or_else(Error::internal)?;
+            let stage = record.stage.ok_or_else(Error::internal)?;
+            committed_owner(&c, &opid, &target, &plan).await?;
             let retired = owned::quarantined(&c, &opid, &target).await?;
-            let Some(entry) = retired.iter().find(|r| r.old.file_id == row.old_file_id) else {
+            let Some(entry) = retired
+                .into_iter()
+                .find(|r| r.old.file_id == row.old_file_id)
+            else {
                 return Err(Error::conflict(
                     "retirement_missing",
                     "The recycled original is no longer a quarantined retirement",
                 ));
             };
-            drive(&c, row, &entry.targets, &lease).await
+            verify_replacement(&plan, &stage, &lease).await?;
+            drive(&c, row, Arc::new(entry), &plan, &lease).await
         }
         .await;
         // Whatever happened, a row still unsettled counts this attempt and backs off, so blocked

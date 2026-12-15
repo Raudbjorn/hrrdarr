@@ -254,7 +254,13 @@ async fn both_snapshot_adapters_reconcile_without_data_loss_or_secret_disclosure
             .applied
     );
 
+    let before_invalid = gate_state(&c).await;
     for (index, sql, app) in [
+        (
+            10,
+            MOVIES.replace("VALUES(242)", "VALUES(999999)"),
+            Application::Radarr,
+        ),
         (
             1,
             TV.replace("VALUES(233)", "VALUES(234)"),
@@ -306,6 +312,11 @@ async fn both_snapshot_adapters_reconcile_without_data_loss_or_secret_disclosure
         assert!(
             snapshots::import(&db, app, bytes, false).await.is_err(),
             "accepted invalid fixture {index}"
+        );
+        assert_eq!(
+            gate_state(&c).await,
+            before_invalid,
+            "invalid fixture {index} changed the library"
         );
     }
     let mut wal = tv.clone();
@@ -484,6 +495,9 @@ async fn slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgr
         ("movie242-only", vec![2], false),
         ("combined", vec![0, 1, 2], false),
         ("upgraded-combined", vec![0, 1, 2], true),
+        // Reverse the application order while preserving the chronology of the movie backups.
+        ("movies-first", vec![1, 2, 0], false),
+        ("upgraded-movies-first", vec![1, 2, 0], true),
     ] {
         let path = files.0.join(format!("{name}.db"));
         if upgraded {

@@ -39,7 +39,7 @@ but have separate typed targets: `series_ids` / `movie_ids` are never interchang
 
 The command runs on the single command worker under the process-wide import/deletion permit
 (`import_busy` retries). Per file: re-plan from current facts, refuse on destination/source
-problems, journal intent (`rename_items`, state `planned`, with device/inode of the media file
+problems, journal intent (`rename_items`, state `planned`, with identity and SHA-256 of the media file
 and each sidecar), move with `renameat2(RENAME_NOREPLACE)` through descriptor-relative,
 no-symlink directory walks (`src/rename/fsops.rs`, built on the recycle-bin/importer
 primitives), then commit the new path, journal state, event row and counters in one
@@ -151,8 +151,10 @@ transaction, then calls observers registered with
   network filesystems, Unicode normalization differences and macOS were not exercised, nor was a
   crash at an arbitrary instruction: interruptions are the on-disk states a crash would leave,
   built by the test, not a killed process.
-* Journalled moves are atomic renames, not the importer's stage/copy/hash pipeline; file
-  bytes are not hashed. Identity is device+inode.
+* Journalled moves are atomic renames, not cross-device copies. Regular media and sidecar
+  bytes are checked against recorded digests, and directory generations guard path reuse.
+  A planned row without proof cannot authorize a move. Eligible legacy failed items require
+  explicit reauthorization; read-only inventory never grants it.
 * Empty source folders are not removed; other tables holding paths under a renamed folder (for
   example scan inventories, historical import destinations) are not rewritten.
 * Rename events are not in `/api/v1/history`; the notifications lane consumes the outbox.

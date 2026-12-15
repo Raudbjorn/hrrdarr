@@ -6,6 +6,7 @@ mod recycle;
 pub(crate) mod scan;
 pub(crate) mod scan_cleanup;
 mod scan_owned;
+pub(crate) use fs::hash as hash_file;
 pub(crate) use fs::scan as scan_fs;
 pub(crate) use owned::{OwnedImport, prepare_owned};
 pub(crate) use scan_owned::{ScanChildAdmission, ScanChildStart, prepare_scan, start_scan};
@@ -1154,8 +1155,9 @@ async fn run_inner(
         rec.phase = "staged".into();
     }
     let mut stage = rec.stage.ok_or_else(Error::internal)?;
-    let same_path = owned::placement_old(&c, opid, &plan).await?.is_some();
-    if same_path && matches!(rec.phase.as_str(), "staged" | "published") {
+    let same_path = matches!(rec.phase.as_str(), "staged" | "published")
+        && owned::verify_originals(&c, opid, &plan, lease).await?;
+    if same_path {
         owned::before(&c, opid, &rec.target).await?;
         owned::install(&c, opid, &rec.target, &plan, &stage, lease).await?;
     }
@@ -1205,7 +1207,7 @@ async fn run_inner(
         // Journaled part of retirement: with a configured bin, each quarantined original moves
         // into it (or is recorded as retained) before the import can complete.
         committed_owner(&c, opid, &rec.target, &plan).await?;
-        recycle::settle(&c, opid, &rec.target, &plan, lease)
+        recycle::settle(&c, opid, &rec.target, &plan, &stage, lease)
             .await
             .map_err(|e| e.boundary(PathBoundary::Cleanup))?;
         let p = plan.clone();

@@ -55,6 +55,94 @@ async fn select_target(
     Ok(id)
 }
 #[tokio::test]
+async fn live_capacity_upgrade_preserves_selections_and_rolls_back_across_histories()
+-> Result<(), Error> {
+    for history in HISTORIES {
+        let dir =
+            Scratch(std::env::temp_dir().join(format!("hrrdarr-live-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir(&dir.0)?;
+        let path = dir.0.join("db");
+        let prefix = history
+            .iter()
+            .position(|(name, _)| *name == "release_capacity")
+            .unwrap();
+        let (raw, c) = super::published_prefix_tests::seed_lineage(&path, history, prefix).await?;
+        c.execute_batch(
+            "INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Movie',2020);
+                         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movie');",
+        )
+        .await?;
+        let client = super::refresh_tests::provider(&c).await?;
+        let indexer = super::refresh_tests::search_indexer(&c, "movies").await?;
+        let cmd = search(&c, &indexer, &client, "movies", "interactive").await?;
+        start(&c, &cmd).await?;
+        let selected = offer(&c, &cmd, 0, 29, 0).await?;
+        offer(&c, &cmd, 1, 33, 0).await?;
+        c.execute(
+            "UPDATE search_commands SET fetch_complete=1,fetched=2 WHERE id=?",
+            [cmd.as_str()],
+        )
+        .await?;
+        c.execute(
+            "UPDATE search_commands SET status='succeeded',completed_at=101 WHERE id=?",
+            [cmd.as_str()],
+        )
+        .await?;
+        let receipt = select(&c, &selected).await?;
+        let tx = c.transaction().await?;
+        tx.execute_batch(history[prefix].1).await?;
+        assert!(tx.execute_batch(history[prefix].1).await.is_err());
+        tx.rollback().await?;
+        assert_eq!(scalar(&c, "SELECT count(*) FROM sqlite_schema WHERE name IN ('rss_candidate_admit','search_results_admit')").await?, 2);
+        assert!(
+            c.query("SELECT bytes FROM release_payload_usage", ())
+                .await
+                .is_err()
+        );
+        drop(c);
+        drop(raw);
+        let db = Database::open_local(&path).await?;
+        let c = db.connect().await?;
+        assert_eq!(version(&c).await?, history.len());
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM search_offer_slots").await?,
+            1
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM rss_dispatch_slots").await?,
+            1
+        );
+        assert_eq!(
+            scalar(&c, "SELECT bytes FROM release_payload_usage").await?,
+            62
+        );
+        assert_eq!(
+            c.query(
+                "SELECT selected_candidate_id FROM search_results WHERE id=?",
+                [selected.as_str()]
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<String>(0)?,
+            receipt
+        );
+        assert!(select(&c, &selected).await.is_err());
+        assert!(
+            c.execute("DELETE FROM search_results WHERE id=?", [selected.as_str()])
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM pragma_foreign_key_check").await?,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn search_schema26_upgrade_rollback_transfer_origin_and_retention() -> Result<(), Error> {
     let scratch = Scratch(
         std::env::temp_dir().join(format!("hrrdarr-search-schema-{}", uuid::Uuid::new_v4())),
@@ -372,12 +460,13 @@ async fn search_schema26_upgrade_rollback_transfer_origin_and_retention() -> Res
     start(&tx, &bulk).await?;
     let second = search(&tx, &indexer, &client, "tv", "interactive").await?;
     start(&tx, &second).await?;
-    let existing = scalar(&tx, "SELECT count(*) FROM search_results").await?;
+    // Transferred offers remain readable but no longer hold an offer slot.
+    let existing = scalar(&tx, "SELECT count(*) FROM search_offer_slots").await?;
     for n in 0..1024 - existing {
         offer(&tx, if n < 1000 { &bulk } else { &second }, n % 1000, 29, 0).await?;
     }
     assert_eq!(
-        scalar(&tx, "SELECT count(*) FROM search_results").await?,
+        scalar(&tx, "SELECT count(*) FROM search_results WHERE selected_candidate_id IS NULL AND private_payload IS NOT NULL").await?,
         1024
     );
     let error = offer(&tx, &second, 999, 29, 0).await.unwrap_err();

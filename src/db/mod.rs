@@ -386,6 +386,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "collection_refresh_outages",
         include_str!("../../migrations/0098_collection_refresh_outages.sql"),
     ),
+    (
+        "release_capacity",
+        include_str!("../../migrations/0099_release_capacity.sql"),
+    ),
+    (
+        "cleanup_generations",
+        include_str!("../../migrations/0100_cleanup_generations.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

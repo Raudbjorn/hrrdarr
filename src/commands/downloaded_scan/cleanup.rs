@@ -3,8 +3,8 @@
 //! After every child settled and at least one imported child moved its file, a folder source
 //! is cleaned in separately checkpointed worker turns:
 //!
-//! 1. `not_needed -> pending/observed`: the scanned folder must still be the inventory root;
-//!    its parent identity is recorded. No effect.
+//! 1. `not_needed -> pending/observed`: root and parent must match the inventory's
+//!    directory generations. No effect.
 //! 2. `observed -> remove_intent` (Health invalidated in the same transaction), then the
 //!    anchored removal of now-empty recorded directories (including the private
 //!    `.hrrdarr-move-{operation}` directories) on a blocking thread, then
@@ -15,7 +15,10 @@
 //! `cleanup_resume_generation` authorizes another attempt. Copy mode, a file source, or a
 //! parent without an imported move never leaves `not_needed`.
 use super::*;
-use crate::import::scan_cleanup::{self, CleanupOutcome, CleanupPlan, DirIdentity, Uncertain};
+use crate::import::{
+    scan_cleanup::{self, CleanupOutcome, CleanupPlan, Uncertain},
+    scan_fs::{DirGeneration, DirIdentity},
+};
 
 const ACTIVE_POLL_SECONDS: i64 = 5;
 const RECOVERY_POLL_SECONDS: i64 = 300;
@@ -33,15 +36,15 @@ struct State {
     resume_requested: bool,
     applicable: bool,
     unresolved: bool,
-    root: Option<DirIdentity>,
-    parent: Option<DirIdentity>,
+    root: DirIdentity,
+    parent: DirIdentity,
     removed: i64,
 }
-fn identity(dev: Option<i64>, ino: Option<i64>) -> Option<DirIdentity> {
-    Some(DirIdentity {
-        dev: u64::try_from(dev?).ok()?,
-        ino: u64::try_from(ino?).ok()?,
-    })
+
+#[derive(Deserialize)]
+struct Checkpoint {
+    root_identity: DirIdentity,
+    parent_identity: DirIdentity,
 }
 async fn state(c: &Connection, key: &str) -> Result<Option<State>> {
     let Some(r) = c
@@ -49,10 +52,7 @@ async fn state(c: &Connection, key: &str) -> Result<Option<State>> {
             "SELECT p.media_type,p.source_path,p.cancel_requested,p.cleanup_state,json_extract(p.cleanup_json,'$.phase'),p.cleanup_resume_generation,p.cleanup_resume_requested,
              json_extract(p.inventory_json,'$.root.kind')='directory' AND EXISTS(SELECT 1 FROM downloaded_scan_children c WHERE c.command_id=p.id AND c.disposition='imported' AND c.resolved_mode='move'),
              EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN import_journal j ON j.operation_id=c.operation_id WHERE c.command_id=p.id AND c.disposition IN ('failed','ready','importing') AND j.phase!='complete' AND NOT (j.phase='preview' AND j.error_code IS NULL AND j.path_failure_code IS NULL)),
-             coalesce(json_extract(p.cleanup_json,'$.root_identity.dev'),json_extract(p.inventory_json,'$.root.identity.dev')),
-             coalesce(json_extract(p.cleanup_json,'$.root_identity.ino'),json_extract(p.inventory_json,'$.root.identity.ino')),
-             json_extract(p.cleanup_json,'$.parent_identity.dev'),json_extract(p.cleanup_json,'$.parent_identity.ino'),
-             coalesce(json_extract(p.cleanup_json,'$.removed'),0)
+             p.inventory_json,p.cleanup_json,coalesce(json_extract(p.cleanup_json,'$.removed'),0)
              FROM downloaded_scan_commands p WHERE p.id=? AND p.status='running' AND p.inventory_revision=1",
             [key],
         )
@@ -62,19 +62,36 @@ async fn state(c: &Connection, key: &str) -> Result<Option<State>> {
     else {
         return Ok(None);
     };
+    let media = MediaDomain::parse(&r.get::<String>(0)?).map_err(|_| bad())?;
+    let path: String = r.get(1)?;
+    let applicable = r.get::<Option<i64>>(7)? == Some(1);
+    let (root, parent) = if applicable {
+        Inventory::cleanup_directories(media, &path, &r.get::<String>(9)?).unwrap_or_default()
+    } else {
+        (DirIdentity::default(), None)
+    };
+    // Old or mismatched checkpoints never acquire authority from a live replacement.
+    // The missing-generation sentinel settles them as retained, including on explicit resume.
+    let mut parent = parent.unwrap_or_default();
+    if let Some(json) = r.get::<Option<String>>(10)?
+        && !serde_json::from_str::<Checkpoint>(&json)
+            .is_ok_and(|saved| saved.root_identity == root && saved.parent_identity == parent)
+    {
+        parent = DirIdentity::default();
+    }
     Ok(Some(State {
-        media: MediaDomain::parse(&r.get::<String>(0)?).map_err(|_| bad())?,
-        path: r.get(1)?,
+        media,
+        path,
         cancel: r.get::<i64>(2)? == 1,
         cleanup_state: r.get(3)?,
         phase: r.get(4)?,
         resume_generation: r.get(5)?,
         resume_requested: r.get::<i64>(6)? == 1,
-        applicable: r.get::<Option<i64>>(7)? == Some(1),
+        applicable,
         unresolved: r.get::<i64>(8)? == 1,
-        root: identity(r.get(9)?, r.get(10)?),
-        parent: identity(r.get(11)?, r.get(12)?),
-        removed: r.get(13)?,
+        root,
+        parent,
+        removed: r.get(11)?,
     }))
 }
 async fn poll(c: &Connection, claim: &ScanClaim, delay: i64) -> Result<()> {
@@ -157,23 +174,21 @@ pub(super) async fn advance(db: &Arc<Database>, c: &Connection, claim: &ScanClai
 }
 
 async fn observe(c: &Connection, claim: &ScanClaim, key: &str, s: State) -> Result<()> {
-    let Some(root) = s.root else {
-        return Err(Error(StatusCode::CONFLICT, "scan_cleanup_state_invalid"));
-    };
-    let path = s.path.clone();
-    let measured = tokio::task::spawn_blocking(move || scan_cleanup::observe(&path, root))
-        .await
-        .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "scan_cleanup_unavailable"))?;
+    let root = s.root;
+    let measured =
+        tokio::task::spawn_blocking(move || scan_cleanup::observe(&s.path, root, s.parent))
+            .await
+            .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "scan_cleanup_unavailable"))?;
     // An unusable root is a settled, retained outcome; nothing is removed. Its parent identity
     // could not be measured, so the recorded parent is the unmeasurable sentinel 0/0.
     let (cleanup_state, json) = match measured {
         Ok(parent) => (
             "pending",
-            serde_json::json!({"version":1,"phase":"observed","root_identity":{"dev":root.dev,"ino":root.ino},"parent_identity":{"dev":parent.dev,"ino":parent.ino},"reason":null,"removed":0,"error":null}),
+            serde_json::json!({"version":1,"phase":"observed","root_identity":root,"parent_identity":parent,"reason":null,"removed":0,"error":null}),
         ),
         Err(reason) => (
             "retained",
-            serde_json::json!({"version":1,"phase":"settled","root_identity":{"dev":root.dev,"ino":root.ino},"parent_identity":{"dev":0,"ino":0},"reason":reason,"removed":0,"error":null}),
+            serde_json::json!({"version":1,"phase":"settled","root_identity":root,"parent_identity":{"dev":0,"ino":0},"reason":reason,"removed":0,"error":null}),
         ),
     };
     let tx = c
@@ -199,37 +214,59 @@ async fn observe(c: &Connection, claim: &ScanClaim, key: &str, s: State) -> Resu
 }
 
 async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<CleanupPlan> {
-    let (Some(root), Some(parent)) = (s.root, s.parent) else {
-        return Err(Error(StatusCode::CONFLICT, "scan_cleanup_state_invalid"));
-    };
     let number = |v: String| v.parse::<u64>().map_err(|_| bad());
-    let mut known_dirs = HashSet::new();
+    let generation =
+        |json: Option<String>| serde_json::from_str::<DirGeneration>(json.as_deref()?).ok();
+    let mut known_dirs = HashMap::new();
     let mut rows = c
         .query(
-            "SELECT source_dev,source_ino FROM downloaded_scan_children WHERE command_id=? AND json_extract(decision_json,'$.entry_kind')='directory' AND source_dev IS NOT NULL LIMIT ?",
+            "SELECT relative_path,source_dev,source_ino,source_identity_json -> '$.generation'
+             FROM downloaded_scan_children WHERE command_id=? AND json_extract(decision_json,'$.entry_kind')='directory' AND source_dev IS NOT NULL LIMIT ?",
             params![key, MAX_ROWS],
         )
         .await?;
     while let Some(r) = rows.next().await? {
-        known_dirs.insert((number(r.get(0)?)?, number(r.get(1)?)?));
+        let relative: String = r.get(0)?;
+        if relative
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with(".hrrdarr-move-"))
+        {
+            continue; // A private move directory always needs its own operation's proof.
+        }
+        known_dirs.insert(
+            relative,
+            DirIdentity {
+                dev: number(r.get(1)?)?,
+                ino: number(r.get(2)?)?,
+                generation: generation(r.get(3)?),
+            },
+        );
     }
     drop(rows);
-    let mut quarantine = HashMap::new();
     let mut rows = c
         .query(
-            "SELECT c.operation_id,json_extract(j.stage_json,'$.quarantine.dev'),json_extract(j.stage_json,'$.quarantine.ino') FROM downloaded_scan_children c JOIN import_journal j ON j.operation_id=c.operation_id WHERE c.command_id=? AND c.disposition='imported' AND c.resolved_mode='move' AND json_type(j.stage_json,'$.quarantine') IS 'object' LIMIT ?",
+            "SELECT c.operation_id,json_extract(j.stage_json,'$.quarantine.dev'),json_extract(j.stage_json,'$.quarantine.ino'),j.stage_json -> '$.quarantine_generation',c.relative_path
+             FROM downloaded_scan_children c JOIN import_journal j ON j.operation_id=c.operation_id
+             WHERE c.command_id=? AND c.disposition='imported' AND c.resolved_mode='move' AND j.phase='complete'
+               AND json_type(j.stage_json,'$.source_retired') IS 'true' AND json_type(j.stage_json,'$.quarantine') IS 'object' LIMIT ?",
             params![key, MAX_ROWS],
         )
         .await?;
     while let Some(r) = rows.next().await? {
         let operation: String = r.get(0)?;
         let (dev, ino): (i64, i64) = (r.get(1)?, r.get(2)?);
-        quarantine.insert(
-            format!(".hrrdarr-move-{operation}"),
-            (
-                u64::try_from(dev).map_err(|_| bad())?,
-                u64::try_from(ino).map_err(|_| bad())?,
-            ),
+        let mut relative: String = r.get(4)?;
+        relative.truncate(relative.rfind('/').map_or(0, |i| i + 1));
+        relative.push_str(".hrrdarr-move-");
+        relative.push_str(&operation);
+        known_dirs.insert(
+            relative,
+            DirIdentity {
+                dev: u64::try_from(dev).map_err(|_| bad())?,
+                ino: u64::try_from(ino).map_err(|_| bad())?,
+                generation: generation(r.get(3)?),
+            },
         );
     }
     drop(rows);
@@ -253,10 +290,9 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
     }
     Ok(CleanupPlan {
         source_path: s.path.clone(),
-        root,
-        parent,
+        root: s.root,
+        parent: s.parent,
         known_dirs,
-        quarantine,
         unimported_media,
         resumed,
         deadline: Instant::now() + CLEANUP_BUDGET,

@@ -392,4 +392,12 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "collection_refresh_outages",
         include_str!("../../migrations/0098_collection_refresh_outages.sql"),
     ),
+    (
+        "release_capacity",
+        include_str!("../../migrations/0099_release_capacity.sql"),
+    ),
+    (
+        "cleanup_generations",
+        include_str!("../../migrations/0100_cleanup_generations.sql"),
+    ),
 ];

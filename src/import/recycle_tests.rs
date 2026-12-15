@@ -464,6 +464,103 @@ async fn crash_after_rename_before_commit_rolls_forward_at_worker_startup() {
 }
 
 #[test]
+fn interrupted_recycle_never_credits_changed_bytes_or_unlinks_an_unproven_artifact() {
+    run_bounded("upgrade_recycle_integrity", async {
+        for movie in [false, true] {
+            for mutation in [
+                "rename",
+                "link",
+                "symlink",
+                "missing",
+                "directory",
+                "legacy",
+                "replacement",
+            ] {
+                phase(mutation);
+                let case = Case::new(movie, None).await;
+                let bin = case.bin();
+                std::fs::create_dir(&bin).unwrap();
+                configure(
+                    &case.db,
+                    if movie {
+                        MediaDomain::Movies
+                    } else {
+                        MediaDomain::Tv
+                    },
+                    &bin,
+                )
+                .await;
+                case.crash_after_transfer(&case.op).await;
+                let recycled = case.recycled(&bin);
+                let artifact = case.artifact();
+                let retained = case.dir.0.join("retained");
+                match mutation {
+                    "legacy" => {
+                        std::fs::hard_link(&recycled, &artifact).unwrap();
+                        owned_cases::remove_legacy_digest(&case.c().await, &case.op).await;
+                    }
+                    "replacement" => {
+                        std::fs::hard_link(&recycled, &artifact).unwrap();
+                        owned_cases::rewrite_original(
+                            Path::new(&case.destination),
+                            b"bad-media-content",
+                        );
+                    }
+                    "link" | "rename" => {
+                        if mutation == "link" {
+                            std::fs::hard_link(&recycled, &artifact).unwrap();
+                        }
+                        owned_cases::rewrite_original(&recycled, b"impostor-media");
+                    }
+                    "directory" => {
+                        let parent = artifact.parent().unwrap();
+                        // A normal disk can immediately reuse the empty directory's inode.
+                        std::fs::remove_dir(parent).unwrap();
+                        std::fs::create_dir(parent).unwrap();
+                        std::fs::hard_link(&recycled, &artifact).unwrap();
+                    }
+                    _ => {
+                        std::fs::rename(&recycled, &retained).unwrap();
+                        if mutation == "symlink" {
+                            std::os::unix::fs::symlink(&retained, &recycled).unwrap();
+                        }
+                    }
+                }
+                let case = case.reopen().await;
+                case.startup_pass().await;
+                let c = case.c().await;
+                assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE phase='admitted' AND recovery_attempts=1").await, 1, "{movie} {mutation}");
+                assert!(execute_owned(&case.db, &case.op).await.is_err());
+                assert_eq!(
+                    scalar(&c, "SELECT count(*) FROM upgrade_recycle_history").await,
+                    0
+                );
+                assert_eq!(scalar(&c, "SELECT count(*) FROM import_history").await, 1);
+                assert_eq!(
+                    std::fs::read(&case.destination).unwrap(),
+                    if mutation == "replacement" {
+                        b"bad-media-content"
+                    } else {
+                        b"new-media-content"
+                    }
+                );
+                match mutation {
+                    "directory" | "legacy" | "replacement" => {
+                        assert_eq!(std::fs::read(&artifact).unwrap(), b"original-media")
+                    }
+                    "link" => assert_eq!(std::fs::read(&artifact).unwrap(), b"impostor-media"),
+                    "rename" => assert_eq!(std::fs::read(&recycled).unwrap(), b"impostor-media"),
+                    _ => {
+                        assert_eq!(recycled.is_symlink(), mutation == "symlink");
+                        assert_eq!(std::fs::read(&retained).unwrap(), b"original-media");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn movie_upgrade_reaches_the_tail_on_second_startup_despite_64_due_failures() {
     run_bounded("movie_upgrade_recovery_tail", recover_upgrade_tail(true));
 }
@@ -771,6 +868,41 @@ async fn cross_device_bin_copies_verifies_then_removes_artifact() {
             Some("copied:copy".into())
         );
         drop(c);
+        // Even with the checkpointed inode, size and mtime, neither name is proof of its bytes.
+        for (attempt, path) in [&recycled, &case.artifact()].into_iter().enumerate() {
+            owned_cases::rewrite_original(path, b"impostor-media");
+            case = case.reopen().await;
+            let c = case.c().await;
+            c.execute(
+                "UPDATE upgrade_recycles SET recovery_next_at=0 WHERE phase='copied'",
+                (),
+            )
+            .await
+            .unwrap();
+            case.startup_pass().await;
+            assert_eq!(
+                scalar(
+                    &c,
+                    "SELECT recovery_attempts FROM upgrade_recycles WHERE phase='copied'"
+                )
+                .await,
+                attempt as i64 + 1
+            );
+            assert!(execute_owned(&case.db, &case.op).await.is_err());
+            assert_eq!(
+                text(&c, "SELECT phase FROM upgrade_recycles")
+                    .await
+                    .as_deref(),
+                Some("copied")
+            );
+            assert_eq!(
+                scalar(&c, "SELECT count(*) FROM upgrade_recycle_history").await,
+                0
+            );
+            assert_eq!(std::fs::read(path).unwrap(), b"impostor-media");
+            assert!(case.artifact().is_file() && recycled.is_file());
+            owned_cases::rewrite_original(path, b"original-media");
+        }
         case = case.reopen().await;
         assert_eq!(
             execute_owned(&case.db, &case.op).await.unwrap().status,

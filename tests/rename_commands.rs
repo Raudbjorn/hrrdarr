@@ -4,7 +4,12 @@ use axum::Router;
 use hrrdarr::{commands, db::Database, naming, providers, rename::events};
 use libsql::{Connection, params};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 type R<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 struct Scratch(PathBuf);
@@ -34,6 +39,7 @@ impl Drop for Scratch {
 struct Api {
     origin: String,
     task: tokio::task::JoinHandle<()>,
+    shutdown: Arc<tokio::sync::Notify>,
     http: reqwest::Client,
     client: providers::RefreshClient,
 }
@@ -46,9 +52,17 @@ impl Api {
             .merge(p)
             .merge(naming::router(db.clone()))
             .merge(commands::router(db));
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let stop = shutdown.clone().notified_owned();
         Self {
             origin,
-            task: tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+            shutdown,
+            task: tokio::spawn(async move {
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(stop)
+                    .await
+                    .unwrap()
+            }),
             http: reqwest::Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(10))
@@ -56,6 +70,12 @@ impl Api {
                 .unwrap(),
             client,
         }
+    }
+    async fn stop(mut self) -> R {
+        // Drain the listener and its keep-alive connections before reacquiring the DB lock.
+        self.shutdown.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), &mut self.task).await??;
+        Ok(())
     }
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         let mut r = self
@@ -612,6 +632,34 @@ async fn admission_validation_cancel_and_duplicate_protection() -> R {
     Ok(())
 }
 
+// Independent journal fixture for a move within its owner's directory. The interrupted
+// fixtures must record evidence before moving anything, not recover it from the new path.
+fn journal_identity(path: &Path) -> Value {
+    let m = std::fs::metadata(path).unwrap();
+    let p = std::fs::metadata(path.parent().unwrap()).unwrap();
+    let generation = |path: &Path| {
+        hrrdarr::rename::DirGeneration::read(&std::fs::File::open(path).unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    let directory = json!({"dev":p.dev() as i64,"ino":p.ino() as i64,"generation":generation(path.parent().unwrap())});
+    let content = if m.is_file() {
+        let digest = ring::digest::digest(&ring::digest::SHA256, &std::fs::read(path).unwrap());
+        let sha256 = digest
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        json!({"file":{"created":m.created().unwrap(),"sha256":sha256}})
+    } else {
+        json!({"directory":generation(path)})
+    };
+    json!({"dev":m.dev() as i64,"ino":m.ino() as i64,"proof":{
+        "content":content,
+        "root":directory,"source":directory,"destination":directory
+    }})
+}
+
 #[tokio::test]
 async fn interrupted_groups_roll_forward_or_back_from_the_journal_at_startup() -> R {
     let (_lock, s, db, c, api) = setup().await?;
@@ -625,11 +673,7 @@ async fn interrupted_groups_roll_forward_or_back_from_the_journal_at_startup() -
     naming_tv(&c, true, "x", None, None).await;
     c.execute("INSERT INTO rename_commands(id,name,media_type,priority,status,attempts,next_attempt_at,created_at) VALUES('00000000-0000-4000-8000-000000000001','rename_series','tv',0,'queued',0,0,0)", ()).await?;
     c.execute("INSERT INTO rename_command_targets(command_id,ordinal,series_id) VALUES('00000000-0000-4000-8000-000000000001',0,1)", ()).await?;
-    use std::os::unix::fs::MetadataExt;
-    let ident = |rel: &str| {
-        let m = std::fs::metadata(s.0.join(rel)).unwrap();
-        json!({"dev": m.dev() as i64, "ino": m.ino() as i64})
-    };
+    let ident = |rel: &str| journal_identity(&s.0.join(rel));
     // Group 1: crashed after the media file moved, before the sidecar. Roll forward.
     let (i1m, i1s) = (ident("lib/Show/old1.mkv"), ident("lib/Show/old1.srt"));
     std::fs::rename(s.0.join("lib/Show/old1.mkv"), s.0.join("lib/Show/new1.mkv"))?;
@@ -1324,7 +1368,6 @@ async fn folder_rename_rejects_declared_overlaps_in_both_domains() -> R {
 
 #[tokio::test]
 async fn folder_rename_recovery_rechecks_declarations_before_committing() -> R {
-    use std::os::unix::fs::MetadataExt;
     for tv in [true, false] {
         let (_lock, s, db, c, api) = setup().await?;
         let (domain, owner, owner_column, name) = if tv {
@@ -1338,8 +1381,7 @@ async fn folder_rename_recovery_rechecks_declarations_before_committing() -> R {
             seed_movie(&c, 1, "Target", &s.s("lib/old"), None).await;
         }
         s.write("lib/old/media.mkv");
-        let m = std::fs::metadata(s.0.join("lib/old"))?;
-        let ident = json!({"dev":m.dev() as i64,"ino":m.ino() as i64});
+        let ident = journal_identity(&s.0.join("lib/old"));
         let command_id = uuid::Uuid::new_v4().to_string();
         // Exercise admitted -> claimed -> interrupted states so the recovery fixture obeys queue guards.
         c.execute("INSERT INTO rename_commands(id,name,media_type,priority,status,attempts,next_attempt_at,created_at) VALUES(?,?,?,0,'queued',0,0,0)", params![command_id.clone(),name,domain]).await?;
@@ -1489,9 +1531,7 @@ impl Fold {
             .find(|n| n.eq_ignore_ascii_case(name))
     }
     fn ident(&self, rel: &str) -> Value {
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::metadata(self.0.join(rel)).unwrap();
-        json!({"dev": m.dev() as i64, "ino": m.ino() as i64})
+        journal_identity(&self.0.join(rel))
     }
     /// Test-side stand-in for an effective case change (what an interrupted run leaves behind).
     fn force_case(&self, dir: &str, from: &str, to: &str) {
@@ -1709,6 +1749,289 @@ async fn journal_states(c: &Connection) -> Vec<(i64, String, Option<String>)> {
         v.push((r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap()));
     }
     v
+}
+
+fn rewrite_preserving_mtime(path: &Path, replace: bool) -> R<bool> {
+    let before = std::fs::metadata(path)?;
+    if replace {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::write(path, b"other")?;
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(before.modified()?)?;
+    let after = std::fs::metadata(path)?;
+    assert_eq!(
+        (after.len(), after.modified()?),
+        (before.len(), before.modified()?)
+    );
+    Ok(before.ino() == after.ino())
+}
+
+#[tokio::test]
+async fn published_group_binds_the_created_season_directory_and_each_file_on_restart() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    let root = s.0.join("show");
+    let season = root.join("Season 01");
+    let (old, new) = (root.join("old.mkv"), season.join("Final.mkv"));
+    std::fs::create_dir(&root)?;
+    std::fs::write(&old, b"media")?;
+    std::fs::write(old.with_extension("srt"), b"capt1")?;
+    seed_series(&c, 1, "Show", root.to_str().unwrap(), Some(1)).await;
+    seed_file(&c, 1, 1, old.to_str().unwrap()).await;
+    seed_episode(&c, 1, 1, 1, 1, "Pilot", Some(1)).await;
+    naming_tv(&c, true, "Final", Some("Season {season:00}"), None).await;
+    let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+    c.execute("CREATE TRIGGER fail_rename_commit BEFORE INSERT ON rename_events BEGIN SELECT RAISE(ABORT,'interrupted after physical publication'); END", ()).await?;
+    api.ok(
+        "POST",
+        "/api/v1/rename/commands",
+        Some(json!({
+            "name":"rename_series","target":{"media_type":"tv","series_ids":[1]},"priority":"high"
+        })),
+        202,
+    )
+    .await;
+    assert!(driver.step().await.is_err());
+    assert_eq!(std::fs::read(&new)?, b"media");
+    assert_eq!(std::fs::read(new.with_extension("srt"))?, b"capt1");
+    assert_eq!(path_of(&c, "episode_files", 1).await, old.to_str().unwrap());
+    assert_eq!(event_total(&api).await, 0);
+    c.execute("DROP TRIGGER fail_rename_commit", ()).await?;
+    api.stop().await?;
+    drop((driver, c, db));
+
+    // Even the exact same two inodes in a replacement season directory are not ours.
+    let saved = root.join("saved");
+    std::fs::rename(&season, &saved)?;
+    std::fs::create_dir(&season)?;
+    for name in ["Final.mkv", "Final.srt"] {
+        std::fs::hard_link(saved.join(name), season.join(name))?;
+    }
+    let db = Arc::new(Database::open_local(s.0.join("db/h")).await?);
+    let c = db.connect().await?;
+    let api = Api::start(db.clone()).await;
+    drop(commands::start_driven(db.clone(), api.client.clone()).await?);
+    assert_eq!(
+        journal_states(&c).await,
+        [(1, "planned".into(), Some("rollback_incomplete".into()))]
+    );
+    assert_eq!(std::fs::read(&new)?, b"media");
+    assert!(!old.exists());
+
+    // Restore the directory but rewrite one sidecar in place. Only the media file
+    // may roll back. Returning the admitted bytes then lets one restart complete.
+    std::fs::rename(&season, root.join("replacement"))?;
+    std::fs::rename(saved, &season)?;
+    assert!(rewrite_preserving_mtime(&new.with_extension("srt"), false)?);
+    drop(commands::start_driven(db.clone(), api.client.clone()).await?);
+    assert_eq!(std::fs::read(&old)?, b"media");
+    assert_eq!(std::fs::read(new.with_extension("srt"))?, b"other");
+    assert_eq!(event_total(&api).await, 0);
+    std::fs::write(new.with_extension("srt"), b"capt1")?;
+    for _ in 0..2 {
+        drop(commands::start_driven(db.clone(), api.client.clone()).await?);
+        assert_eq!(journal_states(&c).await, [(1, "committed".into(), None)]);
+        assert_eq!(path_of(&c, "episode_files", 1).await, new.to_str().unwrap());
+        assert_eq!(std::fs::read(&new)?, b"media");
+        assert_eq!(std::fs::read(new.with_extension("srt"))?, b"capt1");
+        assert_eq!(event_total(&api).await, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_rejects_changed_media_sidecars_roots_and_unwitnessed_intents() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    let mut protected = Vec::new();
+    for k in 1..=7 {
+        let root = s.0.join(format!("s{k}"));
+        std::fs::create_dir(&root)?;
+        let (old, new) = (root.join("ep.mkv"), root.join("EP.mkv"));
+        std::fs::write(&old, b"media")?;
+        seed_series(&c, k, "Show", root.to_str().unwrap(), Some(0)).await;
+        seed_file(&c, k, k, old.to_str().unwrap()).await;
+        let mut ident = journal_identity(&old);
+        let m = std::fs::metadata(&old)?;
+        let parked = root.join(hrrdarr::rename::case_transit_name(m.dev(), m.ino()));
+        let mut sidecars = json!([]);
+        if k == 4 {
+            let side = root.join("ep.srt");
+            std::fs::write(&side, b"capt1")?;
+            sidecars =
+                json!([{"old":side,"new":root.join("EP.srt"),"ident":journal_identity(&side)}]);
+        }
+        if k == 5 {
+            ident.as_object_mut().unwrap().remove("proof");
+        }
+        plant_journal(
+            &c,
+            k as u32,
+            false,
+            k,
+            false,
+            Some(k),
+            (old.to_str().unwrap(), new.to_str().unwrap()),
+            &ident,
+            sidecars,
+        )
+        .await;
+        let (path, bytes) = match k {
+            1 => {
+                assert!(rewrite_preserving_mtime(&old, false)?);
+                (old, b"other")
+            }
+            2 | 3 => {
+                let path = if k == 2 { new } else { parked };
+                std::fs::rename(old, &path)?;
+                assert!(rewrite_preserving_mtime(&path, false)?);
+                (path, b"other")
+            }
+            4 => {
+                std::fs::rename(&old, new)?;
+                let side = root.join("EP.srt");
+                std::fs::rename(root.join("ep.srt"), &side)?;
+                assert!(rewrite_preserving_mtime(&side, false)?);
+                (side, b"other")
+            }
+            5 => (old, b"media"),
+            6 => {
+                // All file facts still match, even its inode. Only the owner directory changed.
+                let saved = s.0.join("saved");
+                std::fs::rename(&root, &saved)?;
+                std::fs::create_dir(&root)?;
+                std::fs::hard_link(saved.join("ep.mkv"), &old)?;
+                (old, b"media")
+            }
+            _ => {
+                std::fs::rename(&old, root.join("outside"))?;
+                std::os::unix::fs::symlink(root.join("outside"), &old)?;
+                (old, b"media")
+            }
+        };
+        protected.push((path, bytes));
+    }
+    for _ in 0..2 {
+        worker(&db, &api).await.shutdown().await;
+        let states = journal_states(&c).await;
+        assert_eq!(states.len(), 7);
+        for (k, state, error) in states {
+            assert_eq!(
+                (state.as_str(), error.as_deref()),
+                ("planned", Some("rollback_incomplete")),
+                "owner {k}"
+            );
+            assert_eq!(
+                path_of(&c, "episode_files", k).await,
+                s.s(&format!("s{k}/ep.mkv"))
+            );
+        }
+        for (path, bytes) in &protected {
+            assert_eq!(std::fs::read(path)?, **bytes, "{path:?}");
+        }
+        assert_eq!(
+            std::fs::read(s.0.join("s4/ep.mkv"))?,
+            b"media",
+            "only the witnessed media rolls back"
+        );
+        assert!(!s.exists("s4/ep.srt"));
+        assert!(s.0.join("s7/ep.mkv").is_symlink());
+        assert_eq!(event_total(&api).await, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_unlink_recreate_does_not_transfer_rename_authority() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    seed_series(&c, 1, "Show", &s.s("show"), Some(0)).await;
+    std::fs::create_dir(s.0.join("show"))?;
+    let mut reused = 0;
+    for n in 1..=24 {
+        let old = s.0.join(format!("show/old{n}.mkv"));
+        let new = s.s(&format!("show/new{n}.mkv"));
+        std::fs::write(&old, b"media")?;
+        seed_file(&c, n, 1, old.to_str().unwrap()).await;
+        plant_journal(
+            &c,
+            n as u32,
+            false,
+            1,
+            false,
+            Some(n),
+            (old.to_str().unwrap(), &new),
+            &journal_identity(&old),
+            json!([]),
+        )
+        .await;
+        reused += usize::from(rewrite_preserving_mtime(&old, true)?);
+    }
+    eprintln!("rename inode reuse: {reused}/24 recreations");
+    worker(&db, &api).await.shutdown().await;
+    for n in 1..=24 {
+        let old = s.s(&format!("show/old{n}.mkv"));
+        assert_eq!(path_of(&c, "episode_files", n).await, old);
+        assert_eq!(std::fs::read(old)?, b"other");
+        assert!(!s.exists(&format!("show/new{n}.mkv")));
+    }
+    assert_eq!(event_total(&api).await, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_legacy_reopening_seals_the_observed_file_before_worker_recovery() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    let (old, new) = (s.s("film/old.mkv"), s.s("film/new.mkv"));
+    seed_movie(&c, 1, "Film", &s.s("film"), Some((1, &old))).await;
+    std::fs::create_dir(s.0.join("film"))?;
+    std::fs::write(&old, b"media")?;
+    let m = std::fs::metadata(&old)?;
+    let ident = json!({"dev":m.dev() as i64,"ino":m.ino() as i64});
+    plant_journal(
+        &c,
+        1,
+        true,
+        1,
+        false,
+        Some(1),
+        (&old, &new),
+        &ident,
+        json!([]),
+    )
+    .await;
+    std::fs::rename(&old, &new)?;
+    c.execute(
+        "UPDATE rename_items SET state='failed',error_code='rollback_incomplete'",
+        (),
+    )
+    .await?;
+    c.execute("UPDATE rename_commands SET items_failed=1", ())
+        .await?;
+    let report = api
+        .ok(
+            "POST",
+            "/api/v1/rename/legacy-recovery",
+            Some(json!({"item_ids":[1],"dry_run":false})),
+            200,
+        )
+        .await;
+    assert_eq!(report["items"][0]["reopened"], true);
+    assert!(rewrite_preserving_mtime(Path::new(&new), false)?);
+    worker(&db, &api).await.shutdown().await;
+    assert_eq!(path_of(&c, "movie_files", 1).await, old);
+    assert!(!Path::new(&old).exists());
+    assert_eq!(std::fs::read(new)?, b"other");
+    assert_eq!(event_total(&api).await, 0);
+    assert_eq!(
+        journal_states(&c).await,
+        [(
+            101,
+            "planned".to_owned(),
+            Some("rollback_incomplete".to_owned())
+        )]
+    );
+    Ok(())
 }
 
 #[tokio::test]

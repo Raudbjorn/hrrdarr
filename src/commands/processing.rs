@@ -239,7 +239,7 @@ impl ProcessingStatus {
             Self::Cancelled => "cancelled",
         }
     }
-    fn parse(value: &str) -> Result<Self> {
+    pub(super) fn parse(value: &str) -> Result<Self> {
         match value {
             "queued" => Ok(Self::Queued),
             "checking" => Ok(Self::Checking),
@@ -649,14 +649,21 @@ pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Resul
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
-        let mut rows = tx.query(&format!("SELECT candidate_id FROM download_processing WHERE status IN ('checking','queued') AND NOT {SCAN_RESERVED} ORDER BY candidate_id LIMIT 1025"),()).await?;
+        // Observed receipts can outlive many dispatch pools. Page by immutable ID, not
+        // offset: recovering an item can remove it from the next page's predicate.
+        const PAGE: usize = 128;
+        let sql = format!("SELECT candidate_id FROM download_processing WHERE candidate_id>?1 AND status IN ('checking','queued') AND NOT {SCAN_RESERVED} ORDER BY candidate_id LIMIT ?2");
+        let mut after = String::new();
         let mut ids = Vec::new();
-        while let Some(row) = rows.next().await? {
-            if ids.len() == 1024 { return Err(bad()); }
-            ids.push(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?);
-        }
-        drop(rows);
-        for id in ids {
+        loop {
+            let mut rows = tx.query(&sql, params![after.as_str(), PAGE as i64]).await?;
+            while let Some(row) = rows.next().await? {
+                after = row.get(0)?;
+                ids.push(Uuid::parse_str(&after).map_err(|_| bad())?);
+            }
+            drop(rows);
+            let last = ids.len() < PAGE;
+            for id in ids.drain(..) {
             let item = read(&tx,id).await?;
             if matches!(item.status,ProcessingStatus::Checking) {
                 failure_in(&tx,&item,code,vec![code.into()],None,true,None).await?;
@@ -665,6 +672,10 @@ pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Resul
                 let reasons = path_reasons(&item.reasons,&[],PathReasonChange::Preserve)?;
                 tx.execute("UPDATE download_processing SET status='blocked',error_code='processing_disabled',reasons_json=?,updated_at=? WHERE candidate_id=? AND status='queued' AND total_preflight_attempts=?",params![encoded_reasons(&reasons)?,timestamp,id.to_string(),item.total_preflight_attempts]).await?;
                 changed(&tx,&item,crate::health::PathDiagnosticChange::Progress).await?;
+            }
+            }
+            if last {
+                break;
             }
         }
         Ok(())
@@ -1058,7 +1069,7 @@ async fn preflight(
             code,
             vec![code.into()],
             error.prepare_failure_code(),
-            false,
+            true,
             Some(&mapping),
         )
         .await?;

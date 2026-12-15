@@ -8,6 +8,7 @@
 //! as `planned` (the worker's existing journal recovery then rolls it forward or retains it) or,
 //! when the original layout is verifiably intact, settles it as `rolled_back`.
 use super::*;
+use crate::rename::fsops::{Ident, MoveError, PairState};
 
 /// Each assessed item costs several filesystem probes, so inventory pages and selections are small.
 const DEFAULT_LISTED: u16 = 25;
@@ -133,26 +134,14 @@ fn default_listed() -> u16 {
     DEFAULT_LISTED
 }
 
-/// A row exactly as stored, plus the owning command's failure counter.
+/// Own the values before advancing the libSQL cursor. No statement remains open
+/// across filesystem observation.
 struct Stored {
     journal: Result<Journal>,
-    command_items_failed: i64,
+    item: LegacyRenameItem,
     legacy: bool,
-    raw_old: String,
-    raw_new: String,
-    raw_identity: Option<Ident>,
 }
 const SELECT: &str = "SELECT i.id,i.command_id,i.kind,i.series_id,i.movie_id,i.file_id,i.old_path,i.new_path,i.identity_json,i.sidecars_json,c.items_failed,CASE WHEN i.state='failed' AND i.error_code='rollback_incomplete' THEN 1 ELSE 0 END FROM rename_items i JOIN rename_commands c ON c.id=i.command_id";
-fn stored(r: &libsql::Row) -> Result<Stored> {
-    Ok(Stored {
-        journal: parse_journal(r),
-        command_items_failed: r.get(10)?,
-        legacy: r.get::<i64>(11)? == 1,
-        raw_old: r.get(6)?,
-        raw_new: r.get(7)?,
-        raw_identity: serde_json::from_str(&r.get::<String>(8)?).ok(),
-    })
-}
 fn owner(r: &libsql::Row) -> Result<(MediaDomain, i64)> {
     match (r.get::<Option<i64>>(3)?, r.get::<Option<i64>>(4)?) {
         (Some(series), None) => Ok((MediaDomain::Tv, series)),
@@ -164,14 +153,15 @@ fn owner(r: &libsql::Row) -> Result<(MediaDomain, i64)> {
 /// Read-only observation of every media/sidecar pair.
 fn observe(j: &Journal) -> (LegacyLayout, Option<&'static str>) {
     let (mut source, mut moved) = (0_usize, 0_usize);
-    let pairs = j.pairs();
-    let total = pairs.len();
-    for (i, (old, new, ident)) in pairs.into_iter().enumerate() {
-        let kind = if i == 0 { j.kind } else { Kind::File };
-        match fsops::pair_state(&old, &new, kind, ident) {
+    let total = 1 + j.sidecars.len();
+    for (old, new, kind, ident) in j.pairs() {
+        if !fsops::within(&j.root, old) || !fsops::within(&j.root, new) {
+            return (LegacyLayout::Conflict, None);
+        }
+        match fsops::pair_state(old, new, kind, ident.id) {
             Ok(PairState::Source) => source += 1,
             Ok(PairState::Moved) => moved += 1,
-            // Parked case-only entry: neither at source nor moved; roll_forward settles it via settle_transit.
+            // Parked case-only entry: neither at source nor moved.
             Ok(PairState::Transit) => {}
             Ok(PairState::Anomaly) => return (LegacyLayout::Conflict, None),
             Err(e) => return (LegacyLayout::Unreadable, Some(e.code())),
@@ -192,42 +182,14 @@ async fn database_gate(c: &Connection, j: &mut Journal) -> Result<Option<LegacyR
     if !bind_root(c, j).await? {
         return Ok(Some(LegacyRefusal::OwnerMissing));
     }
-    let tv = j.series_id.is_some();
-    let (owner_table, owner_id) = if tv {
-        ("series", j.series_id.unwrap_or(0))
-    } else {
-        ("movies", j.movie_id.unwrap_or(0))
-    };
-    let recorded: Option<String> = if j.kind == Kind::Dir {
-        c.query(
-            &format!("SELECT path FROM {owner_table} WHERE id=?"),
-            [owner_id],
-        )
-        .await?
-        .next()
-        .await?
-        .map(|r| r.get(0))
-        .transpose()?
-    } else {
-        let (table, column) = if tv {
-            ("episode_files", "series_id")
-        } else {
-            ("movie_files", "movie_id")
-        };
-        c.query(
-            &format!("SELECT path FROM {table} WHERE id=? AND {column}=?"),
-            params![j.file_id.unwrap_or(0), owner_id],
-        )
-        .await?
-        .next()
-        .await?
-        .map(|r| r.get(0))
-        .transpose()?
-    };
-    if recorded.as_deref() != Some(j.old.as_str()) {
+    if !current_target(c, j).await? {
         return Ok(Some(LegacyRefusal::DatabasePathChanged));
     }
-    let column = if tv { "series_id" } else { "movie_id" };
+    let (column, owner_id) = match (j.series_id, j.movie_id) {
+        (Some(id), None) => ("series_id", id),
+        (None, Some(id)) => ("movie_id", id),
+        _ => return Err(bad()),
+    };
     if c.query(&format!("SELECT 1 FROM rename_command_targets t JOIN rename_commands r ON r.id=t.command_id WHERE r.status IN ('queued','running','retry_wait') AND t.{column}=?"), [owner_id]).await?.next().await?.is_some() {
         return Ok(Some(LegacyRefusal::OwnerBusy));
     }
@@ -251,10 +213,10 @@ async fn database_gate(c: &Connection, j: &mut Journal) -> Result<Option<LegacyR
     Ok(None)
 }
 
-async fn assess(c: &Connection, row: &libsql::Row) -> Result<(LegacyRenameItem, Option<Journal>)> {
-    let s = stored(row)?;
+fn stored(row: &libsql::Row) -> Result<Stored> {
     let (media_type, owner_id) = owner(row)?;
-    let mut item = LegacyRenameItem {
+    let identity: Option<Ident> = serde_json::from_str(&row.get::<String>(8)?).ok();
+    let item = LegacyRenameItem {
         item_id: row.get(0)?,
         command_id: Uuid::parse_str(&row.get::<String>(1)?).map_err(|_| bad())?,
         media_type,
@@ -265,19 +227,28 @@ async fn assess(c: &Connection, row: &libsql::Row) -> Result<(LegacyRenameItem, 
             RenameEventKind::File
         },
         file_id: row.get(5)?,
-        old_path: s.raw_old,
-        new_path: s.raw_new,
-        device: s.raw_identity.map(|i| i.dev),
-        inode: s.raw_identity.map(|i| i.ino),
+        old_path: row.get(6)?,
+        new_path: row.get(7)?,
+        device: identity.map(|i| i.dev),
+        inode: identity.map(|i| i.ino),
         sidecars: vec![],
         layout: LegacyLayout::Unknown,
         layout_error: None,
-        command_items_failed: s.command_items_failed,
+        command_items_failed: row.get(10)?,
         action: None,
         refusal: None,
         items_failed_delta: 0,
         reopened: false,
     };
+    Ok(Stored {
+        journal: parse_journal(row),
+        item,
+        legacy: row.get::<i64>(11)? == 1,
+    })
+}
+
+async fn assess(c: &Connection, s: Stored) -> Result<(LegacyRenameItem, Option<Journal>)> {
+    let mut item = s.item;
     if !s.legacy {
         item.refusal = Some(LegacyRefusal::NotLegacy);
         return Ok((item, None));
@@ -292,8 +263,8 @@ async fn assess(c: &Connection, row: &libsql::Row) -> Result<(LegacyRenameItem, 
         .map(|x| LegacySidecar {
             old_path: x.old.clone(),
             new_path: x.new.clone(),
-            device: x.ident.dev,
-            inode: x.ident.ino,
+            device: x.ident.id.dev,
+            inode: x.ident.id.ino,
         })
         .collect();
     if let Some(refusal) = database_gate(c, &mut journal).await? {
@@ -327,10 +298,48 @@ async fn assess(c: &Connection, row: &libsql::Row) -> Result<(LegacyRenameItem, 
 /// rerun finds nothing to change and cannot decrement the counter twice.
 async fn apply(
     db: &Database,
+    guard: &crate::import::DeletionGuard,
     item: &mut LegacyRenameItem,
     mut journal: Journal,
     action: LegacyAction,
 ) -> Result<()> {
+    // Only this explicit, non-dry-run selection can establish fresh evidence for
+    // historical rows. Never invent a digest on startup, or replace an existing one.
+    let layout = item.layout;
+    let admission = guard
+        .run_blocking(move || {
+            journal.ident.admit(
+                &journal.root,
+                &journal.old,
+                &journal.new,
+                journal.kind,
+                &mut journal.sidecars,
+                action == LegacyAction::RollForward,
+            )?;
+            if observe(&journal).0 != layout {
+                return Err(MoveError::Changed);
+            }
+            Ok(journal)
+        })
+        .await
+        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
+    let mut journal = match admission {
+        Ok(j) => j,
+        Err(e) => {
+            item.action = None;
+            item.items_failed_delta = 0;
+            if matches!(e, MoveError::Changed | MoveError::Missing) {
+                item.layout = LegacyLayout::Conflict;
+                item.refusal = Some(LegacyRefusal::LayoutConflict);
+            } else {
+                item.layout = LegacyLayout::Unreadable;
+                item.layout_error = Some(e.code().to_owned());
+                item.refusal = Some(LegacyRefusal::LayoutUnreadable);
+            }
+            return Ok(());
+        }
+    };
+    let root = std::mem::take(&mut journal.root);
     let c = connection(db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -339,15 +348,21 @@ async fn apply(
         if let Some(refusal) = database_gate(&tx, &mut journal).await? {
             return Ok(Some(refusal));
         }
+        if journal.root != root {
+            return Ok(Some(LegacyRefusal::DatabasePathChanged));
+        }
         let moved = match action {
             LegacyAction::RollForward => {
-                "UPDATE rename_items SET state='planned' WHERE id=? AND state='failed' AND error_code='rollback_incomplete'"
+                tx.execute("UPDATE rename_items SET state='planned',identity_json=?,sidecars_json=? WHERE id=? AND command_id=? AND old_path=? AND new_path=? AND series_id IS ? AND movie_id IS ? AND file_id IS ? AND state='failed' AND error_code='rollback_incomplete'",
+                    params![serde_json::to_string(&journal.ident).map_err(|_| bad())?,
+                    serde_json::to_string(&journal.sidecars).map_err(|_| bad())?, journal.id,
+                    journal.command_id.as_str(), journal.old.as_str(), journal.new.as_str(), journal.series_id, journal.movie_id, journal.file_id]).await?
             }
             LegacyAction::SettleRestored => {
-                "UPDATE rename_items SET state='rolled_back',error_code='legacy_rollback_verified' WHERE id=? AND state='failed' AND error_code='rollback_incomplete'"
+                tx.execute("UPDATE rename_items SET state='rolled_back',error_code='legacy_rollback_verified' WHERE id=? AND state='failed' AND error_code='rollback_incomplete'", [journal.id]).await?
             }
         };
-        if tx.execute(moved, [journal.id]).await? != 1 {
+        if moved != 1 {
             return Ok(Some(LegacyRefusal::NotLegacy));
         }
         if action == LegacyAction::RollForward
@@ -420,9 +435,14 @@ pub(super) async fn inventory(
             params![media, i64::from(q.limit), i64::from(q.offset)],
         )
         .await?;
-    let mut items = vec![];
+    let mut records = Vec::new();
     while let Some(r) = rows.next().await? {
-        items.push(assess(&c, &r).await?.0);
+        records.push(stored(&r)?);
+    }
+    drop(rows);
+    let mut items = Vec::with_capacity(records.len());
+    for r in records {
+        items.push(assess(&c, r).await?.0);
     }
     bounded(ApiPage {
         items,
@@ -444,7 +464,7 @@ pub(super) async fn recover(
     }
     // Keep owned imports/deletions from replacing a verified source between assessment
     // and the transaction that retires or reopens its recovery evidence.
-    let _guard = crate::import::acquire_deletion_guard(&db, "legacy-recovery")
+    let guard = crate::import::acquire_deletion_guard(&db, "legacy-recovery")
         .map_err(|_| Error(StatusCode::CONFLICT, "import_busy"))?;
     let c = connection(&db).await?;
     let mut items = vec![];
@@ -455,12 +475,14 @@ pub(super) async fn recover(
             .next()
             .await?
             .ok_or(Error(StatusCode::NOT_FOUND, "rename_item_not_found"))?;
-        items.push(assess(&c, &row).await?);
+        let record = stored(&row)?;
+        drop(row);
+        items.push(assess(&c, record).await?);
     }
     let mut report = vec![];
     for (mut item, journal) in items {
         if let (false, Some(action), Some(journal)) = (input.dry_run, item.action, journal) {
-            apply(&db, &mut item, journal, action).await?;
+            apply(&db, &guard, &mut item, journal, action).await?;
         }
         report.push(item);
     }

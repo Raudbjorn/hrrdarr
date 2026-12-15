@@ -3,7 +3,10 @@
 use super::*;
 use crate::api::MediaDomain;
 use rustix::fs::{Dir, FileType, StatExt};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::SystemTime,
+};
 
 mod durable;
 mod siblings;
@@ -12,6 +15,89 @@ const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 32;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 const OBSERVATION_LIMIT: Duration = Duration::from_secs(30);
+
+/// Unlike mtime/ctime these survive the scan's own moves. The inode version distinguishes
+/// immediate reuse on filesystems whose creation timestamps share a coarse clock tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirGeneration {
+    #[serde(deserialize_with = "durable::created")]
+    pub(crate) created: SystemTime,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub(crate) inode_version: Option<u64>,
+}
+
+impl DirGeneration {
+    pub fn read(dir: &File) -> std::io::Result<Option<Self>> {
+        Self::from_metadata(dir, &dir.metadata()?)
+    }
+
+    fn from_metadata(dir: &File, metadata: &std::fs::Metadata) -> std::io::Result<Option<Self>> {
+        if !metadata.is_dir() {
+            return Err(std::io::ErrorKind::NotADirectory.into());
+        }
+        let created = match metadata.created() {
+            Ok(t) if t > SystemTime::UNIX_EPOCH => t,
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(Some(Self {
+            created,
+            inode_version: inode_version(dir)?,
+        }))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn inode_version(dir: &File) -> std::io::Result<Option<u64>> {
+    use rustix::{
+        io::Errno,
+        ioctl::{ReadOpcode, Updater, ioctl},
+    };
+    use std::ffi::c_long;
+    // Linux FS_IOC_GETVERSION is _IOR('v', 1, long), but the payload is an int.
+    // SAFETY: the typed updater borrows initialized, long-sized and aligned storage, large
+    // enough for both the encoded request and the kernel's four-byte write.
+    let mut value: c_long = 0;
+    let request = unsafe { Updater::<ReadOpcode<b'v', 1, c_long>, _>::new(&mut value) };
+    // SAFETY: `dir` was verified to be an open directory, never an arbitrary device;
+    // the request above keeps its exclusive output buffer alive for the synchronous ioctl.
+    match unsafe { ioctl(dir, request) } {
+        Ok(()) => {
+            let bytes = value.to_ne_bytes();
+            let version = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            Ok(Some(u64::from(version)))
+        }
+        Err(Errno::NOTTY | Errno::OPNOTSUPP | Errno::NOSYS) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn inode_version(_: &File) -> std::io::Result<Option<u64>> {
+    Ok(None)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DirIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<DirGeneration>,
+}
+
+impl DirIdentity {
+    pub(crate) fn read(dir: &File) -> std::io::Result<Self> {
+        let m = dir.metadata()?;
+        Ok(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            generation: DirGeneration::from_metadata(dir, &m)?,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,6 +115,8 @@ pub(crate) struct Entry {
     pub kind: Kind,
     #[serde(deserialize_with = "durable::identity")]
     identity: Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<DirGeneration>,
 }
 
 impl Entry {
@@ -46,12 +134,23 @@ impl Entry {
             version: u8,
             #[serde(flatten)]
             identity: &'a Identity,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            generation: Option<DirGeneration>,
         }
         serde_json::to_string(&Evidence {
             version: 1,
             identity: &self.identity,
+            generation: self.generation,
         })
         .map_err(|_| invalid())
+    }
+
+    fn verify_directory(&self, dir: &File) -> Result<()> {
+        let actual = DirIdentity::read(dir).map_err(io)?;
+        check(
+            self.physical_key() == (actual.dev, actual.ino)
+                && (self.generation.is_none() || self.generation == actual.generation),
+        )
     }
 }
 
@@ -59,6 +158,7 @@ impl Entry {
 pub(crate) struct Inventory {
     source_path: String,
     ancestors: Vec<Identity>,
+    parent_identity: Option<DirIdentity>,
     root: Entry,
     entries: Vec<Entry>,
 }
@@ -89,6 +189,7 @@ fn observe(parent: &File, name: &str, relative_path: String) -> Result<Entry> {
     Ok(Entry {
         relative_path,
         kind,
+        generation: None,
         identity: Identity {
             dev: s.st_dev,
             ino: s.st_ino,
@@ -182,16 +283,18 @@ impl Walk {
             if relative.len() > 4096 || depth >= MAX_DEPTH {
                 return Err(limit());
             }
-            let entry = observe(fd, name, relative.clone())?;
-            let directory_identity =
-                (entry.kind == Kind::Directory).then(|| entry.identity.clone());
-            self.push(entry)?;
-            if let Some(expected) = directory_identity {
-                let nested = open_directory(fd, name)?;
-                check(expected.unchanged(&Identity::read(&nested)?))?;
-                self.directory(&nested, &relative, depth + 1)?;
-                check(expected.unchanged(&observe(fd, name, relative)?.identity))?;
+            let mut entry = observe(fd, name, relative.clone())?;
+            if entry.kind != Kind::Directory {
+                self.push(entry)?;
+                continue;
             }
+            let nested = open_directory(fd, name)?;
+            let expected = entry.identity.clone();
+            check(expected.unchanged(&Identity::read(&nested)?))?;
+            entry.generation = DirGeneration::read(&nested).map_err(io)?;
+            self.push(entry)?;
+            self.directory(&nested, &relative, depth + 1)?;
+            check(expected.unchanged(&observe(fd, name, relative)?.identity))?;
         }
         check(before.unchanged(&Identity::read(fd)?))
     }
@@ -208,10 +311,16 @@ impl Inventory {
             let start = Instant::now();
             let (_, basename) = parts(source_path)?;
             let (parent, ancestors) = parent_chain(source_path, None, start)?;
-            let root = observe(&parent, basename, basename.to_owned())?;
-            let envelope_bytes = serde_json::to_vec(&(source_path, &ancestors, &root))
-                .map_err(|_| invalid())?
-                .len();
+            let mut root = observe(&parent, basename, basename.to_owned())?;
+            let parent_identity = if root.kind == Kind::Directory {
+                Some(DirIdentity::read(&parent).map_err(io)?)
+            } else {
+                None
+            };
+            let envelope_bytes =
+                serde_json::to_vec(&(source_path, &ancestors, &parent_identity, &root))
+                    .map_err(|_| invalid())?
+                    .len();
             let mut walk = Walk {
                 entries: Vec::new(),
                 bytes: envelope_bytes + 2,
@@ -222,6 +331,7 @@ impl Inventory {
                 Kind::Directory => {
                     let fd = open_directory(&parent, basename)?;
                     check(root.identity.unchanged(&Identity::read(&fd)?))?;
+                    root.generation = DirGeneration::read(&fd).map_err(io)?;
                     walk.directory(&fd, "", 0)?;
                 }
                 _ => return Err(invalid()),
@@ -239,6 +349,7 @@ impl Inventory {
             let inventory = Self {
                 source_path: source_path.to_owned(),
                 ancestors,
+                parent_identity,
                 root,
                 entries: walk.entries,
             };
@@ -249,7 +360,11 @@ impl Inventory {
     }
 
     fn source_parent(&self, start: Instant) -> Result<File> {
-        Ok(parent_chain(&self.source_path, Some(&self.ancestors), start)?.0)
+        let parent = parent_chain(&self.source_path, Some(&self.ancestors), start)?.0;
+        if let Some(expected) = self.parent_identity {
+            check(expected == DirIdentity::read(&parent).map_err(io)?)?;
+        }
+        Ok(parent)
     }
 
     fn entry_parent(&self, entry: &Entry, start: Instant) -> Result<(File, String)> {
@@ -259,7 +374,7 @@ impl Inventory {
             return Ok((parent, root_name.to_owned()));
         }
         let mut current = open_directory(&parent, root_name)?;
-        check(self.root.identity.same(&Identity::read(&current)?))?;
+        self.root.verify_directory(&current)?;
         let mut components = entry.relative_path.split('/').peekable();
         let mut prefix = String::new();
         while let Some(name) = components.next() {
@@ -278,7 +393,7 @@ impl Inventory {
             let expected = &self.entries[index];
             check(expected.kind == Kind::Directory)?;
             current = open_directory(&current, name)?;
-            check(expected.identity.same(&Identity::read(&current)?))?;
+            expected.verify_directory(&current)?;
         }
         Err(invalid())
     }
@@ -290,12 +405,18 @@ impl Inventory {
             if entry.kind == Kind::File {
                 let file = child(&parent, &name, OFlags::RDONLY)?;
                 check(entry.identity.unchanged(&Identity::read(&file)?))?;
+            } else if entry.kind == Kind::Directory {
+                entry.verify_directory(&open_directory(&parent, &name)?)?;
             }
             let current = observe(&parent, &name, entry.relative_path.clone())?;
             check(entry.kind == current.kind && entry.identity.unchanged(&current.identity))?;
         }
         let parent = self.source_parent(start)?;
         let (_, basename) = parts(&self.source_path)?;
+        if self.root.kind == Kind::Directory {
+            self.root
+                .verify_directory(&open_directory(&parent, basename)?)?;
+        }
         let current = observe(&parent, basename, self.root.relative_path.clone())?;
         check(self.root.kind == current.kind && self.root.identity.unchanged(&current.identity))?;
         within_time(start)
@@ -651,6 +772,39 @@ mod tests {
     }
 
     #[test]
+    fn legacy_inventory_can_be_read_but_never_authorizes_folder_removal() {
+        let f = Fixture::new();
+        fs::create_dir(f.path("download")).unwrap();
+        fs::write(f.path("download/movie.mkv"), b"movie").unwrap();
+        let mut evidence = saved(&f.capture("download").unwrap());
+        let mut envelope: serde_json::Value = serde_json::from_str(&evidence.0).unwrap();
+        envelope.as_object_mut().unwrap().remove("parent_identity");
+        envelope["root"]
+            .as_object_mut()
+            .unwrap()
+            .remove("generation");
+        evidence.0 = serde_json::to_string_pretty(&envelope).unwrap();
+        let restored = restore_at(&f, "download", &evidence).unwrap();
+        let mut contents = Vec::new();
+        restored
+            .open_file(0)
+            .unwrap()
+            .read_to_end(&mut contents)
+            .unwrap();
+        assert_eq!(contents, b"movie");
+        fs::rename(f.path("download/movie.mkv"), f.path("moved.mkv")).unwrap();
+        let path = f.path("download");
+        let path = path.to_str().unwrap();
+        let (root, parent) =
+            Inventory::cleanup_directories(MediaDomain::Tv, path, &evidence.0).unwrap();
+        assert_eq!(
+            crate::import::scan_cleanup::observe(path, root, parent.unwrap_or_default()),
+            Err("identity_changed"),
+        );
+        assert!(f.path("download").is_dir());
+    }
+
+    #[test]
     fn restart_after_each_completed_move_does_not_adopt_missing_or_replaced_sources() {
         let f = Fixture::new();
         fs::create_dir_all(f.path("download/nested")).unwrap();
@@ -759,6 +913,14 @@ mod tests {
             ("/root/identity/ctime_ns", serde_json::json!(-1)),
             ("/root/identity/size", serde_json::json!(-1)),
             ("/root/identity/ino", serde_json::json!(1.5)),
+            (
+                "/root/generation/created/nanos_since_epoch",
+                serde_json::json!(1_000_000_000),
+            ),
+            (
+                "/parent_identity/generation/created/nanos_since_epoch",
+                serde_json::json!(-1),
+            ),
         ] {
             let mut envelope: serde_json::Value = serde_json::from_str(&evidence.0).unwrap();
             *envelope.pointer_mut(pointer).unwrap() = value;

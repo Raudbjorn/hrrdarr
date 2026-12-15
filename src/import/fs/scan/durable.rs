@@ -13,9 +13,35 @@ struct Envelope {
     source_path: String,
     ancestor_count: usize,
     ancestor_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_identity: Option<DirIdentity>,
     root: Entry,
     entry_count: usize,
     entries_digest: String,
+}
+
+/// SystemTime's default deserializer normalizes overflowing nanoseconds. Durable evidence
+/// must name one exact timestamp, not a second encoding of a different timestamp.
+pub(super) fn created<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<SystemTime, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stamp {
+        secs_since_epoch: u64,
+        nanos_since_epoch: u32,
+    }
+    let stamp = Stamp::deserialize(d)?;
+    if stamp.nanos_since_epoch >= 1_000_000_000 {
+        return Err(serde::de::Error::custom("invalid creation time"));
+    }
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::new(
+            stamp.secs_since_epoch,
+            stamp.nanos_since_epoch,
+        ))
+        .filter(|t| *t > SystemTime::UNIX_EPOCH)
+        .ok_or_else(|| serde::de::Error::custom("invalid creation time"))
 }
 
 // Identity's ordinary journal decoder is intentionally not changed by this format.
@@ -121,6 +147,7 @@ impl Inventory {
             source_path: self.source_path.clone(),
             ancestor_count: self.ancestors.len(),
             ancestor_digest: ancestor_digest(&self.ancestors),
+            parent_identity: self.parent_identity,
             root: self.root.clone(),
             entry_count: self.entries.len(),
             entries_digest: entry_digest(&self.entries)?,
@@ -133,6 +160,31 @@ impl Inventory {
             return Err(limit());
         }
         Ok(value)
+    }
+
+    /// Only immutable published evidence can confer removal authority, never a fresh stat.
+    pub(crate) fn cleanup_directories(
+        media: MediaDomain,
+        path: &str,
+        envelope: &str,
+    ) -> Option<(DirIdentity, Option<DirIdentity>)> {
+        let saved: Envelope = serde_json::from_str(envelope).ok()?;
+        if saved.version != 1
+            || saved.media != media
+            || saved.source_path != path
+            || saved.root.kind != Kind::Directory
+            || saved.root.relative_path != parts(path).ok()?.1
+        {
+            return None;
+        }
+        Some((
+            DirIdentity {
+                dev: saved.root.identity.dev,
+                ino: saved.root.identity.ino,
+                generation: saved.root.generation,
+            },
+            saved.parent_identity,
+        ))
     }
 
     /// Read-only restore. Callers must supply the command's independently scoped domain/path.
@@ -217,7 +269,10 @@ impl Inventory {
             if entry_digest(&entries)? != saved.entries_digest {
                 return Err(invalid());
             }
-            let (_, ancestors) = parent_chain(source_path, None, start)?;
+            let (parent, ancestors) = parent_chain(source_path, None, start)?;
+            if let Some(expected) = saved.parent_identity {
+                check(expected == DirIdentity::read(&parent).map_err(io)?)?;
+            }
             check(
                 ancestors.len() == saved.ancestor_count
                     && ancestor_digest(&ancestors) == saved.ancestor_digest,
@@ -228,6 +283,7 @@ impl Inventory {
             Ok(Self {
                 source_path: source_path.into(),
                 ancestors,
+                parent_identity: saved.parent_identity,
                 root: saved.root,
                 entries,
             })
