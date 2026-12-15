@@ -4,8 +4,9 @@
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,loading,locked:parentLocked,presetLocked,selected,onselect,onload,onmonitor,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+  let {domain,page,loading,locked:parentLocked,presetLocked,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
+    onrefresh:(ids:number[])=>Promise<void>;refreshingTitles:boolean;
     onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
     query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
   }=$props();
@@ -57,6 +58,7 @@
     {#if ids.length}
       <div class="actions" role="group" aria-label="Selected titles">
         <strong>{ids.length} selected</strong>
+        <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids);checked=[];preset='';}}>Refresh selected metadata</button>
         <button disabled={locked} onclick={()=>monitor({monitored:true})}>Monitor selected</button>
         <button disabled={locked} onclick={()=>monitor({monitored:false})}>Unmonitor selected</button>
         {#if domain==='tv'}

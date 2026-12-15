@@ -231,3 +231,15 @@ Preferences are shared server-wide. GET and PUT `/api/v1/config/ui` read
 and replace the current preferences. The initial revision is zero. A stale
 revision returns 409. Reload before saving after a conflict or an uncertain
 response. These changes require no restart.
+
+If preferences are slow, **Continue with defaults** opens the current link
+immediately. After 2.5 seconds the app falls back automatically. A late
+response cannot replace a page in use. Choose **Reload UI settings** in
+Settings to recover the saved values.
+
+Select titles on one library page and choose **Refresh selected metadata**
+to request catalogue updates for that selection, in page order. Each request
+targets one series or movie. **Stop after current title** leaves already
+requested commands in place. An error stops the batch. Check the affected
+title's **Metadata refresh** panel before retrying, since a lost response
+can hide a successful submission. Confirmation counts submissions only.

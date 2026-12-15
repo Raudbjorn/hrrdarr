@@ -103,7 +103,21 @@ export const previewImport = (body: ImportRequest) =>
 const collection = (domain: MediaDomain) => domain === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies';
 const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
 const invalid = <T>(): Promise<Result<T>> => Promise.resolve({ ok: false, error: 'ID must be a positive safe integer.' });
-export const getUiSettings = () => request<UiSettings>('/api/v1/config/ui', undefined, undefined, true, 2500);
+export async function getUiSettings(): Promise<Result<UiSettings>> {
+  const result = await request<UiSettings>('/api/v1/config/ui', undefined, undefined, true, 2500);
+  if (!result.ok) return result;
+  // Older servers and test fixtures may answer unknown GET routes with a placeholder.
+  const library = result.data?.library;
+  if (!library || !Number.isSafeInteger(result.data.revision) || result.data.revision < 0 ||
+      !['tv','movies'].includes(library.default_domain) ||
+      ![library.tv,library.movies].every(view => view && [10,25,50,100].includes(view.limit) &&
+        ['table','posters'].includes(view.layout) && ['title','year','added'].includes(view.sort) &&
+        typeof view.descending === 'boolean' && Array.isArray(view.filters) && view.filters.length <= 32 &&
+        view.filters.every(filter => typeof filter === 'string' && filter.length > 0 && filter.length <= 120))) {
+    return {ok:false, error:'Invalid library preferences. Reload to try again.'};
+  }
+  return result;
+}
 export const saveUiSettings = (input: UiSettings) => request<UiSettings>('/api/v1/config/ui', input, 'PUT', true);
 export async function getSystemStatus(): Promise<Result<SystemStatus>> {
   const result = await send<SystemStatus>('/api/v1/system/status', { cache: 'no-store' }, undefined, true, REQUEST_TIMEOUT_MS);
