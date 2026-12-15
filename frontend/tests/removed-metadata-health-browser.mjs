@@ -1,9 +1,8 @@
+import { assertIssue, checkAdmission, healthRow, readHealth, observed } from './health-inventory.mjs';
 // Real owned metadata404 -> persisted lifecycle -> Health API/UI -> restoration. No overlays.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
-// Reasoning: 0080 registers root_folder and mount_read_only per domain plus movies collection_root_folder, so scoped registries differ (tv 14, movies 15).
-const scopedChecks=domain=>domain==='tv'?14:15;
 const origin=process.env.UI_URL,metadata=process.env.UI_METADATA_ORIGIN;
 for(const value of [origin,metadata])assert.equal(new URL(value).hostname,'127.0.0.1');
 assert.ok(process.env.UI_TV_ROOT&&process.env.UI_MOVIE_ROOT,'Owned library roots required');
@@ -43,11 +42,10 @@ async function run(domain){
  const button=health.getByRole('button',{name:`Run ${domain} health checks`,exact:true});
  const reply=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/health/commands'&&r.request().method()==='POST');
  await button.focus();await page.keyboard.press('Enter');const response=await reply;assert.equal(response.status(),202);
- const admission=await response.json();assert.equal(admission.requested_scope,domain);// Reasoning: migration 0053 added remote_path_mapping, so each domain registers 11 checks.
-assert.equal(admission.selection.length,scopedChecks(domain)); // Reasoning: 0080 adds root_folder and mount_read_only per domain and movies-only collection_root_folder (tv 12 -> 14, movies 12 -> 15).
- // Reasoning: 0059 adds recycle_bin per domain (11 -> 12). // Reasoning: 0051 adds client backoff to the nine existing checks.
+ const admission=await response.json();assert.equal(admission.requested_scope,domain);
+ checkAdmission(admission,domain);
  // A scheduled batch may win admission; verify every requested generation rather than assuming a new command ID.
- const snapshot=await until(()=>get(`/api/v1/health?scope=${domain}`),s=>s.summary.current===scopedChecks(domain)&&!s.active_command&&admission.selection.every(token=>s.checks.some(check=>check.identity.scope===token.identity.scope&&check.identity.check_key===token.identity.check_key&&check.observed_generation>=token.generation)),'Scoped requested generations not current');await refreshHealth();return snapshot;
+ const snapshot=await until(()=>readHealth(get,domain),s=>observed(s,admission),'Scoped requested generations not current');await refreshHealth();return snapshot;
 }
 try{
  await mode(0);await page.goto(origin);const owners={tv:await add('tv'),movies:await add('movies')};
@@ -59,7 +57,7 @@ try{
  for(const domain of ['tv','movies']){
   const snapshot=await run(domain),issue=removed(snapshot);assert.ok(issue);assert.equal(issue.severity,'error');assert.equal(issue.reason,domain==='tv'?'removed_series_single':'removed_movie_single');
   assert.ok(issue.message.includes('Removed <img src=x onerror=alert(1)> '+(domain==='tv'?'series':'movie')));assert.ok(issue.message.includes(`${domain==='tv'?'TVDB':'TMDb'} ID 101`));
-  const row=health.getByRole('article',{name:`${domain}:removed_metadata`,exact:true});await row.getByText(`error: ${issue.message} (${issue.reason})`,{exact:true}).waitFor();assert.equal(await row.locator('img,script').count(),0);
+  const row=healthRow(health,domain,'removed_metadata');await assertIssue(row,issue);assert.equal(await row.locator('img,script').count(),0);
   await health.getByRole('region',{name:'Health diagnostic transitions'}).getByText(new RegExp(`issue — ${domain}:removed_metadata`)).first().waitFor();
  }
  await mode(5);for(const domain of ['tv','movies'])await metadataRefresh(domain,owners[domain].id,'succeeded');

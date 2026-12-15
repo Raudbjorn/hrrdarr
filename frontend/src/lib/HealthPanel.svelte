@@ -1,6 +1,6 @@
 <script lang="ts">
-  import {onMount,untrack} from 'svelte';
-  import {getHealth,getHealthRequestObservation,healthRequestObserved,listHealthCommands,getHealthCommand,createHealthCommand,cancelHealthCommand,getHealthTransitions} from './api';
+  import {onMount,untrack,tick} from 'svelte';
+  import {getHealth,getHealthOverview,getHealthRequestObservation,healthRequestObserved,listHealthCommands,getHealthCommand,createHealthCommand,cancelHealthCommand,getHealthTransitions} from './api';
   import type {HealthRequestObservation} from './api';
   import type {ApiPage,HealthSnapshot,HealthCommand,HealthAdmission,HealthTransitions,HealthScope,HealthIdentity,CommandStatus,MediaDomain} from './api.generated';
   let {active=true,onsettings=()=>{}}:{active?:boolean;onsettings?:(domain:MediaDomain)=>void}=$props();
@@ -14,10 +14,32 @@
   let requests=$state<{number:number;admission:HealthAdmission}[]>([]),requestNumber=0;
   let alive=false,version=0,timer:ReturnType<typeof setTimeout>|undefined;
   const identity=(value:HealthIdentity)=>`${value.scope}:${value.check_key}`;
+  const scopeNames:Record<HealthScope,string>={all:'All checks',tv:'TV',movies:'Movies',system:'System'};
+  function checkName(key:HealthIdentity) {
+    const label=key.check_key.replaceAll('_',' ').replace(/\brss\b/g,'RSS');
+    return `${scopeNames[key.scope]} · ${label}`;
+  }
+  let issuesOnly=$state(true), displayedIssuesOnly=$state(true);
+  let coverageHeading = $state<HTMLHeadingElement>();
+  let focusPageVersion = -1;
+  function checkPage(next:number) {
+    focusPageVersion=version+1;
+    offset=next;
+    changed();
+  }
   const date=(value:number|null)=>value===null?'Not recorded':new Date(value*1000).toLocaleString();
   const terminal=(command:HealthCommand)=>['succeeded','failed','cancelled'].includes(command.status);
   const safeLink=(value:string)=>/^https?:\/\//i.test(value)?value:null;
   const issueFor=(key:HealthIdentity)=>snapshot?.issues.find(issue=>identity(issue.identity)===identity(key));
+  function priority(check:HealthSnapshot['checks'][number]) {
+    const issue=issueFor(check.identity);
+    if (check.last_error || check.evaluation==='failed' || issue?.severity==='error') return 0;
+    if (issue) return 1;
+    return check.evaluation==='current' ? 3 : 2;
+  }
+  const orderedChecks=$derived((snapshot?.checks ?? [])
+    .filter(check=>!displayedIssuesOnly || priority(check)<=1)
+    .sort((a,b)=>priority(a)-priority(b)));
   function tokenStatus(admission:HealthAdmission){
     if(!snapshot||snapshotError)return 'Unverified — refresh the requested checks.';
     if(requestReadError)return `Unverified — ${requestReadError}`;
@@ -28,12 +50,16 @@
   async function refresh(){
     if(!alive||!active||document.hidden||reading||mutating)return;
     clearTimeout(timer);reading=true;const ticket=version,id=detailId;
-    const [health,commands,events,selected]=await Promise.all([getHealth(scope,offset),listHealthCommands(scope,historyOffset,status),getHealthTransitions(cursor),id?getHealthCommand(id):Promise.resolve(null)]);
-    const observed=requests.length&&health.ok?await getHealthRequestObservation(scope==='all'&&offset===0?health.data:undefined):null;
+    const [health,commands,events,selected]=await Promise.all([issuesOnly?getHealthOverview(scope):getHealth(scope,offset),listHealthCommands(scope,historyOffset,status),getHealthTransitions(cursor),id?getHealthCommand(id):Promise.resolve(null)]);
+    const observed=requests.length&&health.ok&&ticket===version
+      ? issuesOnly && scope==='all'
+        ? {ok:true as const,data:{epoch:health.data.lifecycle.epoch,checks:health.data.checks}}
+        : await getHealthRequestObservation(scope==='all'&&offset===0?health.data:undefined)
+      : null;
     reading=false;
     if(!alive)return;
     if(ticket!==version||!active||document.hidden){if(active&&!document.hidden)void refresh();return;}
-    if(health.ok){snapshot=health.data;snapshotError='';}else snapshotError=health.error;
+    if(health.ok){snapshot=health.data;displayedIssuesOnly=issuesOnly;snapshotError='';}else snapshotError=health.error;
     requestObservation=observed?.ok?observed.data:null;requestReadError=observed&&!observed.ok?observed.error:'';
     if(commands.ok){history=commands.data;historyError='';}else historyError=commands.error;
     if(events.ok){transitions=events.data;gap=gap||events.data.gap;transitionError='';}else transitionError=events.error;
@@ -42,6 +68,13 @@
       else detailError=selected.status===404?'Batch unknown or pruned; cancellation is not confirmed.':selected.error;
     }
     schedule();
+    // Paging removes the pressed button during the read. Restore keyboard
+    // position only if the user has not moved on while it was loading.
+    if(ticket===focusPageVersion) {
+      focusPageVersion=-1;
+      await tick();
+      if(alive && active && ticket===version && document.activeElement===document.body) coverageHeading?.focus();
+    }
   }
   function changed(){++version;clearTimeout(timer);void refresh();}
   function changeScope(next:HealthScope){scope=next;offset=0;historyOffset=0;snapshot=null;history=null;changed();}
@@ -69,8 +102,11 @@
 
 <section aria-labelledby="health-heading" aria-busy={reading||mutating}>
   <h1 id="health-heading">Health</h1>
-  <p>Cached observations of registered checks. Coverage is incomplete; this is not a full system health guarantee. Reading this page never starts a check.</p>
+  <p>Cached results cover registered checks only. Refresh reads results without running checks.</p>
   <div class="controls"><label>Health scope<select value={scope} onchange={event=>changeScope(event.currentTarget.value as HealthScope)} disabled={mutating}><option value="all">All registered scopes</option><option value="tv">TV</option><option value="movies">Movies</option><option value="system">System</option></select></label><button disabled={reading||mutating} onclick={()=>void refresh()}>Refresh health</button><button disabled={reading||mutating||!!unknown||requests.length>=8} onclick={admit}>Run {scope} health checks</button></div>
+  <label class="issue-filter"><input type="checkbox" checked={issuesOnly} disabled={mutating}
+    onchange={event=>{issuesOnly=event.currentTarget.checked;checkPage(0);}} />
+    Show issues and failed checks across all pages</label>
   {#if mutating}<p role="status">Submitting health request…</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if mutationError}<p role="alert">{mutationError}</p>{/if}
@@ -78,12 +114,68 @@
   {#if requests.length}<section aria-label="Manual health requests"><h2>Manual requests</h2><p>Tracking survives workspace navigation, but ends when this page is reloaded. Requested checks are read across pages; these observations are not an atomic system snapshot. Batch success alone does not establish that a later request was covered.</p>{#each requests as request (request.number)}<article><h3>Request {request.number}: {request.admission.requested_scope} — {request.admission.outcome.replaceAll('_',' ')}</h3><p>{tokenStatus(request.admission)}</p><ul>{#each request.admission.selection as token (identity(token.identity))}<li>{identity(token.identity)}: requested generation {token.generation}</li>{/each}</ul><button onclick={()=>requests=requests.filter(item=>item.number!==request.number)}>Dismiss request {request.number} tracking</button></article>{/each}<p>Dismissing tracking does not cancel any work.</p></section>{/if}
   {#if snapshotError}<p role="alert">Health read failed: {snapshotError}. Retained observations may be stale.</p>{/if}
   {#if !snapshot}<p>{reading?'Reading health…':'No health snapshot loaded.'}</p>{:else}
-    <section aria-label="Registered check coverage"><h2>{scope} coverage</h2><p>{snapshot.summary.total} registered; {snapshot.summary.current} current; {snapshot.summary.never_run} never evaluated; {snapshot.summary.stale} stale; {snapshot.summary.failed} failed; {snapshot.summary.non_ok} cached non-OK observations. Counters overlap.</p>
+    <section aria-label="Registered check coverage">
+      <h2 bind:this={coverageHeading} tabindex="-1">{displayedIssuesOnly ? (scope==='all' ? 'Issues and failed checks' : scopeNames[scope]+' issues and failed checks') : scopeNames[scope]}</h2>
+      <p>{snapshot.summary.current} of {snapshot.summary.total} checks current.
+        {snapshot.summary.failed} failed to run, {snapshot.summary.stale} stale, {snapshot.summary.never_run} never evaluated.</p>
     {#if snapshot.summary.total===0}<p>No registered checks in this scope.</p>{:else if !snapshotError&&snapshot.summary.current===snapshot.summary.total&&snapshot.summary.failed===0&&snapshot.summary.non_ok===0}<p>No current issues in registered checks.</p>{/if}
-    <p>Registered identities: {snapshot.coverage.identities.map(identity).join(', ')||'None'}</p><p>Pending generations: {snapshot.pending_keys.map(token=>`${identity(token.identity)}=${token.generation}`).join(', ')||'None recorded'}</p>
-    {#each snapshot.checks as check (identity(check.identity))}{@const issue=issueFor(check.identity)}<article aria-label={identity(check.identity)}><h3>{identity(check.identity)} — {check.evaluation}</h3><p>{check.checked_at===null?'Never evaluated':`Checked ${date(check.checked_at)}; observed generation ${check.observed_generation}, epoch ${check.observed_epoch}`}</p><p>Current generation {check.generation}; pending reason bits {check.pending_reasons}; due {date(check.due_at)}. Startup: {check.startup?'yes':'no'}; scheduled: {check.scheduled?'yes':'no'}.</p>{#if check.last_error}<p role="alert">Evaluation error: {check.last_error}. Any previous observation is retained.</p>{/if}{#if issue}<p>{issue.severity}: {issue.message} ({issue.reason})</p>{#if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">Check help</a>{/if}{:else}<p>No cached issue on this check; evaluation state determines freshness.</p>{/if}{#if check.identity.check_key==='completed_download_handling'&&(check.identity.scope==='tv'||check.identity.scope==='movies')}<button onclick={()=>onsettings(check.identity.scope as MediaDomain)}>Open {check.identity.scope} completed-download settings</button>{/if}</article>{:else}<p>No checks on this page. Scoped summary above covers all registered checks.</p>{/each}
-    <div class="controls"><button disabled={mutating||offset===0} onclick={()=>{offset=Math.max(0,offset-16);snapshot=null;changed();}}>Previous checks</button><button disabled={mutating||offset+16>=snapshot.total||offset>=127} onclick={()=>{offset=Math.min(127,offset+16);snapshot=null;changed();}}>Next checks</button><span>Check offset {offset}; up to 16 per page.</span></div></section>
-    <section aria-label="Health lifecycle"><h2>Lifecycle</h2><dl><dt>Epoch</dt><dd>{snapshot.lifecycle.epoch}</dd><dt>Started</dt><dd>{date(snapshot.lifecycle.started_at)}</dd><dt>Grace phase</dt><dd>{snapshot.lifecycle.grace_phase}</dd><dt>Grace recheck due</dt><dd>{date(snapshot.lifecycle.grace_due_at)}</dd><dt>Next scheduled checks</dt><dd>{date(snapshot.lifecycle.next_scheduled_at)}</dd><dt>Last successful batch completion</dt><dd>{date(snapshot.lifecycle.last_batch_completed_at)} — selected work only, not all checks.</dd></dl>{#if snapshot.lifecycle.schedule_error}<p role="alert">Scheduler error: {snapshot.lifecycle.schedule_error}</p>{/if}<p>Grace expires only after its successful recheck, not merely when the due time passes.</p></section>
+    {#if displayedIssuesOnly}
+      <p>{snapshot.issues.length} cached issues across this scope.
+        {#if snapshot.total>16}Pages are read separately and can change during refresh.{/if}</p>
+    {:else if snapshot.summary.non_ok}
+      <p class="more">{snapshot.issues.length} of {snapshot.summary.non_ok} cached issues on this page.
+        {#if snapshot.summary.non_ok>snapshot.issues.length}Check other pages or narrow the health scope.{/if}
+      </p>
+    {/if}
+    {#if !displayedIssuesOnly && (snapshot.total>16 || snapshot.offset>0)}
+      {@const pageOffset=snapshot.offset}
+      {#key pageOffset}
+        <nav aria-label="Check pages" class="controls">
+          <button disabled={mutating||issuesOnly||pageOffset===0} onclick={()=>checkPage(Math.max(0,pageOffset-16))}>Previous checks</button>
+          <button disabled={mutating||issuesOnly||pageOffset+16>=snapshot.total||pageOffset>=127} onclick={()=>checkPage(Math.min(127,pageOffset+16))}>Next checks</button>
+          <span>Page {Math.floor(pageOffset/16)+1} of {Math.ceil(snapshot.total/16)}</span>
+        </nav>
+      {/key}
+    {/if}
+    {#if snapshot.lifecycle.schedule_error}<p role="alert">Scheduler error: {snapshot.lifecycle.schedule_error}</p>{/if}
+    <div class="checks">
+      {#each orderedChecks as check (identity(check.identity))}
+        {@const issue=issueFor(check.identity)}
+        <article aria-label={checkName(check.identity)} class:problem={priority(check)<=1} class:critical={priority(check)===0}>
+          <h3>{checkName(check.identity)} — {check.evaluation.replaceAll('_',' ')}</h3>
+          {#if check.last_error}<p role="alert">Evaluation error: {check.last_error}. Any previous observation is retained.</p>{/if}
+          {#if issue}
+            <p>{issue.severity}: {issue.message}</p>
+            {#if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">Check help</a>{/if}
+          {:else}
+            <p class="quiet">No cached issue.</p>
+          {/if}
+          {#if check.identity.check_key==='completed_download_handling'&&(check.identity.scope==='tv'||check.identity.scope==='movies')}
+            <button onclick={()=>onsettings(check.identity.scope as MediaDomain)}>Open {check.identity.scope} completed-download settings</button>
+          {/if}
+          <details>
+            <summary>Diagnostics</summary>
+            <p>Check <code>{identity(check.identity)}</code></p>
+            {#if issue}<p>Reason <code>{issue.reason}</code></p>{/if}
+            <p>{check.checked_at===null?'Never evaluated':`Checked ${date(check.checked_at)}; observed generation ${check.observed_generation}, epoch ${check.observed_epoch}`}</p>
+            <p>Current generation {check.generation}; pending reason bits {check.pending_reasons}; due {date(check.due_at)}. Startup: {check.startup?'yes':'no'}; scheduled: {check.scheduled?'yes':'no'}.</p>
+          </details>
+        </article>
+      {:else}
+        {#if !displayedIssuesOnly}
+          <p>No checks on this page. Scoped summary above covers all registered checks.</p>
+        {:else if snapshot.summary.total && snapshot.summary.current!==snapshot.summary.total}
+          <p>No cached issues or failed checks to display. Clear the filter to review checks awaiting evaluation.</p>
+        {/if}
+      {/each}
+    </div>
+    <details><summary>Registry diagnostics</summary>
+      <p>Registered identities: {snapshot.coverage.identities.map(identity).join(', ')||'None'}</p><p>Pending generations: {snapshot.pending_keys.map(token=>`${identity(token.identity)}=${token.generation}`).join(', ')||'None recorded'}</p>
+    </details>
+    </section>
+    <details><summary>Lifecycle diagnostics</summary>
+    <section aria-label="Health lifecycle"><h2>Lifecycle</h2><dl><dt>Epoch</dt><dd>{snapshot.lifecycle.epoch}</dd><dt>Started</dt><dd>{date(snapshot.lifecycle.started_at)}</dd><dt>Grace phase</dt><dd>{snapshot.lifecycle.grace_phase}</dd><dt>Grace recheck due</dt><dd>{date(snapshot.lifecycle.grace_due_at)}</dd><dt>Next scheduled checks</dt><dd>{date(snapshot.lifecycle.next_scheduled_at)}</dd><dt>Last successful batch completion</dt><dd>{date(snapshot.lifecycle.last_batch_completed_at)} — selected work only, not all checks.</dd></dl><p>Grace expires only after its successful recheck, not merely when the due time passes.</p></section>
+    </details>
     <section aria-label="Global active health batch"><h2>Global active batch</h2>{#if snapshot.active_command}{@const batch=snapshot.active_command}<p>{batch.id}: {batch.status}. This batch is global, independent of the selected scope.</p><ul>{#each batch.members as member (identity(member.identity))}<li>{identity(member.identity)} — admitted {member.admitted_generation}, captured {member.captured_generation??'not yet'}</li>{/each}</ul><button disabled={mutating} onclick={()=>inspect(batch)}>Inspect active batch</button><button disabled={reading||mutating||!!unknown} onclick={()=>cancel(batch)}>Cancel entire active batch</button>{:else}<p>No active health batch recorded.</p>{/if}</section>
   {/if}
   <section aria-label="Health command history"><h2>Retained command history</h2><p>Membership filtered by {scope}. New work and retention can shift pages.</p><label>Health command status<select value={status} disabled={mutating} onchange={event=>{status=event.currentTarget.value as CommandStatus|'';historyOffset=0;history=null;changed();}}><option value="">All statuses</option>{#each ['queued','running','retry_wait','succeeded','failed','cancelled'] as state}<option value={state}>{state}</option>{/each}</select></label>{#if historyError}<p role="alert">History read failed: {historyError}. Retained history shown.</p>{/if}{#if history}<p>{history.total} matching retained batches.</p><ul>{#each history.items as command (command.id)}<li><button disabled={mutating} onclick={()=>inspect(command)}>Inspect batch {command.id}</button> {command.status} — {command.members.map(member=>identity(member.identity)).join(', ')}</li>{:else}<li>No batches on this page.</li>{/each}</ul><div class="controls"><button disabled={mutating||historyOffset===0} onclick={()=>{historyOffset=Math.max(0,historyOffset-20);history=null;changed();}}>Previous batches</button><button disabled={mutating||historyOffset+20>=history.total||historyOffset>=128} onclick={()=>{historyOffset=Math.min(128,historyOffset+20);history=null;changed();}}>Next batches</button><button disabled={mutating||historyOffset===0} onclick={()=>{historyOffset=0;history=null;changed();}}>Newest batches</button></div>{/if}</section>
@@ -91,5 +183,18 @@
   <section aria-label="Health diagnostic transitions"><h2>Diagnostic transitions — all scopes</h2><p>Bounded retained issue/restored events, not delivered notifications or a complete audit trail. Restored events describe the previous issue.</p>{#if gap}<p role="alert">Retention gap observed: earlier transitions are unavailable.</p>{/if}{#if transitionError}<p role="alert">Transition read failed: {transitionError}. Retained events shown.</p>{/if}{#if transitions}<p>Oldest retained: {transitions.oldest_retained_sequence??'none'}; latest: {transitions.latest_sequence??'none'}; showing after {cursor}.</p><ul>{#each transitions.items as event (event.event_id)}<li>#{event.sequence}: {event.kind} — {identity(event.issue.identity)}, {event.issue.severity}: {event.issue.message}; {date(event.created_at)}; {event.in_grace?'in grace':'outside grace'}. Batch {event.command_id}.</li>{:else}<li>No transitions on this page.</li>{/each}</ul><div class="controls"><button disabled={mutating||cursor===0} onclick={()=>{cursor=0;transitions=null;changed();}}>Oldest retained events</button><button disabled={mutating||transitions.latest_sequence===null||transitions.next_cursor>=transitions.latest_sequence} onclick={()=>{cursor=transitions!.next_cursor;transitions=null;changed();}}>Newer events</button></div>{/if}</section>
 </section>
 <style>
+  .issue-filter{margin-top:.5rem}
+  .issue-filter input[type="checkbox"]{min-width:24px;min-height:24px}
+  .checks{margin-top:.7rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:.5rem}
+  .checks article{background:white;margin:0;padding:.7rem;min-width:0}
+  .checks .problem{grid-column:1/-1;border-left:4px solid #ad630c}
+  .checks .critical{border-left-color:#a02837}
+  .checks h3,.checks p{margin:0 0 .25rem}
+  .checks h3{font-size:1rem}
+  .checks a{margin-right:.8rem}
+  .quiet,summary{font-size:.9rem;color:#395468}
+  summary{cursor:pointer;overflow-wrap:anywhere;padding-block:.45rem}
+  .more{font-weight:600}
+
   section{margin-block:1.5rem}article{border:1px solid #7776;border-radius:.4rem;padding:1rem;margin-block:.75rem}h3{overflow-wrap:anywhere}p,dd,li{overflow-wrap:anywhere}.controls{display:flex;gap:.75rem;flex-wrap:wrap;align-items:end}label{display:grid;gap:.3rem}button,select{min-height:2.5rem}dl{display:grid;grid-template-columns:minmax(8rem,1fr) 3fr;gap:.5rem}dd{margin:0}[role=alert]{border-left:3px solid #d98428;padding-left:.75rem}@media(max-width:600px){dl{grid-template-columns:1fr}dd{margin-bottom:.5rem}}
 </style>

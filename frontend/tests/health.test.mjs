@@ -57,8 +57,56 @@ test('manual health tracking reads bounded pages and verifies every requested ge
   for(failure of ['http','epoch','registry','missing'])assert.equal((await getHealthRequestObservation(page(0))).ok,false,failure);
   failure='';reads=0;assert.equal((await getHealthRequestObservation()).ok,true);assert.equal(reads,2);
   reads=0;assert.equal((await getHealthRequestObservation({...page(0),total:129})).ok,false);assert.equal(reads,0);
+  // 'all' selects a registry but can never identify an individual check (0042).
+  for(const scope of ['all','unregistered']) {
+   const invalid=structuredClone(page(0));
+   invalid.coverage.identities[0].scope=scope;
+   assert.equal((await getHealthRequestObservation(invalid)).ok,false);
+   assert.equal(reads,0,'Reject invalid registry scopes before loading further pages');
+  }
   const maximum=Array.from({length:128},(_,n)=>({...checks[0],identity:{scope:'tv',check_key:`bounded_${n}`}}));
   globalThis.fetch=async url=>{reads++;const offset=Number(new URL(url,'http://fixture.invalid').searchParams.get('offset'));return Response.json({...page(offset),total:128,coverage:{identities:maximum.map(check=>check.identity)},checks:maximum.slice(offset,offset+16)});};
   assert.equal((await getHealthRequestObservation()).data.checks.length,128);assert.equal(reads,8);
+ }finally{globalThis.fetch=old;}
+});
+test('health overview keeps scope, joins split issues and rejects incomplete reads',async()=>{
+ const {getHealthOverview}=await import('../src/lib/api.ts');
+ const identities=Array.from({length:17},(_,index)=>({scope:'movies',check_key:'check_'+index}));
+ const checks=identities.map((identity,index)=>({identity,last_error:index===4?'failed':null}));
+ const old=globalThis.fetch;
+ const urls=[];
+ let change='';
+ globalThis.fetch=async url=>{
+   urls.push(url);
+   const offset=Number(new URL(url,'http://fixture.invalid').searchParams.get('offset'));
+   const data={
+     offset,limit:16,total:17,coverage:{identities},lifecycle:{epoch:id},
+     checks:checks.slice(offset,offset+16),issues:[{identity:identities[offset]}],
+     summary:{total:17,non_ok:2,failed:1}
+   };
+   // Valid JSON null is still an incomplete page. A refresh must settle as a
+   // Result so the UI can report stale observations and continue polling.
+   if((change==='null first'&&!offset) || (change==='null later'&&offset))return Response.json(null);
+   if(offset) {
+     if(change==='missing')data.issues=[];
+     if(change==='bad check')data.checks=[null];
+     if(change==='bad coverage')data.coverage={identities:[null]};
+     if(change==='duplicate')data.issues.push(data.issues[0]);
+     if(change==='wrong page')data.issues[0].identity=identities[1];
+     if(change==='worker update')data.summary.non_ok=1;
+     if(change==='failure count')data.summary.failed=0;
+     if(change==='restart')data.lifecycle.epoch='new';
+     if(change==='unavailable')return new Response('{}',{status:503});
+   }
+   return Response.json(data);
+ };
+ try {
+   const overview=await getHealthOverview('movies');
+   assert.deepEqual(overview.data.issues.map(issue=>issue.identity),[identities[0],identities[16]]);
+   assert.deepEqual(overview.data.checks,checks);
+   assert.deepEqual(urls,[0,16].map(offset=>'/api/v1/health?scope=movies&limit=16&offset='+offset));
+   for(change of ['missing','bad check','bad coverage','duplicate','wrong page','worker update','failure count','restart','unavailable','null first','null later']) {
+     assert.equal((await getHealthOverview('movies')).ok,false,change);
+   }
  }finally{globalThis.fetch=old;}
 });

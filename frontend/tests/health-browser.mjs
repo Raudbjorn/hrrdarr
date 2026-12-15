@@ -1,4 +1,5 @@
 // Owned temporary API/worker + browser. Response overlays below test UI rendering, not detector truth.
+import { identities, identity, readHealth, checkAdmission, assertIssue, assertCoverage } from './health-inventory.mjs';
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
 import {join} from 'node:path';
@@ -16,87 +17,142 @@ const get=async path=>{const response=await page.request.get(origin+path);assert
 const idle=region=>until(()=>region.getAttribute('aria-busy'),value=>value==='false','Panel did not finish readback');
 const refresh=async()=>{await idle(health);await health.getByRole('button',{name:'Refresh health',exact:true}).click();await idle(health);};
 const openHealth=async()=>{await navigate(page, 'Health');await idle(health);};
-const run=async scope=>{await health.getByLabel('Health scope').selectOption(scope);await idle(health);const reply=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/health/commands'&&response.request().method()==='POST');await health.getByRole('button',{name:`Run ${scope} health checks`,exact:true}).click();const response=await reply;assert.equal(response.status(),202);return response.json();};
-// Reasoning: 0051 adds download_client_backoff to the nine existing keys per domain.
-// Reasoning: 0080 adds root_folder and mount_read_only per domain plus the movies-only collection_root_folder.
-const identities=['movies','tv'].flatMap(domain=>['completed_download_handling','download_client_backoff','download_client_communication','download_client_root_folder','indexer_download_client','indexer_failures','indexer_rss','indexer_search','indexer_status','mount_read_only','recycle_bin','remote_path_mapping','removed_metadata','root_folder'].map(key=>`${domain}:${key}`)).concat('movies:collection_root_folder').sort();
-const scopedChecks=domain=>domain==='tv'?14:15;
-const identity=check=>`${check.identity.scope}:${check.identity.check_key}`;
+const run=async scope=>{await health.getByLabel('Health scope').selectOption(scope);await idle(health);const reply=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/health/commands'&&response.request().method()==='POST');await health.getByRole('button',{name:`Run ${scope} health checks`,exact:true}).click();const response=await reply;assert.equal(response.status(),202);return checkAdmission(await response.json(),scope);};
 const issueFor=(snapshot,domain,key)=>snapshot.issues.find(issue=>identity(issue)===`${domain}:${key}`);
-// Reasoning: migrations 0053 (remote_path_mapping), 0059 (recycle_bin) and 0080 (five library root/mount checks) give 29 checks, exceeding the API's sixteen-row page; aggregate both pages for registry assertions.
-const fullHealth=async()=>{const first=await get('/api/v1/health');const second=await get('/api/v1/health?offset=16');return {...first,checks:[...first.checks,...second.checks],issues:[...first.issues,...second.issues]};};
-const current=async()=>{const snapshot=await until(fullHealth,snapshot=>snapshot.summary.current===29&&!snapshot.active_command,'All twenty-nine scoped checks did not become current');assert.equal(snapshot.summary.total,29);assert.deepEqual(snapshot.checks.map(identity).sort(),identities);assert.deepEqual(snapshot.coverage.identities.map(value=>`${value.scope}:${value.check_key}`).sort(),identities);for(const check of snapshot.checks){assert.equal(check.evaluation,'current');assert.equal(check.last_error,null);}return snapshot;};
-// Reasoning: with 29 checks the all-scope first page (movies first) no longer reaches TV communication; rows are read in their own scope.
+const fullHealth=()=>readHealth(get);
+const current=async()=>{
+ const snapshot=await until(fullHealth,s=>s.summary.current===identities.length&&!s.active_command&&
+   s.checks.every(c=>c.evaluation==='current'&&c.last_error===null),'All registered checks did not become current');
+ assert.equal(snapshot.issues.length,snapshot.summary.non_ok);
+ return snapshot;
+};
 const showScope=async scope=>{await health.getByLabel('Health scope').selectOption(scope);await idle(health);};
-const communicationRow=domain=>health.getByRole('article',{name:`${domain}:download_client_communication`,exact:true});
-const settings=async domain=>{await health.getByLabel('Health scope').selectOption('all');await idle(health);await health.getByRole('button',{name:`Open ${domain} completed-download settings`,exact:true}).click();await activity.getByText(`Opened ${domain} completed-download settings.`,{exact:true}).waitFor();await idle(activity);assert.equal(await master.getByLabel('Completed-download media').inputValue(),domain);};
+// Human-readable headings now carry the scope. Exact identifiers and reason codes
+// remain available under keyboard-accessible diagnostics.
+const communicationName=domain=>`${domain==='tv'?'TV':'Movies'} · download client communication`;
+const communicationRow=domain=>health.getByRole('article',{name:communicationName(domain),exact:true});
+const settings=async domain=>{await showScope(domain);await health.getByRole('button',{name:`Open ${domain} completed-download settings`,exact:true}).click();await activity.getByText(`Opened ${domain} completed-download settings.`,{exact:true}).waitFor();await idle(activity);assert.equal(await master.getByLabel('Completed-download media').inputValue(),domain);};
 const save=async enabled=>{await idle(activity);await master.getByLabel('Enable completed-download handling',{exact:true}).setChecked(enabled);await master.getByRole('button',{name:'Save completed-download handling',exact:true}).click();await activity.getByText('Completed-download domain setting saved.',{exact:true}).waitFor();await idle(activity);};
 const dismiss=async()=>{const buttons=health.getByRole('button',{name:/Dismiss request .* tracking/});const count=await buttons.count();assert.ok(count<=8);for(let n=0;n<count;n++)await buttons.first().click();assert.equal(await buttons.count(),0);};
 try{
  await page.goto(origin);await openHealth();let fresh=await current();assert.equal(fresh.issues.some(issue=>issue.identity.scope==='tv'&&issue.reason.startsWith('cdh_undefined')),true);assert.equal(issueFor(fresh,'movies','completed_download_handling'),undefined);await health.getByLabel('Health scope').selectOption('all');await idle(health);await refresh();
+ // The same check key can appear on different pages for both domains.
+ // An operator must see both issues together without submitting a new batch.
+ const allIssues=health.getByLabel('Show issues and failed checks across all pages');
+ // The checkbox itself needs a 24 CSS pixel target next to the scope picker.
+ const filterBox=await allIssues.boundingBox();
+ assert.ok(filterBox.width>=24 && filterBox.height>=24);
+ const beforeFilter=posts.length;
+ // The default view must include later-page issues without a filter click.
+ assert.ok(await allIssues.isChecked());
+ await health.getByRole('heading',{name:'Issues and failed checks',exact:true}).waitFor();
+ await health.getByText(/cached issues across this scope/).waitFor();
+ // Command history and manual request articles are separate from check cards.
+ const coverage=health.getByRole('region',{name:'Registered check coverage'});
+ assert.equal(await coverage.getByRole('article').count(),fresh.issues.length);
+ for(const domain of ['tv','movies'])await communicationRow(domain).waitFor();
+ assert.equal(await health.getByRole('button',{name:'Next checks'}).count(),0);
+ // Controlled response on page two. A malformed read must preserve both
+ // domains' observations, report staleness and allow the next refresh.
+ const laterPage=url=>url.pathname==='/api/v1/health' && url.searchParams.get('offset')==='16';
+ await page.route(laterPage,route=>route.fulfill({contentType:'application/json',body:'null'}));
+ const staleRead=health.getByRole('alert').filter({hasText:'Retained observations may be stale.'});
+ await refresh();
+ await staleRead.waitFor();
+ for(const domain of ['tv','movies'])await communicationRow(domain).waitFor();
+ await page.unroute(laterPage);
+ await refresh();
+ await staleRead.waitFor({state:'detached'});
+ console.log('PASS controlled page two read failure preserved both domains and recovered');
+ await allIssues.uncheck();await idle(health);
+ // A failed change to the cross-page filter must keep page two readable under its own heading.
+ await coverage.getByRole('button',{name:'Next checks'}).click();await idle(health);
+ const pageTwo=await coverage.getByRole('article').allTextContents();
+ assert.ok(pageTwo.length);
+ await page.route(laterPage,route=>route.fulfill({status:503,json:{error:{code:'owned',message:'Page two unavailable'}}}));
+ await allIssues.check();await staleRead.waitFor();
+ assert.equal(await coverage.getByRole('heading',{name:'All checks',exact:true}).count(),1);
+ assert.equal(await coverage.getByText(/^Page 2 of /).count(),1);
+ assert.deepEqual(await coverage.getByRole('article').allTextContents(),pageTwo);
+ await page.unroute(laterPage);await refresh();await staleRead.waitFor({state:'detached'});
+ await coverage.getByRole('heading',{name:'Issues and failed checks',exact:true}).waitFor();
+ for(const domain of ['tv','movies'])await communicationRow(domain).waitFor();
+ await allIssues.uncheck();await idle(health);
+ // Check exact UI membership on every page against the migration inventory.
+ for(const scope of ['all','tv','movies']){
+  if(scope!=='all')await showScope(scope);
+  await assertCoverage(health,scope);
+ }
+ assert.equal(posts.length,beforeFilter);
  for(const domain of ['tv','movies']){
   await showScope(domain);const warning=issueFor(fresh,domain,'download_client_communication');assert.equal(warning.reason,'download_client_none_available');assert.equal(warning.severity,'warning');assert.equal(warning.compatibility_type,'DownloadClientCheck');
-  await communicationRow(domain).getByText(`warning: ${warning.message} (${warning.reason})`,{exact:true}).waitFor();assert.equal(await communicationRow(domain).getByRole('link',{name:'Check help'}).getAttribute('href'),`https://wiki.servarr.com/${domain==='tv'?'sonarr':'radarr'}/system#no-download-client-is-available`);
+  await assertIssue(communicationRow(domain),warning);assert.equal(await communicationRow(domain).getByRole('link',{name:'Check help'}).getAttribute('href'),`https://wiki.servarr.com/${domain==='tv'?'sonarr':'radarr'}/system#no-download-client-is-available`);
  }
- // Reasoning: scoped fourteen/fifteen-check tracking fits one UI page; all twenty-nine cannot be verified on a sixteen-row page.
+ // A retained issue comes before clean checks. Diagnostics must stay reachable by keyboard.
+ const cards=health.getByRole('region',{name:'Registered check coverage'}).getByRole('article');
+ assert.ok((await cards.first().innerText()).includes('warning:') || (await cards.first().innerText()).includes('error:'));
+ const communication=communicationRow('movies');
+ const diagnostics=communication.locator('summary');
+ await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor();
+ await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor({state:'hidden'});
+ // The combined registry spans two API pages. Tracking requires every requested generation.
  await run('movies');await current();await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();
  // First lazy Activity mount, both domains, equal-true explicit save and observed issue/restore.
  for(const domain of ['movies','tv']){
   const before=posts.length;await settings(domain);assert.equal(posts.length,before,'Navigation must not mutate settings');
   assert.equal((await get(`/api/v1/${domain}/completed-download-handling`)).defined,false);
   await save(true);assert.equal((await get(`/api/v1/${domain}/completed-download-handling`)).defined,true);
-  await openHealth();await run(domain);await current();await refresh();assert.equal(issueFor(await get('/api/v1/health'),domain,'completed_download_handling'),undefined);
-  await settings(domain);await save(false);await openHealth();await run(domain);await current();await refresh();assert.equal((await get('/api/v1/health')).issues.some(issue=>issue.identity.scope===domain&&issue.reason==='cdh_disabled'),true);
+  await openHealth();await run(domain);await current();await refresh();assert.equal(issueFor(await fullHealth(),domain,'completed_download_handling'),undefined);
+  await settings(domain);await save(false);await openHealth();await run(domain);await current();await refresh();assert.equal((await fullHealth()).issues.some(issue=>issue.identity.scope===domain&&issue.reason==='cdh_disabled'),true);
   await settings(domain);await save(true);await openHealth();await run(domain);await current();await refresh();await dismiss();
  }
  // Dirty refusal retains domain and draft; explicit acceptance reaches requested domain.
  await settings('tv');await master.getByLabel('Enable completed-download handling',{exact:true}).uncheck();await openHealth();acceptDialogs=false;
- await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Settings navigation declined; previous domain and drafts retained.',{exact:true}).waitFor();assert.equal(await master.getByLabel('Completed-download media').inputValue(),'tv');assert.equal(await master.getByLabel('Enable completed-download handling',{exact:true}).isChecked(),false);
+ await showScope('movies');await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Settings navigation declined; previous domain and drafts retained.',{exact:true}).waitFor();assert.equal(await master.getByLabel('Completed-download media').inputValue(),'tv');assert.equal(await master.getByLabel('Enable completed-download handling',{exact:true}).isChecked(),false);
  acceptDialogs=true;await openHealth();await settings('movies');assert.equal(await master.getByLabel('Enable completed-download handling',{exact:true}).isChecked(),true);
  // Delay an Activity read; an external request must wait, not disappear.
  let releaseRead,readStarted;const gate=new Promise(resolve=>releaseRead=resolve),started=new Promise(resolve=>readStarted=resolve);held.push(releaseRead);let holdRead=true;
  await page.route('**/api/v1/commands?*',async route=>{if(!holdRead)return route.continue();holdRead=false;const response=await route.fetch();readStarted();await gate;await route.fulfill({response});});
- await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await Promise.race([started,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Activity gate not entered')),20000))]);await openHealth();await health.getByRole('button',{name:'Open tv completed-download settings',exact:true}).click();await activity.getByText('Waiting to open tv completed-download settings until current work finishes.',{exact:true}).waitFor();releaseRead();await activity.getByText('Opened tv completed-download settings.',{exact:true}).waitFor();await idle(activity);await page.unroute('**/api/v1/commands?*');
+ await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await Promise.race([started,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Activity gate not entered')),20000))]);await openHealth();await showScope('tv');await health.getByRole('button',{name:'Open tv completed-download settings',exact:true}).click();await activity.getByText('Waiting to open tv completed-download settings until current work finishes.',{exact:true}).waitFor();releaseRead();await activity.getByText('Opened tv completed-download settings.',{exact:true}).waitFor();await idle(activity);await page.unroute('**/api/v1/commands?*');
  // Unknown settings write blocks Health navigation until explicit Activity readback.
  const masterPattern='**/api/v1/tv/completed-download-handling';await page.route(masterPattern,async route=>{if(route.request().method()!=='PUT')return route.continue();assert.equal((await route.fetch()).status(),200);await route.abort('failed');});
- await master.getByLabel('Enable completed-download handling',{exact:true}).uncheck();await master.getByRole('button',{name:'Save completed-download handling',exact:true}).click();await activity.getByRole('alert').filter({hasText:'The request may have committed. Related writes'}).waitFor();await page.unroute(masterPattern);await openHealth();await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Settings navigation refused: resolve the unknown write outcome, then request navigation again.',{exact:true}).waitFor();assert.equal(await master.getByLabel('Completed-download media').inputValue(),'tv');await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);await save(true);await openHealth();await current();
+ await master.getByLabel('Enable completed-download handling',{exact:true}).uncheck();await master.getByRole('button',{name:'Save completed-download handling',exact:true}).click();await activity.getByRole('alert').filter({hasText:'The request may have committed. Related writes'}).waitFor();await page.unroute(masterPattern);await openHealth();await showScope('movies');await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Settings navigation refused: resolve the unknown write outcome, then request navigation again.',{exact:true}).waitFor();assert.equal(await master.getByLabel('Completed-download media').inputValue(),'tv');await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);await save(true);await openHealth();await current();
  // One owned shared client, with distinct TV/movie categories.
  const scope=category=>({category,imported_category:null,recent_priority:0,older_priority:0});
  const created=await page.request.post(origin+'/api/v1/providers',{data:{name:'Health browser client',enabled:true,priority:1,settings:{implementation:'qbittorrent',endpoint:remote,tv:scope('tv'),movies:scope('movies')},credentials:{kind:'username_password',username:'fixture-user',password:'fixture-good'}}});assert.equal(created.status(),201,await created.text());await current();
  const provider=await created.json();
  // Real category-scoped item probes restore both no-client warnings; this is not an overlay.
  await run('all');let healthy=await current();await refresh();await dismiss();
- for(const domain of ['tv','movies']){await showScope(domain);assert.equal(issueFor(healthy,domain,'download_client_communication'),undefined);await communicationRow(domain).getByRole('heading',{name:`${domain}:download_client_communication — current`,exact:true}).waitFor();await communicationRow(domain).getByText('No cached issue on this check; evaluation state determines freshness.',{exact:true}).waitFor();}
+ for(const domain of ['tv','movies']){await showScope(domain);assert.equal(issueFor(healthy,domain,'download_client_communication'),undefined);await communicationRow(domain).getByRole('heading',{name:`${communicationName(domain)} — current`,exact:true}).waitFor();await communicationRow(domain).getByText('No cached issue.',{exact:true}).waitFor();}
  // Mode1 returns503 only from the actual item-list endpoint, after successful auth/version.
  // CDH uses client_status (preferences/categories), not test_connection or item-list probing.
  // Item-only503 therefore leaves both CDH checks current/healthy and communication current/Error.
  assert.equal((await page.request.post(remote+'/fixture-mode?mode=1')).status(),204);await run('all');
  const failed=await until(fullHealth,snapshot=>!snapshot.active_command&&['tv','movies'].every(domain=>issueFor(snapshot,domain,'download_client_communication')?.reason==='download_client_communication_failed'),'Both scoped item-list failures were not published');
- // Reasoning: 0080 adds five checks (24 -> 29 total; tv 14, movies 15 per scope); counts below follow the registry.
- assert.equal(failed.summary.total,29);assert.deepEqual(failed.checks.map(identity).sort(),identities);for(const domain of ['tv','movies']){assert.equal(failed.checks.find(check=>identity(check)===`${domain}:completed_download_handling`).evaluation,'current');assert.equal(issueFor(failed,domain,'completed_download_handling'),undefined);}assert.equal(failed.summary.current,29);assert.equal(failed.summary.failed,0);// Reasoning: both absent-indexer errors remain alongside the two communication errors.
+ assert.equal(failed.summary.total,identities.length);assert.deepEqual(failed.checks.map(identity).sort(),identities);for(const domain of ['tv','movies']){assert.equal(failed.checks.find(check=>identity(check)===`${domain}:completed_download_handling`).evaluation,'current');assert.equal(issueFor(failed,domain,'completed_download_handling'),undefined);}assert.equal(failed.summary.current,29);assert.equal(failed.summary.failed,0);// Reasoning: both absent-indexer errors remain alongside the two communication errors.
  // Reasoning: since 0053 each domain also reports remote_path_mapping path_output_local_unavailable, because the mock client advertises a save path that does not exist locally.
  assert.equal(failed.summary.non_ok,6);
  for(const domain of ['tv','movies']){
   const issue=issueFor(failed,domain,'download_client_communication');assert.equal(issue.severity,'error');assert.equal(issue.compatibility_type,'DownloadClientCheck');assert.equal(failed.checks.find(check=>identity(check)===`${domain}:download_client_communication`).evaluation,'current');
   assert.equal(issue.message,`Unable to retrieve items from download client Health browser client (${provider.id}). Review its connection, authentication and protocol settings.`);assert.equal(issue.message.includes('PRIVATE_FIXTURE'),false);assert.equal(issue.message.includes(remote),false);
   await health.getByLabel('Health scope').selectOption(domain);await idle(health);await refresh();
-  const scoped=await get(`/api/v1/health?scope=${domain}`);assert.equal(scoped.summary.total,scopedChecks(domain));assert.deepEqual(scoped.checks.map(identity).sort(),identities.filter(value=>value.startsWith(`${domain}:`)));
-  await communicationRow(domain).getByText(`error: ${issue.message} (${issue.reason})`,{exact:true}).waitFor();assert.equal(await communicationRow(domain).getByRole('link',{name:'Check help'}).getAttribute('href'),`https://wiki.servarr.com/${domain==='tv'?'sonarr':'radarr'}/system#unable-to-communicate-with-download-client`);assert.equal(await communicationRow(domain==='tv'?'movies':'tv').count(),0);
+  await readHealth(get,domain);
+  await assertIssue(communicationRow(domain),issue);assert.equal(await communicationRow(domain).getByRole('link',{name:'Check help'}).getAttribute('href'),`https://wiki.servarr.com/${domain==='tv'?'sonarr':'radarr'}/system#unable-to-communicate-with-download-client`);assert.equal(await communicationRow(domain==='tv'?'movies':'tv').count(),0);
  }
  assert.equal((await page.request.post(remote+'/fixture-mode?mode=0')).status(),204);await run('all');healthy=await current();await refresh();await dismiss();
- for(const domain of ['tv','movies']){await showScope(domain);assert.equal(issueFor(healthy,domain,'download_client_communication'),undefined);await communicationRow(domain).getByRole('heading',{name:`${domain}:download_client_communication — current`,exact:true}).waitFor();await communicationRow(domain).getByText('No cached issue on this check; evaluation state determines freshness.',{exact:true}).waitFor();}
- console.log('PASS actual API: ten scoped registry identities; TV/movie communication Warning→healthy→named-client Error→healthy; scoped help links; item-only failure leaves both CDH checks current/healthy');
+ for(const domain of ['tv','movies']){await showScope(domain);assert.equal(issueFor(healthy,domain,'download_client_communication'),undefined);await communicationRow(domain).getByRole('heading',{name:`${communicationName(domain)} — current`,exact:true}).waitFor();await communicationRow(domain).getByText('No cached issue.',{exact:true}).waitFor();}
+ console.log('PASS actual API: all scoped registry identities; TV/movie communication Warning→healthy→named-client Error→healthy; scoped help links; item-only failure leaves both CDH checks current/healthy');
  // Shared provider write and child policy write cannot be bypassed by Health navigation.
  await navigate(page, 'Providers');await page.getByRole('button').filter({hasText:'Health browser client'}).click();await page.getByLabel('Name',{exact:true}).fill('Health browser client edited');
  let releaseProvider,providerStarted;const providerGate=new Promise(resolve=>releaseProvider=resolve),providerBegun=new Promise(resolve=>providerStarted=resolve);held.push(releaseProvider);
  const providerPattern=`**/api/v1/providers/${provider.id}`;
  await page.route(providerPattern,async route=>{if(route.request().method()!=='PUT')return route.continue();const response=await route.fetch();assert.equal(response.status(),200);providerStarted();await providerGate;await route.fulfill({response});});
- await page.getByRole('button',{name:'Save and enable',exact:true}).click();await Promise.race([providerBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Provider gate not entered')),20000))]);await openHealth();await health.getByLabel('Health scope').selectOption('all');await idle(health);await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Waiting to open movies completed-download settings until current work finishes.',{exact:true}).waitFor();releaseProvider();await activity.getByText('Opened movies completed-download settings.',{exact:true}).waitFor();await idle(activity);await page.unroute(providerPattern);
+ await page.getByRole('button',{name:'Save and enable',exact:true}).click();await Promise.race([providerBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Provider gate not entered')),20000))]);await openHealth();await showScope('movies');await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Waiting to open movies completed-download settings until current work finishes.',{exact:true}).waitFor();releaseProvider();await activity.getByText('Opened movies completed-download settings.',{exact:true}).waitFor();await idle(activity);await page.unroute(providerPattern);
  await activity.getByLabel('Download client').selectOption(provider.id);await idle(activity);
  const child=page.getByRole('region',{name:'Completed downloads',exact:true});
  let releaseChild,childStarted;const childGate=new Promise(resolve=>releaseChild=resolve),childBegun=new Promise(resolve=>childStarted=resolve);held.push(releaseChild);const policyPattern=`**/api/v1/download-processing/policies/${provider.id}/movies`;
  await page.route(policyPattern,async route=>{if(route.request().method()!=='PUT')return route.continue();const response=await route.fetch();assert.equal(response.status(),200);childStarted();await childGate;await route.fulfill({response});});
- await child.getByLabel('Completed-download imports',{exact:true}).selectOption('off');await child.getByRole('button',{name:'Save import policy',exact:true}).click();await Promise.race([childBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Child gate not entered')),20000))]);await openHealth();await health.getByRole('button',{name:'Open tv completed-download settings',exact:true}).click();await activity.getByText('Waiting to open tv completed-download settings until current work finishes.',{exact:true}).waitFor();await until(async()=>await activity.getByText('Reading activity…',{exact:true}).count()===0&&await child.getByText('Reading processing status…',{exact:true}).count()===0,Boolean,'Resumed settings/status reads did not finish');releaseChild();await activity.getByText('Opened tv completed-download settings.',{exact:true}).waitFor();await idle(activity);await page.unroute(policyPattern);await openHealth();await current();
+ await child.getByLabel('Completed-download imports',{exact:true}).selectOption('off');await child.getByRole('button',{name:'Save import policy',exact:true}).click();await Promise.race([childBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Child gate not entered')),20000))]);await openHealth();await showScope('tv');await health.getByRole('button',{name:'Open tv completed-download settings',exact:true}).click();await activity.getByText('Waiting to open tv completed-download settings until current work finishes.',{exact:true}).waitFor();await until(async()=>await activity.getByText('Reading activity…',{exact:true}).count()===0&&await child.getByText('Reading processing status…',{exact:true}).count()===0,Boolean,'Resumed settings/status reads did not finish');releaseChild();await activity.getByText('Opened tv completed-download settings.',{exact:true}).waitFor();await idle(activity);await page.unroute(policyPattern);await openHealth();await current();
  // A child write owns the readback slot: a navigation request waits and no parent read may begin while the
  // accepted write is in flight. When the child's own (owned) reload then fails, the unknown outcome must refuse
  // navigation, retain the old domain, and require explicit readback plus a new navigation request.
@@ -106,7 +162,7 @@ try{
  const racePolicy=`**/api/v1/download-processing/policies/${provider.id}/tv`;let holdResume=false;
  await page.route(racePolicy,async route=>{if(route.request().method()!=='PUT')return route.continue();const response=await route.fetch();assert.equal(response.status(),200);raceWriteStarted();await raceWriteGate;await route.fulfill({response});});
  await page.route('**/api/v1/commands?*',async route=>{if(!holdResume)return route.continue();holdResume=false;raceReadStarted();await raceReadGate;await route.fulfill({status:503,contentType:'application/json',body:'{"error":"readback_unavailable"}'});});
- await child.getByLabel('Completed-download imports',{exact:true}).selectOption('off');await child.getByRole('button',{name:'Save import policy',exact:true}).click();await Promise.race([raceWriteBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Race write gate not entered')),20000))]);await openHealth();holdResume=true;await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Waiting to open movies completed-download settings until current work finishes.',{exact:true}).waitFor();await new Promise(resolve=>setTimeout(resolve,1500));assert.equal(holdResume,true,'A parent read began while the child write was in flight');releaseRaceWrite();await Promise.race([raceReadBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Owned reload read gate not entered')),20000))]);releaseRaceRead();await child.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();await activity.getByText('Settings navigation refused: resolve the unknown write outcome, then request navigation again.',{exact:true}).waitFor();assert.equal(await master.getByLabel('Completed-download media').inputValue(),'tv');await page.unroute(racePolicy);await page.unroute('**/api/v1/commands?*');await idle(activity);
+ await child.getByLabel('Completed-download imports',{exact:true}).selectOption('off');await child.getByRole('button',{name:'Save import policy',exact:true}).click();await Promise.race([raceWriteBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Race write gate not entered')),20000))]);await openHealth();holdResume=true;await showScope('movies');await health.getByRole('button',{name:'Open movies completed-download settings',exact:true}).click();await activity.getByText('Waiting to open movies completed-download settings until current work finishes.',{exact:true}).waitFor();await new Promise(resolve=>setTimeout(resolve,1500));assert.equal(holdResume,true,'A parent read began while the child write was in flight');releaseRaceWrite();await Promise.race([raceReadBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Owned reload read gate not entered')),20000))]);releaseRaceRead();await child.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();await activity.getByText('Settings navigation refused: resolve the unknown write outcome, then request navigation again.',{exact:true}).waitFor();assert.equal(await master.getByLabel('Completed-download media').inputValue(),'tv');await page.unroute(racePolicy);await page.unroute('**/api/v1/commands?*');await idle(activity);
  await child.getByRole('button',{name:'Check processing status',exact:true}).click();await child.getByText('Saved policy and related settings checked. Review before another action.',{exact:true}).waitFor();await idle(activity);await openHealth();await settings('movies');await openHealth();await current();
  assert.equal((await page.request.post(remote+'/fixture-mode?mode=3')).status(),204);
  await run('all');await until(fullHealth,snapshot=>snapshot.active_command?.status==='running','No running owned health probe');
@@ -126,14 +182,14 @@ try{
  if(shots){await page.screenshot({path:join(shots,'health-desktop.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:join(shots,'health-mobile.png'),fullPage:true});await page.setViewportSize({width:1280,height:720});}
  console.log('PASS actual API: both-domain observations/settings, equal true save, dirty/busy/unknown navigation, running/pending/cancel, lost admission');
  // Controlled response overlays: these establish rendering/race behavior only.
- // Keep the tracked request within this page while testing epoch mismatch/restoration overlays.
+ // Only overlay the displayed scope. Keep the full, real all-scope generation readback.
  await run('movies');await current();await refresh();
  const base=await get('/api/v1/health?scope=movies');let overlay=structuredClone(base);const healthPattern='**/api/v1/health?*';
- await page.route(healthPattern,route=>route.fulfill({json:overlay}));
+ await page.route(healthPattern,route=>new URL(route.request().url()).searchParams.get('scope')==='all'?route.continue():route.fulfill({json:overlay}));
  overlay.lifecycle.epoch='00000000-0000-4000-8000-000000000001';await refresh();await health.getByText('Not yet verified — requested checks are pending, stale, failed, or not yet observed.',{exact:true}).waitFor();overlay=structuredClone(base);await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();await dismiss();
  overlay.summary={total:6,current:1,never_run:2,stale:3,failed:2,non_ok:2};overlay.total=6;overlay.active_command=null;overlay.lifecycle.schedule_error='health_invariant';overlay.lifecycle.grace_phase='pending';overlay.lifecycle.grace_due_at=1;
  overlay.checks=['never_run','pending','running','stale','failed','current'].map((evaluation,n)=>({...base.checks[0],identity:{scope:n%2?'tv':'movies',check_key:`render_${n}`},evaluation,checked_at:n<3?null:base.checks[0].checked_at,observed_generation:n<3?null:base.checks[0].observed_generation,last_error:n===4?'owned_failed_probe':null}));overlay.coverage.identities=overlay.checks.map(check=>check.identity);overlay.issues=[{...base.issues[0],identity:overlay.checks[4].identity,severity:'warning',reason:'retained',message:'<script>unsafe</script> retained warning',wiki_url:'javascript:alert(1)',compatibility_type:'fixture'}];
- await refresh();await health.getByText('Scheduler error: health_invariant',{exact:true}).waitFor();for(const evaluation of ['never_run','pending','running','stale','failed','current'])await health.getByRole('heading',{name:new RegExp(`— ${evaluation}$`)}).waitFor();assert.equal(await health.getByRole('link',{name:'Check help'}).count(),0);assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);await health.getByText('warning: <script>unsafe</script> retained warning (retained)',{exact:true}).waitFor();
+ await refresh();await health.getByText('Scheduler error: health_invariant',{exact:true}).waitFor();for(const evaluation of ['never_run','pending','running','stale','failed','current'])await health.getByRole('heading',{name:new RegExp(`— ${evaluation.replaceAll('_',' ')}$`)}).waitFor();assert.equal(await health.getByRole('link',{name:'Check help'}).count(),0);assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);await health.getByText('warning: <script>unsafe</script> retained warning',{exact:true}).waitFor();
  // Empty page cannot hide nonzero scoped summary; zero system registry is never green.
  overlay.checks=[];overlay.issues=[];await refresh();await health.getByText('No checks on this page. Scoped summary above covers all registered checks.',{exact:true}).waitFor();assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);
  overlay.summary={total:0,current:0,never_run:0,stale:0,failed:0,non_ok:0};overlay.total=0;overlay.coverage.identities=[];await health.getByLabel('Health scope').selectOption('system');await idle(health);await health.getByText('No registered checks in this scope.',{exact:true}).waitFor();assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);
@@ -143,7 +199,7 @@ try{
  // A delayed old scope response cannot replace the new selection, nor wedge the busy flag.
  let releaseHealth,healthStarted;const healthGate=new Promise(resolve=>releaseHealth=resolve),healthBegun=new Promise(resolve=>healthStarted=resolve);held.push(releaseHealth);let holdHealth=true;
  await page.route(healthPattern,async route=>{if(!holdHealth)return route.continue();holdHealth=false;const response=await route.fetch();healthStarted();await healthGate;await route.fulfill({response});});
- await health.getByRole('button',{name:'Refresh health',exact:true}).click();await Promise.race([healthBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Health gate not entered')),20000))]);await health.getByLabel('Health scope').selectOption('movies');await navigate(page, 'Library');releaseHealth();await page.waitForTimeout(300);assert.equal(await health.isVisible(),false);await openHealth();await idle(health);await health.getByRole('heading',{name:'movies coverage',exact:true}).waitFor();assert.equal(await health.getByRole('article',{name:'tv:completed_download_handling',exact:true}).count(),0);await page.unroute(healthPattern);
+ await health.getByRole('button',{name:'Refresh health',exact:true}).click();await Promise.race([healthBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Health gate not entered')),20000))]);await health.getByLabel('Health scope').selectOption('movies');await navigate(page, 'Library');releaseHealth();await page.waitForTimeout(300);assert.equal(await health.isVisible(),false);await openHealth();await idle(health);await health.getByRole('heading',{name:'Movies',exact:true}).waitFor();assert.equal(await health.getByRole('article',{name:'TV · completed download handling',exact:true}).count(),0);await page.unroute(healthPattern);
  // Hide panel after completed reads, then wait past one poll interval: no hidden polling.
  let reads=0;page.on('request',request=>{if(new URL(request.url()).pathname==='/api/v1/health')reads++;});await navigate(page, 'Library');await page.waitForTimeout(500);const hiddenReads=reads;await page.waitForTimeout(5500);assert.equal(reads,hiddenReads);await openHealth();assert.ok(reads>hiddenReads);
  // Global diagnostic discontinuity remains visible even after a later no-gap page.
@@ -162,7 +218,7 @@ try{
  const checks=Array.from({length:128},(_,n)=>({...base.checks[0],identity:{scope:'tv',check_key:`bounded_${n}`}}));
  await page.route(healthPattern,route=>{const offset=Number(new URL(route.request().url()).searchParams.get('offset'));assert.ok(offset>=0&&offset<=127);return route.fulfill({json:{...base,total:128,offset,limit:16,active_command:null,checks:checks.slice(offset,offset+16),issues:[],coverage:{registered_only:true,identities:checks.map(check=>check.identity)},summary:{total:128,current:128,never_run:0,stale:0,failed:0,non_ok:0}}});});
  await health.getByLabel('Health scope').selectOption('all');await idle(health);await refresh();
- for(let n=0;n<8;n++){assert.equal(await health.getByRole('article').count(),16);await health.getByText(`Check offset ${n*16}; up to 16 per page.`,{exact:true}).waitFor();if(n<7){await health.getByRole('button',{name:'Next checks',exact:true}).click();await idle(health);}}
+ for(let n=0;n<8;n++){assert.equal(await health.getByRole('article').count(),16);await health.getByText(`Page ${n+1} of 8`,{exact:true}).waitFor();if(n<7){await health.getByRole('button',{name:'Next checks',exact:true}).click();await idle(health);}}
  assert.equal(await health.getByRole('button',{name:'Next checks',exact:true}).isDisabled(),true);await page.unroute(healthPattern);await health.getByLabel('Health scope').selectOption('tv');await idle(health);
  // Retained 128 terminal batches plus one active batch: final partial history page stays reachable.
  await page.route('**/api/v1/health/commands?*',route=>{const offset=Number(new URL(route.request().url()).searchParams.get('offset'));assert.ok(offset<=128);return route.fulfill({json:{total:129,offset,limit:20,items:Array.from({length:Math.min(20,129-offset)},(_,n)=>({...recorded,id:`00000000-0000-4000-8000-${String(n+offset).padStart(12,'0')}`}))}});});
@@ -175,11 +231,12 @@ try{
  // Real hc.034/hc.035 detectors: the owned seed declares /owned-collections/{tv,movies} roots that do not exist on this host.
  await page.setViewportSize({width:1280,height:900});const seeded=await page.request.post(origin+'/api/fixture/collections-seed',{data:{}});assert.equal(seeded.status(),200,await seeded.text());
  const rootAdmission=await run('tv');const rootToken=rootAdmission.selection.find(token=>token.identity.check_key==='root_folder');assert.ok(rootToken,'TV admission must include root_folder');
- const rooted=await until(()=>get('/api/v1/health?scope=tv'),s=>!s.active_command&&s.checks.some(check=>check.identity.check_key==='root_folder'&&check.evaluation==='current'&&check.observed_generation>=rootToken.generation),'TV root folder observation did not become current');
+ const rooted=await until(()=>readHealth(get,'tv'),s=>!s.active_command&&s.checks.some(check=>check.identity.check_key==='root_folder'&&check.evaluation==='current'&&check.observed_generation>=rootToken.generation),'TV root folder observation did not become current');
  const rootIssue=issueFor(rooted,'tv','root_folder');assert.equal(rootIssue.severity,'error');assert.equal(rootIssue.reason,'root_folder_missing');assert.equal(rootIssue.compatibility_type,'RootFolderCheck');
  assert.equal(rootIssue.message,'Missing root folder: /owned-collections/tv (not found; 1 series, e.g. Autotag Series). Restore the folder or its mount, correct its permissions, or move the affected series; hrrdarr never creates library root folders.');
  assert.equal(issueFor(rooted,'tv','mount_read_only'),undefined,'An absent series folder has no backing mount to report');
- await refresh();const rootRow=health.getByRole('article',{name:'tv:root_folder',exact:true});await rootRow.getByText(`error: ${rootIssue.message} (${rootIssue.reason})`,{exact:true}).waitFor();
+ // Find the missing TV root through the real issue overview after restoring the filter.
+ await allIssues.check();await idle(health);await refresh();const rootRow=health.getByRole('article',{name:'TV · root folder',exact:true});await assertIssue(rootRow,rootIssue);
  assert.equal(await rootRow.getByRole('link',{name:'Check help'}).getAttribute('href'),'https://wiki.servarr.com/sonarr/system#missing-root-folder');assert.deepEqual(errors,[]);
  console.log('PASS actual API: hc.034 missing TV root folder Error rendered with message and help link; hc.035 mount check healthy for an absent folder');
 }catch(error){console.error('PAGESTATE', (await page.locator('body').innerText()).slice(0,10000));console.error('PAGEERRORS',errors);throw error;}finally{for(const release of held)release();await page.unrouteAll({behavior:'wait'});await browser.close();}
