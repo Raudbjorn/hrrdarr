@@ -663,7 +663,7 @@ export type LegacyRenameItem = { item_id: number, command_id: string,
  */
 media_type: MediaDomain, owner_id: number, kind: RenameEventKind, file_id: number | null, old_path: string, new_path: string, device: number | null, inode: number | null, sidecars: Array<LegacySidecar>, layout: LegacyLayout, layout_error: string | null,
 /**
- * The owning command's current `items_failed` (the old binary counted this attempt).
+ * The owning command's current `items_failed`.
  */
 command_items_failed: number,
 /**
