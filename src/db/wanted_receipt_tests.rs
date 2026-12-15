@@ -29,8 +29,17 @@ async fn rows(c: &Connection, table: &str) -> Result<Vec<Vec<libsql::Value>>, Er
     } else {
         "rowid"
     };
+    // 0101 moves original_language after runtime. Compare all series fields in predecessor order.
+    let columns = if table == "series" {
+        "id,tvdb_id,title,year,path,poster,monitored,original_language,network,original_country,status,genres_json,runtime"
+    } else {
+        "*"
+    };
     let mut cursor = c
-        .query(&format!("SELECT * FROM {table} ORDER BY {order}"), ())
+        .query(
+            &format!("SELECT {columns} FROM {table} ORDER BY {order}"),
+            (),
+        )
         .await?;
     let mut values = Vec::new();
     while let Some(row) = cursor.next().await? {

@@ -440,6 +440,10 @@ pub fn router(db: Arc<Database>) -> Router {
         .route("/api/v1/movies", get(list).post(create))
         .route("/api/v1/movies/bulk", put(bulk))
         .route("/api/v1/movies/editor", put(editor))
+        .route(
+            "/api/v1/movies/{id}/alternative-titles",
+            get(alternative_titles),
+        )
         .route("/api/v1/movies/{id}", get(detail).put(update))
         .with_state(Context {
             db,
@@ -710,6 +714,41 @@ async fn detail(
     .ok_or_else(missing)?;
     tx.commit().await?;
     Ok(Json(item))
+}
+async fn alternative_titles(
+    query: RawQuery,
+    State(ctx): State<Context>,
+    Path(raw): Path<String>,
+) -> Result<Json<Vec<String>>> {
+    no_query(query)?;
+    let id = positive(raw.parse().map_err(|_| bad("Invalid library id"))?)?;
+    let c = ctx.db.connect().await?;
+    // The left join distinguishes a movie without aliases from a missing library movie.
+    let mut rows = c
+        .query(
+            "SELECT a.title FROM movies m LEFT JOIN movie_alternative_titles a
+             ON a.metadata_id=m.metadata_id WHERE m.id=? ORDER BY a.title LIMIT 65",
+            [id],
+        )
+        .await?;
+    let mut titles = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let Some(title) = row.get::<Option<String>>(0)? else {
+            return Ok(Json(titles));
+        };
+        if titles.len() == 64 {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "movie_alias_limit",
+                "Movie has more than 64 alternative titles",
+            ));
+        }
+        titles.push(title);
+    }
+    if titles.is_empty() {
+        return Err(missing());
+    }
+    Ok(Json(titles))
 }
 async fn legacy(query: RawQuery, State(ctx): State<Context>) -> Result<Json<Vec<LegacySeries>>> {
     no_query(query)?;

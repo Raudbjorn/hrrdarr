@@ -483,6 +483,7 @@
   {#if tagsVisited}<div hidden={view!=='tags'}><TagsPanel relatedWrites={tagRelatedWithProviders} usageVersions={profileUsageVersion} ondelay={openDelay} onrelease={openRelease} onwrite={(scope,state)=>tagWrites={...tagWrites,[scope]:state}} onchange={scope=>tagVersions={...tagVersions,[scope]:tagVersions[scope]+1}} onowner={(scope,id)=>transition(libraryHash(scope,id))} /></div>{/if}
   <div hidden={view !== 'library'}>
   {#if !adding}<h1>{title}</h1>{/if}
+  {#if route.kind==='detail'}<a class="back-to-list" href={libraryHash(domain)}>Back to {domain==='tv'?'series':'movies'} list</a>{/if}
   <div class="toolbar"><nav aria-label="Library type"><button disabled={libraryLocked} aria-pressed={domain === 'tv'} onclick={() => transition(libraryHash('tv'))}>TV</button><button disabled={libraryLocked} aria-pressed={domain === 'movies'} onclick={() => transition(libraryHash('movies'))}>Movies</button></nav><button class="primary" disabled={libraryLocked} onclick={() => transition(adding ? libraryHash(domain) : `#/add/${domain}`)}>{adding ? 'Close add form' : domain === 'tv' ? 'Add series' : 'Add movie'}</button></div>
   {#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}{#if saving}<p role="status">Saving library changes…</p>{/if}
   {#if bulkError}<p class="error" role="alert">{bulkError}</p>{/if}
@@ -513,11 +514,6 @@
   <LibraryTagsPanel {domain} items={page?.items??[]} {selected} catalogVersion={tagVersions[domain]} relatedWrite={manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:tagWrites[domain]!=='idle'?tagWrites[domain]:saving?'busy':creationUncertain?'uncertain':'idle'} onwrite={(scope,state)=>{if(state!=='idle')++importReadEpoch;assignmentWrites={...assignmentWrites,[scope]:state};}} onsaved={tagsSaved} />
   {/if}</details>
   <div class="workspace" class:overview={!selectionOwner}>
-    {#key domain}
-      <LibraryList {domain} {page} {loading} locked={libraryLocked} presetLocked={settingsDirty||detailLoading} selected={selected?.id}
-        bind:query={filter} bind:sort bind:descending onload={load} onmonitor={monitorTitles}
-        onselect={id=>transition(libraryHash(domain,id))} />
-    {/key}
     <article aria-label="Library detail" hidden={!selectionOwner}>
       {#if detailLoading}<p role="status">Loading details…</p>{/if}
       {#if selected && !detailLoading}
@@ -558,6 +554,11 @@
           relatedWrite={fileRelatedWrite} discardVersion={fileDiscardVersion} refreshVersion={fileRefresh.domain===fileTarget.domain && fileRefresh.id===fileTarget.id?fileRefresh.version:0} onwrite={state=>{if(state!=='idle')++importReadEpoch;fileWrite=state;}} ondirty={dirty=>fileDirty=dirty} onsaved={filesSaved} ondeleted={filesDeleted} />
       </div>{/if}
     </article>
+    {#key domain}
+      <LibraryList {domain} {page} {loading} locked={libraryLocked} presetLocked={settingsDirty||detailLoading} selected={selected?.id}
+        bind:query={filter} bind:sort bind:descending onload={load} onmonitor={monitorTitles}
+        onselect={id=>transition(libraryHash(domain,id))} />
+    {/key}
   </div>
   </div>
   <div hidden={view!=='library'}>
@@ -576,6 +577,8 @@
   :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted),small{color:#596b7b} :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}
   fieldset{display:contents}
   .workspace.overview{grid-template-columns:minmax(0,1fr)}
+  .back-to-list{display:inline-block;margin-bottom:1rem;color:#164f95}
+  @media(min-width:801px){.workspace>article{grid-area:1/2}.back-to-list{display:none}}
   main>div>details{border:1px solid #cbd5de;background:#fff;padding:.8rem 1rem;margin:.85rem 0}
   .shell{display:grid;grid-template-columns:13rem minmax(0,1fr);min-height:calc(100dvh - 4rem)}
   .shell main{margin:0 auto;width:100%;min-width:0;overflow-wrap:anywhere}

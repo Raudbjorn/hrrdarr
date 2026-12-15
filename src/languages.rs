@@ -1,6 +1,17 @@
 //! Shared domain language identities; source-specific wire validation belongs to each producer.
 use crate::api::MediaDomain;
 
+pub(crate) const MAX_TV_LANGUAGE: i64 = 53;
+pub(crate) const MAX_MOVIE_LANGUAGE: i64 = 58;
+
+pub(crate) fn max_language_id(tv: bool) -> i64 {
+    if tv {
+        MAX_TV_LANGUAGE
+    } else {
+        MAX_MOVIE_LANGUAGE
+    }
+}
+
 // Pinned catalog facts: TV and movies diverge after Czech. Never cast across domains.
 const LANGUAGES: &[(&str, Option<i32>, Option<i32>)] = &[
     ("English", Some(1), Some(1)),
@@ -55,6 +66,7 @@ const LANGUAGES: &[(&str, Option<i32>, Option<i32>)] = &[
     ("Urdu", Some(50), Some(54)),
     ("Romansh", Some(51), Some(55)),
     ("Georgian", Some(52), Some(57)),
+    ("Irish", Some(53), Some(58)),
     ("Bengali", None, Some(34)),
     ("Telugu", None, Some(45)),
     ("Kannada", None, Some(49)),
@@ -181,6 +193,7 @@ pub fn iso_language_id(media: MediaDomain, code: &str) -> Option<i32> {
         "ur" | "urd" => Some("Urdu"),
         "rm" | "roh" => Some("Romansh"),
         "ka" | "kat" | "geo" => Some("Georgian"),
+        "ga" | "gle" => Some("Irish"),
         "bn" | "ben" => Some("Bengali"),
         "te" | "tel" => Some("Telugu"),
         "kn" | "kan" => Some("Kannada"),
@@ -220,6 +233,8 @@ mod tests {
             ("pt-BR", Some(33), Some(30)),
             ("es-MX", Some(34), Some(37)),
             ("ISL", Some(9), Some(9)),
+            ("ga-IE", Some(53), Some(58)),
+            ("GLE", Some(53), Some(58)),
             ("ger", Some(4), Some(4)),
             ("az", Some(47), None),
             ("bn", None, Some(34)),

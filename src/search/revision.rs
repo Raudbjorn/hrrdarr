@@ -155,12 +155,21 @@ pub(crate) fn scan_revision(
         effective,
     })
 }
+fn import_score_rejection(before: Option<i64>, current: i64) -> &'static str {
+    if before.is_some_and(|score| score > current) {
+        "not_custom_format_upgrade_after_rename"
+    } else {
+        "not_custom_format_upgrade"
+    }
+}
+
 /// Import compares measured files, not whether another release should be grabbed.
 /// Equality passes; cutoff, age, group, min-increment and upgrade_allowed do not apply.
 pub(crate) fn compare_import(
     candidate: &Facts<'_>,
     current: &Facts<'_>,
     mode: Mode,
+    score_before_rename: Option<i64>,
 ) -> Vec<&'static str> {
     match candidate.rank.cmp(&current.rank) {
         Ordering::Less => vec!["not_quality_upgrade"],
@@ -170,6 +179,10 @@ pub(crate) fn compare_import(
             if mode != Mode::DoNotPrefer {
                 match candidate.revision.zip(current.revision) {
                     Some((new, old)) if order(new, old) == Ordering::Less => {
+                        // Radarr rejects a revision downgrade before considering rename loss.
+                        if score_before_rename.is_some() {
+                            return vec!["not_revision_upgrade"];
+                        }
                         reasons.push("not_revision_upgrade")
                     }
                     None => reasons.push("existing_revision_unknown"),
@@ -177,7 +190,7 @@ pub(crate) fn compare_import(
                 }
             }
             if candidate.score < current.score {
-                reasons.push("not_custom_format_upgrade");
+                reasons.push(import_score_rejection(score_before_rename, current.score));
             }
             reasons
         }
@@ -903,18 +916,18 @@ mod scan_import_tests {
             date_added: None,
         };
         let mode = Mode::PreferAndUpgrade;
-        assert!(compare_import(&incoming, &old, mode).is_empty());
+        assert!(compare_import(&incoming, &old, mode, None).is_empty());
         incoming.revision = Some(&higher);
         incoming.score = 9;
         assert_eq!(
-            compare_import(&incoming, &old, mode),
+            compare_import(&incoming, &old, mode, None),
             vec!["not_custom_format_upgrade"]
         );
         incoming.rank = 2;
-        assert!(compare_import(&incoming, &old, mode).is_empty());
+        assert!(compare_import(&incoming, &old, mode, None).is_empty());
         incoming.rank = 0;
         assert_eq!(
-            compare_import(&incoming, &old, mode),
+            compare_import(&incoming, &old, mode, None),
             vec!["not_quality_upgrade"]
         );
         let new_old = Facts {
@@ -925,9 +938,9 @@ mod scan_import_tests {
         incoming.revision = Some(&revision);
         incoming.score = 10;
         assert_eq!(
-            compare_import(&incoming, &new_old, mode),
+            compare_import(&incoming, &new_old, mode, None),
             vec!["not_revision_upgrade"]
         );
-        assert!(compare_import(&incoming, &new_old, Mode::DoNotPrefer).is_empty());
+        assert!(compare_import(&incoming, &new_old, Mode::DoNotPrefer, None).is_empty());
     }
 }

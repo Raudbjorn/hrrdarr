@@ -218,7 +218,8 @@ async fn native_policy_is_scoped_complete_and_atomic() {
         for language in if media == "tv" {
             vec![json!(0), json!(-2)]
         } else {
-            vec![Value::Null, json!(-3), json!(58)]
+            // Irish is the last concrete movie language.
+            vec![Value::Null, json!(-3), json!(59)]
         } {
             let mut bad = input.clone();
             bad["policy"]["language_id"] = language;
@@ -233,7 +234,7 @@ async fn native_policy_is_scoped_complete_and_atomic() {
             );
         }
         if media == "movies" {
-            for language in [-2, -1, 0, 1, 57] {
+            for language in [-2, -1, 0, 1, 57, 58] {
                 input["policy"]["language_id"] = json!(language);
                 let (code, result) = request(&client, &base, "PUT", &route, input.clone()).await;
                 assert_eq!(code, 200, "{result}");

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { MovieCredit } from './api.generated';
-  import { listMovieCredits } from './api';
+  import { listMovieAlternativeTitles, listMovieCredits } from './api';
 
   let { movieId }: { movieId: number } = $props();
+  let titles = $derived(listMovieAlternativeTitles(movieId));
   let credits: MovieCredit[] = $state([]), failedImages: number[] = $state([]);
   let loading = $state(true), error = $state('');
   let alive = true, generation = 0;
@@ -30,6 +31,22 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++generation; }; });
 </script>
+
+<section aria-label="Alternative titles">
+  <h2>Alternative titles</h2>
+  {#await titles}
+    <p role="status">Loading alternative titles…</p>
+  {:then result}
+    {#if !result.ok}
+      <p role="alert" class="error">{result.error}</p>
+      <button type="button" onclick={() => titles = listMovieAlternativeTitles(movieId)}>Retry alternative titles</button>
+    {:else if result.data.length}
+      <ul>{#each result.data as title}<li>{title}</li>{/each}</ul>
+    {:else}
+      <p>No alternative titles recorded.</p>
+    {/if}
+  {/await}
+</section>
 
 <section class="movie-credits" aria-label="Movie credits" aria-busy={loading}>
   <h2>Cast and crew</h2>
@@ -77,7 +94,7 @@
   .movie-credits { border-top: 1px solid #cbd5de; margin-top: 1.5rem; padding-top: 1rem; }
   h2 { margin-top: 0; }
   ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; list-style: none; padding: 0; }
-  li { display: flex; gap: .75rem; min-width: 0; align-items: flex-start; }
+  li { overflow-wrap: anywhere; display: flex; gap: .75rem; min-width: 0; align-items: flex-start; }
   li div { min-width: 0; overflow-wrap: anywhere; }
   img, .headshot-fallback { width: 4rem; height: 6rem; flex: 0 0 4rem; border-radius: .25rem; }
   img { object-fit: cover; }

@@ -79,6 +79,26 @@ async fn native_crud_scores_atomicity_and_current_file_recomputation() {
             schema["conditions"].as_array().unwrap().len(),
             if tv { 8 } else { 10 }
         );
+        for (route, key, label, id) in [
+            ("languages", "language", "Irish", if tv { 53 } else { 58 }),
+            (
+                "indexer-flags",
+                "indexer_flag",
+                "Internal",
+                if tv { 8 } else { 32 },
+            ),
+        ] {
+            let url = format!("/api/v1/{media}/{route}");
+            let (status, entries) = request(&base, "GET", &url, Value::Null).await;
+            assert_eq!(status, 200);
+            assert_eq!(entries, schema["choices"][key]);
+            assert!(
+                entries
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"value":id,"label":label}))
+            );
+        }
         let (code, format) =
             request(&base, "POST", &prefix, definition("Preferred", "Preferred")).await;
         assert_eq!(code, 201, "{format}");

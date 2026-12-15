@@ -155,7 +155,9 @@ async fn custom_format_upgrade_rollback_domains_bounds_and_reopen() -> Result<()
         "UPDATE custom_formats SET specifications_json='invalid'",
         "UPDATE custom_formats SET name='  '",
         "UPDATE custom_formats SET media_type='movies' WHERE id=1",
-        "UPDATE series SET original_language=53",
+        // 0101 admits Irish at TV 53 and movie 58.
+        "UPDATE series SET original_language=54",
+        "UPDATE movie_metadata SET original_language=59",
         "UPDATE series SET original_language=-2",
         "UPDATE file_metadata SET original_release_title=''",
         "UPDATE file_metadata SET original_release_title=char(0)",
@@ -181,7 +183,9 @@ async fn custom_format_upgrade_rollback_domains_bounds_and_reopen() -> Result<()
         (),
     )
     .await?;
-    c.execute("UPDATE series SET original_language=52", ())
+    c.execute("UPDATE movie_metadata SET original_language=58", ())
+        .await?;
+    c.execute("UPDATE series SET original_language=53", ())
         .await?;
     c.execute(
         "UPDATE file_metadata SET original_release_title='Original.Scene.Title'",
@@ -291,7 +295,8 @@ fn custom_format_specification_storage_contract() {
             "[]".to_owned(),
             spec(json!({"kind":"unknown"})),
             spec(json!({"kind":"size","min_gib":2.0,"max_gib":1.0})),
-            spec(json!({"kind":"language","value":58,"except_language":false})),
+            // 59 is beyond both December catalogs.
+            spec(json!({"kind":"language","value":59,"except_language":false})),
             spec(json!({"kind":"source","value":10})),
             spec(json!({"kind":"indexer_flag","value":3})),
             spec(json!({"kind":"release_title","pattern":"x","extra":true})),

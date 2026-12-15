@@ -362,6 +362,7 @@ pub(crate) async fn evaluate_with_pending(
         &parsed,
         &evidence,
         candidate.language,
+        None,
         context,
         now,
         &mut result,
@@ -469,6 +470,53 @@ pub(super) struct QualityAssessment {
     pub highest_allowed: bool,
     pub revision_bypass: bool,
 }
+async fn import_evidence(
+    c: &Connection,
+    target: Option<&ReleaseTarget>,
+    root: Option<&str>,
+    quality_id: i64,
+    parsed: &parser::ParsedRelease,
+    evidence: &crate::custom_formats::Evidence,
+    has_formats: bool,
+    render_error: impl FnOnce(crate::naming::destination::RenderFailure) -> SearchError,
+) -> Result<crate::custom_formats::Evidence> {
+    // Keep the grabbed title and source facts intact. Only the filename changes at import.
+    let mut destination = evidence.clone();
+    if let (Some(ReleaseTarget::Movies { movie_id }), Some(root)) = (target, root)
+        && has_formats
+    {
+        use crate::naming::destination::{DestinationError, resolve_owned_destination};
+        let path = resolve_owned_destination(
+            c,
+            &crate::db::MediaTarget::Movie(*movie_id),
+            root,
+            evidence
+                .filename
+                .as_deref()
+                .ok_or(SearchError("invalid_scan_file"))?,
+            quality_id,
+            parsed
+                .revision
+                .as_ref()
+                .ok_or(SearchError("scan_facts_invalid"))?,
+            evidence.edition.as_deref(),
+            evidence,
+        )
+        .await
+        .map_err(|e| match e {
+            DestinationError::Db(error) => SearchError::from(error),
+            DestinationError::Unavailable(_) => SearchError("release_storage_error"),
+            DestinationError::Internal(_) => SearchError("scan_facts_invalid"),
+            DestinationError::Render(failure) => render_error(failure),
+        })?;
+        destination.filename = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
+    }
+    Ok(destination)
+}
+
 pub(super) async fn apply_quality(
     c: &Connection,
     media: MediaDomain,
@@ -479,6 +527,7 @@ pub(super) async fn apply_quality(
     parsed: &crate::search::parser::ParsedRelease,
     evidence: &crate::custom_formats::Evidence,
     original_language: Option<i64>,
+    import_root: Option<&str>,
     search_context: SearchContext,
     now: i64,
     result: &mut ReleaseDecision,
@@ -527,10 +576,25 @@ pub(super) async fn apply_quality(
                     let formats = crate::custom_formats::catalog(c, media)
                         .await
                         .map_err(|error| settings_error(error, "custom_format_catalog_invalid"))?;
+                    let destination = import_evidence(
+                        c,
+                        result.target.as_ref(),
+                        import_root,
+                        quality_id,
+                        parsed,
+                        evidence,
+                        !formats.is_empty() && files.iter().any(Option::is_some),
+                        |failure| {
+                            eprintln!("{}",serde_json::json!({"level":"ERROR","event":"naming_render_failed","field":failure.field,"error_class":failure.class}));
+                            SearchError("naming_render_failed")
+                        },
+                    )
+                    .await?;
+                    let renamed = destination.filename != evidence.filename;
                     let score = crate::custom_formats::score(
                         &formats,
                         media,
-                        evidence.clone(),
+                        destination,
                         original_language,
                         policy.format_items.clone(),
                         !c.is_autocommit(),
@@ -657,6 +721,26 @@ pub(super) async fn apply_quality(
                             group: old_group.as_deref(),
                             date_added: old_date,
                         };
+                        if renamed && rank == old_rank && score.score < old_score {
+                            let before = crate::custom_formats::score(
+                                &formats,
+                                media,
+                                evidence.clone(),
+                                original_language,
+                                policy.format_items.clone(),
+                                !c.is_autocommit(),
+                            )
+                            .await?;
+                            for reason in revision::compare_import(
+                                &incoming,
+                                &current,
+                                mode,
+                                Some(before.score),
+                            ) {
+                                result.deny(reason);
+                            }
+                            continue;
+                        }
                         let comparison =
                             revision::compare(&incoming, &current, &comparison_policy, &context);
                         assessment.revision_bypass |= comparison.delay_bypass(tv, true, mode);
@@ -704,6 +788,8 @@ pub(crate) struct ImportQualityAssessment {
     pub quality_id: i64,
     pub rank: usize,
     pub score: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_before_rename: Option<i64>,
     pub format_ids: Vec<i64>,
     pub mode: crate::revision_policy::Mode,
     pub policy_fingerprint: String,
@@ -746,7 +832,8 @@ pub(super) fn facts_digest(value: &impl serde::Serialize) -> Result<String> {
 /// CF evaluation and revision facts, deliberately without release-selection vetoes.
 pub(super) async fn assess_downloaded_quality(
     c: &Connection,
-    media: MediaDomain,
+    target: &ReleaseTarget,
+    root: &str,
     profile_id: Option<i64>,
     files: &[Option<i64>],
     parsed: &parser::ParsedRelease,
@@ -754,6 +841,10 @@ pub(super) async fn assess_downloaded_quality(
     original_language: Option<i64>,
     warmed: Option<&ImportQualityAssessment>,
 ) -> Result<ImportQualityAssessment> {
+    let media = match target {
+        ReleaseTarget::Tv { .. } => MediaDomain::Tv,
+        ReleaseTarget::Movies { .. } => MediaDomain::Movies,
+    };
     if files.len() > parser::MAX_DOWNLOADED_MEMBERS {
         return Err(SearchError("episode_match_limit"));
     }
@@ -794,7 +885,23 @@ pub(super) async fn assess_downloaded_quality(
         .await
         .map_err(|e| SearchError(e.code()))?;
     let policy_fingerprint = facts_digest(&(&profile, &formats, &mode, original_language))?;
-    let evidence_fingerprint = facts_digest(evidence)?;
+    let destination = import_evidence(
+        c,
+        Some(target),
+        Some(root),
+        quality_id,
+        parsed,
+        evidence,
+        !formats.is_empty(),
+        |failure| SearchError(failure.class),
+    )
+    .await?;
+    let renamed = destination.filename != evidence.filename;
+    let evidence_fingerprint = if renamed {
+        facts_digest(&(evidence, &destination.filename))?
+    } else {
+        facts_digest(evidence)?
+    };
     let score = if let Some(warm) = warmed {
         if warm.policy_fingerprint != policy_fingerprint
             || warm.evidence_fingerprint != evidence_fingerprint
@@ -814,12 +921,35 @@ pub(super) async fn assess_downloaded_quality(
         crate::custom_formats::score(
             &formats,
             media,
-            evidence.clone(),
+            destination,
             original_language,
             policy.format_items.clone(),
             false,
         )
         .await?
+    };
+    let score_before_rename = if renamed && files.iter().any(Option::is_some) {
+        if let Some(warm) = warmed {
+            Some(
+                warm.score_before_rename
+                    .ok_or(SearchError("scan_preflight_changed"))?,
+            )
+        } else {
+            Some(
+                crate::custom_formats::score(
+                    &formats,
+                    media,
+                    evidence.clone(),
+                    original_language,
+                    policy.format_items.clone(),
+                    false,
+                )
+                .await?
+                .score,
+            )
+        }
+    } else {
+        None
     };
     let warmed_originals: std::collections::BTreeMap<_, _> = warmed
         .into_iter()
@@ -904,7 +1034,7 @@ pub(super) async fn assess_downloaded_quality(
             date_added: None,
         };
         reasons.extend(
-            revision::compare_import(&incoming, &current, mode.mode)
+            revision::compare_import(&incoming, &current, mode.mode, score_before_rename)
                 .into_iter()
                 .map(str::to_owned),
         );
@@ -933,6 +1063,7 @@ pub(super) async fn assess_downloaded_quality(
         quality_id,
         rank,
         score: score.score,
+        score_before_rename,
         format_ids: score.format_ids,
         mode: mode.mode,
         policy_fingerprint,

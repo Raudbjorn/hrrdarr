@@ -141,11 +141,12 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
     }
     assert!(request(address, "GET", &path("tv", "/8"), "").await.1["relative_path"].is_null());
     let quality = json!({"quality_id":20,"revision":{"version":2,"real":1,"is_repack":true}});
-    let patch = json!({"quality":quality,"languages":[0,1,9],"release_group":"Group","indexer_flags":511,"release_type":2});
+    // Irish has distinct TV and movie identities in the December catalogs.
+    let patch = json!({"quality":quality,"languages":[0,1,9,53],"release_group":"Group","indexer_flags":511,"release_type":2});
     let (code, changed) = request(address, "PUT", &path("tv", "/7"), &patch.to_string()).await;
     assert_eq!(code, 200, "{changed}");
     assert_eq!(changed["quality"], quality);
-    assert_eq!(changed["languages"], json!([0, 1, 9]));
+    assert_eq!(changed["languages"], json!([0, 1, 9, 53]));
     assert_eq!(changed["release_type"], 2);
     assert_eq!(
         request(address, "GET", &path("movies", "/7"), "").await.1,
@@ -162,8 +163,8 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
     assert_eq!(code, 200);
     assert!(cleared["release_group"].is_null());
     assert_eq!(cleared["quality"], quality);
-    assert_eq!(cleared["languages"], json!([0, 1, 9]));
-    let batch = json!({"files":[{"id":7,"edition":"Extended","quality":{"quality_id":20,"revision":null}},{"id":8,"edition":"Theatrical","languages":[57],"indexer_flags":4095}]});
+    assert_eq!(cleared["languages"], json!([0, 1, 9, 53]));
+    let batch = json!({"files":[{"id":7,"edition":"Extended","quality":{"quality_id":20,"revision":null}},{"id":8,"edition":"Theatrical","languages":[57,58],"indexer_flags":4095}]});
     let (code, updated) =
         request(address, "PUT", &path("movies", "/bulk"), &batch.to_string()).await;
     assert_eq!(code, 200, "{updated}");
@@ -172,6 +173,7 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
     assert_eq!(updated[1]["movie_id"], 2);
     assert_eq!(updated[1]["relative_path"], "other.mkv");
     assert_eq!(updated[1]["edition"], "Theatrical");
+    assert_eq!(updated[1]["languages"], json!([57, 58]));
     let shared = json!({"file_ids":[7,8],"release_group":"Shared","languages":[],"edition":null});
     let (code, edited) = request(
         address,
@@ -235,8 +237,9 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
             json!({"quality":{"quality_id":20,"revision":{"version":1,"real":-1,"is_repack":false}}}),
         ),
         ("tv", json!({"quality":{"quality_id":20,"secret":"bad"}})),
-        ("tv", json!({"languages":[53]})),
-        ("movies", json!({"languages":[58]})),
+        // One past Irish in each domain.
+        ("tv", json!({"languages":[54]})),
+        ("movies", json!({"languages":[59]})),
         ("tv", json!({"languages":[-2]})),
         ("movies", json!({"languages":[-1]})),
         ("movies", json!({"languages":[1,1]})),
@@ -602,5 +605,69 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
     assert_eq!(row.get::<i64>(0)?, 20);
     assert_eq!(row.get::<String>(1)?, "[]");
     assert_eq!(row.get::<String>(2)?, "Shared");
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_detail_scores_current_owner_policy_for_each_domain() -> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("scores.db")).await?);
+    let c = db.connect().await?;
+    // This TV file has no episode link. Its series still supplies the profile and original language.
+    c.execute_batch(r#"
+        INSERT INTO series(id,title,path,original_language) VALUES(1,'TV','/tv',53);
+        INSERT INTO episode_files VALUES(7,1,'/tv/pack.mkv');
+        INSERT INTO movie_metadata(id,title,original_language) VALUES(1,'Film',58);
+        INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/film');
+        INSERT INTO movie_files(id,movie_id,path) VALUES(7,1,'/film/film.mkv');
+        INSERT INTO file_metadata(media_type,episode_file_id,quality_id,languages_json) VALUES('tv',7,3,'[53]');
+        INSERT INTO file_metadata(media_type,movie_file_id,quality_id,languages_json) VALUES('movies',7,3,'[58]');
+        INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD');
+        INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',3,0,1),(2,'movies',3,0,1);
+        INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1);
+        INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES('tv',1,1,'standard',0);
+        INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability) VALUES('movies',1,2,'released');
+        INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)
+        SELECT id,media_type,'Original audio',0,'[{"name":"Original","required":true,"negate":false,"condition":{"kind":"language","value":-2,"except_language":false}}]' FROM quality_profiles;
+        INSERT INTO quality_profile_format_scores VALUES(1,1,'tv',-20),(2,2,'movies',45);
+    "#).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(listener, media_files::router(db))
+            .await
+            .unwrap()
+    });
+    for (domain, format, score) in [("tv", 1, -20), ("movies", 2, 45)] {
+        let path = format!("/api/v1/{domain}/files");
+        let (code, detail) = request(address, "GET", &format!("{path}/7"), "").await;
+        assert_eq!(code, 200, "{detail}");
+        assert_eq!(detail["custom_formats"], json!([format]));
+        assert_eq!(detail["custom_format_score"], score);
+        assert_eq!(detail["quality_cutoff_not_met"], false);
+        let (code, page) = request(address, "GET", &format!("{path}?file_ids=7"), "").await;
+        assert_eq!(code, 200);
+        assert_eq!(page["items"][0]["custom_formats"], Value::Null);
+        assert_eq!(page["items"][0]["custom_format_score"], Value::Null);
+    }
+    c.execute(
+        "UPDATE quality_profile_format_scores SET score=-75 WHERE format_id=2",
+        (),
+    )
+    .await?;
+    let path = "/api/v1/movies/files/7";
+    assert_eq!(
+        request(address, "GET", path, "").await.1["custom_format_score"],
+        -75
+    );
+    let (status, write) = request(address, "PUT", path, r#"{"languages":[]}"#).await;
+    assert_eq!(status, 200, "{write}");
+    assert_eq!(write["custom_formats"], Value::Null);
+    assert_eq!(write["custom_format_score"], Value::Null);
+    let (_, detail) = request(address, "GET", path, "").await;
+    assert_eq!(detail["custom_formats"], json!([]));
+    assert_eq!(detail["custom_format_score"], 0);
+    server.abort();
+    let _ = server.await;
     Ok(())
 }

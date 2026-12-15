@@ -236,7 +236,7 @@ configured positive scores. `format_items` contains unique domain-valid
 scores read as zero; removing a definition cascades its score relationships.
 
 TV policy requires `language_id` absent or null. Movie policy requires an explicit
-ID in -2..57: -2 means Original, -1 Any, 0 Unknown, and 1..57 are the pinned concrete
+ID in -2..58: -2 means Original, -1 Any, 0 Unknown, and 1..58 are the pinned concrete
 language identities. This differs from file language arrays; a missing movie
 language never becomes a guessed language. Unknown policy/cutoff fields, malformed
 scalars, overflow and a cutoff outside the supplied allowed roots are rejected.

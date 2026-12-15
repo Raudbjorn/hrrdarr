@@ -1874,7 +1874,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         // retaining the backup engine under test. The fixture used to hard-code the receipt
         // migration as latest, so 0092 (download_client_capacity) broke it; each new migration
         // now adds the SQL that removes its own objects here.
+        let previous_bounds;
         let undo = match name.as_str() {
+            "irish_language" => {
+                // Replay the same lossless column and policy rebuild with the pre-Irish bounds.
+                previous_bounds = include_str!("../migrations/0101_irish_language.sql")
+                    .replace("BETWEEN 0 AND 53", "BETWEEN 0 AND 52")
+                    .replace("BETWEEN 0 AND 58", "BETWEEN 0 AND 57")
+                    .replace("BETWEEN -2 AND 58", "BETWEEN -2 AND 57");
+                previous_bounds.as_str()
+            }
             "download_client_capacity" => {
                 "DROP TRIGGER download_client_scope_capacity_insert; \
                  DROP TRIGGER download_client_scope_capacity_update;"

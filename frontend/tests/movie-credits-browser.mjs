@@ -27,6 +27,7 @@ await page.route('**/*', route => {
   }
   return route.continue();
 });
+const titles = page.getByRole('region', {name: 'Alternative titles', exact: true});
 const panel = page.getByRole('region', {name: 'Movie credits', exact: true});
 const refresh = page.getByRole('region', {name: 'Metadata refresh', exact: true});
 const domain = page.getByRole('navigation', {name: 'Library type'});
@@ -82,13 +83,23 @@ const librarySettings = value => Object.fromEntries(['id','tmdb_id','path','moni
 try {
   await mode(6); await page.goto(origin);
   const first = await add('movies', 'Fixture', 'Fixture movie', join(scratch, 'movies'));
+  await titles.getByText('No alternative titles recorded.').waitFor();
   const initial = await credits(first.id); assert.equal(initial.total, 105); assert.equal(initial.items.length, 105);
   assert.equal(initial.items.filter(row => row.type === 'cast').length, 102); assert.equal(initial.items.filter(row => row.type === 'crew').length, 3);
   const originalId = initial.items.find(row => row.credit_tmdb_id === 'cast-0').id;
+  // Simulate a failed lookup followed by an alias containing markup, independent of credits.
+  const aliases = url => /^\/api\/v1\/movies\/\d+\/alternative-titles$/.test(url.pathname) && url.pathname !== `/api/v1/movies/${first.id}/alternative-titles`;
+  await page.route(aliases, route=>route.abort(), {times:1});
   const second = await add('movies', 'Search 202', 'Search movie 202', join(scratch, 'search-movies-202'));
   await panel.getByText('No credits available for this movie.', {exact: true}).waitFor();
+  await titles.getByRole('alert').waitFor();
+  const alias = 'Alt <b>movie</b>';
+  await page.route(aliases, route=>route.fulfill({json:[alias]}), {times:1});
+  await titles.getByRole('button',{name:'Retry alternative titles'}).click();
+  await titles.getByText(alias,{exact:true}).waitFor();
   await add('tv', 'Fixture', 'Fixture series', join(scratch, 'tv'));
   assert.equal(await panel.count(), 0);
+  assert.equal(await titles.count(), 0);
   const beforeViewing = writes.length;
   const settings = librarySettings(await get(`/api/v1/movies/${first.id}`));
   const file = await readFile(join(scratch, 'incoming/movie.mkv'));

@@ -968,7 +968,7 @@ async fn preflight(
         {
             return Err(Error(StatusCode::CONFLICT, "invalid_download_files"));
         }
-        let result = crate::search::downloaded::evaluate_receipt(
+        let result = match crate::search::downloaded::evaluate_receipt(
             &c,
             &target,
             &file.name,
@@ -976,7 +976,20 @@ async fn preflight(
             &item.receipt_id.to_string(),
         )
         .await
-        .map_err(|e| preflight_evaluation_error(e.0))?;
+        {
+            Ok(result) => result,
+            Err(crate::search::SearchError("naming_render_failed")) => {
+                return blocked(
+                    &c,
+                    item,
+                    "unsupported_download",
+                    vec!["naming_render_failed".into()],
+                    None,
+                )
+                .await;
+            }
+            Err(e) => return Err(preflight_evaluation_error(e.0)),
+        };
         if let Some(facts) = result.accepted {
             if accepted.is_some() {
                 return Err(Error(StatusCode::CONFLICT, "ambiguous_files"));

@@ -397,7 +397,7 @@ pub(crate) async fn series_facts(
         .is_some_and(|value| !(0..=crate::metadata::MAX_SERIES_RUNTIME_MINUTES).contains(&value))
         || detail
             .original_language
-            .is_some_and(|v| !(0..=52).contains(&v))
+            .is_some_and(|v| !(0..=crate::languages::MAX_TV_LANGUAGE).contains(&v))
         || detail
             .status
             .as_deref()

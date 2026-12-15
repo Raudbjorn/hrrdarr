@@ -2,7 +2,7 @@
   import { onDestroy, untrack } from 'svelte';
   import type { ApiPage, FilePatch, FileResource, MediaDomain } from './api.generated';
   import type { SettingsWriteState } from './api';
-  import { listMediaFiles, readMediaFiles, updateMediaFile, editMediaFiles, listQualityDefinitions, getCustomFormatSchema, getRecycleBin, deleteMediaFile, deleteMediaFiles } from './api';
+  import { listMediaFiles, getMediaFile, readMediaFiles, updateMediaFile, editMediaFiles, listQualityDefinitions, getCustomFormatSchema, getRecycleBin, deleteMediaFile, deleteMediaFiles } from './api';
   import { deletionOwnerMatches, deletionPlan, describeDeletionFailure, describeDeletions, MAX_DELETE_FILES, type DeletionPlan } from './recycle-bin-draft';
   import { emptyFileMetadataDraft, fileMetadataCatalogs, buildFileMetadataPatch, validateFileReadback, mixedFileValue, fileValueLabel, type FileMetadataCatalogs } from './file-metadata-draft';
 
@@ -93,7 +93,22 @@
     if (!choices.ok || !checked.ok) { error = !choices.ok ? choices.error : !checked.ok ? checked.error : ''; catalogs = null; return; }
     catalogs = choices.data; page = { ...files.data, items: checked.data }; seenRefresh = revision;
     selected = selected.filter(id => checked.data.some(file => file.id === id));
-    if (inspected) inspected = checked.data.find(file => file.id === inspected?.id) ?? null;
+    if (inspected) {
+      const id = inspected.id;
+      inspected = null;
+      if (checked.data.some(file => file.id === id)) await inspect(id);
+    }
+  }
+  async function inspect(id: number) {
+    if (!owner || locked) return;
+    const captured = { ...owner }, token = ++epoch;
+    loading = true; error = ''; inspected = null;
+    const detail = await getMediaFile(captured.domain, id);
+    if (!current(token, captured)) return;
+    loading = false;
+    const result = detail.ok ? validateFileReadback(captured.domain, captured.id, [id], [detail.data]) : detail;
+    if (!result.ok) { error = result.error; return; }
+    inspected = result.data[0];
   }
   async function refresh() {
     if (uncertain) { await reconcile(); return; }
@@ -135,7 +150,7 @@
   }
   function merge(files: FileResource[]) {
     if (page) page = { ...page, items: page.items.map(file => files.find(saved => saved.id === file.id) ?? file) };
-    if (inspected) inspected = files.find(file => file.id === inspected?.id) ?? inspected;
+    if (inspected && files.some(file => file.id === inspected?.id)) inspected = null;
   }
   async function save() {
     if (!owner || !catalogs || locked || !editing.length || !dirty || reconciled) return;
@@ -263,8 +278,10 @@
         {#each page.items as file (file.id)}<tr>
           <td><input type="checkbox" aria-label={`Select file ${file.id}`} value={file.id} bind:group={selected} disabled={locked || editing.length > 0} /></td>
           <td>File {file.id}<span class="path">{file.relative_path ?? file.path}</span><span>{file.size === null ? 'Size unknown' : `${file.size} stored bytes`}</span></td>
-          <td>{qualityLabel(file)}<br />{languageLabel(file.languages)}</td>
-          <td><button type="button" onclick={() => inspected = file}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={() => askDelete([file])}>Delete file {file.id}</button></td>
+          <td>{qualityLabel(file)}<br />{languageLabel(file.languages)}
+            {#if file.quality_cutoff_not_met !== null}<br />{file.quality_cutoff_not_met ? 'Below quality cutoff' : 'Quality cutoff met'}{/if}
+          </td>
+          <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={() => askDelete([file])}>Delete file {file.id}</button></td>
         </tr>{:else}<tr><td colspan="4">No file records for this library item.</td></tr>{/each}
       </tbody></table></div>
       <div class="actions"><button type="button" disabled={locked || !catalogs || !selected.length} onclick={() => begin(page!.items.filter(file => selected.includes(file.id)))}>Edit selected files ({selected.length})</button>
@@ -289,7 +306,10 @@
           {#if 'season_number' in inspected}<dt>Season</dt><dd>{inspected.season_number ?? 'Unknown'}</dd>{/if}
           {#if 'original_file_path' in inspected}<dt>Original path</dt><dd>{inspected.original_file_path ?? 'Unknown'}</dd>{/if}
           {#each fields as field}<dt>{field.label}</dt><dd>{shownValue([inspected], field.key)}</dd>{/each}
-          <dt>Scene name / custom-format score / cutoff</dt><dd>Unavailable in current file metadata</dd>
+          <dt>Scene name</dt><dd>{inspected.scene_name ?? 'Unknown'}</dd>
+          <dt>Custom-format score</dt><dd>{inspected.custom_format_score ?? 'Unknown'}</dd>
+          <dt>Matching format IDs</dt><dd>{inspected.custom_formats === null ? 'Unknown' : inspected.custom_formats.join(', ') || 'None'}</dd>
+          <dt>Quality cutoff</dt><dd>{inspected.quality_cutoff_not_met === null ? 'Unknown' : inspected.quality_cutoff_not_met ? 'Below cutoff' : 'Met'}</dd>
         </dl>
         {#if inspected.media_info}<details><summary>Stored media information</summary><dl>{#each Object.entries(inspected.media_info) as [name, value]}<dt>{name.replaceAll('_', ' ')}</dt><dd>{fileValueLabel(value)}</dd>{/each}</dl></details>{:else}<p>Media information is unknown.</p>{/if}
         <button type="button" onclick={() => inspected = null}>Close file facts</button>

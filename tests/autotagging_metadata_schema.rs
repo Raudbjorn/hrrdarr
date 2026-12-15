@@ -335,6 +335,17 @@ async fn upgrade_witness(
         'rss_candidate_selection_admit','rss_candidate_selection_transition',
         'rss_selected_episode_insert','rss_selected_episode_delete',
         'import_journal_path_unresolved','download_processing_path_unresolved') ORDER BY type,name")).await?;
+    // 0101 widens only the movie profile language bound. Keep all other policy SQL exact.
+    for object in result
+        .iter_mut()
+        .flatten()
+        .filter(|s| s.contains("CREATE TABLE") && s.contains("quality_profile_policies"))
+    {
+        *object = object.replace(
+            "language_id BETWEEN -2 AND 58",
+            "language_id BETWEEN -2 AND 57",
+        );
+    }
     // 0099 changes only the offer slot and byte accounting in search_results_admit.
     // Keep the remaining trigger text in the predecessor comparison.
     for object in result

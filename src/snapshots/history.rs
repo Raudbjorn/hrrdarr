@@ -265,7 +265,7 @@ pub(super) fn read(
                         }
                     }
                 }
-                let max = if tv { 52 } else { 57 };
+                let max = crate::languages::max_language_id(tv);
                 if value
                     .as_array()
                     .is_some_and(|a| a.iter().any(|v| v.as_i64().is_some_and(|id| id > max)))

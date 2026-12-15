@@ -298,6 +298,7 @@ async fn evaluate_bound(
         &parsed,
         &evidence,
         original,
+        Some(&root),
         context,
         chrono::Utc::now().timestamp(),
         &mut result,
@@ -2205,7 +2206,8 @@ async fn evaluate_scan_inner(
     .await?;
     let quality = match decision::assess_downloaded_quality(
         c,
-        owner.media(),
+        &target,
+        &facts.root,
         facts.profile,
         &files,
         &parsed.parsed,
@@ -2542,6 +2544,93 @@ mod scan_tests {
                 .is_err()
             );
         }
+    }
+    #[tokio::test]
+    async fn scan_movie_upgrade_uses_rendered_score_and_explains_rename_loss() {
+        let (_s, _db, c) = fixture().await;
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Movies { movie_id: 1 },
+        };
+        let file = input("Harbor.2020.1080p.WEB-DL.mkv");
+        c.execute_batch(
+            r#"INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'/fictional/movie/current.mkv');
+            INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json)
+            VALUES('movies',1,3,'{"version":1,"real":0,"is_repack":false}');"#,
+        )
+        .await
+        .unwrap();
+        for (id, pattern, score) in [
+            (1, "WEB-DL[.]mkv$", 60),
+            (2, "renamed[.]mkv$", 20),
+            (3, "current[.]mkv$", 50),
+        ] {
+            let specs = serde_json::json!([{"name":"Filename","required":false,"negate":false,"condition":{"kind":"release_title","pattern":pattern}}]);
+            c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES(?,'movies',?,0,?)",params![id,format!("Filename {id}"),specs.to_string()]).await.unwrap();
+            c.execute(
+                "INSERT INTO quality_profile_format_scores VALUES(2,?,'movies',?)",
+                params![id, score],
+            )
+            .await
+            .unwrap();
+        }
+        let before = eligible(assess(&c, &authority, file).await);
+        assert_eq!(before.quality.score, 60);
+        assert_eq!(before.quality.originals[0].score, 50);
+        let stale = warm_scan_file(&c, &authority, file).await.unwrap();
+        c.execute_batch("UPDATE naming_settings SET revision=revision+1,rename_enabled=1,standard_movie_format='{Movie Title} renamed' WHERE domain='movies'").await.unwrap();
+        c.execute_batch("BEGIN").await.unwrap();
+        assert!(matches!(
+            evaluate_scan_file(&c, &authority, file, None, &stale).await,
+            Err(SearchError("scan_preflight_changed"))
+        ));
+        c.execute_batch("ROLLBACK").await.unwrap();
+
+        // Radarr UpgradeSpecificationFixture: a 60 -> 20 loss against 50 explains the rejection.
+        let warm = warm_scan_file(&c, &authority, file).await.unwrap();
+        assert_eq!(warm.rejected_quality.unwrap().score, 20);
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade_after_rename"])
+        );
+        // The receipt-driven importer must not replace a file the scanner would protect.
+        c.execute_batch("UPDATE quality_profile_items SET allowed=1 WHERE profile_id=2;
+            UPDATE quality_profile_policies SET upgrade_allowed=1,min_format_score=0,min_upgrade_format_score=1,language_id=-1 WHERE profile_id=2;
+            UPDATE quality_definitions SET min_size=0,max_size=NULL WHERE media_type='movies' AND quality_id=3").await.unwrap();
+        let receipt = evaluate_fresh_release(&c, &MediaTarget::Movie(1), file.basename, file.size)
+            .await
+            .unwrap();
+        assert!(receipt.accepted.is_none());
+        assert_eq!(receipt.reasons, ["not_custom_format_upgrade_after_rename"]);
+        // Revision preference takes precedence even when the renamed score would also lose.
+        c.execute_batch(r#"UPDATE file_metadata SET revision_json='{"version":2,"real":0,"is_repack":false}' WHERE movie_file_id=1"#).await.unwrap();
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_revision_upgrade"])
+        );
+        let receipt = evaluate_fresh_release(&c, &MediaTarget::Movie(1), file.basename, file.size)
+            .await
+            .unwrap();
+        assert!(receipt.accepted.is_none());
+        assert_eq!(receipt.reasons, ["not_revision_upgrade"]);
+        c.execute_batch("UPDATE revision_policies SET mode='do_not_prefer',revision=revision+1 WHERE media_type='movies'").await.unwrap();
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade_after_rename"])
+        );
+        // Tying the current score before rename was never an improvement.
+        c.execute_batch("UPDATE quality_profile_format_scores SET score=50 WHERE format_id=1")
+            .await
+            .unwrap();
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade"])
+        );
+        // Early rendering for scoring must preserve the processing worker's naming diagnosis.
+        c.execute_batch("UPDATE naming_settings SET revision=revision+1,standard_movie_format='{Unsupported}' WHERE domain='movies'").await.unwrap();
+        assert!(matches!(
+            evaluate_fresh_release(&c, &MediaTarget::Movie(1), file.basename, file.size).await,
+            Err(SearchError("naming_render_failed"))
+        ));
+        assert!(matches!(
+            warm_scan_file(&c, &authority, file).await,
+            Err(SearchError("invalid_template"))
+        ));
     }
     #[tokio::test]
     async fn scan_complete_members_runtime_and_both_domain_import_equality() {

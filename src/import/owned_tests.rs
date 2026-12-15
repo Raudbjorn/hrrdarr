@@ -1,6 +1,19 @@
 use super::*;
 use crate::import::{OwnedImport, prepare_owned};
 
+#[test]
+fn interrupted_failure_recording_keeps_only_uncertain_operations_latched() {
+    let interrupted = Uuid::new_v4().to_string();
+    drop(UnrecordedFailure(Some(&interrupted)));
+    for _ in 0..=MAX_FAILED_OWNED {
+        let op = Uuid::new_v4().to_string();
+        UnrecordedFailure(Some(&op)).recorded();
+        assert!(!failed_owned(&op).unwrap());
+    }
+    assert!(failed_owned(&interrupted).unwrap());
+    FAILED_OWNED.lock().unwrap().remove(&interrupted);
+}
+
 pub(super) async fn fixture(
     dir: &Scratch,
     db: &Arc<Database>,
@@ -570,6 +583,8 @@ pub(super) async fn replacements() {
     std::fs::write(dir.path("movies/old.mkv"), b"changed-original-preserved").unwrap();
     let retirement_error = execute(db.clone(), &op).await.unwrap_err();
     assert_eq!(retirement_error.code(), "identity_changed");
+    // Durable failures can outnumber the dispatch pool. Their journal alone blocks retries.
+    assert!(!failed_owned(&op).unwrap());
     assert_eq!(
         retirement_error.path_failure_code(),
         Some("retirement_changed_cleanup")
@@ -627,6 +642,7 @@ pub(super) async fn replacements() {
         "identity_changed"
     );
     assert!(status(db.clone(), &op).await.unwrap().error_code.is_none());
+    assert!(failed_owned(&op).unwrap());
     let flag: i64 = c
         .query("SELECT resume_requested FROM download_processing", ())
         .await

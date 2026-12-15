@@ -306,7 +306,12 @@ try {
   await form.getByRole('button', {name: 'Save file metadata', exact: true}).focus(); await page.keyboard.press('Enter');
   await panel.getByText('Saved and read back metadata for 1 file.', {exact: true}).waitFor();
   assert.equal((await get(filePath('tv', tvFiles[0].id))).release_group, 'keyboard saved');
-  await page.reload(); await choose('tv', 'Fixture series'); await button(`Inspect file ${tvFiles[0].id}`).click();
+  await page.reload(); await choose('tv', 'Fixture series');
+  const detail = page.waitForResponse(response => new URL(response.url()).pathname === filePath('tv', tvFiles[0].id) && response.request().method() === 'GET');
+  await button(`Inspect file ${tvFiles[0].id}`).click();
+  const facts = await (await detail).json();
+  await panel.getByText('Custom-format score', {exact:true}).waitFor();
+  assert.equal(await panel.locator('dt').filter({hasText:'Custom-format score'}).locator('xpath=following-sibling::dd[1]').textContent(), String(facts.custom_format_score ?? 'Unknown'));
   await panel.getByRole('region', {name: `File ${tvFiles[0].id} facts`, exact: true}).getByText('keyboard saved', {exact: true}).waitFor();
   if (artifacts) {await panel.getByRole('region', {name: `File ${tvFiles[0].id} facts`, exact: true}).scrollIntoViewIfNeeded(); await page.screenshot({path: join(artifacts, 'file-metadata-mobile.png'), fullPage: true}); await page.screenshot({path: join(artifacts, 'file-metadata-mobile-viewport.png')});}
   assert.deepEqual(await disk(beforeDisk.map(file => file.path)), beforeDisk);

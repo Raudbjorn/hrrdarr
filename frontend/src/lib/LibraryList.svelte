@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type {EpisodeMonitoringPreset, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
+  import type {EpisodeMonitoringPreset, LibraryItem, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
@@ -57,21 +57,48 @@
         <button disabled={locked} onclick={()=>checked=[]}>Clear selection</button>
       </div>
     {/if}
-    <ul class:posters={layout==='posters'}>
-      {#each page.items as item (`${item.media_type}:${item.id}`)}
-        <li>
-          <input type="checkbox" disabled={locked} value={item.id} bind:group={checked} aria-label={`Select ${item.title}`} />
-          <button class="item" disabled={locked} aria-current={selected===item.id?'true':undefined} onclick={()=>onselect(item.id)}>
-            {#if layout==='posters'}
-              {#if item.poster?.startsWith('/api/v1/')}<img src={item.poster} loading="lazy" alt="" />
-              {:else}<span aria-hidden="true" class="cover">{item.title.slice(0,2).toUpperCase()}</span>{/if}
-            {/if}
-            <span class="name">{item.title}<small>{item.year??'Year unknown'}</small></span>
-            <span class="facts">{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}<small>{item.monitored?'Monitored':'Unmonitored'}</small></span>
-          </button>
-        </li>
-      {/each}
-    </ul>
+    {#snippet checkbox(item:LibraryItem)}
+      <input type="checkbox" disabled={locked} value={item.id} bind:group={checked} aria-label={`Select ${item.title}`} />
+    {/snippet}
+    {#snippet title(item:LibraryItem)}
+      <span class="name" id={`title-${domain}-${item.id}`}>{item.title}<small>{item.year??'Year unknown'}</small></span>
+    {/snippet}
+    {#snippet facts(item:LibraryItem)}
+      <span class="facts" id={`facts-${domain}-${item.id}`}>{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}<small>{item.monitored?'Monitored':'Unmonitored'}</small></span>
+    {/snippet}
+    {#if layout==='table'}
+      <table aria-label={collection}>
+        <thead><tr><th scope="col">Select</th><th scope="col">Title</th><th scope="col">Files</th></tr></thead>
+        <tbody>
+          {#each page.items as item (item.id)}
+            <tr>
+              <td>{@render checkbox(item)}</td>
+              <td><button class="item" disabled={locked} aria-current={selected===item.id?'true':undefined}
+                aria-labelledby={`title-${domain}-${item.id} facts-${domain}-${item.id}`} onclick={()=>onselect(item.id)}>{@render title(item)}</button></td>
+              <td>{@render facts(item)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else}
+      <ul class="posters">
+        {#each page.items as item (item.id)}
+          <li>
+            {@render checkbox(item)}
+            <button class="item" disabled={locked} aria-current={selected===item.id?'true':undefined} onclick={()=>onselect(item.id)}>
+              <span aria-hidden="true" class="cover">
+                {item.title.slice(0,2).toUpperCase()}
+                {#if item.poster?.startsWith('/api/v1/')}
+                  {#key item.poster}<img src={item.poster} loading="lazy" alt="" onerror={event=>event.currentTarget.setAttribute('hidden','')} />{/key}
+                {/if}
+              </span>
+              {@render title(item)}
+              {@render facts(item)}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
     {#if page.total>page.limit}
       <div class="row"><button disabled={loading||!page.offset} onclick={()=>load(Math.max(0,page!.offset-page!.limit))}>Previous library page</button>
       <button disabled={loading||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit)}>Next library page</button></div>
@@ -94,14 +121,19 @@
   aside{container-type:inline-size;min-width:0;padding:1.25rem;border-inline-end:1px solid #d7e0e7}
   h2{margin:0;font-size:1.2rem} a{color:#164f95;text-underline-offset:.2em} .row{display:flex;flex-wrap:wrap;align-items:end;gap:.65rem;max-width:none}
   .row:first-child{align-items:center;justify-content:space-between} .row label{flex:1 1 9rem;min-width:0}
-  .actions{align-items:center} button{font-size:.9rem} ul{list-style:none;padding:0;margin:1rem 0} li{min-width:0} ul li{display:flex;align-items:center;gap:.4rem;border-top:1px solid #d7e0e7;padding-block:.25rem}
-  .item{display:flex;flex:1;align-items:center;justify-content:space-between;gap:.6rem;min-width:0;border:0;text-align:start;font-size:1rem;padding:.65rem}
-  .name{font-weight:650;overflow-wrap:anywhere}.facts{text-align:end;font-size:.9rem}small{display:block;color:#4b6173;font-weight:400}
-  .posters{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,9rem),1fr));gap:.75rem}
-  .posters li{align-items:start;position:relative;border:none}.posters input{position:absolute;top:1rem;left:1rem}
-  .posters .item{flex-direction:column;align-items:start;justify-content:start}.posters .facts{text-align:start}
-  .cover,img{display:grid;place-items:center;aspect-ratio:2/3;width:100%;background:#e4edf5;color:#275475;font-size:2.25rem;font-weight:650;object-fit:cover}
+  .actions{align-items:center} button{font-size:.9rem}
+  input[type=checkbox]{width:1.25rem;height:1.25rem;padding:0}
+  table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:1rem;overflow-wrap:anywhere}
+  th,td{text-align:start;padding-block:.25rem}th:first-child,td:first-child{width:3.5rem;text-align:center}
+  th:last-child,td:last-child{width:min(35%,8rem);text-align:end}td{border-top:1px solid #d7e0e7}
+  .item{width:100%;border:0;text-align:start;font-size:1rem;padding:.65rem}
+  .name{font-weight:650;overflow-wrap:anywhere}.facts{font-size:.9rem}small{display:block;color:#4b6173;font-weight:400}
+  .posters{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,9rem),1fr));gap:.75rem}
+  .posters li{position:relative;min-width:0}.posters input{position:absolute;top:1rem;left:1rem;z-index:1}
+  .posters .item{display:flex;flex-direction:column;align-items:start;gap:.6rem}
+  .cover{position:relative;display:grid;place-items:center;aspect-ratio:2/3;width:100%;background:#e4edf5;color:#275475;font-size:2.25rem;font-weight:650}
+  img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
   .empty{max-width:54ch;margin:2rem auto}.empty ol{padding-inline-start:1.25rem}.empty li{margin-block:.45rem}
-  @container(max-width:24rem){.row button{font-size:.83rem}.item{flex-wrap:wrap}.facts{text-align:start}}
+  @container(max-width:24rem){.row button{font-size:.83rem}}
   @media(max-width:800px){aside{padding:1rem;border-inline-end:none;border-bottom:1px solid #d7e0e7}}
 </style>

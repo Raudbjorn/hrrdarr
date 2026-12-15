@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { MediaDomain, QualityProfilePage, QualityProfileInput, QualityDefinition, CustomFormat, CustomFormatChoice, QualityProfileLeafInput } from './api.generated';
   import type { SettingsWriteState } from './api';
-  import { listQualityProfiles, getQualityProfile, getQualityProfileSchema, listQualityDefinitions, createQualityProfile, updateQualityProfile, deleteQualityProfile, listCustomFormats, getCustomFormatSchema } from './api';
+  import { listQualityProfiles, getQualityProfile, getQualityProfileSchema, listQualityDefinitions, createQualityProfile, updateQualityProfile, deleteQualityProfile, listCustomFormats, listLanguages } from './api';
   import { fromInput, toInput, reorder, addGroup, dissolve, moveLeaf, setAllowed, validateDraft, type Draft } from './profile-draft';
   let { onchange = (_domain: MediaDomain) => {}, catalogVersions = {tv:0,movies:0}, relatedWrites = {tv:'idle',movies:'idle'}, onwritestate = (_domain:MediaDomain,_state:SettingsWriteState)=>{} } = $props<{ onchange?: (domain: MediaDomain) => void; catalogVersions?: Record<MediaDomain,number>; relatedWrites?: Record<MediaDomain,SettingsWriteState>; onwritestate?: (domain:MediaDomain,state:SettingsWriteState)=>void }>();
   let domain: MediaDomain = $state('tv'), page: QualityProfilePage | null = $state(null), draft: Draft | null = $state(null), id: number | null = $state(null);
@@ -28,11 +28,11 @@
     if (busy || loading) return;
     deleting = false;
     const version = ++epoch, scope = domain; loading = true; error = '';
-    const [p,c,f,s,t] = await Promise.all([listQualityProfiles(scope,offset),listQualityDefinitions(scope),listCustomFormats(scope),getCustomFormatSchema(scope),getQualityProfileSchema(scope)]);
+    const [p,c,f,s,t] = await Promise.all([listQualityProfiles(scope,offset),listQualityDefinitions(scope),listCustomFormats(scope),listLanguages(scope),getQualityProfileSchema(scope)]);
     if (!alive || version !== epoch) return;
     loading = false;
     if (!p.ok || !c.ok || !f.ok || !s.ok || !t.ok) { error = [p,c,f,s,t].filter(r => !r.ok).map(r => r.ok ? '' : r.error).join(' '); return; }
-    page = p.data; catalog = c.data; formats = f.data; languages = s.data.choices.language ?? []; template = t.data;
+    page = p.data; catalog = c.data; formats = f.data; languages = s.data; template = t.data;
   }
   async function changeDomain(next: MediaDomain) {
     if (next === domain || busy || loading || uncertain || !discard()) return;

@@ -95,7 +95,8 @@ async fn app() -> App {
             .merge(hrrdarr::search::router(db.clone(), client.clone()))
             .merge(hrrdarr::wanted::router(db.clone(), client.clone()))
             .merge(hrrdarr::quality_profiles::router(db.clone()))
-            .merge(hrrdarr::episodes::router(db.clone())),
+            .merge(hrrdarr::episodes::router(db.clone()))
+            .merge(hrrdarr::media_files::router(db.clone())),
     )
     .await;
     // Owned peer that is never expected to be contacted (no worker is started).
@@ -231,6 +232,24 @@ async fn missing_and_cutoff_lists_classify_both_domains_without_writes() {
     seed(&app).await;
     let base = &app.base;
     let observer = app.db.connect().await.unwrap();
+
+    // TV file 6 uses the first allowed quality, movie file 6 meets its grouped cutoff.
+    // File 8 is unranked for TV but below cutoff for movies.
+    for (domain, expected) in [
+        ("tv", json!([true, false, true, null, null])),
+        ("movies", json!([true, false, false, true, null])),
+    ] {
+        let page = get(base, &format!("/api/v1/{domain}/files?file_ids=5,6,7,8,9")).await;
+        let flags: Vec<_> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| &file["quality_cutoff_not_met"])
+            .collect();
+        assert_eq!(json!(flags), expected, "{domain}");
+        let detail = get(base, &format!("/api/v1/{domain}/files/8")).await;
+        assert_eq!(detail["quality_cutoff_not_met"], expected[3]);
+    }
 
     // TV missing: episode AND series monitored, aired end (air + series runtime) <= now,
     // specials included, future/in-progress/unknown excluded and counted.

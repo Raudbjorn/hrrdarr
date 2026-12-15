@@ -127,10 +127,56 @@ async function add(domain, title, path, setup, query = 'Fixture', create = false
   const hash = `#/${tv ? 'tv/series' : 'movies'}/${item.id}`;
   assert.equal(new URL(page.url()).hash, hash);
   if (!setup) {
+    // Exercise broken local artwork and absent artwork on the same real library records.
+    const listing = url => url.pathname === collection && url.searchParams.has('offset');
+    const missing = '/api/v1/fixture-missing-poster.jpg';
+    await page.route(listing, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const row of json.items) row.poster = tv ? missing : null;
+      await route.fulfill({response, json});
+    });
+    await page.route(`**${missing}`, route=>route.fulfill({status:404}));
     await page.reload();
     await detail.getByRole('heading',{name:title,exact:true}).waitFor();
     await detail.getByText(path,{exact:true}).waitFor();
+    const panel = page.getByRole('complementary',{name:'Library collection'});
+    const table = panel.getByRole('table',{name:tv?'Series':'Movies'});
+    const select = panel.getByRole('checkbox',{name:`Select ${title}`,exact:true});
+    await table.getByRole('columnheader',{name:'Title'}).waitFor();
+    await select.check();
+    await panel.getByRole('button',{name:'Posters'}).press('Enter');
+    const tile = panel.getByRole('button',{name:new RegExp('^'+title)});
+    if (tv) await tile.locator('img[hidden]').waitFor({state:'attached'});
+    await tile.getByText(title.slice(0,2).toUpperCase(),{exact:true}).waitFor();
+    assert.ok(await select.isChecked());
+    await panel.getByRole('button',{name:'Table'}).click();
+    await table.waitFor();
+    assert.ok(await select.isChecked());
+    await select.uncheck();
+    await page.unroute(listing);
+    await page.unroute(`**${missing}`);
     assert.equal(new URL(page.url()).hash, hash);
+    // On narrow screens keyboard users can return without traversing the list or the detail.
+    const previous = page.viewportSize();
+    await page.setViewportSize({width:390,height:844});
+    const back = page.getByRole('link',{name:tv?'Back to series list':'Back to movies list'});
+    await back.press('Enter');
+    await page.waitForURL(`**/#/${tv?'tv/series':'movies'}`);
+    await detail.waitFor({state:'hidden'});
+    await table.getByRole('button',{name:new RegExp('^'+title)}).press('Enter');
+    await detail.getByRole('heading',{name:title,exact:true}).waitFor();
+    assert.equal(new URL(page.url()).hash,hash);
+    assert.equal(await page.evaluate(()=>document.activeElement.tagName),'H1');
+    await page.keyboard.press('Tab');
+    assert.ok(await back.evaluate(el=>document.activeElement===el));
+    assert.ok(await detail.evaluate(el=>el.getBoundingClientRect().top<innerHeight));
+    assert.ok((await detail.boundingBox()).y<(await table.boundingBox()).y);
+    await page.goBack();
+    await detail.waitFor({state:'hidden'});
+    await page.goForward();
+    await detail.getByRole('heading',{name:title,exact:true}).waitFor();
+    await page.setViewportSize(previous);
   }
   return {item, profile, root};
 }
