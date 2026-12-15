@@ -1,5 +1,7 @@
 # History from native imports and snapshots
 
+Client failure records are listed separately in [provider failure history](download-processing.md#confirmed-sabnzbd-and-nzbget-failures).
+
 `GET /api/v1/history` returns a tagged `HistoryEvent` union. `origin: native_import` preserves the existing fields: operation UUID, `file_imported` event type, typed episode/movie target, domain-qualified historical file ID, source/destination paths, byte size, SHA256 and UTC import timestamp. These facts are written atomically with the native association commit and remain after file-record retirement.
 
 `origin: native_deletion` (migration 0060) records an explicit file deletion: event ID, deletion journal ID, `file_deleted` event type, reason `manual`, typed episode/movie target, domain-qualified historical file ID, the library path as recorded, the recycle bin path (null for permanent or already-missing deletions) and UTC `deleted_at`. A shared TV file produces one event per detached episode. Rows are written in the same transaction as the association changes; see [recycle-bin.md](recycle-bin.md). The same origin with reason `upgrade` (migration 0061) records that an import replaced the file and moved the original into the domain's recycle bin: `deletion_id` is the upgrade-recycle journal ID, `recycle_path` is always set, and a multi-episode original yields one event per episode it served ([recycle bin upgrades](recycle-bin.md#upgrades)). A recycle that was refused or failed writes no history event; its outcome is on the import and download-processing status.

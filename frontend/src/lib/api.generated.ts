@@ -257,6 +257,10 @@ export type DownloadContentLayout = "default" | "original" | "subfolder";
 
 export type DownloadDiagnostic = "error" | "missing_files" | "stalled" | "metadata" | "dht_disabled" | "unknown_state" | "verifying" | "repairing" | "extracting" | "moving" | "post_processing" | "disk_full";
 
+export type DownloadFailure = { receipt_id: string, failed_at: number, manual: boolean, provider_revision: number, snapshot_command_id: string | null, recovery_action: string | null, recovery_at: number | null, target: MediaTarget, title: string, blocklisted: boolean, replacement: string, command_id: string | null, };
+
+export type DownloadFailurePolicy = { provider_revision: number, revision: number | null, blocklist: boolean, retry: boolean, };
+
 export type DownloadFile = { index: number, name: string, size_bytes: number, progress: number, priority: number, };
 
 export type DownloadFiles = { domain: MediaDomain, hash: string, files: Array<DownloadFile>, };
@@ -308,6 +312,10 @@ export type EpisodeQuery = { series_id?: number, season?: number, episode_ids?: 
 export type EpisodeSeriesProjection = { runtime: number | null, id: number, tvdb_id: number | null, title: string, year: number | null, path: string, poster: string | null, monitored: boolean, };
 
 export type EvaluatedRelease = { metadata: ReleaseMetadata, decision: ReleaseDecision, };
+
+export type FailureRecoveryAction = "retry" | "release";
+
+export type FailureRecoveryInput = { receipt: MarkFailedInput, action: FailureRecoveryAction, };
 
 export type FeedDomainTest = { media_type: MediaDomain, parsed: number, rejected: number, below_minimum_seeders: number, };
 
@@ -747,6 +755,8 @@ export type MappingRevision = { revision: number, };
 
 export type MappingUpdate = { revision: number, host: string, remote_path: string, local_path: string, };
 
+export type MarkFailedInput = { receipt_id: string, provider_id: string, provider_revision: number, media_type: MediaDomain, target: MediaTarget, command_id: string, policy_revision: number | null, confirm: boolean, };
+
 export type MatchedEpisode = { id: number, season: number, number: number, };
 
 export type MatchedMovie = { id: number, title: string, year: number | null, };
@@ -1052,7 +1062,7 @@ export type QualityResetCommand = { id: string, media_type: MediaDomain, reset_t
 
 export type QualityResetInput = { media_type: MediaDomain, reset_titles: boolean, priority: CommandPriority, };
 
-export type QueueObservation = { association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, download: DownloadItem, };
+export type QueueObservation = { can_mark_failed: boolean, failed: boolean, association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, download: DownloadItem, };
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, limit?: number, offset?: number, };
 
