@@ -1249,3 +1249,39 @@ async fn linked_preview_retains_prior_path_diagnosis() {
         }
     }
 }
+
+#[test]
+fn legacy_shared_original_survives_different_path_resume() {
+    run_bounded("legacy_shared_retained", async {
+        let dir = Scratch::new();
+        let db = dir.database().await;
+        let input = fixture(&dir, &db, false, true).await;
+        let op = prepare_owned(db.clone(), input)
+            .await
+            .unwrap()
+            .id
+            .to_string();
+        let c = db.connect().await.unwrap();
+        let old = owned::facts(&c, &op).await.unwrap().unwrap().old.unwrap();
+        let bytes = std::fs::read(&old.path).unwrap();
+        remove_legacy_digest(&c, &op).await;
+        stage_and_publish(&db, &op, true).await;
+        assert_eq!(execute(db.clone(), &op).await.unwrap().status, "complete");
+        let facts = owned::facts(&c, &op).await.unwrap().unwrap();
+        assert_eq!(facts.retirement_state, "shared_retained");
+        assert!(facts.old.unwrap().lacks_legacy_digest());
+        assert_eq!(std::fs::read(&old.path).unwrap(), bytes);
+        let retained: i64 = c
+            .query("SELECT episode_file_id FROM episodes WHERE id=2", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(retained, old.file_id);
+        assert_eq!(count(&db, "import_history").await, 1);
+    });
+}

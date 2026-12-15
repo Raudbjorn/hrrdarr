@@ -632,7 +632,8 @@ pub(super) async fn verify_originals(
     plan: &Plan,
     lease: &Arc<Permit>,
 ) -> Result<bool> {
-    let originals = if super::scan_owned::is_scan(c, operation).await? {
+    let scan = super::scan_owned::is_scan(c, operation).await?;
+    let originals = if scan {
         super::scan_owned::replacement_files(c, operation).await?
     } else {
         facts(c, operation)
@@ -644,14 +645,42 @@ pub(super) async fn verify_originals(
     if originals.is_empty() {
         return Ok(false);
     }
+    let mut checks = Vec::with_capacity(originals.len());
+    for old in originals {
+        // Only a different-path TV file with users outside the complete
+        // selection can remain untouched without a historical digest. The
+        // post-commit retirement path independently rechecks current users.
+        let retained = old.lacks_legacy_digest()
+            && old.path != plan.destination
+            && c.query(
+                if scan {
+                    "SELECT 1 FROM scan_import_facts f JOIN operations o ON o.id=f.operation_id
+                 JOIN episodes e ON e.episode_file_id=?2
+                 WHERE f.operation_id=?1 AND o.media_type='episode'
+                 AND NOT EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m
+                    WHERE m.child_id=f.child_id AND m.episode_id=e.id) LIMIT 1"
+                } else {
+                    "SELECT 1 FROM operations o JOIN episodes e ON e.episode_file_id=?2
+                 WHERE o.id=?1 AND o.media_type='episode' AND e.id<>o.episode_id LIMIT 1"
+                },
+                params![operation, old.file_id],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        checks.push((old, retained));
+    }
     let plan = plan.clone();
     leased(lease, move || {
         let mut same_path = false;
-        for old in originals {
+        for (old, retained) in checks {
             plan.verify_original_root(&old)?;
             if old.path == plan.destination {
                 old.digest().map_err(|e| e.at(PathRole::Destination))?;
                 same_path = true;
+            } else if retained {
+                old.check_retained_legacy()?;
             } else {
                 old.verify_original(PathRole::Destination)?;
             }

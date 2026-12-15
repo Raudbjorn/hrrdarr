@@ -830,6 +830,21 @@ impl OldFile {
         })()
         .map_err(|e: Error| e.at(role))
     }
+    pub(super) fn lacks_legacy_digest(&self) -> bool {
+        self.version == 1 && self.sha256.is_none()
+    }
+
+    /// An unselected episode keeps this pathname. Verify the recorded identity
+    /// without creating any authority for exchange, retirement or deletion.
+    pub(super) fn check_retained_legacy(&self) -> Result<()> {
+        let role = PathRole::Destination;
+        (|| {
+            check(self.lacks_legacy_digest())?;
+            let file = child(&self.parent(role)?, parts(&self.path)?.1, OFlags::RDONLY)?;
+            check(self.file.unchanged(&Identity::read(&file)?))
+        })()
+        .map_err(|e: Error| e.at(role))
+    }
     pub(super) fn digest(&self) -> Result<&str> {
         self.sha256
             .as_deref()
