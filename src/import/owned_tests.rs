@@ -190,6 +190,131 @@ pub(super) async fn fixture_at(dir: &Scratch, c: &Connection, movie: bool, id: i
     }
 }
 
+/// Preserve every stat fact used after a rename, including the original nanosecond mtime.
+pub(super) fn rewrite_original(path: &std::path::Path, bytes: &[u8]) {
+    let before = path.metadata().unwrap();
+    assert_eq!(bytes.len() as u64, before.len());
+    std::fs::write(path, bytes).unwrap();
+    std::fs::File::open(path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = path.metadata().unwrap();
+    assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+}
+
+/// Restore the exact historical shape in scratch storage, re-enabling the guard before use.
+pub(super) async fn remove_legacy_digest(c: &Connection, op: &str) {
+    let tx = c.transaction().await.unwrap();
+    let trigger: String = tx.query("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='candidate_import_immutable'", ()).await.unwrap().next().await.unwrap().unwrap().get(0).unwrap();
+    tx.execute_batch("DROP TRIGGER candidate_import_immutable")
+        .await
+        .unwrap();
+    tx.execute("UPDATE rss_candidate_imports SET old_file_json=json_remove(old_file_json,'$.sha256') WHERE operation_id=?", [op]).await.unwrap();
+    tx.execute_batch(&trigger).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[test]
+fn replacements_recheck_captured_bytes_before_publication_and_after_interruption() {
+    run_bounded("replacement_original_integrity", async {
+        for movie in [false, true] {
+            for mutation in [
+                "rewrite", "recreate", "symlink", "missing", "legacy", "retired",
+            ] {
+                phase(mutation);
+                let dir = Scratch::new();
+                let db = dir.database().await;
+                let input = fixture(&dir, &db, movie, false).await;
+                let destination = input.destination.clone();
+                let source = input.source.clone();
+                let op = prepare_owned(db.clone(), input)
+                    .await
+                    .unwrap()
+                    .id
+                    .to_string();
+                let c = db.connect().await.unwrap();
+                let old = owned::facts(&c, &op).await.unwrap().unwrap().old.unwrap();
+                let path = std::path::Path::new(&old.path);
+                let artifact = old.recovery_path().unwrap();
+                let target = if movie {
+                    MediaTarget::Movie(1)
+                } else {
+                    MediaTarget::Episode(1)
+                };
+                match mutation {
+                    "legacy" => remove_legacy_digest(&c, &op).await,
+                    "rewrite" => rewrite_original(path, b"impostor-media"),
+                    "recreate" => {
+                        let mtime = path.metadata().unwrap().modified().unwrap();
+                        std::fs::remove_file(path).unwrap();
+                        std::fs::write(path, b"impostor-media").unwrap();
+                        std::fs::File::open(path)
+                            .unwrap()
+                            .set_modified(mtime)
+                            .unwrap();
+                    }
+                    "retired" => {
+                        let (plan, stage) = stage_and_publish(&db, &op, true).await;
+                        commit(&c, &op, &target, &plan, &stage).await.unwrap();
+                        let checkpoint = old.prepare_retirement().unwrap();
+                        c.execute("UPDATE rss_candidate_imports SET retirement_json=? WHERE operation_id=?", params![json(&checkpoint).unwrap(), op.clone()]).await.unwrap();
+                        old.retire(&checkpoint).unwrap();
+                        // Crash between the rename and its DB checkpoint; a retry must not
+                        // certify an in-place edit of the purported recovery artifact.
+                        rewrite_original(std::path::Path::new(&artifact), b"impostor-media");
+                    }
+                    _ => {
+                        std::fs::rename(path, dir.path("untouched")).unwrap();
+                        if mutation == "symlink" {
+                            std::os::unix::fs::symlink(dir.path("untouched"), path).unwrap();
+                        }
+                    }
+                }
+                drop(c);
+                drop(db);
+                let db = dir.database().await;
+                assert!(
+                    execute(db.clone(), &op).await.is_err(),
+                    "{movie} {mutation}"
+                );
+                assert_eq!(std::fs::read(&source).unwrap(), b"new-media-content");
+                let c = db.connect().await.unwrap();
+                assert_eq!(
+                    owned::facts(&c, &op)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .retirement_state,
+                    "pending"
+                );
+                if mutation == "retired" {
+                    assert_eq!(std::fs::read(&artifact).unwrap(), b"impostor-media");
+                    assert_eq!(std::fs::read(&destination).unwrap(), b"new-media-content");
+                    assert_eq!(count(&db, "import_history").await, 1);
+                } else {
+                    assert!(!std::path::Path::new(&destination).exists());
+                    assert!(!std::path::Path::new(&artifact).exists());
+                    assert_eq!(owned::ownership(&c, &target).await.unwrap().3, Some(1));
+                    assert_eq!(count(&db, "import_history").await, 0);
+                    match mutation {
+                        "symlink" | "missing" => {
+                            assert_eq!(path.is_symlink(), mutation == "symlink");
+                            assert_eq!(
+                                std::fs::read(dir.path("untouched")).unwrap(),
+                                b"original-media"
+                            );
+                        }
+                        "legacy" => assert_eq!(std::fs::read(path).unwrap(), b"original-media"),
+                        _ => assert_eq!(std::fs::read(path).unwrap(), b"impostor-media"),
+                    }
+                }
+            }
+        }
+    });
+}
+
 pub(super) async fn replacements() {
     linked_preview_retains_prior_path_diagnosis().await;
     custom_format_naming_changes_reject_before_journaling().await;
@@ -1123,4 +1248,40 @@ async fn linked_preview_retains_prior_path_diagnosis() {
             );
         }
     }
+}
+
+#[test]
+fn legacy_shared_original_survives_different_path_resume() {
+    run_bounded("legacy_shared_retained", async {
+        let dir = Scratch::new();
+        let db = dir.database().await;
+        let input = fixture(&dir, &db, false, true).await;
+        let op = prepare_owned(db.clone(), input)
+            .await
+            .unwrap()
+            .id
+            .to_string();
+        let c = db.connect().await.unwrap();
+        let old = owned::facts(&c, &op).await.unwrap().unwrap().old.unwrap();
+        let bytes = std::fs::read(&old.path).unwrap();
+        remove_legacy_digest(&c, &op).await;
+        stage_and_publish(&db, &op, true).await;
+        assert_eq!(execute(db.clone(), &op).await.unwrap().status, "complete");
+        let facts = owned::facts(&c, &op).await.unwrap().unwrap();
+        assert_eq!(facts.retirement_state, "shared_retained");
+        assert!(facts.old.unwrap().lacks_legacy_digest());
+        assert_eq!(std::fs::read(&old.path).unwrap(), bytes);
+        let retained: i64 = c
+            .query("SELECT episode_file_id FROM episodes WHERE id=2", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(retained, old.file_id);
+        assert_eq!(count(&db, "import_history").await, 1);
+    });
 }

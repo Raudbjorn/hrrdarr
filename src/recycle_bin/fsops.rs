@@ -196,6 +196,13 @@ pub(crate) fn inspect(path: &str) -> Result<Source> {
         Err(FsError::Missing) => return Ok(Source::Absent),
         Err(e) => return Err(e),
     };
+    inspect_at(dir, name)
+}
+/// Unlike `inspect`, absence here can only mean a missing leaf in a verified directory.
+pub(crate) fn inspect_at(dir: File, name: String) -> Result<Source> {
+    if name.is_empty() || name.contains('/') || matches!(name.as_str(), "." | "..") {
+        return Err(FsError::Unsafe);
+    }
     match stat_child(&dir, &name) {
         Err(rustix::io::Errno::NOENT) => Ok(Source::Absent),
         Err(e) => Err(errno(e)),
@@ -296,6 +303,58 @@ fn verify_source(source: &Present) -> Result<File> {
     }
     Ok(file)
 }
+/// Keep the inode pinned through the corresponding rename/unlink, including when a
+/// second file is read between checking this one and acting on the pair.
+pub(crate) struct Verified {
+    file: File,
+    digest: String,
+    ctime: (i64, i64),
+}
+impl Verified {
+    pub(crate) fn open(source: &Present, expected: &str) -> Result<Self> {
+        let mut file = verify_source(source)?;
+        let before = file.metadata().map_err(ioerr)?;
+        let digest = crate::import::hash_file(&mut file).map_err(|error| match error.code() {
+            "identity_changed" => FsError::Changed,
+            "transfer_timeout" => FsError::Limit,
+            _ => FsError::Io,
+        })?;
+        if digest != expected {
+            return Err(FsError::Changed);
+        }
+        let proof = Self {
+            file,
+            digest,
+            ctime: (before.ctime(), before.ctime_nsec()),
+        };
+        proof.recheck(source)?;
+        Ok(proof)
+    }
+    pub(crate) fn recheck(&self, source: &Present) -> Result<()> {
+        let meta = self.file.metadata().map_err(ioerr)?;
+        if (meta.ctime(), meta.ctime_nsec()) != self.ctime
+            || !source.identity.same_inode(meta.dev(), meta.ino())
+        {
+            return Err(FsError::Changed);
+        }
+        check_entry(&source.dir, &source.name, &source.identity)
+    }
+    pub(crate) fn move_into_bin(
+        self,
+        source: &Present,
+        destination: &Destination,
+        deletion_id: &str,
+    ) -> Result<Moved> {
+        self.recheck(source)?;
+        move_open_source(
+            source,
+            self.file,
+            destination,
+            deletion_id,
+            Some(&self.digest),
+        )
+    }
+}
 #[cfg(test)]
 thread_local! {
     static DENY_RETENTION_TIMESTAMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -352,12 +411,27 @@ pub(crate) fn move_into_bin(
     destination: &Destination,
     deletion_id: &str,
 ) -> Result<Moved> {
-    let file = verify_source(source)?;
+    move_open_source(
+        source,
+        verify_source(source)?,
+        destination,
+        deletion_id,
+        None,
+    )
+}
+fn move_open_source(
+    source: &Present,
+    file: File,
+    destination: &Destination,
+    deletion_id: &str,
+    expected: Option<&str>,
+) -> Result<Moved> {
     if destination.dir.metadata().map_err(ioerr)?.dev() != source.identity.dev {
-        return copy_into_bin(source, destination, deletion_id);
+        return copy_into_bin(source, file, destination, deletion_id, expected);
     }
     let original_modified = file.metadata().map_err(ioerr)?.modified().map_err(ioerr)?;
     let identity = touch(&file)?;
+    check_entry(&source.dir, &source.name, &identity)?;
     match fs::renameat_with(
         &source.dir,
         source.name.as_str(),
@@ -366,6 +440,7 @@ pub(crate) fn move_into_bin(
         RenameFlags::NOREPLACE,
     ) {
         Ok(()) => {
+            check_entry(&destination.dir, &destination.name, &identity)?;
             // The rename happened; a later sync failure must not be reported as "not moved".
             if let Err(error) = sync_pair(&source.dir, &destination.dir) {
                 eprintln!("event=recycle_sync_failed code={}", error.code());
@@ -375,7 +450,7 @@ pub(crate) fn move_into_bin(
         Err(rustix::io::Errno::XDEV) => {
             // Bind mounts can share a device; copy cleanup must still match the journal's mtime.
             restore_modified(&file, &identity, original_modified)?;
-            copy_into_bin(source, destination, deletion_id)
+            copy_into_bin(source, file, destination, deletion_id, expected)
         }
         Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {
             if let Err(error) = fs::linkat(
@@ -390,6 +465,7 @@ pub(crate) fn move_into_bin(
             }
             // Both names now refer to one inode; recovery recognises this state by inode.
             destination.dir.sync_all().map_err(ioerr)?;
+            check_entry(&destination.dir, &destination.name, &identity)?;
             remove_verified(&source.dir, &source.name, &identity)?;
             if let Err(error) = source.dir.sync_all() {
                 eprintln!("event=recycle_sync_failed code={}", ioerr(error).code());
@@ -409,12 +485,18 @@ fn sync_pair(a: &File, b: &File) -> Result<()> {
 pub(crate) fn partial_name(deletion_id: &str) -> String {
     format!("{PARTIAL_PREFIX}{deletion_id}{PARTIAL_SUFFIX}")
 }
-fn copy_into_bin(source: &Present, destination: &Destination, deletion_id: &str) -> Result<Moved> {
+fn copy_into_bin(
+    source: &Present,
+    mut input: File,
+    destination: &Destination,
+    deletion_id: &str,
+    expected: Option<&str>,
+) -> Result<Moved> {
     let deadline = Instant::now() + TRANSFER_LIMIT;
     if source.identity.size > MAX_FILE_BYTES {
         return Err(FsError::Limit);
     }
-    let mut input = verify_source(source)?;
+    let before = input.metadata().map_err(ioerr)?;
     let partial = partial_name(deletion_id);
     let mut output: File = fs::openat(
         &destination.dir,
@@ -443,25 +525,42 @@ fn copy_into_bin(source: &Present, destination: &Destination, deletion_id: &str)
             hash.update(&buffer[..read]);
             output.write_all(&buffer[..read]).map_err(ioerr)?;
         }
-        if copied != source.identity.size {
+        let hash = hash.finish();
+        if copied != source.identity.size
+            || expected.is_some_and(|value| {
+                hash.as_ref()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+                    != value
+            })
+        {
             return Err(FsError::Changed);
         }
         let mode = input.metadata().map_err(ioerr)?.mode() & 0o777;
         fs::fchmod(&output, Mode::from_bits_truncate(mode)).map_err(errno)?;
         output.sync_all().map_err(ioerr)?;
         // The source must not have changed during the copy.
-        if !Identity::file(&input)?.same_content(&source.identity) {
+        let after = input.metadata().map_err(ioerr)?;
+        if (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec())
+            || !Identity::file(&input)?.same_content(&source.identity)
+        {
             return Err(FsError::Changed);
         }
-        // Re-read what reached the bin's filesystem rather than trusting the write path.
+        // Re-read the exclusively created inode; a substituted partial is never ours.
+        let written = Identity::file(&output)?;
+        check_entry(&destination.dir, &partial, &written)?;
         let mut check: File = fs::openat(
             &destination.dir,
             partial.as_str(),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         )
         .map_err(errno)?
         .into();
+        if Identity::file(&check)? != written {
+            return Err(FsError::Changed);
+        }
         let mut verify = Context::new(&SHA256);
         let mut seen: u64 = 0;
         loop {
@@ -475,10 +574,15 @@ fn copy_into_bin(source: &Present, destination: &Destination, deletion_id: &str)
             seen += read as u64;
             verify.update(&buffer[..read]);
         }
-        if seen != copied || verify.finish().as_ref() != hash.finish().as_ref() {
+        if seen != copied
+            || verify.finish().as_ref() != hash.as_ref()
+            || Identity::file(&check)? != written
+        {
             return Err(FsError::Changed);
         }
+        check_entry(&source.dir, &source.name, &source.identity)?;
         let published = touch(&output)?;
+        check_entry(&destination.dir, &partial, &published)?;
         match fs::renameat_with(
             &destination.dir,
             partial.as_str(),
@@ -496,32 +600,38 @@ fn copy_into_bin(source: &Present, destination: &Destination, deletion_id: &str)
                     AtFlags::empty(),
                 )
                 .map_err(errno)?;
-                fs::unlinkat(&destination.dir, partial.as_str(), AtFlags::empty())
-                    .map_err(errno)?;
+                check_entry(&destination.dir, &destination.name, &published)?;
+                remove_verified(&destination.dir, &partial, &published)?;
             }
             Err(e) => return Err(errno(e)),
         }
         destination.dir.sync_all().map_err(ioerr)?;
+        check_entry(&destination.dir, &destination.name, &published)?;
         Ok(Moved::Copy {
             dev: published.dev,
             ino: published.ino,
         })
     })();
-    if result.is_err() {
-        // The private partial name is unique to this deletion and was created exclusively here.
-        let _ = fs::unlinkat(&destination.dir, partial.as_str(), AtFlags::empty());
+    if result.is_err()
+        && let Ok(own) = Identity::file(&output)
+    {
+        let _ = remove_verified(&destination.dir, &partial, &own);
     }
     result
 }
 
-/// Removes `dir/name` only when it is still the identified regular file.
-pub(crate) fn remove_verified(dir: &File, name: &str, identity: &Identity) -> Result<()> {
+fn check_entry(dir: &File, name: &str, identity: &Identity) -> Result<()> {
     let stat = stat_child(dir, name).map_err(errno)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || !Identity::of(&stat).same_content(identity)
     {
         return Err(FsError::Changed);
     }
+    Ok(())
+}
+/// Removes `dir/name` only when it is still the identified regular file.
+pub(crate) fn remove_verified(dir: &File, name: &str, identity: &Identity) -> Result<()> {
+    check_entry(dir, name, identity)?;
     fs::unlinkat(dir, name, AtFlags::empty()).map_err(errno)
 }
 pub(crate) fn unlink_source(source: &Present) -> Result<()> {
@@ -889,6 +999,31 @@ mod tests {
         assert!(Path::new(&destination.path).exists());
     }
     #[test]
+    fn a_self_consistent_copy_of_changed_bytes_is_never_published() {
+        let s = scratch();
+        let file = s.0.join("original");
+        let bin = s.0.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(&file, b"original").unwrap();
+        let mut input = File::open(&file).unwrap();
+        let digest = crate::import::hash_file(&mut input).unwrap();
+        let mtime = input.metadata().unwrap().modified().unwrap();
+        let Source::Present(source) = inspect(file.to_str().unwrap()).unwrap() else {
+            panic!("missing original")
+        };
+        std::fs::write(&file, b"impostor").unwrap();
+        input.set_modified(mtime).unwrap();
+        let destination = prepare_destination(bin.to_str().unwrap(), &[], "retired").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            copy_into_bin(&source, input, &destination, &id, Some(&digest)),
+            Err(FsError::Changed)
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"impostor");
+        assert!(!Path::new(&destination.path).exists());
+        assert!(!bin.join(partial_name(&id)).exists());
+    }
+    #[test]
     fn failed_retention_timestamp_keeps_source_and_never_publishes() {
         let s = scratch();
         let file = s.0.join("movie.mkv");
@@ -908,7 +1043,13 @@ mod tests {
                 DENY_RETENTION_TIMESTAMP.with(|deny| deny.set(true));
             }
             let result = if copy {
-                copy_into_bin(&source, &destination, &id)
+                copy_into_bin(
+                    &source,
+                    verify_source(&source).unwrap(),
+                    &destination,
+                    &id,
+                    None,
+                )
             } else {
                 move_into_bin(&source, &destination, &id)
             };

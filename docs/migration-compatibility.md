@@ -30,6 +30,13 @@ Collection refresh outage tracking (`0098_collection_refresh_outages.sql`) then
 appends at 91, or 95 for the original-main/legacy history. Existing commands
 retain their progress and start with zero known outages: earlier failure counts
 alone cannot distinguish service failures from missing metadata.
+Live release capacity (`0099_release_capacity.sql`) follows at 92, or 96 on
+the legacy line. It preserves historical selections and ownership while
+limiting active dispatch and unselected payloads independently.
+Cleanup generations (`0100_cleanup_generations.sql`) append at 93, or 97 on
+the legacy line. Once an import or scan records directory generation evidence,
+it cannot be rewritten to authorize a replacement directory. Migration does
+not infer missing evidence from the current filesystem.
 
 The supported histories converge to compatible application schemas while keeping
 their own ledger identities. The normal transactional runner validates a backup

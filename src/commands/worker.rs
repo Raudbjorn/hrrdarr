@@ -69,13 +69,14 @@ pub async fn start_with_metadata(
         // serialized with this loop's claims. Errors are logged inside and never propagate.
         let mut housekeeping = now().ok().map(housekeeping::Schedule::new);
         let housekeeping_policy = housekeeping::Policy::default();
+        let mut renames = rename::FollowUp::default();
         loop {
             tick.tick().await;
             if let (Some(schedule), Ok(timestamp)) = (housekeeping.as_mut(), now()) {
                 housekeeping::tick(&db, schedule, &housekeeping_policy, timestamp).await;
             }
             // Failures are logged and recovered inside; the next tick retries.
-            let _ = iteration(&db, &client, &metadata).await;
+            let _ = iteration(&db, &client, &metadata, &mut renames).await;
         }
     });
     Ok(Runtime { task: Some(task) })
@@ -90,7 +91,7 @@ pub struct Driver {
     db: Arc<Database>,
     client: RefreshClient,
     metadata: Arc<crate::metadata::MetadataClient>,
-    gate: tokio::sync::Mutex<()>,
+    gate: tokio::sync::Mutex<rename::FollowUp>,
     _owner: Owner,
 }
 #[doc(hidden)]
@@ -109,7 +110,7 @@ pub async fn start_driven_with_metadata(
         db,
         client,
         metadata,
-        gate: tokio::sync::Mutex::new(()),
+        gate: tokio::sync::Mutex::default(),
         _owner: owner,
     })
 }
@@ -117,8 +118,8 @@ impl Driver {
     /// Runs one worker iteration; `Ok` reports whether a command was claimed. `Err` means the
     /// iteration failed or timed out and its storage recovery already ran, as in the loop.
     pub async fn step(&self) -> std::result::Result<bool, IterationFailed> {
-        let _gate = self.gate.lock().await;
-        iteration(&self.db, &self.client, &self.metadata).await
+        let mut renames = self.gate.lock().await;
+        iteration(&self.db, &self.client, &self.metadata, &mut renames).await
     }
 }
 
@@ -177,9 +178,9 @@ async fn iteration(
     db: &Arc<Database>,
     client: &RefreshClient,
     metadata: &crate::metadata::MetadataClient,
+    renames: &mut rename::FollowUp,
 ) -> std::result::Result<bool, IterationFailed> {
-    let result = tokio::time::timeout(Duration::from_secs(45), step(db, client, metadata)).await;
-    if let Ok(Ok(claimed)) = result {
+    if let Ok(claimed) = step(db, client, metadata, renames).await {
         return Ok(claimed);
     }
     eprintln!("event=command_worker_error code=storage_error");
@@ -333,29 +334,62 @@ async fn step(
     db: &Arc<Database>,
     client: &RefreshClient,
     metadata_client: &crate::metadata::MetadataClient,
+    renames: &mut rename::FollowUp,
 ) -> Result<bool> {
-    // A prior local storage failure can leave an interrupted claim. There is no other worker.
-    recover(db, "storage_error").await?;
-    // Durable collection search-on-add intents become queued search commands before the claim.
-    // Each intent records its own deferral; a storage failure here must not stall other work.
-    if let Err(error) = collection_search::admit_due(db, client).await {
-        eprintln!("event=collection_search_admission_error code={}", error.1);
+    let (progress, rx) = tokio::sync::watch::channel(());
+    with_hash_progress(rx, Duration::from_secs(45), async {
+        // A prior local storage failure can leave an interrupted claim. There is no other worker.
+        recover(db, "storage_error").await?;
+        // Durable collection search-on-add intents become queued search commands before the claim.
+        // Each intent records its own deferral; a storage failure here must not stall other work.
+        if let Err(error) = collection_search::admit_due(db, client).await {
+            eprintln!("event=collection_search_admission_error code={}", error.1);
+        }
+        // Unlike startup, a healthy large verification renews this turn's idle deadline.
+        if crate::import::WORKER_HASH
+            .scope(progress.clone(), renames.step(db))
+            .await?
+        {
+            return Ok(true);
+        }
+        // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
+        match crate::recycle_bin::deletion::recover_due(db).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "event=file_delete_recovery_failed state=follow_up code={}",
+                error.code()
+            ),
+        }
+        let Some(command) = claim(db).await? else {
+            return Ok(false);
+        };
+        crate::import::WORKER_HASH
+            .scope(progress, run_claimed(db, client, metadata_client, command))
+            .await
+            .map(|()| true)
+    })
+    .await
+}
+
+// The worker's storage deadline is an idle deadline during file verification.
+// Each file still has the independent byte and elapsed limits in import::fs::stream.
+pub(super) async fn with_hash_progress<T>(
+    mut rx: tokio::sync::watch::Receiver<()>,
+    idle: Duration,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::pin!(work);
+    let delay = tokio::time::sleep(idle);
+    tokio::pin!(delay);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut work => return result,
+            Ok(()) = rx.changed() => delay.as_mut().reset(tokio::time::Instant::now()+idle),
+            _ = &mut delay => return Err(Error(StatusCode::SERVICE_UNAVAILABLE,"command_storage_timeout")),
+        }
     }
-    // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
-    match crate::recycle_bin::deletion::recover_due(db).await {
-        Ok(true) => return Ok(true),
-        Ok(false) => {}
-        Err(error) => eprintln!(
-            "event=file_delete_recovery_failed state=follow_up code={}",
-            error.code()
-        ),
-    }
-    let Some(command) = claim(db).await? else {
-        return Ok(false);
-    };
-    run_claimed(db, client, metadata_client, command)
-        .await
-        .map(|()| true)
 }
 async fn run_claimed(
     db: &Arc<Database>,
@@ -534,6 +568,57 @@ mod tests {
         }
         (Scratch(path), db, c, provider)
     }
+    #[tokio::test]
+    async fn rename_verification_renews_only_on_read_progress_and_stops_when_abandoned() {
+        let (scratch, db, _, _) = health_refresh_fixture().await;
+        let file = scratch.0.join("media");
+        std::fs::write(&file, b"one verified media group").unwrap();
+        let guard = crate::import::acquire_deletion_guard(&db, "rename-progress").unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let source = file.clone();
+        // Total time exceeds the idle budget. Each real file digest advances it.
+        let result = with_hash_progress(
+            rx,
+            Duration::from_secs(2),
+            crate::import::WORKER_HASH.scope(tx, async {
+                guard
+                    .run_blocking(move || {
+                        let mut media = std::fs::File::open(source).unwrap();
+                        for _ in 0..3 {
+                            std::thread::sleep(Duration::from_millis(850));
+                            crate::import::hash_file(&mut media).unwrap();
+                        }
+                    })
+                    .await
+                    .unwrap();
+                Ok(())
+            }),
+        )
+        .await;
+        assert!(result.is_ok());
+
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let stalled = with_hash_progress(
+            rx,
+            Duration::from_millis(20),
+            std::future::pending::<Result<()>>(),
+        )
+        .await;
+        assert!(matches!(stalled, Err(Error(_, "command_storage_timeout"))));
+        // A blocking read returning after the watchdog expired must not continue hashing.
+        let refused = crate::import::WORKER_HASH
+            .scope(
+                tx,
+                guard.run_blocking(move || {
+                    let mut media = std::fs::File::open(file).unwrap();
+                    crate::import::hash_file(&mut media).unwrap_err().code()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused, "verification_cancelled");
+    }
+
     async fn health_running_refresh(c: &Connection, provider: Uuid, media: MediaDomain) -> Command {
         let cmd = enqueue_origin(
             c,
@@ -846,7 +931,8 @@ mod tests {
         .await
         .unwrap();
         let metadata = crate::metadata::MetadataClient::new().unwrap();
-        let mut work = Box::pin(step(&db, &client, &metadata));
+        let mut renames = rename::FollowUp::default();
+        let mut work = Box::pin(step(&db, &client, &metadata, &mut renames));
         tokio::time::timeout(crate::TEST_HANG_DETECTOR, async {
             tokio::select! {
                 result = &mut work => panic!("probe unexpectedly settled: {}", result.is_ok()),

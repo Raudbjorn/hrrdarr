@@ -1410,16 +1410,8 @@ async fn select(
         _ => return Err(Error(StatusCode::CONFLICT, "unsupported_target")),
     };
     let timestamp = now()?;
-    if c.query("SELECT count(*)>=1024 FROM rss_candidates", ())
-        .await?
-        .next()
-        .await?
-        .ok_or_else(bad)?
-        .get::<i64>(0)?
-        == 1
-    {
-        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "candidate_limit"));
-    }
+    expire_payloads(c).await?;
+    rss::check_dispatch_capacity(c, sealed.len() as i64 - payload.len() as i64).await?;
     c.execute("INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending','[]',?,?,?)",params![candidate_id.to_string(),id.to_string(),domain(command.source.media_type),command.source.indexer_id.to_string(),command.source.indexer_revision,command.source.client_id.map(|v|v.to_string()),command.source.client_revision,fingerprint,title,sealed,series,movie,timestamp,timestamp,command.source.selection_kind.text()]).await?;
     if let Some(episode) = episode {
         c.execute(
@@ -1434,6 +1426,13 @@ pub(super) async fn claim(c: &Connection, id: Uuid, timestamp: i64) -> Result<Se
     c.execute("UPDATE search_commands SET status='running',attempts=attempts+1,started_at=?,error_code=NULL WHERE id=? AND status IN ('queued','retry_wait')",params![timestamp,id.to_string()]).await?;
     read(c, id).await
 }
+/// Release expired ciphertext before reservation even if the terminal-row sweep has
+/// not caught up. Never change a selected result or delete its provenance.
+pub(super) async fn expire_payloads(c: &Connection) -> Result<()> {
+    c.execute("UPDATE search_results SET private_payload=NULL WHERE selected_candidate_id IS NULL AND private_payload IS NOT NULL AND expires_at<=unixepoch()", ()).await?;
+    Ok(())
+}
+
 pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Result<()> {
     c.execute("DELETE FROM search_results WHERE id IN (SELECT s.id FROM search_results s JOIN search_commands c ON c.id=s.command_id WHERE s.selected_candidate_id IS NULL AND s.expires_at<=? AND c.status IN ('succeeded','failed','cancelled') ORDER BY s.expires_at,s.id LIMIT 1024)",[timestamp]).await?;
     c.execute("UPDATE search_commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'",params![timestamp,timestamp,code]).await?;
@@ -1528,6 +1527,7 @@ async fn publish(
  if !matches!(read(&tx,command.id).await?.status,CommandStatus::Running){return Ok(())}
  if !rss::valid_target(&tx,command.source, command.mode.operation()).await?{return Err(Error(StatusCode::CONFLICT,"provider_changed"))}check_identity(&tx,command).await?;
  let background=decision_context(&tx,command.id).await? == SearchContext::Rss;
+ expire_payloads(&tx).await?;
  let timestamp=now()?;let mut seen=std::collections::BTreeSet::new();let mut best:Option<(crate::search::revision::ReleasePreference,String,Uuid)>=None;let mut count=0;
  for mut bytes in releases {
  let release=indexer::decode_private(&bytes);bytes.fill(0);let release=release.map_err(|_|Error(StatusCode::BAD_GATEWAY,"invalid_release"))?;
@@ -1541,7 +1541,7 @@ async fn publish(
  if best.as_ref().is_none_or(|(prior,f,_)|preference>*prior||(preference==*prior&&fingerprint<*f)){best=Some((preference,fingerprint.clone(),id));}
  let mut bytes=indexer::encode_private(release).map_err(|_|Error(StatusCode::BAD_GATEWAY,"invalid_release"))?;let payload=client.seal_release(&envelope(id,command),&bytes);bytes.fill(0);Some(payload.map_err(|e|Error(StatusCode::SERVICE_UNAVAILABLE,e.code))?)
  }else{None};
- if tx.query("SELECT (SELECT count(*) FROM search_results)>=1024 OR (SELECT COALESCE(sum(length(private_payload)),0) FROM search_results)+(SELECT COALESCE(sum(length(private_payload)),0) FROM rss_candidates)+?>16777216",[payload.as_ref().map_or(0,Vec::len) as i64]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?==1{return Err(Error(StatusCode::TOO_MANY_REQUESTS,"candidate_limit"))}
+ if let Some(bytes)=&payload && tx.query("SELECT (SELECT count(*) FROM search_offer_slots)>=1024 OR bytes+?>16777216 FROM release_payload_usage",[bytes.len() as i64]).await?.next().await?.ok_or_else(bad)?.get::<bool>(0)? {return Err(Error(StatusCode::TOO_MANY_REQUESTS,"candidate_limit"))}
  tx.execute("INSERT INTO search_results(id,command_id,ordinal,fingerprint,title,metadata_json,decision_json,private_payload,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),command.id.to_string(),count,fingerprint,title,metadata,decision_json,payload,timestamp,timestamp+1800]).await?;count+=1;
  }
  tx.execute("UPDATE search_commands SET fetched=?,fetch_complete=1 WHERE id=?",params![count,command.id.to_string()]).await?;

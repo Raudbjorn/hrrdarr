@@ -78,7 +78,7 @@ pub(super) async fn cohort(
         ReleaseTarget::Tv { series_id, .. } => ("series_id", *series_id, "tv"),
         ReleaseTarget::Movies { movie_id } => ("movie_id", *movie_id, "movies"),
     };
-    // No LIMIT: the admission cap bounds all candidates, and truncating the set
+    // No LIMIT: the dispatch cap bounds all pending candidates, and truncating the set
     // could change either its oldest publication or its highest-ranked release.
     let mut rows = c.query(&format!("SELECT id FROM rss_candidates WHERE media_type=? AND {column}=? AND status='pending' ORDER BY id"), params![media,owner]).await?;
     let mut ids = Vec::new();

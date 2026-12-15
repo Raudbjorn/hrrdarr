@@ -689,6 +689,19 @@ async fn filesystem_identity_checks_reject_swaps_and_retain_unrecorded_staging()
     let plan = load(&c, &id).await.unwrap().plan.unwrap();
     std::fs::rename(dir.path("tv"), dir.path("old-tv")).unwrap();
     std::fs::create_dir(dir.path("tv")).unwrap();
+    // A reused directory number (or a path-derived inode) must not authorize staging.
+    let mut reused = serde_json::to_value(&plan).unwrap();
+    let replacement = std::fs::metadata(dir.path("tv")).unwrap();
+    for field in ["root_identity", "destination_parent"] {
+        reused[field]["ino"] = replacement.ino().into();
+        reused[field]["dev"] = replacement.dev().into();
+        // Exercise the fence even when both directories were born in one clock tick.
+        reused[field]["generation"] = serde_json::json!({
+            "created":{"secs_since_epoch":1,"nanos_since_epoch":0},"inode_version":null
+        });
+    }
+    let reused: Plan = serde_json::from_value(reused).unwrap();
+    assert!(reused.create_stage().is_err());
     assert!(plan.create_stage().is_err());
     assert_eq!(
         std::fs::read(dir.path("downloads/media")).unwrap(),
@@ -696,7 +709,18 @@ async fn filesystem_identity_checks_reject_swaps_and_retain_unrecorded_staging()
     );
     std::fs::remove_dir(dir.path("tv")).unwrap();
     std::fs::rename(dir.path("old-tv"), dir.path("tv")).unwrap();
-    let stage = plan.create_stage().unwrap();
+    let mut legacy = serde_json::to_value(&plan).unwrap();
+    for field in ["root_identity", "source_parent", "destination_parent"] {
+        assert!(
+            legacy[field]
+                .as_object_mut()
+                .unwrap()
+                .remove("generation")
+                .is_some()
+        );
+    }
+    let legacy: Plan = serde_json::from_value(legacy).unwrap();
+    let stage = legacy.create_stage().unwrap();
     assert!(plan.create_stage().is_err());
     let stage = plan.transfer(stage).unwrap();
     std::fs::write(dir.path("tv/media.mkv"), b"unrelated destination").unwrap();
@@ -1027,4 +1051,33 @@ async fn durable_path_diagnostics() {
     assert!(operation_active(&op).unwrap());
     assert!(acquire_resume_guard(&db).is_err());
     drop(active);
+}
+
+#[tokio::test]
+async fn replacement_admission_reports_progress_for_owned_and_scan_originals() {
+    let dir = Scratch::new();
+    for scan in [false, true] {
+        let root = dir.path("tv");
+        let path = dir.path("tv/original.mkv");
+        std::fs::write(&path, b"original content").unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(());
+        // Import admission crosses the blocking pool before it can persist a digest.
+        WORKER_HASH
+            .scope(
+                tx.clone(),
+                blocking(move || {
+                    if scan {
+                        fs::OldFile::capture_scan(1, path, serde_json::Value::Null, &root, "scan")
+                    } else {
+                        fs::OldFile::capture(1, path, serde_json::Value::Null, &root, "owned")
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            rx.has_changed().unwrap(),
+            "original-file digest did not renew the worker deadline (scan={scan})"
+        );
+    }
 }

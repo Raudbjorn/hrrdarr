@@ -663,7 +663,7 @@ export type LegacyRenameItem = { item_id: number, command_id: string,
  */
 media_type: MediaDomain, owner_id: number, kind: RenameEventKind, file_id: number | null, old_path: string, new_path: string, device: number | null, inode: number | null, sidecars: Array<LegacySidecar>, layout: LegacyLayout, layout_error: string | null,
 /**
- * The owning command's current `items_failed` (the old binary counted this attempt).
+ * The owning command's current `items_failed`.
  */
 command_items_failed: number,
 /**
@@ -1042,7 +1042,7 @@ export type QualityResetCommand = { id: string, media_type: MediaDomain, reset_t
 
 export type QualityResetInput = { media_type: MediaDomain, reset_titles: boolean, priority: CommandPriority, };
 
-export type QueueObservation = { association: MediaTarget | null, download: DownloadItem, };
+export type QueueObservation = { association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, download: DownloadItem, };
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, limit?: number, offset?: number, };
 

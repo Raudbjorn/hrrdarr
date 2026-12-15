@@ -27,18 +27,23 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-/// Scenarios that drive the real one-step-per-second workers at once. All 31 run in one process, and
+/// Scenarios that drive the real one-step-per-second workers at once. All run in one process, and
 /// side by side they starve each other's workers and HTTP mocks (issue #38); a few at a time keep
 /// every scenario near its idle-host speed. The permit lives as long as the scenario's server.
 static SCENARIOS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 struct Server(
     tokio::task::JoinHandle<()>,
     Option<tokio::sync::SemaphorePermit<'static>>,
+    Option<tokio::sync::oneshot::Sender<()>>,
 );
 impl Server {
     async fn stop(mut self) {
-        self.0.abort();
-        let _ = (&mut self.0).await;
+        // Let connection tasks release their routers and DB handles before reopening.
+        self.2.take().unwrap().send(()).unwrap();
+        tokio::time::timeout(hang(6), &mut self.0)
+            .await
+            .expect("HTTP fixture did not drain")
+            .unwrap();
     }
 }
 impl Drop for Server {
@@ -311,13 +316,16 @@ async fn remote(
 async fn serve(app: axum::Router) -> (String, Server) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    (
-        base,
-        Server(
-            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
-            None,
-        ),
-    )
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap()
+    });
+    (base, Server(task, None, Some(stop)))
 }
 async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let response = reqwest::Client::builder()
@@ -525,6 +533,472 @@ async fn rss_grabs_both_domains_and_replay_does_not_duplicate_submissions() {
     assert_eq!(remote_state.adds.lock().unwrap().as_slice(), [TV, MOVIE]);
     runtime.shutdown().await;
 }
+
+struct CapacityCase {
+    driver: commands::Driver,
+    c: libsql::Connection,
+    base: String,
+    server: Server,
+    indexer: Value,
+    download: Value,
+    remote: Arc<Remote>,
+    _peer: Server,
+    scratch: Scratch,
+}
+
+async fn scalar(c: &libsql::Connection, sql: &str) -> i64 {
+    c.query(sql, ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap()
+}
+
+impl CapacityCase {
+    async fn new() -> Self {
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("hrrdarr-rss-slots-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir(&scratch.0).unwrap();
+        let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+        seed(&db).await;
+        let state = Arc::new(Remote::default());
+        let (endpoint, peer) = serve(
+            axum::Router::new()
+                .fallback(remote)
+                .with_state(state.clone()),
+        )
+        .await;
+        *state.endpoint.lock().unwrap() = endpoint.clone();
+        let (base, server, client) = app(db.clone()).await;
+        let (indexer, download) = providers(&base, &endpoint).await;
+        let c = db.connect().await.unwrap();
+        c.execute(
+            "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600",
+            (),
+        )
+        .await
+        .unwrap();
+        let driver = commands::start_driven(db, client).await.unwrap();
+        Self {
+            driver,
+            c,
+            base,
+            server,
+            indexer,
+            download,
+            remote: state,
+            _peer: peer,
+            scratch,
+        }
+    }
+
+    // A parked release has its own movie and a future deadline. The opaque BLOBs
+    // exercise storage accounting only; the worker seals every competing release.
+    async fn park(&self, count: i64, bytes: i64) {
+        let first = scalar(&self.c, "SELECT max(id)+1 FROM movies").await;
+        let end = first + count;
+        self.c
+            .execute(
+                "WITH RECURSIVE ids(n) AS (SELECT ?1 UNION ALL SELECT n+1 FROM ids WHERE n+1<?2)
+             INSERT INTO movie_metadata(id,tmdb_id,title,year)
+             SELECT n,20000+n,'Archive '||n,2001 FROM ids",
+                [first, end],
+            )
+            .await
+            .unwrap();
+        self.c
+            .execute(
+                "INSERT INTO movies(id,metadata_id,path)
+             SELECT id,id,'/owned-archive-'||id FROM movie_metadata WHERE id>=? AND id<?",
+                [first, end],
+            )
+            .await
+            .unwrap();
+
+        // Keep each parent within both feed limits (1,000 items, 4 MiB).
+        let batch = 1000.min(4 * 1024 * 1024 / bytes);
+        for lo in (first..end).step_by(batch as usize) {
+            let hi = (lo + batch).min(end);
+            let command =
+                enqueue(&self.base, target(&self.indexer, &self.download, "movies")).await;
+            let id = command["id"].as_str().unwrap();
+            let tx = self.c.transaction().await.unwrap();
+            tx.execute("UPDATE rss_commands SET status='running',attempts=1,started_at=unixepoch() WHERE id=?", [id]).await.unwrap();
+            let inserted = tx.execute(
+                "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,
+                   client_id,client_revision,fingerprint,title,private_payload,movie_id,status,
+                   decision_reasons_json,not_before,created_at,updated_at)
+                 SELECT printf('00000000-0000-4000-8000-%012x',m.id),c.id,c.media_type,c.indexer_id,
+                   c.indexer_revision,c.client_id,c.client_revision,printf('%064x',m.id),
+                   'Archive.'||m.id||'.2001.1080p.WEB-DL',zeroblob(?1),m.id,'pending',
+                   '[]',unixepoch()+86400,unixepoch(),unixepoch()
+                 FROM movies m JOIN rss_commands c ON c.id=?2 WHERE m.id>=?3 AND m.id<?4",
+                libsql::params![bytes, id, lo, hi]
+            ).await.unwrap();
+            assert_eq!(inserted, (hi - lo) as u64);
+            tx.execute("UPDATE rss_commands SET fetch_complete=1,fetched=?1,evaluated=?1,pending=?1 WHERE id=?2", libsql::params![hi-lo, id]).await.unwrap();
+            tx.execute(
+                "UPDATE rss_commands SET status='succeeded',completed_at=unixepoch() WHERE id=?",
+                [id],
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+
+    async fn observe_parked(&self) {
+        let tx = self.c.transaction().await.unwrap();
+        tx.execute_batch(
+            "UPDATE rss_candidates SET status='prepared',not_before=NULL,
+               submission_identity_json=json_object('version',1,'target',json_object('media_type','movie','id',movie_id),
+                 'hashes',json_array(printf('%040x',movie_id)),'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
+             WHERE status='pending';
+             INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
+               SELECT client_id,json_extract(submission_identity_json,'$.hashes[0]'),id FROM rss_candidates WHERE status='prepared';
+             UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE status='prepared';
+             UPDATE rss_candidates SET status='observed',observed_hash=json_extract(submission_identity_json,'$.hashes[0]')
+             WHERE status='submitting';"
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    fn target(&self, media: &str) -> Value {
+        selection_target(
+            &self.indexer,
+            media,
+            json!({"kind":"explicit","provider_id":self.download["id"],"provider_revision":self.download["revision"]}),
+        )
+    }
+
+    async fn settle(&self, command: &Value) -> Value {
+        let path = format!("/api/v1/rss/commands/{}", command["id"].as_str().unwrap());
+        for _ in 0..16 {
+            let (code, current) = request(&self.base, "GET", &path, Value::Null).await;
+            assert_eq!(code, 200, "{current}");
+            if !matches!(current["status"].as_str(), Some("queued" | "running")) {
+                return current;
+            }
+            // A running RSS continuation yields for one second after processing a candidate.
+            // Keep the real due check: the driven worker has no automatic one-second tick.
+            if current["next_attempt_at"].as_i64().unwrap() > chrono::Utc::now().timestamp() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            assert!(self.driver.step().await.unwrap(), "{current}");
+        }
+        panic!("RSS command did not settle: {command}")
+    }
+
+    async fn run(&self, media: &str) -> Value {
+        self.settle(&enqueue(&self.base, self.target(media)).await)
+            .await
+    }
+
+    async fn cancel_parked(&self, command: &Value) {
+        let path = format!(
+            "/api/v1/rss/commands/{}/cancel",
+            command["id"].as_str().unwrap()
+        );
+        let (code, updated) = request(&self.base, "POST", &path, Value::Null).await;
+        assert_eq!(code, 200, "{updated}");
+        assert_eq!(updated["pending"], 0, "{updated}");
+    }
+}
+
+#[tokio::test]
+async fn observed_receipts_allow_fresh_rss_and_replay_then_recover_across_pages() {
+    let case = CapacityCase::new().await;
+    case.park(1023, 29).await;
+    case.observe_parked().await;
+    let retained = "SELECT count(*) FROM rss_candidates r
+        JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id AND h.hash=r.observed_hash
+        JOIN rss_commands c ON c.id=r.command_id AND c.status='succeeded'
+        WHERE r.status='observed' AND r.private_payload IS NULL";
+    for (before, media, hash) in [(1023, "tv", TV), (1024, "movies", MOVIE)] {
+        assert_eq!(scalar(&case.c, retained).await, before);
+        let done = case.run(media).await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        assert_eq!(done["observed"], 1, "{done}");
+        // The retained fingerprint, not a live client listing, must stop replay.
+        case.remote.items.lock().unwrap().clear();
+        let replay = case.run(media).await;
+        assert_ne!(replay["id"], done["id"]);
+        assert_eq!(replay["status"], "succeeded", "{replay}");
+        assert_eq!(replay["fetched"], 1);
+        assert_eq!(replay["observed"], 0);
+        assert_eq!(scalar(&case.c, retained).await, before + 1);
+        assert_eq!(
+            scalar(&case.c, "SELECT count(*) FROM rss_candidates").await,
+            before + 1
+        );
+        assert_eq!(
+            case.remote
+                .adds
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|h| *h == hash)
+                .count(),
+            1
+        );
+    }
+    assert_eq!(case.remote.adds.lock().unwrap().as_slice(), [TV, MOVIE]);
+    assert_eq!(scalar(&case.c, "SELECT count(*) FROM rss_client_attempts a JOIN rss_candidates r
+        ON r.id=a.candidate_id AND r.active_attempt=a.ordinal AND r.submission_identity_json=a.identity_json
+        WHERE a.state='observed'").await, 2);
+
+    // One interrupted check and one scan reservation in addition to 1,025 queued movies.
+    case.park(2, 29).await;
+    case.observe_parked().await;
+    restart_with_processing_backlog(case).await;
+}
+
+#[tokio::test]
+async fn interrupted_processing_pages_commit_across_restarts_without_spending_queued_attempts() {
+    let case = CapacityCase::new().await;
+    case.park(33, 29).await;
+    case.observe_parked().await;
+    case.c.execute_batch(
+        "INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
+         SELECT r.id,p.revision,'queued',100,100,100 FROM rss_candidates r
+         JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type;
+         UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=1;"
+    ).await.unwrap();
+    assert_eq!(
+        scalar(
+            &case.c,
+            "SELECT count(*) FROM download_processing WHERE status='checking'"
+        )
+        .await,
+        33
+    );
+    drop(case.driver);
+    case.server.stop().await;
+    drop(case.c);
+
+    // Reopen the actual database each time. Committed rows have transitioned
+    // to retry_wait (queued with a deadline), so no in-memory cursor is needed.
+    for outstanding in [17, 1, 0, 0] {
+        let db = Arc::new(
+            Database::open_local(case.scratch.0.join("db"))
+                .await
+                .unwrap(),
+        );
+        let (_, server, client) = app(db.clone()).await;
+        let c = db.connect().await.unwrap();
+        let driver = commands::start_driven(db, client).await.unwrap();
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM download_processing WHERE status='checking'"
+            )
+            .await,
+            outstanding
+        );
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM download_processing WHERE status='queued'
+            AND error_code='interrupted' AND preflight_attempts=1 AND total_preflight_attempts=1
+            AND next_attempt_at=updated_at+2"
+            )
+            .await,
+            33 - outstanding
+        );
+        drop(driver);
+        server.stop().await;
+    }
+    assert!(case.remote.adds.lock().unwrap().is_empty());
+}
+
+async fn restart_with_processing_backlog(case: CapacityCase) {
+    let c = &case.c;
+    c.execute_batch(
+        "INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
+           SELECT r.id,p.revision,'queued',100,100,100 FROM rss_candidates r
+           JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type;
+         UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=1
+           WHERE candidate_id=(SELECT id FROM rss_candidates WHERE movie_id=2);"
+    ).await.unwrap();
+    // Capture the TV receipt under the real processing fence. A legacy recovery
+    // UPDATE against this queued row would violate the scan's ownership.
+    // Keep the scan itself asleep while the driver advances queued movies.
+    c.execute(
+        "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,
+           requested_remote_id,ready_order_at,next_attempt_at,created_at)
+         SELECT ?1,'tv',?2,'copy',client_id,observed_hash,100,9007199254740991,100 FROM rss_candidates WHERE media_type='tv'",
+        libsql::params![uuid::Uuid::new_v4().to_string(),case.scratch.0.join("scan").to_str().unwrap()]
+    ).await.unwrap();
+    c.execute_batch(
+        "UPDATE downloaded_scan_commands SET status='running',attempts=1,run_generation=1,started_at=100,
+           candidate_id=r.id,coverage_state='pending',
+           tracked_json=json_object('version',1,'provider_id',r.client_id,'provider_revision',r.client_revision,'remote_id',r.observed_hash),
+           processing_fence_json=json_object('version',1,'policy_revision',d.policy_revision,'status',d.status,
+             'resume_requested',d.resume_requested,'preflight_attempts',d.preflight_attempts,
+             'total_preflight_attempts',d.total_preflight_attempts,'next_attempt_at',d.next_attempt_at,
+             'created_at',d.created_at,'updated_at',d.updated_at,'error_code',d.error_code,
+             'reasons_json',d.reasons_json,'scan_command_id',d.scan_command_id)
+         FROM rss_candidates r JOIN download_processing d ON d.candidate_id=r.id WHERE r.media_type='tv';
+         INSERT INTO downloaded_scan_coverage(command_id,episode_id) SELECT id,1 FROM downloaded_scan_commands;
+         UPDATE download_processing_policies SET revision=revision+1,enabled=0,enabled_override=0;"
+    ).await.unwrap();
+    assert_eq!(scalar(c, "SELECT count(*) FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id
+        WHERE d.status='queued' AND r.media_type='movies'").await, 1025);
+    let last: String = c
+        .query(
+            "SELECT max(d.candidate_id) FROM download_processing d JOIN rss_candidates r
+        ON r.id=d.candidate_id WHERE d.status='queued' AND r.media_type='movies'",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    drop(case.driver);
+    case.server.stop().await;
+    drop(case.c);
+
+    let db = Arc::new(
+        Database::open_local(case.scratch.0.join("db"))
+            .await
+            .unwrap(),
+    );
+    let (base, _server, client) = app(db.clone()).await;
+    let c = db.connect().await.unwrap();
+    let driver = commands::start_driven(db, client).await.unwrap();
+    // Acquisition recovers only the interrupted check. Queued receipts have
+    // no attempt to unwind and must not make startup traverse 1,025 rows.
+    let queued =
+        "SELECT count(*) FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id
+                WHERE d.status='queued' AND r.media_type='movies'";
+    let mut remaining = scalar(&c, queued).await;
+    assert_eq!(remaining, 1025);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM download_processing WHERE status='checking'"
+        )
+        .await,
+        0
+    );
+    // Each ordinary claim commits at most 16 disabled receipts. All prior
+    // attempt counts remain unchanged, including one interrupted attempt.
+    for _ in 0..96 {
+        if remaining == 0 {
+            break;
+        }
+        assert!(driver.step().await.unwrap());
+        let next = scalar(&c, queued).await;
+        assert!((0..=16).contains(&(remaining - next)));
+        remaining = next;
+    }
+    assert_eq!(remaining, 0);
+    let (code, tail) = request(
+        &base,
+        "GET",
+        &format!("/api/v1/download-processing/{last}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{tail}");
+    assert_eq!(tail["status"], "blocked", "{tail}");
+    assert_eq!(tail["error_code"], "processing_disabled");
+    assert_eq!(scalar(&c, "SELECT count(*) FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id
+        WHERE r.media_type='movies' AND d.status='blocked' AND d.error_code='processing_disabled'
+        AND d.preflight_attempts=(r.movie_id=2) AND d.total_preflight_attempts=(r.movie_id=2)").await, 1026);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM download_processing d JOIN downloaded_scan_commands s
+        ON s.candidate_id=d.candidate_id WHERE d.status='queued' AND d.updated_at=100 AND d.total_preflight_attempts=0
+        AND s.status='running' AND s.coverage_state='pending'").await, 1);
+    assert_eq!(case.remote.adds.lock().unwrap().as_slice(), [TV, MOVIE]);
+}
+
+fn assert_candidate_limit(command: &Value) {
+    assert_eq!(command["status"], "failed", "{command}");
+    assert_eq!(command["error_code"], "candidate_limit", "{command}");
+    assert_eq!(command["pending"], 0);
+    assert_eq!(command["observed"], 0);
+}
+
+#[tokio::test]
+async fn concurrent_rss_commands_compete_for_the_last_live_slot() {
+    let case = CapacityCase::new().await;
+    for media in ["tv", "movies"] {
+        save_delay(&case.base, media, 60).await;
+    }
+    *case.remote.date.lock().unwrap() = Some(chrono::Utc::now().to_rfc2822());
+    case.park(1023, 29).await;
+
+    // Both requests enter the independent command pool before the single
+    // worker captures either feed. The winner stays live through dispatch delay.
+    let (tv, movies) = tokio::join!(
+        enqueue(&case.base, case.target("tv")),
+        enqueue(&case.base, case.target("movies"))
+    );
+    let tv = case.settle(&tv).await;
+    let movies = case.settle(&movies).await;
+    let (winner, loser, media, hash) = if tv["status"] == "succeeded" {
+        (tv, movies, "movies", MOVIE)
+    } else {
+        (movies, tv, "tv", TV)
+    };
+    assert_eq!(winner["status"], "succeeded", "{winner}");
+    assert_eq!(winner["pending"], 1);
+    assert_candidate_limit(&loser);
+    assert_candidate_limit(&case.run(media).await);
+    assert_eq!(scalar(&case.c, "SELECT count(*) FROM rss_candidates WHERE status='pending' AND private_payload IS NOT NULL").await, 1024);
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM rss_client_attempts").await,
+        0
+    );
+    assert!(case.remote.adds.lock().unwrap().is_empty());
+
+    case.cancel_parked(&winner).await;
+    *case.remote.date.lock().unwrap() = None;
+    let retry = case.run(media).await;
+    assert_eq!(retry["observed"], 1, "{retry}");
+    assert_eq!(case.remote.adds.lock().unwrap().as_slice(), [hash]);
+}
+
+#[tokio::test]
+async fn rss_ciphertext_budget_rejects_without_consuming_free_slots() {
+    let case = CapacityCase::new().await;
+    save_delay(&case.base, "tv", 60).await;
+    *case.remote.date.lock().unwrap() = Some(chrono::Utc::now().to_rfc2822());
+    let parked = case.run("tv").await;
+    assert_eq!(parked["pending"], 1, "{parked}");
+    let sealed = scalar(
+        &case.c,
+        "SELECT length(private_payload) FROM rss_candidates",
+    )
+    .await;
+    case.park(255, 65536).await;
+    case.park(1, 65536 - sealed).await;
+    let bytes = "SELECT sum(length(private_payload)) FROM rss_candidates";
+    assert_eq!(scalar(&case.c, bytes).await, 16_777_216);
+    assert_candidate_limit(&case.run("movies").await);
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM rss_candidates").await,
+        257
+    );
+    assert!(case.remote.adds.lock().unwrap().is_empty());
+
+    // Replacing the cancelled offer with the same release fits exactly, not one byte over.
+    case.cancel_parked(&parked).await;
+    let retry = case.run("tv").await;
+    assert_eq!(retry["pending"], 1, "{retry}");
+    assert_eq!(scalar(&case.c, bytes).await, 16_777_216);
+    assert!(case.remote.adds.lock().unwrap().is_empty());
+}
+
 async fn receipt_until(base: &str, status: &str) -> Value {
     let outcome = tokio::time::timeout(hang(12), async {
         loop {

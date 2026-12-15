@@ -1,16 +1,16 @@
 //! Anchored, bounded removal of directories a downloaded-folder scan emptied by moving files.
 //!
 //! Nothing here deletes a file or recurses into an unknown directory. Only directories whose
-//! device/inode identity was recorded in the published inventory (or the engine's private
+//! path, device/inode and generation were recorded in the published inventory (or the private
 //! `.hrrdarr-move-{operation}` directory of an imported child, matched by name AND recorded
 //! identity) are candidates, and each is removed with `rmdir` semantics (`AT_REMOVEDIR`), which
 //! the kernel refuses for a non-empty directory. Everything else is retained and classified.
 //! Call from a blocking thread; the deadline is checked between syscalls.
+use super::scan_fs::DirIdentity;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode as Permissions, OFlags};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    os::unix::fs::MetadataExt,
     path::Path,
     time::Instant,
 };
@@ -18,22 +18,14 @@ use std::{
 const MAX_DEPTH: usize = 32;
 const MAX_VISITED: usize = 20_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DirIdentity {
-    pub dev: u64,
-    pub ino: u64,
-}
-
 /// Everything the removal may rely on; all of it comes from durable scan evidence.
 #[derive(Clone)]
 pub(crate) struct CleanupPlan {
     pub source_path: String,
     pub root: DirIdentity,
     pub parent: DirIdentity,
-    /// Directories recorded in the published inventory.
-    pub known_dirs: HashSet<(u64, u64)>,
-    /// Private move directories of imported children: name -> recorded identity.
-    pub quarantine: HashMap<String, (u64, u64)>,
+    /// Exact relative paths of inventory directories and journaled private move directories.
+    pub known_dirs: HashMap<String, DirIdentity>,
     /// Inventory files that are media the scan did not import (by device/inode).
     pub unimported_media: HashSet<(u64, u64)>,
     /// False on the first execution after `remove_intent`; true for an explicit resume, where an
@@ -58,36 +50,44 @@ pub(crate) struct Uncertain {
     pub removed: u64,
 }
 
-/// Measures the scanned folder before any intent: the root must still be the inventory's
-/// directory, and its parent identity is recorded for later continuity checks.
+/// Neither an old inventory nor a fresh observation of an unproven parent conveys authority.
 pub(crate) fn observe(
     source_path: &str,
     root: DirIdentity,
+    parent: DirIdentity,
 ) -> std::result::Result<DirIdentity, &'static str> {
-    let path = Path::new(source_path);
-    let (parent_path, name) = split(path).ok_or("path_invalid")?;
-    let parent = super::fs::directory_io(parent_path).map_err(classify_io)?;
-    let parent_identity = identity(&parent).map_err(classify_io)?;
-    let stat = fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(classify_errno)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory
-        || stat.st_dev != root.dev
-        || stat.st_ino != root.ino
+    let (dir, name) = source_parent(source_path, parent)?;
+    checked_dir(&dir, name, root)?;
+    Ok(parent)
+}
+
+fn source_parent(path: &str, expected: DirIdentity) -> Result<(File, &str), &'static str> {
+    let path = Path::new(path);
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("path_invalid")?;
+    let parent =
+        super::fs::directory_io(path.parent().ok_or("path_invalid")?).map_err(classify_io)?;
+    if expected.generation.is_none() || DirIdentity::read(&parent).map_err(classify_io)? != expected
     {
         return Err("identity_changed");
     }
-    Ok(parent_identity)
+    Ok((parent, name))
 }
 
-fn split(path: &Path) -> Option<(&Path, &str)> {
-    Some((path.parent()?, path.file_name()?.to_str()?))
-}
-
-fn identity(f: &File) -> std::io::Result<DirIdentity> {
-    let m = f.metadata()?;
-    Ok(DirIdentity {
-        dev: m.dev(),
-        ino: m.ino(),
-    })
+fn checked_dir(parent: &File, name: &str, expected: DirIdentity) -> Result<File, &'static str> {
+    if expected.generation.is_none() {
+        return Err("identity_changed");
+    }
+    let dir = open_dir(parent, name).map_err(|e| match e {
+        rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => "identity_changed",
+        _ => classify_errno(e),
+    })?;
+    if DirIdentity::read(&dir).map_err(classify_io)? != expected {
+        return Err("identity_changed");
+    }
+    Ok(dir)
 }
 
 fn classify_io(error: std::io::Error) -> &'static str {
@@ -140,8 +140,35 @@ impl Walk<'_> {
         self.visited > MAX_VISITED || Instant::now() >= self.plan.deadline
     }
 
+    // Reopen through the recorded chain: a held directory can itself have been moved outside
+    // the scan while we pruned its children. Keep the original descriptors live through rmdir.
+    fn recheck(&self, relative: &str) -> Result<(), &'static str> {
+        if Instant::now() >= self.plan.deadline {
+            return Err("unknown_leftovers");
+        }
+        let (parent, root_name) = source_parent(&self.plan.source_path, self.plan.parent)?;
+        let mut dir = checked_dir(&parent, root_name, self.plan.root)?;
+        let mut len = 0;
+        for component in relative.split_terminator('/') {
+            len += component.len();
+            let expected = self
+                .plan
+                .known_dirs
+                .get(&relative[..len])
+                .ok_or("identity_changed")?;
+            dir = checked_dir(&dir, component, *expected)?;
+            len += 1;
+        }
+        Ok(())
+    }
+
     /// Post-order: returns true when `dir` is empty after pruning its removable directories.
-    fn prune(&mut self, dir: &File, depth: usize) -> std::result::Result<bool, Uncertain> {
+    fn prune(
+        &mut self,
+        dir: &File,
+        prefix: &str,
+        depth: usize,
+    ) -> std::result::Result<bool, Uncertain> {
         let mut names = Vec::new();
         let entries = Dir::read_from(dir).map_err(|e| self.failed(e))?;
         for item in entries {
@@ -163,6 +190,9 @@ impl Walk<'_> {
         }
         let mut empty = true;
         for name in names {
+            if Instant::now() >= self.plan.deadline {
+                return Ok(false);
+            }
             let stat = match fs::statat(dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) => stat,
                 Err(rustix::io::Errno::NOENT) => continue,
@@ -185,9 +215,15 @@ impl Walk<'_> {
                 }
                 continue;
             }
-            let known = self.plan.known_dirs.contains(&key)
-                || self.plan.quarantine.get(&name) == Some(&key);
-            if !known || depth + 1 >= MAX_DEPTH {
+            let relative = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let expected = self.plan.known_dirs.get(&relative);
+            if depth + 1 >= MAX_DEPTH
+                || !expected.is_some_and(|id| id.generation.is_some() && (id.dev, id.ino) == key)
+            {
                 // Never descend into a directory the scan did not record.
                 self.unknown = true;
                 empty = false;
@@ -208,18 +244,29 @@ impl Walk<'_> {
                 }
                 Err(e) => return Err(self.failed(e)),
             };
-            let opened = identity(&nested).map_err(|e| self.failed(e))?;
-            if (opened.dev, opened.ino) != key {
+            let opened = DirIdentity::read(&nested).map_err(|e| self.failed(e))?;
+            if Some(&opened) != expected {
                 // Replaced between stat and open: not ours.
                 self.unknown = true;
                 empty = false;
                 continue;
             }
-            if !self.prune(&nested, depth + 1)? {
+            if !self.prune(&nested, &relative, depth + 1)? {
                 empty = false;
                 continue;
             }
-            drop(nested);
+            if let Err(reason) = self.recheck(&relative) {
+                if reason == "cleanup_io" {
+                    return Err(Uncertain {
+                        code: reason,
+                        removed: self.removed,
+                    });
+                }
+                self.denied |= reason == "path_denied";
+                self.unknown = true;
+                empty = false;
+                continue;
+            }
             match fs::unlinkat(dir, name.as_str(), AtFlags::REMOVEDIR) {
                 Ok(()) => self.removed += 1,
                 Err(rustix::io::Errno::NOENT) => {}
@@ -268,32 +315,19 @@ impl Walk<'_> {
 /// Deterministic refusals are settled outcomes; only unexplained I/O stays uncertain.
 pub(crate) fn remove(plan: &CleanupPlan) -> std::result::Result<CleanupOutcome, Uncertain> {
     let retained = |reason| Ok(CleanupOutcome::Retained { reason, removed: 0 });
-    let path = Path::new(&plan.source_path);
-    let Some((parent_path, name)) = split(path) else {
-        return retained("path_invalid");
-    };
-    let parent = match super::fs::directory_io(parent_path) {
-        Ok(parent) => parent,
-        Err(e) => {
-            return match classify_io(e) {
-                "cleanup_io" => Err(Uncertain {
-                    code: "cleanup_io",
-                    removed: 0,
-                }),
-                reason => retained(reason),
-            };
-        }
-    };
-    match identity(&parent) {
-        Ok(found) if found == plan.parent => {}
-        Ok(_) => return retained("identity_changed"),
-        Err(_) => {
+    if plan.root.generation.is_none() || plan.parent.generation.is_none() {
+        return retained("identity_changed");
+    }
+    let (parent, name) = match source_parent(&plan.source_path, plan.parent) {
+        Ok(pair) => pair,
+        Err("cleanup_io") => {
             return Err(Uncertain {
                 code: "cleanup_io",
                 removed: 0,
             });
         }
-    }
+        Err(reason) => return retained(reason),
+    };
     let stat = match fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => stat,
         // Same parent, no replacement, and our own retained intent: the earlier attempt
@@ -317,22 +351,16 @@ pub(crate) fn remove(plan: &CleanupPlan) -> std::result::Result<CleanupOutcome, 
     {
         return retained("identity_changed");
     }
-    let root = match open_dir(&parent, name) {
+    let root = match checked_dir(&parent, name, plan.root) {
         Ok(root) => root,
-        Err(e) => {
-            return match classify_errno(e) {
-                "cleanup_io" => Err(Uncertain {
-                    code: "cleanup_io",
-                    removed: 0,
-                }),
-                reason => retained(reason),
-            };
+        Err("cleanup_io") => {
+            return Err(Uncertain {
+                code: "cleanup_io",
+                removed: 0,
+            });
         }
+        Err(reason) => return retained(reason),
     };
-    match identity(&root) {
-        Ok(found) if found == plan.root => {}
-        _ => return retained("identity_changed"),
-    }
     let mut walk = Walk {
         plan,
         visited: 0,
@@ -342,13 +370,24 @@ pub(crate) fn remove(plan: &CleanupPlan) -> std::result::Result<CleanupOutcome, 
         archives: false,
         unknown: false,
     };
-    let empty = walk.prune(&root, 0)?;
-    drop(root);
-    if !empty {
+    if !walk.prune(&root, "", 0)? {
         return Ok(CleanupOutcome::Retained {
             reason: walk.retained(),
             removed: walk.removed,
         });
+    }
+    if let Err(reason) = walk.recheck("") {
+        return if reason == "cleanup_io" {
+            Err(Uncertain {
+                code: reason,
+                removed: walk.removed,
+            })
+        } else {
+            Ok(CleanupOutcome::Retained {
+                reason,
+                removed: walk.removed,
+            })
+        };
     }
     match fs::unlinkat(&parent, name, AtFlags::REMOVEDIR) {
         Ok(()) => Ok(CleanupOutcome::Complete {
@@ -379,19 +418,30 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    fn key(path: &Path) -> (u64, u64) {
-        let m = std::fs::symlink_metadata(path).unwrap();
-        (m.dev(), m.ino())
+    fn key(path: &Path) -> DirIdentity {
+        DirIdentity::read(&File::open(path).unwrap()).unwrap()
     }
     fn plan(root: &Path, known: &[&Path], resumed: bool) -> CleanupPlan {
-        let (dev, ino) = key(root);
-        let parent = observe(root.to_str().unwrap(), DirIdentity { dev, ino }).unwrap();
+        let captured = key(root);
+        let parent = observe(
+            root.to_str().unwrap(),
+            captured,
+            key(root.parent().unwrap()),
+        )
+        .unwrap();
         CleanupPlan {
             source_path: root.to_str().unwrap().into(),
-            root: DirIdentity { dev, ino },
+            root: captured,
             parent,
-            known_dirs: known.iter().map(|p| key(p)).collect(),
-            quarantine: HashMap::new(),
+            known_dirs: known
+                .iter()
+                .map(|p| {
+                    (
+                        p.strip_prefix(root).unwrap().to_str().unwrap().to_owned(),
+                        key(p),
+                    )
+                })
+                .collect(),
             unimported_media: HashSet::new(),
             resumed,
             deadline: Instant::now() + Duration::from_secs(10),
@@ -439,6 +489,54 @@ mod tests {
         assert_eq!(
             remove(&CleanupPlan { resumed: true, ..p }),
             Ok(CleanupOutcome::Complete { removed: 0 })
+        );
+    }
+
+    #[test]
+    fn a_reused_inode_in_the_same_birth_tick_and_missing_proof_never_grant_removal() {
+        let base = std::env::temp_dir().join(format!("hrrdarr-cleanup-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(base.clone());
+        let root = base.join("Release");
+        let child = root.join("Subs");
+        std::fs::create_dir_all(&child).unwrap();
+        let original = plan(&root, &[&child], true);
+        // Hold dev and ino constant. Even on tmpfs (which lacks GETVERSION) replaying a
+        // previously available version must not degrade to a weaker time-only check.
+        let faults: [fn(&mut DirIdentity); 3] = [
+            |id| id.generation = None,
+            |id| id.generation.as_mut().unwrap().created += Duration::from_nanos(1),
+            |id| {
+                let g = id.generation.as_mut().unwrap();
+                g.inode_version = Some(g.inode_version.unwrap_or(0) ^ 1);
+            },
+        ];
+        for invalidate in faults {
+            for parent in [false, true] {
+                let mut p = original.clone();
+                invalidate(if parent { &mut p.parent } else { &mut p.root });
+                assert_eq!(
+                    remove(&p),
+                    Ok(CleanupOutcome::Retained {
+                        reason: "identity_changed",
+                        removed: 0
+                    })
+                );
+                assert!(child.is_dir());
+            }
+            let mut p = original.clone();
+            invalidate(p.known_dirs.get_mut("Subs").unwrap());
+            assert_eq!(
+                remove(&p),
+                Ok(CleanupOutcome::Retained {
+                    reason: "unknown_leftovers",
+                    removed: 0
+                })
+            );
+            assert!(child.is_dir());
+        }
+        assert_eq!(
+            remove(&original),
+            Ok(CleanupOutcome::Complete { removed: 2 })
         );
     }
 

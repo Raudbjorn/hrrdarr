@@ -13,7 +13,7 @@ use crate::{
     },
     rename::{
         events::{self, RenameEvent, RenameEventKind, RenameOwner},
-        fsops::{self, Ident, Kind, PairState, Sidecar},
+        fsops::{self, Kind, Sidecar, Witness},
     },
 };
 use std::collections::BTreeSet;
@@ -464,57 +464,47 @@ struct Journal {
     file_id: Option<i64>,
     old: String,
     new: String,
-    ident: Ident,
+    ident: Witness,
     sidecars: Vec<Sidecar>,
     root: String,
 }
 impl Journal {
-    fn pairs(&self) -> Vec<(String, String, Ident)> {
-        let mut v = vec![(self.old.clone(), self.new.clone(), self.ident)];
-        v.extend(
+    fn pairs(&self) -> impl DoubleEndedIterator<Item = (&str, &str, Kind, &Witness)> {
+        std::iter::once((self.old.as_str(), self.new.as_str(), self.kind, &self.ident)).chain(
             self.sidecars
                 .iter()
-                .map(|s| (s.old.clone(), s.new.clone(), s.ident)),
-        );
-        v
+                .map(|s| (s.old.as_str(), s.new.as_str(), Kind::File, &s.ident)),
+        )
     }
-}
-/// Moves every pair still at its source; returns the code of the first failure.
-fn forward(j: &Journal) -> std::result::Result<(), &'static str> {
-    for (i, (old, new, ident)) in j.pairs().into_iter().enumerate() {
-        let kind = if i == 0 { j.kind } else { Kind::File };
-        match fsops::pair_state(&old, &new, kind, ident) {
-            Ok(PairState::Source) => {
-                fsops::move_path(&j.root, &old, &new, kind, ident).map_err(|e| e.code())?
-            }
-            Ok(PairState::Moved) => {}
-            Ok(PairState::Transit) => fsops::settle_transit(&j.root, &old, &new, kind, ident, true)
-                .map_err(|e| e.code())?,
-            Ok(PairState::Anomaly) => return Err("filesystem_conflict"),
-            Err(e) => return Err(e.code()),
+
+    /// Stop on the first forward failure, but attempt every safe compensation in reverse.
+    /// A pre-witness intent cannot authorize *either* direction, even for one member.
+    fn position(&self, forward: bool) -> std::result::Result<(), &'static str> {
+        if !self.pairs().all(|(_, _, kind, ident)| ident.verified(kind)) {
+            return Err("filesystem_conflict");
         }
-    }
-    Ok(())
-}
-/// Moves back everything that moved. Reports whether the original layout is fully restored.
-fn rollback(j: &Journal) -> bool {
-    let mut restored = true;
-    for (i, (old, new, ident)) in j.pairs().into_iter().enumerate().rev() {
-        let kind = if i == 0 { j.kind } else { Kind::File };
-        match fsops::pair_state(&old, &new, kind, ident) {
-            // Already at its original spelling; make sure that is durable before `rolled_back` is
-            // recorded (a compensating rename in `rename_case_only` is not synced).
-            Ok(PairState::Source) => restored &= fsops::sync_parent(&j.root, &old).is_ok(),
-            Ok(PairState::Moved) => {
-                restored &= fsops::move_path(&j.root, &new, &old, kind, ident).is_ok();
+        let mut pins = Vec::with_capacity(1 + self.sidecars.len());
+        let mut pairs = self.pairs();
+        let mut error = None;
+        while let Some((old, new, kind, ident)) = if forward {
+            pairs.next()
+        } else {
+            pairs.next_back()
+        } {
+            match fsops::move_path(&self.root, old, new, kind, ident, forward) {
+                Ok(pin) => pins.push((pin, old, new)),
+                Err(e) if forward => return Err(e.code()),
+                Err(e) => error = Some(e.code()),
             }
-            Ok(PairState::Transit) => {
-                restored &= fsops::settle_transit(&j.root, &old, &new, kind, ident, false).is_ok();
-            }
-            _ => restored = false,
         }
+        if let Some(code) = error {
+            return Err(code);
+        }
+        for (pin, old, new) in pins {
+            pin.check(&self.root, old, new).map_err(|e| e.code())?;
+        }
+        Ok(())
     }
-    restored
 }
 fn parse_journal(r: &libsql::Row) -> Result<Journal> {
     let kind = if r.get::<String>(2)? == "folder" {
@@ -564,6 +554,26 @@ async fn bind_root(c: &Connection, j: &mut Journal) -> Result<bool> {
     j.root = p.get::<String>(0)?;
     Ok(true)
 }
+/// Bind the journal to the typed file owner as well as both recorded paths. An ID
+/// surviving a reassignment is not authority to move the new owner's media.
+async fn current_target(c: &Connection, j: &Journal) -> Result<bool> {
+    let (owner, files, column, id) = match (j.series_id, j.movie_id) {
+        (Some(id), None) => ("series", "episode_files", "series_id", id),
+        (None, Some(id)) => ("movies", "movie_files", "movie_id", id),
+        _ => return Ok(false),
+    };
+    let mut rows = if j.kind == Kind::Dir {
+        c.query(
+            &format!("SELECT 1 FROM {owner} WHERE id=? AND path=?"),
+            params![id, j.old.as_str()],
+        )
+        .await?
+    } else {
+        c.query(&format!("SELECT 1 FROM {owner} o JOIN {files} f ON f.{column}=o.id WHERE o.id=? AND o.path=? AND f.id=? AND f.path=?"),
+            params![id, j.root.as_str(), j.file_id, j.old.as_str()]).await?
+    };
+    Ok(rows.next().await?.is_some())
+}
 const JOURNAL_COLUMNS: &str =
     "id,command_id,kind,series_id,movie_id,file_id,old_path,new_path,identity_json,sidecars_json";
 // A new command also recovers terminal predecessors for its owners, before replanning their paths.
@@ -594,6 +604,9 @@ async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, 
             let text = format!("{e:?}");
             if text.contains("UNIQUE") { "destination_in_use" } else { "storage_error" }
         };
+        if !current_target(&tx, j).await.map_err(|_| "storage_error")? {
+            return Err("target_changed");
+        }
         // Recheck declarations under the write lock; a destination may be claimed after planning.
         if j.kind == Kind::Dir && plan::folder_destination_in_use(&tx, &j.new, j.series_id, j.movie_id).await.map_err(owned)? {
             return Err("destination_in_use");
@@ -670,21 +683,49 @@ async fn fail_item(db: &Database, j: &Journal, restored: bool, code: &str) -> Re
     finish(tx, r).await
 }
 /// Finishes a journaled group, retaining the recovery handle if the layout cannot be restored.
-async fn drive(db: &Arc<Database>, j: Journal) -> Result<bool> {
-    let j = Arc::new(j);
-    let jf = j.clone();
-    let moved = tokio::task::spawn_blocking(move || forward(&jf))
-        .await
-        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
-    if let Err(code) = moved {
-        let jr = j.clone();
-        let restored = tokio::task::spawn_blocking(move || rollback(&jr))
-            .await
-            .unwrap_or(false);
-        fail_item(db, &j, restored, code).await?;
+async fn drive(
+    db: &Arc<Database>,
+    guard: &crate::import::DeletionGuard,
+    mut j: Journal,
+) -> Result<bool> {
+    if !current_target(&connection(db).await?, &j).await? {
+        fail_item(db, &j, false, "target_changed").await?;
         return Ok(false);
     }
-    match commit(db, &j).await {
+    let mut ready = Ok(());
+    if j.ident.needs_destination() {
+        let (prepared, result) = guard
+            .run_blocking(move || {
+                let result =
+                    j.ident
+                        .bind_destination(&j.root, &j.old, &j.new, j.kind, &mut j.sidecars);
+                (j, result)
+            })
+            .await
+            .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
+        j = prepared;
+        ready = result.map_err(|e| e.code());
+        if ready.is_ok() {
+            let changed = connection(db).await?.execute(
+                "UPDATE rename_items SET identity_json=?,sidecars_json=? WHERE id=? AND command_id=? AND state='planned'",
+                params![serde_json::to_string(&j.ident).map_err(|_| bad())?, serde_json::to_string(&j.sidecars).map_err(|_| bad())?, j.id, j.command_id.as_str()]
+            ).await?;
+            if changed != 1 {
+                return Err(Error(StatusCode::CONFLICT, "rollback_incomplete"));
+            }
+        }
+    }
+    let j = Arc::new(j);
+    let jf = j.clone();
+    let moved = guard
+        .run_blocking(move || ready.and_then(|()| jf.position(true)))
+        .await
+        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
+    let result = match moved {
+        Ok(()) => commit(db, &j).await,
+        Err(code) => Err(code),
+    };
+    match result {
         Ok(event) => {
             events::notify(&event);
             Ok(true)
@@ -695,7 +736,8 @@ async fn drive(db: &Arc<Database>, j: Journal) -> Result<bool> {
         )),
         Err(code) => {
             let jr = j.clone();
-            let restored = tokio::task::spawn_blocking(move || rollback(&jr))
+            let restored = guard
+                .run_blocking(move || jr.position(false).is_ok())
                 .await
                 .unwrap_or(false);
             fail_item(db, &j, restored, code).await?;
@@ -704,7 +746,11 @@ async fn drive(db: &Arc<Database>, j: Journal) -> Result<bool> {
     }
 }
 /// Resolves planned journals globally, or for a command and its owners' prior commands.
-pub(crate) async fn reconcile(db: &Arc<Database>, only: Option<&str>) -> Result<usize> {
+async fn reconcile(
+    db: &Arc<Database>,
+    guard: &crate::import::DeletionGuard,
+    only: Option<&str>,
+) -> Result<usize> {
     let c = connection(db).await?;
     let mut rows = c
         .query(&format!("SELECT {JOURNAL_COLUMNS} FROM rename_items WHERE {JOURNAL_SCOPE} ORDER BY id LIMIT 1000"), params![only])
@@ -723,25 +769,122 @@ pub(crate) async fn reconcile(db: &Arc<Database>, only: Option<&str>) -> Result<
     drop(c);
     let n = journals.len();
     for j in journals {
-        // Anomalous pairs are rolled back by `drive` through the same forward/rollback logic.
-        let id = j.id;
-        match drive(db, j).await {
-            Err(Error(_, "rollback_incomplete")) => {
-                eprintln!("event=rename_recovery_pending journal_id={id} code=rollback_incomplete");
-            }
-            outcome => {
-                outcome?;
-            }
-        }
+        resume(db, guard, j).await?;
     }
     Ok(n)
 }
+async fn resume(
+    db: &Arc<Database>,
+    guard: &crate::import::DeletionGuard,
+    j: Journal,
+) -> Result<()> {
+    let id = j.id;
+    match drive(db, guard, j).await {
+        Err(Error(_, "rollback_incomplete")) => {
+            eprintln!("event=rename_recovery_pending journal_id={id} code=rollback_incomplete");
+            Ok(())
+        }
+        outcome => outcome.map(|_| ()),
+    }
+}
+
+/// A planned item outlives even a terminal command. Alternate single-item recovery
+/// with ordinary work and advance past a blocked owner before trying it again.
+pub(super) struct FollowUp {
+    after: i64,
+    yield_once: bool,
+    retry_at: tokio::time::Instant,
+}
+
+impl Default for FollowUp {
+    fn default() -> Self {
+        // Startup just tried these rows. Retrying an unresolved case-only rename immediately
+        // can park its original again before the first ordinary command even runs.
+        Self {
+            after: 0,
+            yield_once: false,
+            retry_at: tokio::time::Instant::now()
+                + std::time::Duration::from_secs(BUSY_RETRY_SECONDS as u64),
+        }
+    }
+}
+
+impl FollowUp {
+    pub(super) async fn step(&mut self, db: &Arc<Database>) -> Result<bool> {
+        if std::mem::take(&mut self.yield_once) || self.retry_at > tokio::time::Instant::now() {
+            return Ok(false);
+        }
+        let c = connection(db).await?;
+        let row = c
+            .query(
+                "SELECT id FROM rename_items WHERE state='planned' AND id>? ORDER BY id LIMIT 1",
+                [self.after],
+            )
+            .await?
+            .next()
+            .await?;
+        let Some(row) = row else {
+            *self = Self::default();
+            return Ok(false);
+        };
+        let Ok(guard) = crate::import::acquire_deletion_guard(db, "rename-follow-up") else {
+            return Ok(false);
+        };
+        self.after = row.get(0)?;
+        self.yield_once = true;
+        // Re-read under exclusion without taking the file permit for empty polls.
+        let Some(row) = c
+            .query(
+                &format!(
+                    "SELECT {JOURNAL_COLUMNS} FROM rename_items WHERE state='planned' AND id=?"
+                ),
+                [self.after],
+            )
+            .await?
+            .next()
+            .await?
+        else {
+            return Ok(false);
+        };
+        let mut journal = parse_journal(&row)?;
+        if !bind_root(&c, &mut journal).await? {
+            return Ok(false);
+        }
+        drop(c);
+        resume(db, &guard, journal).await?;
+        Ok(true)
+    }
+}
+
 /// Worker-startup roll-forward/back, serialized with imports and deletions.
 pub(crate) async fn startup(db: &Arc<Database>) -> Result<()> {
-    let Ok(_guard) = crate::import::acquire_deletion_guard(db, "rename-startup") else {
+    let Ok(guard) = crate::import::acquire_deletion_guard(db, "rename-startup") else {
         return Ok(());
     };
-    reconcile(db, None).await.map(|_| ())
+    bounded_startup(
+        std::time::Duration::from_secs(45),
+        reconcile(db, &guard, None),
+    )
+    .await
+}
+
+// Startup has a total budget, even for a large backlog of healthy files. A
+// worker iteration resumes any planned rows. Dropping the watch
+// receiver stops abandoned work, while run_blocking still owns its permit.
+async fn bounded_startup(
+    budget: std::time::Duration,
+    work: impl std::future::Future<Output = Result<usize>>,
+) -> Result<()> {
+    let (tx, owner) = tokio::sync::watch::channel(());
+    let outcome = tokio::time::timeout(budget, crate::import::WORKER_HASH.scope(tx, work)).await;
+    drop(owner);
+    match outcome {
+        Ok(result) => result.map(|_| ()),
+        Err(_) => {
+            eprintln!("event=rename_recovery_pending code=startup_timeout");
+            Ok(())
+        }
+    }
 }
 async fn settle(
     db: &Database,
@@ -935,7 +1078,7 @@ async fn record_failure(db: &Database, command_id: &str, w: &Work, code: &str) -
     finish(tx, r).await
 }
 enum Prepared {
-    Ready(Ident, Vec<Sidecar>),
+    Ready(Witness, Vec<Sidecar>),
     Refused(&'static str),
 }
 fn prepare(w: &Work, tracked: &dyn Fn(&str) -> bool) -> Prepared {
@@ -946,12 +1089,12 @@ fn prepare(w: &Work, tracked: &dyn Fn(&str) -> bool) -> Prepared {
         fsops::Probe::SourceMissing => return Prepared::Refused("source_missing"),
         fsops::Probe::Unsafe => return Prepared::Refused("path_unsafe"),
     }
-    let ident = match fsops::observe(&w.old, w.kind) {
-        Ok(Some(i)) => i,
+    let mut ident = match fsops::observe(&w.old, w.kind) {
+        Ok(Some(i)) => Witness::unverified(i),
         Ok(None) => return Prepared::Refused("source_missing"),
         Err(e) => return Prepared::Refused(e.code()),
     };
-    let sidecars = if w.kind == Kind::File {
+    let mut sidecars = if w.kind == Kind::File {
         match fsops::discover_sidecars(&w.old, new, tracked) {
             Ok(s) => s,
             Err(e) => return Prepared::Refused(e.code()),
@@ -966,6 +1109,9 @@ fn prepare(w: &Work, tracked: &dyn Fn(&str) -> bool) -> Prepared {
         ) {
             return Prepared::Refused("destination_exists");
         }
+    }
+    if let Err(e) = ident.admit(&w.root, &w.old, new, w.kind, &mut sidecars, false) {
+        return Prepared::Refused(e.code());
     }
     Prepared::Ready(ident, sidecars)
 }
@@ -1002,7 +1148,7 @@ pub(super) async fn run(db: &Arc<Database>, command: RenameCommand) -> Result<()
         }
     };
     // Finish what an interrupted attempt left half done before planning anything new.
-    reconcile(db, Some(&sid)).await?;
+    reconcile(db, &guard, Some(&sid)).await?;
     if c.query(
         &format!("SELECT 1 FROM rename_items WHERE {JOURNAL_SCOPE} LIMIT 1"),
         [sid.clone()],
@@ -1082,10 +1228,10 @@ pub(super) async fn run(db: &Arc<Database>, command: RenameCommand) -> Result<()
         }
         let wt = Arc::new(w);
         let (p, tr) = (wt.clone(), tracked.clone());
-        let prepared =
-            tokio::task::spawn_blocking(move || prepare(&p, &|path: &str| tr.contains(path)))
-                .await
-                .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
+        let prepared = guard
+            .run_blocking(move || prepare(&p, &|path: &str| tr.contains(path)))
+            .await
+            .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
         let w = wt;
         let (ident, sidecars) = match prepared {
             Prepared::Refused(code) => {
@@ -1104,6 +1250,7 @@ pub(super) async fn run(db: &Arc<Database>, command: RenameCommand) -> Result<()
         };
         drive(
             db,
+            &guard,
             Journal {
                 id: journal_id,
                 command_id: sid.clone(),
@@ -1135,4 +1282,46 @@ pub(super) async fn run(db: &Arc<Database>, command: RenameCommand) -> Result<()
         Some((0, failed)) if failed > 0 => settle(db, id, &format!("UPDATE rename_commands SET status='failed',completed_at=?,error_code='items_failed',bounded=? {running}"), params![now()?, i64::from(bounded_run), sid]).await,
         _ => settle(db, id, &format!("UPDATE rename_commands SET status='succeeded',completed_at=?,bounded=? {running}"), params![now()?, i64::from(bounded_run), sid]).await,
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn stalled_startup_returns_before_blocking_work_releases_its_permit() {
+    use std::time::Duration;
+    let path = std::env::temp_dir().join(format!("hrrdarr-rename-timeout-{}", Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
+    let guard = crate::import::acquire_deletion_guard(&db, "stalled-rename").unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (observed, closed) = tokio::sync::oneshot::channel();
+    bounded_startup(Duration::from_millis(25), async {
+        guard
+            .run_blocking(move || {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                let _ = observed.send(crate::import::WORKER_HASH.with(|tx| tx.is_closed()));
+            })
+            .await
+            .unwrap();
+        panic!("startup waited for stalled work")
+    })
+    .await
+    .unwrap();
+    drop(guard);
+    assert!(crate::import::acquire_deletion_guard(&db, "conflicting").is_err());
+    release.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while crate::import::permit_held(db.permit_id()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
 }

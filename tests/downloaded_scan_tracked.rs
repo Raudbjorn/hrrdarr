@@ -1,7 +1,13 @@
 //! Real HTTP + real worker coverage of downloaded-folder scan phase C: tracked receipt
 //! reservation, typed coverage and the processing handback, and move-mode source-directory
 //! cleanup with its explicit resume. Temporary directories and databases, 127.0.0.1:0
-//! listeners; no live service is contacted (the client endpoint 127.0.0.1:1 is never needed).
+//! listeners; the RSS upgrade scenarios use a loopback indexer and download client.
+use axum::{
+    body::Bytes,
+    extract::{OriginalUri, State},
+    http::{Method, StatusCode},
+    response::{IntoResponse, Response},
+};
 use hrrdarr::{
     commands, completed_download_handling, db::Database, health, metadata::MetadataClient,
     providers,
@@ -10,7 +16,7 @@ use serde_json::{Value, json};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use uuid::Uuid;
@@ -280,10 +286,13 @@ struct Providers {
     client: String,
 }
 async fn providers(h: &Harness) -> Providers {
+    providers_at(h, "http://127.0.0.1:1/").await
+}
+async fn providers_at(h: &Harness, endpoint: &str) -> Providers {
     let c = h.db.connect().await.unwrap();
     let (indexer, client) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
     for (id, implementation) in [(&indexer, "torznab"), (&client, "qbittorrent")] {
-        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,?,?,1,1,1,1,'http://127.0.0.1:1/')", libsql::params![id.clone(), implementation, implementation]).await.unwrap();
+        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,?,?,1,1,1,1,?)", libsql::params![id.clone(), implementation, implementation, endpoint]).await.unwrap();
     }
     c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES(?,'torznab','tv','[5000]','[]',0,NULL)", [indexer.clone()]).await.unwrap();
     c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES(?,'torznab','movies','[2000]','[]',NULL,0)", [indexer.clone()]).await.unwrap();
@@ -743,6 +752,341 @@ async fn partial_coverage_hands_back_blocked_and_preserves_the_hc021_marker() {
         );
     }
     h.stop_worker().await;
+}
+
+#[derive(Default)]
+struct UpgradeRemote {
+    feed: String,
+    adds: Vec<(String, String)>,
+}
+
+async fn upgrade_remote(
+    State(remote): State<Arc<Mutex<UpgradeRemote>>>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Response {
+    let query: std::collections::HashMap<_, _> =
+        url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).collect();
+    let mut remote = remote.lock().unwrap();
+    match uri.path() {
+        "/api" | "/" if query.get("t").is_some_and(|t| t == "caps") => {
+            r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"/><category id="2000"/></categories></caps>"#.into_response()
+        }
+        "/api" | "/" => remote.feed.clone().into_response(),
+        "/api/v2/app/webapiVersion" => "2.8.4".into_response(),
+        "/api/v2/app/preferences" => axum::Json(json!({"dht":true,"queueing_enabled":true,"save_path":"/remote","max_ratio_enabled":false,"max_ratio":-1,"max_seeding_time_enabled":false,"max_seeding_time":-1,"max_ratio_act":0})).into_response(),
+        "/api/v2/torrents/categories" => axum::Json(json!({"tv":{"savePath":"/remote/tv"},"movies":{"savePath":"/remote/movies"}})).into_response(),
+        "/api/v2/torrents/add" if method == Method::POST => {
+            let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&body).collect();
+            let magnet = url::Url::parse(&form["urls"]).unwrap();
+            let hash = magnet.query_pairs().find_map(|(k, v)| {
+                (k == "xt").then(|| v.strip_prefix("urn:btih:").unwrap().to_owned())
+            }).unwrap();
+            remote.adds.push((form["category"].to_string(), hash));
+            "Ok.".into_response()
+        }
+        "/api/v2/torrents/info" => {
+            let items = remote.adds.iter().filter(|(category, hash)| {
+                query.get("category").is_none_or(|c| c == category.as_str())
+                    && query.get("hashes").is_none_or(|q| q.split('|').any(|v| v == hash.as_str()))
+            }).map(|(category, hash)| json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"Harbor","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"priority":5,"force_start":false,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""})).collect::<Vec<_>>();
+            axum::Json(items).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+struct Upgrade {
+    driver: commands::Driver,
+    remote: Arc<Mutex<UpgradeRemote>>,
+    _server: Server,
+    p: Providers,
+    h: Harness,
+}
+impl Upgrade {
+    async fn new() -> Self {
+        let h = Harness::new().await;
+        h.library().await;
+        // The default scan fixture deliberately rejects WEB-DL for grabs. Allow it at
+        // rank 0 with Bluray (7) as the cutoff at rank 1, in both domains.
+        h.db.connect()
+            .await
+            .unwrap()
+            .execute_batch(
+                "UPDATE quality_definitions SET min_size=0;
+             UPDATE quality_profile_items SET allowed=1 WHERE quality_id=3;
+             UPDATE quality_profile_policies SET upgrade_allowed=1,min_format_score=0,
+                 cutoff_format_score=0,min_upgrade_format_score=1,
+                 language_id=CASE WHEN media_type='movies' THEN -1 END;
+             UPDATE episodes SET air_date_utc='2020-01-01 00:00:00' WHERE id=1;
+             UPDATE movie_metadata SET digital_release='2020-01-01 00:00:00' WHERE id=1;
+             INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);",
+            )
+            .await
+            .unwrap();
+        let remote = Arc::new(Mutex::new(UpgradeRemote::default()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .fallback(upgrade_remote)
+            .with_state(remote.clone());
+        let server = Server(tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap()
+        }));
+        let p = providers_at(&h, &endpoint).await;
+        let key = Arc::new(providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
+        let (_, client) = providers::router_with_refresh(h.db.clone(), Some(key));
+        let metadata = Arc::new(MetadataClient::with_origins(&endpoint, &endpoint).unwrap());
+        let driver = commands::start_driven_with_metadata(h.db.clone(), client, metadata)
+            .await
+            .unwrap();
+        Self {
+            driver,
+            remote,
+            _server: server,
+            p,
+            h,
+        }
+    }
+
+    // Stop exactly at inventory publication for a cancellation without racing the next
+    // child claim. RSS and scan commands otherwise run through their terminal step.
+    async fn drive(&self, path: &str, stop_at_inventory: bool) -> Value {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let (status, command) = self.h.call("GET", path, Value::Null).await;
+                assert_eq!(status, 200, "{command}");
+                if matches!(
+                    command["status"].as_str(),
+                    Some("succeeded" | "failed" | "cancelled")
+                ) || (stop_at_inventory && command["inventory_revision"] == 1)
+                {
+                    return command;
+                }
+                if !self.driver.step().await.unwrap() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("worker did not settle {path}"))
+    }
+
+    async fn offer(&self, domain: &str, title: &str, hash: &str, conflict: Option<&str>) -> String {
+        // Each item has its own GUID, including the duplicate-hash case: it must reach
+        // submission identity checks, not merely disappear in feed deduplication.
+        let guid = Uuid::new_v4();
+        let cat = if domain == "tv" { 5000 } else { 2000 };
+        self.remote.lock().unwrap().feed = format!(
+            r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>{title}</title><guid>{guid}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>magnet:?xt=urn:btih:{hash}</link><torznab:attr name="category" value="{cat}"/><torznab:attr name="size" value="1073741824"/></item></channel></rss>"#
+        );
+        let (status, accepted) = self.h.call("POST", "/api/v1/rss/commands", json!({
+            "priority":"high", "target":{"media_type":domain,"indexer_id":self.p.indexer,
+                "indexer_revision":1,"client_selection":{"kind":"explicit","provider_id":self.p.client,"provider_revision":1}}
+        })).await;
+        assert_eq!(status, 202, "{accepted}");
+        let id = accepted["id"].as_str().unwrap();
+        let done = self
+            .drive(&format!("/api/v1/rss/commands/{id}"), false)
+            .await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let (status, page) = self
+            .h
+            .call(
+                "GET",
+                &format!("/api/v1/rss/candidates?command_id={id}"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["total"], 1, "{done} {page}");
+        let candidate = &page["items"][0];
+        assert_eq!(
+            candidate["source"]["client_id"], self.p.client,
+            "{candidate}"
+        );
+        assert_eq!(
+            candidate["target"],
+            if domain == "tv" {
+                json!({"media_type":"tv","series_id":1,"episode_ids":[1]})
+            } else {
+                json!({"media_type":"movies","movie_id":1})
+            },
+            "{candidate}"
+        );
+        // Remove each remote item after observation. No later rejection can be
+        // explained by a pre-existing torrent on the loopback client.
+        let adds = std::mem::take(&mut self.remote.lock().unwrap().adds);
+        if let Some(error) = conflict {
+            assert_eq!(candidate["error_code"], error, "{candidate}");
+            assert_eq!(candidate["status"], "rejected", "{candidate}");
+            assert_eq!(done["rejected"], 1, "{done}");
+            assert!(adds.is_empty(), "{adds:?}");
+        } else {
+            assert_eq!(candidate["status"], "observed", "{candidate}");
+            assert_eq!(done["observed"], 1, "{done}");
+            assert_eq!(adds, [(domain.to_owned(), hash.to_owned())]);
+        }
+        candidate["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn scan(&self, domain: &str, source: &Path, hash: &str, cancel: bool) -> Value {
+        let id = Uuid::new_v4();
+        let admitted = admit_tracked(&self.h, domain, id, source, "copy", &self.p, hash).await;
+        assert_eq!(admitted.0, 202, "{}", admitted.1);
+        let path = format!("/api/v1/{domain}/downloaded-scan-commands/{id}");
+        let scan = self.drive(&path, cancel).await;
+        if !cancel {
+            return scan;
+        }
+        assert_eq!(scan["counts"]["ready"], 1, "{scan}");
+        assert_eq!(scan["coverage"]["state"], "pending", "{scan}");
+        let (status, stopped) = self
+            .h
+            .call("POST", &format!("{path}/cancel"), Value::Null)
+            .await;
+        assert_eq!(status, 200, "{stopped}");
+        self.drive(&path, false).await
+    }
+}
+
+#[tokio::test]
+async fn complete_tracked_scans_allow_one_rss_upgrade_per_domain_but_keep_hash_claims() {
+    let f = Upgrade::new().await;
+    for (domain, stem, original, upgrade) in [
+        ("tv", "Harbor.S01E01.1080p", "1", "3"),
+        ("movies", "Harbor.2020.1080p", "2", "4"),
+    ] {
+        let web = format!("{stem}.WEB-DL");
+        let bluray = format!("{stem}.Bluray");
+        let original = original.repeat(40);
+        let upgrade = upgrade.repeat(40);
+        let first = f.offer(domain, &web, &original, None).await;
+        blocked_processing(&f.h, &first).await;
+        let folder = f.h.dir(domain).join(&web);
+        write(&folder.join(format!("{web}.flv")), &payload(1));
+        let scan = f.scan(domain, &folder, &original, false).await;
+        assert_eq!(scan["status"], "succeeded", "{scan}");
+        assert_eq!(scan["receipt_id"], first, "{scan}");
+        assert_eq!(scan["predecessor_operation_id"], Value::Null);
+        assert_eq!(
+            scan["coverage"],
+            json!({"state":"complete","expected":1,"covered":1,"missing":0})
+        );
+        assert_eq!(processing(&f.h, &first).await["status"], "imported");
+        assert_eq!(
+            f.h.count(
+                "SELECT count(*) FROM rss_candidate_imports WHERE candidate_id=?",
+                vec![text(&first)]
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            f.h.count(
+                "SELECT quality_id FROM file_metadata WHERE media_type=?",
+                vec![text(domain)]
+            )
+            .await,
+            3
+        );
+
+        f.offer(domain, &bluray, &original, Some("hash_conflict"))
+            .await;
+        let second = f.offer(domain, &bluray, &upgrade, None).await;
+        // The first owner's credit must not exempt the new, as-yet-unimported owner.
+        f.offer(domain, &bluray, &"5".repeat(40), Some("target_conflict"))
+            .await;
+        for (id, hash) in [(&first, &original), (&second, &upgrade)] {
+            assert_eq!(
+                f.h.scalar(
+                    "SELECT candidate_id FROM rss_hash_claims WHERE client_id=? AND hash=?",
+                    vec![text(&f.p.client), text(hash)]
+                )
+                .await,
+                Some(text(id))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn wrong_domain_unmatched_incomplete_and_cancelled_scans_keep_rss_targets_owned() {
+    let f = Upgrade::new().await;
+    let tv = "Harbor.S01E01.1080p.WEB-DL";
+    let movie = "Harbor.2020.1080p.WEB-DL";
+    let tv_hash = "a".repeat(40);
+    let movie_hash = "b".repeat(40);
+    let tv_id = f.offer("tv", tv, &tv_hash, None).await;
+    let movie_id = f.offer("movies", movie, &movie_hash, None).await;
+    blocked_processing(&f.h, &tv_id).await;
+    blocked_processing(&f.h, &movie_id).await;
+    let film = f.h.dir("films").join(movie);
+    write(&film.join(format!("{movie}.flv")), &payload(2));
+    let wrong = f.scan("movies", &film, &tv_hash, false).await;
+    assert_eq!(
+        wrong["error_code"], "scan_tracked_receipt_domain",
+        "{wrong}"
+    );
+    assert_eq!(wrong["receipt_id"], Value::Null);
+    f.offer(
+        "tv",
+        "Harbor.S01E01.1080p.Bluray",
+        &"c".repeat(40),
+        Some("target_conflict"),
+    )
+    .await;
+
+    // Unknown hashes allow ordinary identification, but even a successful import
+    // of a different movie is not evidence against the Harbor receipt.
+    let orbit = f.h.dir("other").join("Orbit.2021.1080p.WEB-DL.flv");
+    write(&orbit, &payload(3));
+    let unknown = f.scan("movies", &orbit, &"9".repeat(40), false).await;
+    assert_eq!(unknown["tracking"], "unknown_fallback", "{unknown}");
+    assert_eq!(unknown["outcome"], "success", "{unknown}");
+    assert_eq!(unknown["receipt_id"], Value::Null);
+    f.offer(
+        "movies",
+        "Harbor.2020.1080p.Bluray",
+        &"d".repeat(40),
+        Some("target_conflict"),
+    )
+    .await;
+
+    let folder = f.h.dir("episodes").join(tv);
+    write(&folder.join("Harbor.S01E02.1080p.WEB-DL.flv"), &payload(4));
+    let partial = f.scan("tv", &folder, &tv_hash, false).await;
+    assert_eq!(partial["status"], "succeeded", "{partial}");
+    assert_eq!(partial["receipt_id"], tv_id);
+    let cancelled = f.scan("movies", &film, &movie_hash, true).await;
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["receipt_id"], movie_id);
+    for scan in [&partial, &cancelled] {
+        assert_eq!(
+            scan["coverage"],
+            json!({"state":"incomplete","expected":1,"covered":0,"missing":1}),
+            "{scan}"
+        );
+        assert_eq!(
+            processing(&f.h, scan["receipt_id"].as_str().unwrap()).await["status"],
+            "blocked"
+        );
+    }
+    f.offer(
+        "tv",
+        "Harbor.S01E01.1080p.Bluray",
+        &"e".repeat(40),
+        Some("target_conflict"),
+    )
+    .await;
+    f.offer(
+        "movies",
+        "Harbor.2020.1080p.Bluray",
+        &"f".repeat(40),
+        Some("target_conflict"),
+    )
+    .await;
 }
 
 #[tokio::test]

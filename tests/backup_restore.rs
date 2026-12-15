@@ -1934,6 +1934,23 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "collection_refresh_outages" => {
                 "ALTER TABLE collection_refresh_commands DROP COLUMN unavailable;"
             }
+            "release_capacity" => {
+                "DROP TRIGGER rss_candidate_admit;
+                 DROP TRIGGER search_results_admit;
+                 DROP VIEW release_payload_usage;
+                 DROP VIEW search_offer_slots;
+                 DROP VIEW rss_dispatch_slots;
+                 DROP INDEX rss_dispatch_live;
+                 DROP INDEX rss_payload_live;
+                 DROP INDEX rss_movie_claims;
+                 DROP INDEX rss_episode_claims;
+                 DROP INDEX processing_recovery;
+                 DROP INDEX search_unselected_expiry;"
+            }
+            "cleanup_generations" => {
+                "DROP TRIGGER import_quarantine_generation;
+                 DROP TRIGGER scan_cleanup_generations;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"
@@ -1941,6 +1958,23 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         };
         assert_eq!(version as usize, hrrdarr::db::latest_schema_version());
         c.execute_batch(undo).await?;
+        if name == "release_capacity" {
+            // Restore both admission contracts from the actual preceding migration bodies.
+            for (source, trigger) in [
+                (
+                    include_str!("../migrations/0052_download_client_selection.sql"),
+                    "rss_candidate_admit",
+                ),
+                (
+                    include_str!("../migrations/0027_targeted_search.sql"),
+                    "search_results_admit",
+                ),
+            ] {
+                let start = source.find(&format!("CREATE TRIGGER {trigger} ")).unwrap();
+                let end = start + source[start..].find("\nEND;").unwrap() + 5;
+                c.execute_batch(&source[start..end]).await?;
+            }
+        }
         if name == "recovery_fairness" {
             // The exact statement from 0060, up to the trigger's own closing line (its body holds
             // inner `CASE ... END;` lines, so the first `END;` is not the end).

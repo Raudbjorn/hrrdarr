@@ -287,6 +287,8 @@ pub struct QueueQuery {
 #[derive(Serialize, ts_rs::TS)]
 pub struct QueueObservation {
     pub association: Option<crate::db::MediaTarget>,
+    pub receipt_id: Option<Uuid>,
+    pub processing: Option<processing::ProcessingStatus>,
     pub download: crate::providers::qbittorrent::DownloadItem,
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -698,17 +700,51 @@ async fn queue(
         .skip(q.offset as usize)
         .take(q.limit as usize)
     {
-        let association=if let Some(receipt)=c.query("SELECT r.movie_id,e.episode_id FROM rss_candidates r LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id WHERE r.client_id=? AND r.observed_hash=? AND r.client_revision=? AND r.media_type=? AND r.status='observed'",params![q.provider_id.to_string(),download.hash.clone(),provider_revision,domain(q.media_type)]).await?.next().await? {
-            match (receipt.get::<Option<i64>>(0)?,receipt.get::<Option<i64>>(1)?) {
-                (Some(id),None)=>Some(crate::db::MediaTarget::Movie(id)),
-                (None,Some(id))=>Some(crate::db::MediaTarget::Episode(id)),
-                _=>None,
-            }
-        }else{None};
-        items.push(QueueObservation {
-            association,
+        let mut item = QueueObservation {
+            association: None,
+            receipt_id: None,
+            processing: None,
             download,
-        });
+        };
+        if item.download.domain == q.media_type {
+            let receipt = c
+                .query(
+                    "SELECT r.id,r.movie_id,e.episode_id,d.status FROM rss_hash_claims h
+                     JOIN rss_candidates r ON r.id=h.candidate_id AND r.client_id=h.client_id
+                         AND r.observed_hash=h.hash
+                     LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+                     LEFT JOIN download_processing d ON d.candidate_id=r.id
+                     WHERE h.client_id=? AND h.hash=? AND r.client_revision=?
+                         AND r.media_type=? AND r.status='observed' ORDER BY e.episode_id LIMIT 1",
+                    params![
+                        q.provider_id.to_string(),
+                        item.download.hash.as_str(),
+                        provider_revision,
+                        domain(q.media_type)
+                    ],
+                )
+                .await?
+                .next()
+                .await?;
+            if let Some(row) = receipt {
+                item.association = match (q.media_type, row.get(1)?, row.get(2)?) {
+                    (MediaDomain::Movies, Some(id), None) => {
+                        Some(crate::db::MediaTarget::Movie(id))
+                    }
+                    (MediaDomain::Tv, None, Some(id)) => Some(crate::db::MediaTarget::Episode(id)),
+                    _ => None,
+                };
+                if item.association.is_some() {
+                    item.receipt_id = Some(row.get::<String>(0)?.parse().map_err(|_| bad())?);
+                    item.processing = row
+                        .get::<Option<String>>(3)?
+                        .as_deref()
+                        .map(processing::ProcessingStatus::parse)
+                        .transpose()?;
+                }
+            }
+        }
+        items.push(item);
     }
     bounded(QueueSnapshot {
         target: RefreshTarget {

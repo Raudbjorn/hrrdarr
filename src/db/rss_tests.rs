@@ -399,10 +399,20 @@ async fn rss_schema23_upgrade_rollback_intent_ownership_and_caps() -> Result<(),
     candidate(&tx, &tv, "tv", Some(65565), false).await?;
     tx.rollback().await?;
     let tx = c.transaction().await?;
-    for _ in 0..1022 {
+    // Terminal evidence cannot starve dispatch. Only actual active candidates fill the pool.
+    for _ in 0..1024 {
         candidate(&tx, &tv, "tv", None, false).await?;
     }
-    assert!(candidate(&tx, &tv, "tv", None, false).await.is_err());
+    candidate(&tx, &tv, "tv", Some(29), false).await?;
+    let active = scalar(&tx, "SELECT count(*) FROM rss_dispatch_slots").await?;
+    for _ in active..1024 {
+        candidate(&tx, &tv, "tv", Some(29), false).await?;
+    }
+    let error = candidate(&tx, &tv, "tv", Some(29), false)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("RSS candidate capacity reached"));
+    candidate(&tx, &tv, "tv", None, false).await?;
     tx.rollback().await?;
     // All four concrete command APIs share one race-safe storage admission budget.
     let tx = c.transaction().await?;

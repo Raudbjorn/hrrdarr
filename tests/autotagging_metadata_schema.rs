@@ -335,6 +335,17 @@ async fn upgrade_witness(
         'rss_candidate_selection_admit','rss_candidate_selection_transition',
         'rss_selected_episode_insert','rss_selected_episode_delete',
         'import_journal_path_unresolved','download_processing_path_unresolved') ORDER BY type,name")).await?;
+    // 0099 changes only the offer slot and byte accounting in search_results_admit.
+    // Keep the remaining trigger text in the predecessor comparison.
+    for object in result
+        .iter_mut()
+        .flatten()
+        .filter(|s| s.contains("CREATE TRIGGER search_results_admit"))
+    {
+        *object = object
+            .replace("NEW.private_payload IS NOT NULL AND (SELECT count(*) FROM search_offer_slots)>=1024", "(SELECT count(*) FROM search_results)>=1024")
+            .replace("(SELECT bytes FROM release_payload_usage)", "(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)+(SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)");
+    }
     // 0054 adds new producer objects (outside the actual44 object set), extends only
     // the exact capacity term above, and rebuilds processing / ownership guards.
     // Its dedicated migration tests exercise those changed guards; retain every

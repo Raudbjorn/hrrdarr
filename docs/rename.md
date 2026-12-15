@@ -39,7 +39,7 @@ but have separate typed targets: `series_ids` / `movie_ids` are never interchang
 
 The command runs on the single command worker under the process-wide import/deletion permit
 (`import_busy` retries). Per file: re-plan from current facts, refuse on destination/source
-problems, journal intent (`rename_items`, state `planned`, with device/inode of the media file
+problems, journal intent (`rename_items`, state `planned`, with identity and SHA-256 of the media file
 and each sidecar), move with `renameat2(RENAME_NOREPLACE)` through descriptor-relative,
 no-symlink directory walks (`src/rename/fsops.rs`, built on the recycle-bin/importer
 primitives), then commit the new path, journal state, event row and counters in one
@@ -50,7 +50,11 @@ whole group back. If rollback cannot restore the layout, the item stays `planned
 After a crash the journal row's true state is read back from disk: all pairs at source or already
 moved roll forward; anomalies attempt rollback and become `rolled_back` only once restoration
 succeeds. Recovery runs at worker start and before each command, including terminal predecessors
-for the same TV/movie owners. Unresolved items are logged and retained for another recovery pass.
+for the same TV/movie owners. Startup waits at most 45 seconds for rename recovery.
+The worker revisits planned rows even if their command has already ended. It tries one row,
+gives other work a turn, and continues in ID order. It waits 30 seconds before each new pass.
+During these turns each verification read renews the idle deadline. A stalled blocking operation
+keeps its filesystem permit until it exits.
 Cross-device moves are refused (`EXDEV` -> `cross_device`), never copied. Case-only renames (names
 that differ only by case, same directory) have three paths: when no entry answers to the new name it
 is an ordinary `RENAME_NOREPLACE` rename; when a distinct entry already has the new spelling it is
@@ -67,7 +71,12 @@ original spelling in place flushes the directory before `rolled_back` is recorde
 entries sharing an inode remain a conflict. When both path lookups return the recorded identity,
 recovery uses the directory entry's exact spelling to distinguish source from destination. Cancel
 stops before the next item; finished renames
-stay. A run handles at most 1000 items (`bounded`); rerunning continues, since renamed files then
+stay. The worker uses a 45-second idle deadline for rename verification. Reading another
+chunk of a file resets that deadline. A single digest still has a 30-minute limit and
+a 256 GiB size limit. If the worker stops, a pending blocking read retains the file
+permit until it returns. The verifier then stops before reading another chunk.
+
+A run handles at most 1000 items (`bounded`); rerunning continues, since renamed files then
 plan as unchanged.
 
 Folder destinations are checked against both declared series and movie paths, including equal
@@ -82,15 +91,25 @@ Older binaries could settle an unrestorable group as `failed` with `rollback_inc
 count it in `items_failed` while the media sat at its new (or partly moved) path and the
 database still named the old path. Current code keeps such an item `planned`, but the historical
 rows are not selected by automatic recovery. They stay retained by housekeeping and are repaired
-only by an explicit request. The class is exactly `state='failed' AND error_code='rollback_incomplete'`;
-any other failed item (`destination_exists`, `target_changed`, ...) is unrelated evidence and
-is refused as `not_legacy`.
+only by an explicit request. Other failed items are refused as `not_legacy`.
+
+The same route accepts older `planned` rows with no error or `rollback_incomplete` when neither
+the media nor any sidecar has a recorded proof. A matching device and inode for every entry is
+required. Confirm the files before applying recovery. The request records their current contents
+and directory identities, which cannot prove what the files contained before the upgrade.
+Startup and dry runs never create those proofs. Once recorded, they cannot be replaced by
+another recovery request. These rows were never counted as failed, so both actions leave
+`items_failed` unchanged.
 
 * `GET /api/v1/rename/legacy-recovery[?media_type=tv|movies&limit=1..25&offset=]` is a read-only
   inventory (one assessment per row, nothing is written).
 * `POST /api/v1/rename/legacy-recovery` with `{"dry_run": bool, "item_ids": [1..25 distinct]}`
   assesses the selected rows and, only when `dry_run` is `false` (required, no default), applies the
   admitted ones. An unknown item ID is 404 `rename_item_not_found` before anything is written.
+  A five-second HTTP timeout or disconnect can leave an accepted selection running. The server
+  keeps file ownership while it verifies the bytes and records the result. Verification progress
+  renews a 45-second idle deadline. Check inventory and command details before trying again.
+  A process restart interrupts unfinished admission. Already committed decisions survive.
 
 Each assessed item reports its typed owner (`media_type` + `owner_id`; a series and a movie with
 the same number stay distinct), the original and new path, the media identity (device/inode),
@@ -100,15 +119,15 @@ transition would make, and either an `action` or a `refusal`:
 
 | Layout | Action / outcome |
 | --- | --- |
-| `moved` or `partial` | `roll_forward`: reopen as `planned` and decrement the command's `items_failed` once. The worker's existing journal recovery then moves any remaining pair and commits the database path, the rename event and `items_renamed` (or, if that forward move fails and rollback restores the layout, settles `rolled_back` and counts the failure again). |
-| `at_source` | `settle_restored`: the original layout is verified intact, so the row becomes `rolled_back` / `legacy_rollback_verified` without any media change; `items_failed` already counted it. |
+| `moved` or `partial` | `roll_forward`: reopen as `planned` and decrement `items_failed` once for a previously failed item. The worker's existing journal recovery then moves any remaining pair and commits the database path, the rename event and `items_renamed` (or, if that forward move fails and rollback restores the layout, settles `rolled_back` and counts the failure again). |
+| `at_source` | `settle_restored`: the original layout is verified intact, so the row becomes `rolled_back` / `legacy_rollback_verified` without any media change. The failure counter stays unchanged. |
 | `conflict`, `unreadable` | Refused (`layout_conflict`, `layout_unreadable` with the filesystem code in `layout_error`): an unrelated file at the old name, changed identity, a symlink or an unreadable path. Nothing is written; remove the obstacle and ask again. |
 
 Other refusals: `journal_invalid` (identity or sidecar JSON does not parse), `owner_missing`,
 `database_path_changed` (the file/series/movie row no longer names the old path), `owner_busy`
 (a queued, running or retrying rename command targets the owner), `unsettled_journal` (another
 planned journal overlaps the same file or folder), `counter_inconsistent` (`items_failed` is
-already 0, so it cannot be decremented without going negative).
+already 0 for a failed item that needs its count decremented).
 
 The transition is one Immediate transaction that is repeated against the database facts inside
 that transaction. It touches no media; filesystem effects stay with the single command worker
@@ -151,8 +170,10 @@ transaction, then calls observers registered with
   network filesystems, Unicode normalization differences and macOS were not exercised, nor was a
   crash at an arbitrary instruction: interruptions are the on-disk states a crash would leave,
   built by the test, not a killed process.
-* Journalled moves are atomic renames, not the importer's stage/copy/hash pipeline; file
-  bytes are not hashed. Identity is device+inode.
+* Journalled moves are atomic renames, not cross-device copies. Regular media and sidecar
+  bytes are checked against recorded digests, and directory generations guard path reuse.
+  A planned row without proof cannot authorize a move. Eligible legacy items require
+  explicit reauthorization; read-only inventory never grants it.
 * Empty source folders are not removed; other tables holding paths under a renamed folder (for
   example scan inventories, historical import destinations) are not rewritten.
 * Rename events are not in `/api/v1/history`; the notifications lane consumes the outbox.

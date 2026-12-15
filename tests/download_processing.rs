@@ -39,6 +39,8 @@ struct Remote {
     mode: AtomicU8,
     completed: AtomicU8,
     detail_reads: AtomicU8,
+    detail_requested: tokio::sync::Notify,
+    release_details: tokio::sync::Notify,
     endpoint: Mutex<String>,
     // scn.002: overrides the tv search-feed title and the completed-download filename below
     // (stem only, no extension) so a daily/anime-shaped release can be exercised end to end
@@ -73,8 +75,13 @@ async fn remote(
     }
     if uri.path().ends_with("torrents/files") {
         s.detail_reads.fetch_add(1, Ordering::SeqCst);
-        if s.mode.load(Ordering::SeqCst) == 11 {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        match s.mode.load(Ordering::SeqCst) {
+            11 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            12 => {
+                s.detail_requested.notify_one();
+                s.release_details.notified().await;
+            }
+            _ => {}
         }
         let hash = q.get("hash").unwrap();
         let tv = hash == TV || hash.starts_with('3');
@@ -529,6 +536,22 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         );
         let exhausted = wait_status(&base, &path, "blocked").await;
         assert_eq!(exhausted["error_code"], "download_unavailable");
+        // Equal numeric library IDs must not join a download to the other domain's receipt.
+        let url = format!(
+            "/api/v1/queue?provider_id={}&media_type={media}",
+            download["id"].as_str().unwrap()
+        );
+        let (code, queue) = request(&base, "GET", &url, Value::Null).await;
+        assert_eq!(code, 200, "{queue}");
+        let item = queue["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["download"]["hash"] == exhausted["remote_id"])
+            .unwrap();
+        assert_eq!(item["receipt_id"], receipts[i]);
+        assert_eq!(item["processing"], "blocked");
+        assert_eq!(item["download"]["domain"], *media);
         assert_eq!(exhausted["preflight_attempts"], 3);
         assert_eq!(exhausted["total_preflight_attempts"], 3);
         assert!(exhausted["operation_id"].is_null());
@@ -542,6 +565,8 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         assert_eq!(code, 202, "{v}");
         let wrong = wait_status(&base, &path, "blocked").await;
         assert_eq!(wrong["error_code"], "quality_rejected");
+        assert_eq!(wrong["preflight_attempts"], 1, "{wrong}");
+        assert_eq!(wrong["total_preflight_attempts"], 4, "{wrong}");
         assert!(
             wrong["operation_id"].is_null(),
             "wrong episode/year cannot create transfer intent"
@@ -1321,12 +1346,8 @@ async fn same_basename_http() {
     runtime.shutdown().await;
 }
 
-// Shared fixture for the naming-wiring scenarios below: one series/movie, one root, one
-// completed WEB-DL release, real HTTP add/RSS/grab through the same producer pipeline as
-// the rest of this file. Each scenario gets its own scratch/db so the global owned-import
-// lease (`src/import/mod.rs`'s `EXECUTING`/`ACTIVE_OPERATION` statics) never contends across
-// concurrently-running test binaries; every caller runs serially from the bottom of the main
-// `#[tokio::test]` above for the same reason `same_basename_http` already does.
+// One series/movie, one root and a completed WEB-DL release through real HTTP add/RSS/grab.
+// Each scenario has its own scratch database and therefore its own import permit.
 struct Ctx {
     scratch: Scratch,
     db: Arc<Database>,
@@ -1517,6 +1538,220 @@ async fn naming_process(ctx: &Ctx, receipt: &Value) -> (u16, Value) {
     )
     .await
 }
+
+async fn assert_import_count(c: &libsql::Connection, movie: bool, expected: i64) {
+    for table in [
+        "operations",
+        "import_journal",
+        "rss_candidate_imports",
+        "import_history",
+        if movie {
+            "movie_files"
+        } else {
+            "episode_files"
+        },
+    ] {
+        let row = c
+            .query(&format!("SELECT count(*) FROM {table}"), ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), expected, "{table}");
+    }
+}
+
+async fn preparation_storage_failure(movie: bool, persistent: bool) {
+    let ctx = naming_ctx(movie, "standard", None).await;
+    let c = ctx.db.connect().await.unwrap();
+    // ABORT rolls back the operation and preview along with the failed link. Record the
+    // subsequent committed decisions so even a slow reader sees every wait and claim.
+    c.execute_batch(&format!(
+        "CREATE TRIGGER fail_preparation BEFORE INSERT ON rss_candidate_imports
+         WHEN {persistent} OR (SELECT preflight_attempts FROM download_processing
+                               WHERE candidate_id=NEW.candidate_id)=1
+         BEGIN SELECT RAISE(ABORT,'scratch receipt link failure'); END;
+         CREATE TABLE preparation_trace(attempt INTEGER PRIMARY KEY, status, error_code,
+                                        delay, claimed_when_due, effects);
+         CREATE TRIGGER capture_preparation AFTER UPDATE OF status ON download_processing
+         WHEN OLD.status='checking' BEGIN
+           INSERT INTO preparation_trace SELECT NEW.total_preflight_attempts, NEW.status,
+             NEW.error_code, NEW.next_attempt_at-NEW.updated_at, OLD.updated_at>=OLD.next_attempt_at,
+             (SELECT count(*) FROM operations)+(SELECT count(*) FROM import_journal)
+             +(SELECT count(*) FROM rss_candidate_imports)+(SELECT count(*) FROM import_history);
+         END;"
+    ))
+    .await
+    .unwrap();
+    let receipt = naming_grab_and_complete(&ctx).await;
+    let (code, admitted) = naming_process(&ctx, &receipt).await;
+    assert_eq!(code, 202, "{admitted}");
+    let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+    let terminal = if persistent { "blocked" } else { "imported" };
+    let done = wait_status(&ctx.base, &path, terminal).await;
+    let attempts = if persistent { 3 } else { 2 };
+    assert_eq!(done["preflight_attempts"], attempts, "{done}");
+    assert_eq!(done["total_preflight_attempts"], attempts, "{done}");
+    let mut trace = c
+        .query(
+            "SELECT attempt,status,error_code,delay,claimed_when_due,effects
+                FROM preparation_trace ORDER BY attempt",
+            (),
+        )
+        .await
+        .unwrap();
+    for attempt in 1..=attempts {
+        let row = trace.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), attempt);
+        assert_eq!(row.get::<i64>(4).unwrap(), 1, "early claim {attempt}");
+        let status = row.get::<String>(1).unwrap();
+        if !persistent && attempt == 2 {
+            assert_eq!(status, "importing");
+            assert_eq!(row.get::<Option<String>>(2).unwrap(), None);
+            continue;
+        }
+        assert_eq!(row.get::<String>(2).unwrap(), "storage_error");
+        assert_eq!(row.get::<i64>(5).unwrap(), 0, "failed link leaked intent");
+        if attempt == 3 {
+            assert_eq!(status, "blocked");
+        } else {
+            assert_eq!(status, "queued");
+            assert_eq!(row.get::<i64>(3).unwrap(), if attempt == 1 { 2 } else { 4 });
+        }
+    }
+    assert!(trace.next().await.unwrap().is_none());
+    drop(trace);
+
+    let name = if movie {
+        "Harbor.2020.1080p.WEB-DL.mkv"
+    } else {
+        "Harbor.S01E01.1080p.WEB-DL.mkv"
+    };
+    assert_eq!(
+        std::fs::read(ctx.source.join(name)).unwrap(),
+        vec![1u8; 1048576]
+    );
+    if persistent {
+        assert_eq!(done["error_code"], "storage_error");
+        assert!(done["operation_id"].is_null());
+        assert_eq!(std::fs::read_dir(&ctx.root).unwrap().count(), 0);
+    } else {
+        assert_eq!(done["import_phase"], "complete");
+        assert!(!done["operation_id"].is_null());
+        assert_eq!(
+            std::fs::read(ctx.root.join(name)).unwrap(),
+            vec![1u8; 1048576]
+        );
+        let (code, replay) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{replay}");
+        assert_eq!(replay[0]["operation_id"], done["operation_id"]);
+        assert_eq!(replay[0]["total_preflight_attempts"], 2);
+    }
+    assert_import_count(&c, movie, i64::from(!persistent)).await;
+    assert_eq!(
+        i64::from(ctx.state.detail_reads.load(Ordering::SeqCst)),
+        attempts
+    );
+    assert_eq!(
+        ctx.state.adds.lock().unwrap().as_slice(),
+        [if movie { MOVIE } else { TV }]
+    );
+    ctx.shutdown().await;
+}
+
+#[tokio::test]
+async fn preparation_retries_a_rolled_back_link_once_without_resubmitting() {
+    for movie in [false, true] {
+        preparation_storage_failure(movie, false).await;
+    }
+}
+
+#[tokio::test]
+async fn preparation_blocks_after_three_storage_failures_without_creating_intent() {
+    for movie in [false, true] {
+        preparation_storage_failure(movie, true).await;
+    }
+}
+
+// The second runtime worker keeps the file-open notification live even when SQLite
+// synchronously waits for the fixture's writer transaction.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preparation_blocks_stale_policy_provider_and_mapping_before_link() {
+    use rustix::fs::inotify;
+    for (change, expected) in [
+        (
+            "UPDATE download_processing_policies SET enabled=0,revision=revision+1 WHERE media_type='tv'",
+            "processing_disabled",
+        ),
+        (
+            "UPDATE download_processing_policies SET revision=revision+1 WHERE media_type='tv'",
+            "processing_disabled",
+        ),
+        (
+            "UPDATE providers SET revision=revision+1 WHERE implementation='qbittorrent'",
+            "provider_changed",
+        ),
+        (
+            "UPDATE remote_path_mappings SET revision=revision+1 WHERE media_type='tv'",
+            "path_mapping_changed",
+        ),
+    ] {
+        let ctx = naming_ctx(false, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        let name = "Harbor.S01E01.1080p.WEB-DL.mkv";
+        ctx.state.mode.store(12, Ordering::SeqCst);
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            ctx.state.detail_requested.notified(),
+        )
+        .await
+        .expect("worker did not request download details");
+
+        // The worker sees the old WAL snapshot while resolving the path. Opening the
+        // mapped source proves capture; the write lock keeps link admission behind us.
+        let watch =
+            inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC).unwrap();
+        inotify::add_watch(&watch, ctx.source.join(name), inotify::WatchFlags::OPEN).unwrap();
+        let watch = tokio::io::unix::AsyncFd::new(watch).unwrap();
+        let tx = c
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        assert_eq!(tx.execute(change, ()).await.unwrap(), 1);
+        ctx.state.mode.store(0, Ordering::SeqCst);
+        ctx.state.release_details.notify_one();
+        let _opened = tokio::time::timeout(Duration::from_secs(4), watch.readable())
+            .await
+            .expect("worker did not open the mapped source")
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let stopped = wait_status(&ctx.base, &path, "blocked").await;
+        assert_eq!(stopped["error_code"], expected, "{change}: {stopped}");
+        assert_eq!(stopped["total_preflight_attempts"], 1, "{stopped}");
+        assert!(stopped["operation_id"].is_null());
+        if expected == "path_mapping_changed" {
+            assert_eq!(stopped["reasons"][0], "hc021_mapping_changed");
+        }
+        assert_import_count(&c, false, 0).await;
+        assert_eq!(std::fs::read_dir(&ctx.root).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read(ctx.source.join(name)).unwrap(),
+            vec![1u8; 1048576]
+        );
+        assert_eq!(ctx.state.detail_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.state.adds.lock().unwrap().as_slice(), [TV]);
+        ctx.shutdown().await;
+    }
+}
+
 async fn fallback_import_uses_winning_client_http() {
     let mut ctx = naming_ctx(false, "standard", None).await;
     let (code, updated) = request(&ctx.base, "PUT", &format!("/api/v1/providers/{}", ctx.download["id"].as_str().unwrap()), json!({"revision":ctx.download["revision"],"name":"winning client","enabled":true,"priority":2,"settings":ctx.download["settings"]})).await;
@@ -1975,6 +2210,7 @@ async fn naming_resume_uses_captured_destination_not_reconfigured_one_http() {
         "must pause before any file materialization"
     );
     assert!(!paused["operation_id"].is_null());
+    assert_eq!(paused["total_preflight_attempts"], 1, "{paused}");
     // The captured CF names belong to the journaled path even after the catalog changes.
     let config_a = "CONFIG-A-Harbor-S01E01-A Format Zulu.mkv";
     assert!(
@@ -2021,6 +2257,10 @@ async fn naming_resume_uses_captured_destination_not_reconfigured_one_http() {
     assert_eq!(code, 202, "{v}");
     let done = wait_status(&ctx.base, &path, "imported").await;
     assert_eq!(done["operation_id"], paused["operation_id"]);
+    assert_eq!(done["total_preflight_attempts"], 1, "{done}");
+    assert_eq!(ctx.state.detail_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(ctx.state.adds.lock().unwrap().as_slice(), [TV]);
+    assert_import_count(&c, false, 1).await;
     assert_eq!(
         std::fs::read(ctx.root.join(config_a)).unwrap(),
         vec![1u8; 1048576]

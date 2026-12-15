@@ -6,7 +6,7 @@ use rustix::fs::{self, AtFlags, Mode as Permissions, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, Write},
     os::unix::fs::MetadataExt,
     path::{Component, Path},
     time::{Duration, Instant},
@@ -50,6 +50,45 @@ impl Identity {
         self.content(other) && self.ctime == other.ctime && self.ctime_ns == other.ctime_ns
     }
 }
+// Preserve the original identity fields when decoding an existing plan. A directory
+// can have the same device and inode as its predecessor even across a path swap.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Parent {
+    #[serde(flatten)]
+    identity: Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<scan::DirGeneration>,
+}
+impl Parent {
+    fn read(dir: &File) -> Result<Self> {
+        Ok(Self {
+            identity: Identity::read(dir)?,
+            generation: Some(
+                scan::DirGeneration::read(dir)
+                    .map_err(io)?
+                    .ok_or_else(changed)?,
+            ),
+        })
+    }
+    fn verify(&self, dir: &File) -> Result<()> {
+        let actual = scan::DirIdentity::read(dir).map_err(io)?;
+        check(self.identity.dev == actual.dev && self.identity.ino == actual.ino)?;
+        let generation = actual.generation.ok_or_else(changed)?;
+        if let Some(expected) = self.generation {
+            return check(expected == generation);
+        }
+        // A directory created after a legacy journal's ctime cannot be its original
+        // parent. Never write a new witness into the existing journal on readback.
+        let born = generation
+            .created
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| changed())?;
+        check(
+            (born.as_secs() as i64, i64::from(born.subsec_nanos()))
+                <= (self.identity.ctime, self.identity.ctime_ns),
+        )
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
     pub owner_id: i64,
@@ -57,9 +96,9 @@ pub struct Plan {
     pub source: String,
     pub destination: String,
     pub mode: Mode,
-    root_identity: Identity,
-    source_parent: Identity,
-    destination_parent: Identity,
+    root_identity: Parent,
+    source_parent: Parent,
+    destination_parent: Parent,
     source_identity: Identity,
     stage_name: String,
     quarantine_name: String,
@@ -70,6 +109,8 @@ pub struct Stage {
     file: Identity,
     pub sha256: Option<String>,
     quarantine: Option<Identity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quarantine_generation: Option<scan::DirGeneration>,
     source_retired: bool,
 }
 impl Stage {
@@ -274,10 +315,9 @@ impl Plan {
                 source,
                 destination,
                 mode,
-                root_identity: Identity::read(&root_fd).map_err(|e| e.at(PathRole::Root))?,
-                source_parent: Identity::read(&source_parent)
-                    .map_err(|e| e.at(PathRole::Source))?,
-                destination_parent: Identity::read(&destination_parent)?,
+                root_identity: Parent::read(&root_fd).map_err(|e| e.at(PathRole::Root))?,
+                source_parent: Parent::read(&source_parent).map_err(|e| e.at(PathRole::Source))?,
+                destination_parent: Parent::read(&destination_parent)?,
                 source_identity,
                 stage_name: format!(".hrrdarr-import-{id}"),
                 quarantine_name: format!(".hrrdarr-move-{id}"),
@@ -285,25 +325,27 @@ impl Plan {
         })()
         .map_err(|e: Error| e.at(PathRole::Destination))
     }
-    fn parents(&self) -> Result<(File, File)> {
+    fn verify_root(&self) -> Result<()> {
         let root = directory(Path::new(&self.root)).map_err(|e| e.at(PathRole::Root))?;
-        check(
-            self.root_identity
-                .same(&Identity::read(&root).map_err(|e| e.at(PathRole::Root))?),
-        )
-        .map_err(|e| e.at(PathRole::Root))?;
+        self.root_identity
+            .verify(&root)
+            .map_err(|e| e.at(PathRole::Root))
+    }
+    pub(super) fn verify_original_root(&self, old: &OldFile) -> Result<()> {
+        validate_path(&old.path)?;
+        check(Path::new(&old.path).starts_with(&self.root) && old.path != self.root)?;
+        self.verify_root()
+    }
+    fn parents(&self) -> Result<(File, File)> {
+        self.verify_root()?;
         let s = directory(parts(&self.source)?.0).map_err(|e| e.at(PathRole::Source))?;
         let d = directory(parts(&self.destination)?.0).map_err(|e| e.at(PathRole::Destination))?;
-        check(
-            self.source_parent
-                .same(&Identity::read(&s).map_err(|e| e.at(PathRole::Source))?),
-        )
-        .map_err(|e| e.at(PathRole::Source))?;
-        check(
-            self.destination_parent
-                .same(&Identity::read(&d).map_err(|e| e.at(PathRole::Destination))?),
-        )
-        .map_err(|e| e.at(PathRole::Destination))?;
+        self.source_parent
+            .verify(&s)
+            .map_err(|e| e.at(PathRole::Source))?;
+        self.destination_parent
+            .verify(&d)
+            .map_err(|e| e.at(PathRole::Destination))?;
         Ok((s, d))
     }
     fn stage_dir(&self, stage: &Stage, d: &File) -> Result<File> {
@@ -370,6 +412,7 @@ impl Plan {
                 file: Identity::read(&file)?,
                 sha256: None,
                 quarantine: None,
+                quarantine_generation: None,
                 source_retired: false,
             })
         })()
@@ -476,6 +519,7 @@ impl Plan {
             .map_err(io)?
             .into();
             stage.quarantine = Some(Identity::read(&dir)?);
+            stage.quarantine_generation = scan::DirGeneration::read(&dir).map_err(io)?;
             Ok(stage)
         })()
         .map_err(|e: Error| e.at(PathRole::Source))
@@ -492,7 +536,12 @@ impl Plan {
             .into();
             let expected = stage.quarantine.as_ref().ok_or_else(Error::internal)?;
             let observed = Identity::read(&dir)?;
-            check(expected.same(&observed))?;
+            check(
+                expected.same(&observed)
+                    && stage.quarantine_generation.is_some()
+                    && stage.quarantine_generation
+                        == scan::DirGeneration::read(&dir).map_err(io)?,
+            )?;
             Ok(dir)
         })()
         .map_err(|e: Error| e.at(PathRole::Source))
@@ -568,14 +617,18 @@ fn verify(file: &mut File, stage: &Stage) -> Result<()> {
     check(stage.file.content(&Identity::read(file)?))?;
     check(&hash(file)? == expected)
 }
-fn hash(file: &mut File) -> Result<String> {
+pub(crate) fn hash(file: &mut File) -> Result<String> {
     let before = Identity::read(file)?;
-    file.seek(SeekFrom::Start(0)).map_err(io)?;
+    if before.size > MAX_FILE_BYTES {
+        return Err(invalid());
+    }
+    file.rewind().map_err(io)?;
     let digest = stream(file, None)?;
     check(before.unchanged(&Identity::read(file)?))?;
+    file.rewind().map_err(io)?;
     Ok(digest)
 }
-fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<String> {
+fn stream(source: &mut impl Read, mut destination: Option<&mut File>) -> Result<String> {
     let started = Instant::now();
     let mut digest = Context::new(&SHA256);
     let mut buffer = vec![0u8; 1024 * 1024];
@@ -587,6 +640,16 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
                 "Transfer time budget exceeded; source is retained",
             ));
         }
+        if destination.is_none()
+            && super::WORKER_HASH
+                .try_with(|tx| tx.is_closed())
+                .unwrap_or(false)
+        {
+            return Err(Error::conflict(
+                "verification_cancelled",
+                "File verification interrupted",
+            ));
+        }
         let n = source.read(&mut buffer).map_err(|e| {
             if destination.is_some() {
                 io(e).at(PathRole::Source)
@@ -594,6 +657,17 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
                 io(e)
             }
         })?;
+        // On shutdown an abandoned verifier must release its permit after the current read.
+        if destination.is_none()
+            && super::WORKER_HASH
+                .try_with(|tx| tx.send(()).is_err())
+                .unwrap_or(false)
+        {
+            return Err(Error::conflict(
+                "verification_cancelled",
+                "File verification interrupted",
+            ));
+        }
         if n == 0 {
             break;
         }
@@ -620,19 +694,51 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
 }
 
 /// Immutable original-file evidence for an owned replacement. Recovery artifacts are retained.
+#[test]
+fn abandoned_verification_stops_before_read_and_at_eof() {
+    struct CancelAtEof(Option<tokio::sync::watch::Receiver<()>>);
+    impl Read for CancelAtEof {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            // Simulate worker timeout while the last filesystem read is blocked.
+            drop(
+                self.0
+                    .take()
+                    .expect("cancelled verifier must not start another read"),
+            );
+            Ok(0)
+        }
+    }
+    for before in [false, true] {
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let mut source = CancelAtEof(Some(rx));
+        if before {
+            drop(source.0.take());
+        }
+        let err = super::WORKER_HASH
+            .sync_scope(tx, || stream(&mut source, None))
+            .unwrap_err();
+        assert_eq!(err.code(), "verification_cancelled");
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct OldFile {
     pub version: u8,
     pub file_id: i64,
     pub path: String,
     pub metadata: serde_json::Value,
-    parent: Identity,
+    parent: Parent,
     file: Identity,
+    // Pre-digest version-1 journals remain readable, never authority to move observed bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
     quarantine_name: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Retirement {
     directory: Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<scan::DirGeneration>,
 }
 impl Plan {
     pub(super) fn source_size(&self) -> u64 {
@@ -691,20 +797,26 @@ impl OldFile {
         quarantine_name: String,
     ) -> Result<Self> {
         (|| {
+            validate_path(root)?;
             validate_path(&path)?;
             check(Path::new(&path).starts_with(root) && path != root)?;
             let (parent, name) = parts(&path)?;
-            let directory = directory(parent)?;
-            let file = child(&directory, name, OFlags::RDONLY)?;
+            let dir = directory(parent)?;
+            let mut file = child(&dir, name, OFlags::RDONLY)?;
             let identity = Identity::read(&file)?;
-            check(identity.unchanged(&Identity::read(&file)?))?;
+            let sha256 = hash(&mut file)?;
+            let anchor = Parent::read(&dir)?;
+            let current = directory(parent)?;
+            anchor.verify(&current)?;
+            check(identity.unchanged(&Identity::read(&child(&current, name, OFlags::RDONLY)?)?))?;
             Ok(Self {
                 version: 1,
                 file_id,
                 path,
                 metadata,
-                parent: Identity::read(&directory)?,
+                parent: anchor,
                 file: identity,
+                sha256: Some(sha256),
                 quarantine_name,
             })
         })()
@@ -713,20 +825,51 @@ impl OldFile {
     fn parent(&self, role: PathRole) -> Result<File> {
         (|| {
             let dir = directory(parts(&self.path)?.0)?;
-            check(self.parent.same(&Identity::read(&dir)?))?;
+            self.parent.verify(&dir)?;
             Ok(dir)
         })()
         .map_err(|e: Error| e.at(role))
     }
+    pub(super) fn lacks_legacy_digest(&self) -> bool {
+        self.version == 1 && self.sha256.is_none()
+    }
+
+    /// An unselected episode keeps this pathname. Verify the recorded identity
+    /// without creating any authority for exchange, retirement or deletion.
+    pub(super) fn check_retained_legacy(&self) -> Result<()> {
+        let role = PathRole::Destination;
+        (|| {
+            check(self.lacks_legacy_digest())?;
+            let file = child(&self.parent(role)?, parts(&self.path)?.1, OFlags::RDONLY)?;
+            check(self.file.unchanged(&Identity::read(&file)?))
+        })()
+        .map_err(|e: Error| e.at(role))
+    }
+    pub(super) fn digest(&self) -> Result<&str> {
+        self.sha256
+            .as_deref()
+            .filter(|digest| self.version == 1 && digest.len() == 64)
+            .ok_or_else(changed)
+    }
     fn verify(&self, file: &mut File, role: PathRole) -> Result<()> {
-        (|| check(self.file.content(&Identity::read(file)?)))().map_err(|e: Error| e.at(role))
+        (|| {
+            let expected = self.digest()?;
+            check(self.file.content(&Identity::read(file)?))?;
+            check(hash(file)? == expected)
+        })()
+        .map_err(|e: Error| e.at(role))
     }
     pub(super) fn verify_original(&self, role: PathRole) -> Result<()> {
         (|| {
-            self.verify(
-                &mut child(&self.parent(role)?, parts(&self.path)?.1, OFlags::RDONLY)?,
-                role,
-            )
+            let name = parts(&self.path)?.1;
+            let mut file = child(&self.parent(role)?, name, OFlags::RDONLY)?;
+            let before = Identity::read(&file)?;
+            self.verify(&mut file, role)?;
+            check(before.unchanged(&Identity::read(&child(
+                &self.parent(role)?,
+                name,
+                OFlags::RDONLY,
+            )?)?))
         })()
         .map_err(|e: Error| e.at(role))
     }
@@ -760,12 +903,12 @@ impl OldFile {
             .into();
             Ok(Retirement {
                 directory: Identity::read(&dir)?,
+                generation: scan::DirGeneration::read(&dir).map_err(io)?,
             })
         })()
         .map_err(|e: Error| e.at(PathRole::Retirement))
     }
-    /// Captured device, inode, size and modification time of the original. Renames into the
-    /// recovery artifact keep all four, so the artifact is re-identified by them.
+    /// Renames preserve these facts. They never replace the original digest check.
     pub(super) fn bin_identity(&self) -> crate::recycle_bin::fsops::Identity {
         crate::recycle_bin::fsops::Identity {
             dev: self.file.dev,
@@ -784,32 +927,37 @@ impl OldFile {
         validate_path(&path)?;
         Ok(path)
     }
+    pub(super) fn recovery_directory(&self, checkpoint: &Retirement) -> Result<File> {
+        let dir: File = fs::openat(
+            self.parent(PathRole::Retirement)?,
+            self.quarantine_name.as_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Permissions::empty(),
+        )
+        .map_err(io)?
+        .into();
+        check(
+            checkpoint.directory.same(&Identity::read(&dir)?)
+                && checkpoint.generation.is_some()
+                && checkpoint.generation == scan::DirGeneration::read(&dir).map_err(io)?,
+        )?;
+        Ok(dir)
+    }
     pub(super) fn retire(&self, checkpoint: &Retirement) -> Result<()> {
         (|| {
-            let parent = self.parent(PathRole::Retirement)?;
-            let dir: File = fs::openat(
-                &parent,
-                self.quarantine_name.as_str(),
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Permissions::empty(),
-            )
-            .map_err(io)?
-            .into();
-            check(checkpoint.directory.same(&Identity::read(&dir)?))?;
+            let dir = self.recovery_directory(checkpoint)?;
             if optional(&dir, "original")?.is_none() {
+                let parent = self.parent(PathRole::Retirement)?;
+                let name = parts(&self.path)?.1;
+                let mut original = child(&parent, name, OFlags::RDONLY)?;
+                self.verify(&mut original, PathRole::Retirement)?;
                 check(self.file.unchanged(&Identity::read(&child(
                     &parent,
-                    parts(&self.path)?.1,
+                    name,
                     OFlags::RDONLY,
                 )?)?))?;
-                fs::renameat_with(
-                    &parent,
-                    parts(&self.path)?.1,
-                    &dir,
-                    "original",
-                    RenameFlags::NOREPLACE,
-                )
-                .map_err(io)?;
+                fs::renameat_with(&parent, name, &dir, "original", RenameFlags::NOREPLACE)
+                    .map_err(io)?;
                 sync(&parent)?;
                 sync(&dir)?;
             }
@@ -861,9 +1009,12 @@ impl Plan {
                 stage,
             )
             .map_err(|e| e.at(PathRole::Stage))?;
-            // Catch detectable writes between validation and publication. An external
-            // same-UID writer is outside the exclusive filesystem ownership contract.
-            check(current.unchanged(&Identity::read(&destination)?))?;
+            // Re-open the name while the verified inode is still pinned by `destination`.
+            check(current.unchanged(&Identity::read(&child(
+                &parent,
+                parts(&self.destination)?.1,
+                OFlags::RDONLY,
+            )?)?))?;
             fs::renameat_with(
                 &dir,
                 "original",
@@ -909,10 +1060,16 @@ impl Plan {
             let mut original =
                 child(&dir, "original", OFlags::RDONLY).map_err(|e| e.at(PathRole::Stage))?;
             let before = Identity::read(&original).map_err(|e| e.at(PathRole::Stage))?;
+            let current = Identity::read(&destination)?;
             verify(&mut destination, stage)?;
             old.verify(&mut original, PathRole::Stage)?;
-            check(before.unchanged(&Identity::read(&original).map_err(|e| e.at(PathRole::Stage))?))
+            check(before.unchanged(&Identity::read(&child(&dir, "original", OFlags::RDONLY)?)?))
                 .map_err(|e| e.at(PathRole::Stage))?;
+            check(current.unchanged(&Identity::read(&child(
+                &parent,
+                parts(&self.destination)?.1,
+                OFlags::RDONLY,
+            )?)?))?;
             fs::renameat_with(
                 &dir,
                 "original",
@@ -962,24 +1119,17 @@ impl OldFile {
         (|| {
             let (_, parent) = plan.parents()?;
             let source = plan.stage_dir(stage, &parent)?;
-            let destination: File = fs::openat(
-                &self.parent(PathRole::Retirement)?,
-                self.quarantine_name.as_str(),
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Permissions::empty(),
-            )
-            .map_err(io)?
-            .into();
-            check(checkpoint.directory.same(&Identity::read(&destination)?))?;
+            let destination = self.recovery_directory(checkpoint)?;
             if optional(&destination, "original")?.is_none() {
                 let mut original = child(&source, "original", OFlags::RDONLY)
                     .map_err(|e| e.at(PathRole::Stage))?;
                 let before = Identity::read(&original).map_err(|e| e.at(PathRole::Stage))?;
                 self.verify(&mut original, PathRole::Stage)?;
-                check(
-                    before
-                        .unchanged(&Identity::read(&original).map_err(|e| e.at(PathRole::Stage))?),
-                )
+                check(before.unchanged(&Identity::read(&child(
+                    &source,
+                    "original",
+                    OFlags::RDONLY,
+                )?)?))
                 .map_err(|e| e.at(PathRole::Stage))?;
                 fs::renameat_with(
                     &source,

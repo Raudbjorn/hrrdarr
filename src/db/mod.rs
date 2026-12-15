@@ -386,6 +386,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "collection_refresh_outages",
         include_str!("../../migrations/0098_collection_refresh_outages.sql"),
     ),
+    (
+        "release_capacity",
+        include_str!("../../migrations/0099_release_capacity.sql"),
+    ),
+    (
+        "cleanup_generations",
+        include_str!("../../migrations/0100_cleanup_generations.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
@@ -937,9 +945,75 @@ async fn integrity(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub struct PendingImportUpgrade(&'static str);
+impl std::fmt::Display for PendingImportUpgrade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for PendingImportUpgrade {}
+
+// Pre-0100 journals can lack historical evidence. Never invent that evidence
+// from the files present during upgrade, even when both paths still exist.
+async fn check_import_upgrade(
+    conn: &Connection,
+    current: usize,
+    migrations: &[Migration],
+) -> Result<(), Error> {
+    if !migrations[current..]
+        .iter()
+        .any(|m| m.0 == "cleanup_generations")
+    {
+        return Ok(());
+    }
+    let applied = |name: &str| migrations[..current].iter().any(|m| m.0 == name);
+    if applied("manual_import_journal")
+        && scalar(
+            conn,
+            "SELECT EXISTS(
+        SELECT 1 FROM import_journal j JOIN operations o ON j.operation_id=o.id
+        WHERE j.phase='committed' AND o.mode='move'
+        AND json_type(j.stage_json,'$.quarantine')='object'
+        AND json_type(j.stage_json,'$.quarantine_generation') IS NOT 'object')",
+        )
+        .await?
+            != 0
+    {
+        return Err(PendingImportUpgrade("Finish pending move cleanup with the previous version before upgrading. The quarantine generation is missing. See docs/manual-import.md.").into());
+    }
+    // An episode outside the selection retains a different-path original.
+    // Same-path exchanges always require a digest, including before commit.
+    for (migration, table, outside_selection) in [
+        ("download_processing","rss_candidate_imports","e.id<>o.episode_id"),
+        ("downloaded_scan","scan_import_replacements","NOT EXISTS(
+            SELECT 1 FROM scan_import_facts f JOIN downloaded_scan_child_episodes m ON m.child_id=f.child_id
+            WHERE f.operation_id=r.operation_id AND m.episode_id=e.id)"),
+    ] {
+        if !applied(migration) { continue; }
+        let sql = format!("SELECT EXISTS(
+            SELECT 1 FROM {table} r JOIN import_journal j ON j.operation_id=r.operation_id
+            JOIN operations o ON o.id=r.operation_id
+            WHERE j.phase!='complete' AND r.retirement_state IN ('pending','quarantined') AND r.old_file_json IS NOT NULL
+            AND (json_type(r.old_file_json,'$.sha256') IS NOT 'text'
+                OR ((r.retirement_state='quarantined' OR r.retirement_json IS NOT NULL)
+                    AND json_type(r.retirement_json,'$.generation') IS NOT 'object'))
+            AND (r.retirement_state='quarantined' OR json_extract(r.old_file_json,'$.path')=o.destination OR NOT EXISTS(
+                SELECT 1 FROM episodes e WHERE o.media_type='episode'
+                AND e.episode_file_id=r.old_episode_file_id AND {outside_selection})))");
+        if scalar(conn,&sql).await? != 0 {
+            return Err(PendingImportUpgrade("Finish pending replacements with the previous version before upgrading. An original digest or retirement directory generation is missing. Preserve both files. See docs/manual-import.md.").into());
+        }
+    }
+    Ok(())
+}
+
 async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<PathBuf>, Error> {
     integrity(&conn).await?;
     let (current, migrations) = migration_history(&conn).await?;
+    if local_path.is_some() {
+        check_import_upgrade(&conn, current, migrations).await?;
+    }
     // Persistent journal-mode change: only after integrity and history are accepted, so a
     // rejected database keeps its exact bytes (issue #75), and before the pre-upgrade snapshot
     // and migration, so a switch error leaves the migration pending and the next start still
@@ -974,6 +1048,7 @@ async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<P
     let result: Result<(), Error> = async {
         let (checked_version, checked_migrations)=migration_history(&tx).await?;
         if checked_version != current || migrations != checked_migrations { return Err("schema changed during migration preflight".into()); }
+        check_import_upgrade(&tx,current,migrations).await?;
         if current == 0 { tx.execute(HISTORY_SQL, ()).await?; }
         for (index, &(name, sql)) in migrations.iter().enumerate().skip(current) {
             if index == 1 { validate_legacy_paths(&tx).await?; }
@@ -1259,6 +1334,120 @@ pub(crate) async fn inspect_snapshot(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_move_blocks_before_history_changes() -> Result<(), Error> {
+        let db = libsql::Builder::new_local(":memory:").build().await?;
+        let conn = db.connect()?;
+        conn.execute(HISTORY_SQL, ()).await?;
+        for (index, &(name, sql)) in MIGRATIONS[..8].iter().enumerate() {
+            conn.execute_batch(sql).await?;
+            conn.execute(
+                "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+                params![(index + 1) as i64, name, checksum(sql), sql],
+            )
+            .await?;
+            if index == 0 {
+                conn.execute_batch("INSERT INTO series VALUES(7,'Series',2024,'/tv/Series','poster');
+                    INSERT INTO episodes VALUES(11,7,1,1,'Episode','/tv/new');
+                    INSERT INTO operations VALUES('op',11,'/private/source','move','/tv/new','preview','message');").await?;
+            }
+        }
+        check_import_upgrade(&conn, 8, MIGRATIONS).await?;
+        conn.execute_batch(
+            r#"INSERT INTO import_journal(operation_id,plan_json,stage_json,phase)
+            VALUES('op','{}','{}','staging');
+            INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256)
+                SELECT 'op','episode',11,episode_file_id,'/private/source','/tv/new',1,lower(hex(zeroblob(32))) FROM episodes WHERE id=11;
+            UPDATE import_journal SET phase='committed';
+            UPDATE import_journal SET stage_json='{"quarantine":{},"source_retired":true}';"#,
+        )
+        .await?;
+        let error = migrate(conn.clone(), Some(Path::new("unused")))
+            .await
+            .unwrap_err();
+        assert!(error.is::<PendingImportUpgrade>());
+        let error = error.to_string();
+        assert!(error.contains("quarantine generation"), "{error}");
+        assert!(!error.contains("/private"));
+        assert_eq!(version(&conn).await?, 8);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_replacement_upgrade_checks_selection_and_phase() -> Result<(), Error> {
+        let db = libsql::Builder::new_local(":memory:").build().await?;
+        let c = db.connect()?;
+        // Project the columns read by preflight so each interrupted state can
+        // be tested without depending on the current admission triggers.
+        c.execute_batch(r#"
+            CREATE TABLE operations(id,media_type,episode_id,mode,destination);
+            CREATE TABLE import_journal(operation_id,phase,stage_json);
+            CREATE TABLE episodes(id,episode_file_id);
+            CREATE TABLE rss_candidate_imports(operation_id,old_episode_file_id,old_file_json,retirement_state,retirement_json);
+            CREATE TABLE scan_import_replacements AS SELECT * FROM rss_candidate_imports;
+            CREATE TABLE scan_import_facts(operation_id,child_id);
+            CREATE TABLE downloaded_scan_child_episodes(child_id,episode_id);
+            INSERT INTO operations VALUES('op','episode',1,'copy','new');
+            INSERT INTO import_journal VALUES('op','committed',NULL);
+            INSERT INTO scan_import_facts VALUES('op',7);
+            INSERT INTO downloaded_scan_child_episodes VALUES(7,1);
+            INSERT INTO episodes VALUES(1,4);
+        "#).await?;
+        for table in ["rss_candidate_imports", "scan_import_replacements"] {
+            c.execute_batch(&format!(
+                r#"INSERT INTO {table} VALUES('op',4,'{{"path":"old"}}','pending',NULL)"#
+            ))
+            .await?;
+            let check = || check_import_upgrade(&c, 54, MIGRATIONS);
+            assert!(
+                check()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("original digest")
+            );
+            // Retirement has moved the original, but recycle settlement still needs both proofs.
+            c.execute_batch(&format!(r#"UPDATE {table} SET retirement_state='quarantined',retirement_json='{{"directory":{{}}}}'"#)).await?;
+            assert!(check().await.is_err());
+            c.execute_batch(&format!(
+                r#"UPDATE {table} SET old_file_json='{{"path":"old","sha256":"recorded"}}'"#
+            ))
+            .await?;
+            assert!(check().await.is_err(), "missing retirement generation");
+            c.execute_batch(&format!(
+                r#"UPDATE {table} SET retirement_json='{{"generation":{{}}}}'"#
+            ))
+            .await?;
+            check().await?;
+            c.execute_batch(&format!(
+                r#"UPDATE {table} SET old_file_json='{{"path":"old"}}'"#
+            ))
+            .await?;
+            assert!(check().await.is_err(), "missing original digest");
+            c.execute_batch("UPDATE import_journal SET phase='complete'")
+                .await?;
+            check().await?;
+            c.execute_batch(&format!("UPDATE import_journal SET phase='committed'; UPDATE {table} SET retirement_state='pending',retirement_json=NULL")).await?;
+            c.execute_batch("INSERT INTO episodes VALUES(2,4)").await?;
+            check().await?;
+            if table == "scan_import_replacements" {
+                c.execute_batch("INSERT INTO downloaded_scan_child_episodes VALUES(7,2)")
+                    .await?;
+                assert!(check().await.is_err());
+                c.execute_batch("DELETE FROM downloaded_scan_child_episodes WHERE episode_id=2")
+                    .await?;
+            }
+            c.execute_batch("UPDATE operations SET destination='old'; UPDATE import_journal SET phase='published'").await?;
+            assert!(check().await.is_err());
+            c.execute_batch("UPDATE import_journal SET phase='complete'")
+                .await?;
+            check().await?;
+            c.execute_batch(&format!("DELETE FROM {table}; DELETE FROM episodes WHERE id=2;
+                UPDATE operations SET destination='new'; UPDATE import_journal SET phase='committed'")).await?;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn remote_pending_schema_is_rejected_without_writes() {

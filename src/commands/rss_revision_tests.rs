@@ -121,6 +121,34 @@ async fn bytes(c: &Connection, id: Uuid) -> String {
     c.query("SELECT json_object('status',status,'payload',hex(private_payload),'deadline',not_before,'reasons',decision_reasons_json,'identity',submission_identity_json,'facts',comparison_facts_json) FROM rss_candidates WHERE id=?",[id.to_string()]).await.unwrap().next().await.unwrap().unwrap().get(0).unwrap()
 }
 #[tokio::test]
+async fn candidate_identity_seeks_through_the_fingerprint() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("rss-index-{}", Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("db")).await.unwrap();
+    let c = db.connect().await.unwrap();
+    let sql = format!("EXPLAIN QUERY PLAN {CANDIDATE_IDENTITY}");
+    for selection in ["default", "explicit", "legacy_fixed"] {
+        let row = c
+            .query(
+                &sql,
+                params!["indexer", 1, selection, "client", 2, "tv", "fingerprint"],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        let plan: String = row.get(3).unwrap();
+        // An index name alone can hide a scan of every historical receipt for the indexer.
+        assert!(
+            plan.contains("rss_candidate_selection_identity") && plan.contains("fingerprint=?"),
+            "{plan}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn revision_policy_orders_pending_settlement_and_capture() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-revision-rss-{}", Uuid::new_v4())));

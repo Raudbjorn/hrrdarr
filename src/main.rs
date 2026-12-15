@@ -76,6 +76,8 @@ impl ProcessFailure {
                 _ => "database_operation",
             }
             .into()
+        } else if error.is::<hrrdarr::db::PendingImportUpgrade>() {
+            "pending_import_upgrade".into()
         } else if error.is::<hrrdarr::db::StorageCompatibilityError>() {
             "storage_compatibility".into()
         } else if let Some(error) =

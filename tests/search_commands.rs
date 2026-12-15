@@ -368,8 +368,8 @@ async fn offers(base: &str, id: &Value) -> Vec<Value> {
     page["items"].as_array().unwrap().clone()
 }
 
-// Actual HTTP production creates every command/result/candidate. Only library fixtures
-// are seeded; neither a candidate nor an observed submission is fabricated in SQL.
+// The protocol tests use HTTP for every command/result/candidate. Only the capacity
+// tests below additionally seed historical or deferred rows to fill the shared pools.
 #[tokio::test]
 async fn search_item_warning_policy_preserves_tracker_results_and_strict_feeds() {
     for implementation in ["nyaa", "torznab", "newznab"] {
@@ -2123,6 +2123,446 @@ fn unix_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
+}
+
+// Capacity fixtures seed only the inert backlog. Searches under test go through the
+// public routes, the worker and both HTTP peers, including payload sealing and transfer.
+async fn capacity_value(db: &Database, sql: &str) -> i64 {
+    db.connect()
+        .await
+        .unwrap()
+        .query(sql, ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap()
+}
+
+async fn ciphertext_bytes(db: &Database) -> i64 {
+    capacity_value(db, "SELECT (SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)
+                              +(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)").await
+}
+
+async fn capacity_driver(db: &Arc<Database>, client: providers::RefreshClient) -> commands::Driver {
+    let worker = commands::start_driven(db.clone(), client).await.unwrap();
+    // Keep the independent active-command pool free while seeding 1,024 searches.
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600;
+         UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL;",
+        )
+        .await
+        .unwrap();
+    worker
+}
+
+async fn drive_search(
+    driver: &commands::Driver,
+    base: &str,
+    indexer: &Value,
+    download: &Value,
+    tv: bool,
+    mode: &str,
+) -> Value {
+    // A high-priority search must publish before an already selected normal-priority grab.
+    let mut body = input(indexer, download, tv, mode);
+    body["priority"] = json!("high");
+    let (code, row) = request(base, "POST", "/api/v1/search/commands", body).await;
+    assert_eq!(code, 202, "{row}");
+    assert!(driver.step().await.unwrap());
+    command_row(base, &row["id"]).await
+}
+
+async fn drive_grab(driver: &commands::Driver) {
+    // Preparation commits ownership before a separate iteration may submit.
+    assert!(driver.step().await.unwrap());
+    assert!(driver.step().await.unwrap());
+}
+
+async fn grab_path(base: &str, command: &Value) -> String {
+    assert_eq!(command["status"], "succeeded", "{command}");
+    let rows = offers(base, &command["id"]).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let chosen = rows
+        .iter()
+        .find(|r| r["metadata"]["title"].as_str().unwrap().contains("720p"))
+        .unwrap();
+    format!(
+        "/api/v1/search/results/{}/grab",
+        chosen["id"].as_str().unwrap()
+    )
+}
+
+async fn assert_capacity_failure(base: &str, command: &Value) {
+    assert_eq!(command["status"], "failed", "{command}");
+    assert_eq!(command["error_code"], "candidate_limit", "{command}");
+    assert_eq!(command["fetch_complete"], false);
+    assert_eq!(command["fetched"], 0);
+    assert!(command["selected_candidate_id"].is_null());
+    assert!(offers(base, &command["id"]).await.is_empty());
+}
+
+// Copy the public shape of a worker-produced movie offer, not its private authority.
+// Distinct owners let every retained receipt pass the normal target and hash fences.
+async fn seed_search_offers(db: &Database, count: i64, age: i64) {
+    let c = db.connect().await.unwrap();
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await
+        .unwrap();
+    tx.execute_batch(&format!(r#"
+        CREATE TEMP TABLE sample AS
+          SELECT c.id,c.captured_target_json,c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,
+                 o.metadata_json,o.decision_json
+          FROM search_commands c JOIN search_results o ON o.command_id=c.id
+          WHERE c.requested_movie_id=1 AND c.mode='interactive' AND c.status='succeeded' AND o.ordinal=0;
+        DELETE FROM search_results WHERE command_id IN (SELECT id FROM sample);
+        DELETE FROM search_commands WHERE id IN (SELECT id FROM sample);
+        WITH RECURSIVE ids(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM ids WHERE n<={count})
+        INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime)
+          SELECT n,10000+n,'Archive '||n,1980,100 FROM ids;
+        INSERT INTO movies(id,metadata_id,path)
+          SELECT id,id,'/owned-archive-'||id FROM movie_metadata WHERE id>1;
+        INSERT INTO search_commands(id,mode,requested_movie_id,captured_target_json,media_type,
+                                    indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)
+          SELECT printf('10000000-0000-4000-8000-%012x',d.id),'interactive',d.id,
+                 json_set(s.captured_target_json,'$.movie_id',d.id,'$.metadata_id',d.id,
+                          '$.title',d.title,'$.year',d.year,'$.tmdb_id',d.tmdb_id),'movies',
+                 s.indexer_id,s.indexer_revision,s.client_id,s.client_revision,unixepoch()-{age},unixepoch()-{age}
+          FROM movie_metadata d CROSS JOIN sample s WHERE d.id>1;
+        UPDATE search_commands SET status='running',attempts=1,started_at=created_at WHERE requested_movie_id>1;
+        INSERT INTO search_results(id,command_id,ordinal,fingerprint,title,metadata_json,decision_json,
+                                   private_payload,created_at,expires_at)
+          SELECT printf('20000000-0000-4000-8000-%012x',d.id),c.id,0,printf('%064x',d.id),d.title,
+                 json_set(s.metadata_json,'$.title',d.title),json_set(s.decision_json,'$.target.movie_id',d.id),
+                 zeroblob(29),c.created_at,c.created_at+1800
+          FROM search_commands c JOIN movie_metadata d ON d.id=c.requested_movie_id CROSS JOIN sample s
+          WHERE c.requested_movie_id>1;
+        UPDATE search_commands SET fetched=1,fetch_complete=1,dispatch_completed_at=created_at WHERE requested_movie_id>1;
+        UPDATE search_commands SET status='succeeded',completed_at=created_at WHERE requested_movie_id>1;
+    "#)).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        capacity_value(
+            db,
+            "SELECT count(*) FROM search_results WHERE private_payload IS NOT NULL"
+        )
+        .await,
+        count
+    );
+}
+
+async fn observe_seeded_selections(db: &Database) {
+    let c = db.connect().await.unwrap();
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await
+        .unwrap();
+    tx.execute_batch(r#"
+        INSERT INTO rss_candidates(id,search_result_id,media_type,indexer_id,indexer_revision,client_id,
+                                   client_revision,fingerprint,title,private_payload,movie_id,status,
+                                   decision_reasons_json,created_at,updated_at)
+          SELECT printf('30000000-0000-4000-8000-%012x',c.requested_movie_id),o.id,'movies',
+                 c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,o.fingerprint,o.title,
+                 o.private_payload,c.requested_movie_id,'pending','[]',c.created_at,c.created_at
+          FROM search_results o JOIN search_commands c ON c.id=o.command_id WHERE c.requested_movie_id>1;
+        UPDATE rss_candidates SET status='prepared',submission_identity_json=json_object(
+          'version',1,'target',json_object('media_type','movie','id',movie_id),
+          'hashes',json_array(printf('%040x',movie_id)),'settings_fingerprint',printf('%064x',1),
+          'payload_sha256',fingerprint);
+        INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
+          SELECT client_id,printf('%040x',movie_id),id FROM rss_candidates;
+        UPDATE rss_candidates SET status='submitting',private_payload=NULL;
+        UPDATE rss_candidates SET status='observed',observed_hash=printf('%040x',movie_id);
+    "#).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn retained_selections_and_observed_hashes_leave_search_and_grab_capacity() {
+    for count in [1023, 1024] {
+        let (_scratch, db, peer, base, _api, _remote, client, indexer, download) =
+            policy_fixture().await;
+        let driver = capacity_driver(&db, client).await;
+        let sample = drive_search(&driver, &base, &indexer, &download, false, "interactive").await;
+        assert_eq!(sample["status"], "succeeded", "{sample}");
+        seed_search_offers(&db, count, 300).await;
+        observe_seeded_selections(&db).await;
+        let retained = "SELECT count(DISTINCT r.movie_id) FROM rss_candidates r
+                        JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id AND h.hash=r.observed_hash
+                        JOIN search_results o ON o.id=r.search_result_id AND o.selected_candidate_id=r.id
+                        JOIN search_commands c ON c.id=o.command_id AND c.requested_movie_id=r.movie_id
+                        WHERE r.movie_id>1 AND r.status='observed' AND c.status='succeeded'";
+        assert_eq!(capacity_value(&db, retained).await, count);
+        assert_eq!(ciphertext_bytes(&db).await, 0);
+
+        let direct = drive_search(&driver, &base, &indexer, &download, true, "interactive").await;
+        let path = grab_path(&base, &direct).await;
+        let (code, selected) = request(&base, "POST", &path, json!({})).await;
+        assert_eq!(code, 202, "{selected}");
+        drive_grab(&driver).await;
+        let (code, replay) = request(&base, "POST", &path, json!({})).await;
+        assert_eq!(code, 202, "{replay}");
+        assert_eq!(replay["id"], selected["id"]);
+        assert_eq!(replay["status"], "observed");
+        let detail_path = format!(
+            "/api/v1/rss/candidates/{}",
+            selected["id"].as_str().unwrap()
+        );
+        let (code, detail) = request(&base, "GET", &detail_path, Value::Null).await;
+        assert_eq!(code, 200, "{detail}");
+        assert_eq!(detail, replay);
+        assert_eq!(detail["target"]["media_type"], "tv");
+        assert_eq!(detail["origin"]["command_id"], direct["id"]);
+        assert_eq!(*peer.adds.lock().unwrap(), [hash(true, false)]);
+
+        let auto = drive_search(&driver, &base, &indexer, &download, false, "automatic").await;
+        assert_eq!(auto["status"], "succeeded", "{auto}");
+        assert!(auto["selected_candidate_id"].is_string());
+        drive_grab(&driver).await;
+        let done = command_row(&base, &auto["id"]).await;
+        assert_eq!(done["selected_candidate_id"], auto["selected_candidate_id"]);
+        assert_eq!(done["selected_candidate_status"], "observed", "{done}");
+        assert_eq!(capacity_value(&db, retained).await, count);
+        let (code, old) = request(
+            &base,
+            "POST",
+            "/api/v1/search/results/20000000-0000-4000-8000-000000000002/grab",
+            json!({}),
+        )
+        .await;
+        assert_eq!(code, 202, "{old}");
+        assert_eq!(old["status"], "observed");
+        assert_eq!(old["id"], "30000000-0000-4000-8000-000000000002");
+        // A bookmarked receipt must resolve outside the newest page, without dispatch facts.
+        let path = "/api/v1/rss/candidates/30000000-0000-4000-8000-000000000002";
+        let (code, detail) = request(&base, "GET", path, Value::Null).await;
+        assert_eq!(code, 200, "{detail}");
+        assert_eq!(detail["id"], old["id"]);
+        assert_eq!(detail["status"], "observed");
+        assert_eq!(
+            detail["target"],
+            json!({"media_type":"movies","movie_id":2})
+        );
+        for private in [
+            "private_payload",
+            "submission_identity_json",
+            "observed_hash",
+        ] {
+            assert!(detail.get(private).is_none(), "{private} leaked");
+        }
+        let (code, missing) = request(
+            &base,
+            "GET",
+            "/api/v1/rss/candidates/00000000-0000-0000-0000-000000000000",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(missing["error"]["code"], "rss_candidate_not_found");
+        assert_eq!(
+            request(&base, "GET", &format!("{path}?extra=1"), Value::Null)
+                .await
+                .0,
+            400
+        );
+        assert_eq!(
+            request(
+                &base,
+                "DELETE",
+                "/api/v1/search/commands/10000000-0000-4000-8000-000000000002",
+                Value::Null
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            *peer.adds.lock().unwrap(),
+            [hash(true, false), hash(false, true)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn publication_reclaims_expired_payloads_but_rolls_back_on_live_offer_saturation() {
+    for expired in [false, true] {
+        let (_scratch, db, peer, base, _api, _remote, client, indexer, download) =
+            policy_fixture().await;
+        let driver = capacity_driver(&db, client).await;
+        let sample = drive_search(&driver, &base, &indexer, &download, false, "interactive").await;
+        assert_eq!(sample["status"], "succeeded", "{sample}");
+        // Hold the actual indexer response until *after* the worker's recovery sweep.
+        // One free slot cannot fit the two offers unless the stale payloads are retired.
+        peer.mode.store(9, Ordering::SeqCst);
+        let (command, ()) = tokio::join!(
+            drive_search(&driver, &base, &indexer, &download, true, "automatic"),
+            async {
+                tokio::time::timeout(Duration::from_secs(10), peer.started.notified())
+                    .await
+                    .unwrap();
+                seed_search_offers(&db, 1023, if expired { 3600 } else { 300 }).await;
+                peer.mode.store(0, Ordering::SeqCst);
+                peer.release.notify_one();
+            }
+        );
+        if expired {
+            assert_eq!(command["status"], "succeeded", "{command}");
+            assert_eq!(offers(&base, &command["id"]).await.len(), 2);
+            assert_eq!(capacity_value(&db, "SELECT count(*) FROM search_results WHERE expires_at<=unixepoch() AND private_payload IS NOT NULL").await, 0);
+            drive_grab(&driver).await;
+            assert_eq!(
+                command_row(&base, &command["id"]).await["selected_candidate_status"],
+                "observed"
+            );
+            assert_eq!(*peer.adds.lock().unwrap(), [hash(true, true)]);
+        } else {
+            assert_capacity_failure(&base, &command).await;
+            assert_eq!(
+                capacity_value(
+                    &db,
+                    "SELECT count(*) FROM search_results WHERE private_payload IS NOT NULL"
+                )
+                .await,
+                1023
+            );
+            assert_eq!(
+                capacity_value(&db, "SELECT count(*) FROM rss_candidates").await,
+                0
+            );
+            assert!(peer.adds.lock().unwrap().is_empty());
+        }
+    }
+}
+
+// Pending RSS rows share both budgets with search. Keep their synthetic opaque
+// bytes out of dispatch and spread them over feeds of at most 4 MiB each.
+async fn defer_rss_backlog(db: &Database, count: i64, bytes: i64) {
+    let c = db.connect().await.unwrap();
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await
+        .unwrap();
+    for start in (0..count).step_by(64) {
+        let size = (count - start).min(64);
+        let command = uuid::Uuid::new_v4();
+        tx.execute_batch(&format!(r#"
+            INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,
+                                     next_attempt_at,created_at)
+              SELECT '{command}','rss_sync',media_type,indexer_id,indexer_revision,client_id,client_revision,100,100
+              FROM search_commands WHERE requested_movie_id=1 LIMIT 1;
+            UPDATE rss_commands SET status='running',attempts=1,started_at=100 WHERE id='{command}';
+            WITH RECURSIVE slots(i) AS (VALUES({start}) UNION ALL SELECT i+1 FROM slots WHERE i+1<{start}+{size})
+            INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,
+                                       fingerprint,title,private_payload,status,decision_reasons_json,not_before,created_at,updated_at)
+              SELECT printf('40000000-0000-4000-8000-%012x',i),c.id,c.media_type,c.indexer_id,c.indexer_revision,
+                     c.client_id,c.client_revision,printf('%064x',i),'Deferred '||i,
+                     zeroblob({bytes}/{count}+(i<{bytes}%{count})),'pending','[]',unixepoch()+3600,100,100
+              FROM rss_commands c CROSS JOIN slots WHERE c.id='{command}';
+            UPDATE rss_commands SET fetched={size},evaluated={size},pending={size},fetch_complete=1 WHERE id='{command}';
+            UPDATE rss_commands SET status='succeeded',completed_at=100 WHERE id='{command}';
+        "#)).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(
+        capacity_value(
+            db,
+            "SELECT count(*) FROM rss_candidates WHERE status='pending'"
+        )
+        .await,
+        count
+    );
+}
+
+#[tokio::test]
+async fn concurrent_grabs_share_the_last_dispatch_slot_and_leave_the_loser_selectable() {
+    let (_scratch, db, peer, base, _api, _remote, client, indexer, download) =
+        policy_fixture().await;
+    let driver = capacity_driver(&db, client).await;
+    let tv = drive_search(&driver, &base, &indexer, &download, true, "interactive").await;
+    let movie = drive_search(&driver, &base, &indexer, &download, false, "interactive").await;
+    let tv_path = grab_path(&base, &tv).await;
+    let movie_path = grab_path(&base, &movie).await;
+    defer_rss_backlog(&db, 1023, 1023 * 29).await;
+    let (a, b) = tokio::join!(
+        request(&base, "POST", &tv_path, json!({})),
+        request(&base, "POST", &movie_path, json!({}))
+    );
+    let tv_won = a.0 == 202;
+    let (winner, loser, retry, unselected) = if tv_won {
+        (a, b, movie_path, movie)
+    } else {
+        (b, a, tv_path, tv)
+    };
+    assert_eq!(winner.0, 202, "{winner:?}");
+    assert_eq!(loser.0, 429, "{loser:?}");
+    assert_eq!(loser.1["error"]["code"], "candidate_limit", "{loser:?}");
+    assert!(command_row(&base, &unselected["id"]).await["selected_candidate_id"].is_null());
+    let automatic = drive_search(&driver, &base, &indexer, &download, true, "automatic").await;
+    assert_capacity_failure(&base, &automatic).await;
+    assert_eq!(
+        capacity_value(
+            &db,
+            "SELECT count(*) FROM rss_candidates WHERE status='pending'"
+        )
+        .await,
+        1024
+    );
+    assert!(peer.adds.lock().unwrap().is_empty());
+
+    drive_grab(&driver).await;
+    assert_eq!(*peer.adds.lock().unwrap(), [hash(tv_won, false)]);
+    let (code, selected) = request(&base, "POST", &retry, json!({})).await;
+    assert_eq!(code, 202, "{selected}");
+    assert_ne!(selected["id"], winner.1["id"]);
+    drive_grab(&driver).await;
+    assert_eq!(
+        command_row(&base, &unselected["id"]).await["selected_candidate_status"],
+        "observed"
+    );
+    assert_eq!(
+        *peer.adds.lock().unwrap(),
+        [hash(tv_won, false), hash(!tv_won, false)]
+    );
+}
+
+#[tokio::test]
+async fn full_ciphertext_budget_rejects_new_offers_but_not_an_atomic_transfer() {
+    let (_scratch, db, peer, base, _api, _remote, client, indexer, download) =
+        policy_fixture().await;
+    let driver = capacity_driver(&db, client).await;
+    let movie = drive_search(&driver, &base, &indexer, &download, false, "interactive").await;
+    let grab = grab_path(&base, &movie).await;
+    let limit = 16 * 1024 * 1024;
+    defer_rss_backlog(&db, 256, limit - ciphertext_bytes(&db).await).await;
+    assert_eq!(ciphertext_bytes(&db).await, limit);
+    let automatic = drive_search(&driver, &base, &indexer, &download, true, "automatic").await;
+    assert_capacity_failure(&base, &automatic).await;
+    assert_eq!(ciphertext_bytes(&db).await, limit);
+    assert_eq!(
+        capacity_value(&db, "SELECT count(*) FROM rss_candidates").await,
+        256
+    );
+    assert!(peer.adds.lock().unwrap().is_empty());
+    let (code, receipt) = request(&base, "POST", &grab, json!({})).await;
+    assert_eq!(code, 202, "{receipt}");
+    assert_eq!(
+        ciphertext_bytes(&db).await,
+        limit,
+        "transfer is charged exactly once"
+    );
+    drive_grab(&driver).await;
+    assert_eq!(
+        command_row(&base, &movie["id"]).await["selected_candidate_status"],
+        "observed"
+    );
+    assert_eq!(*peer.adds.lock().unwrap(), [hash(false, false)]);
 }
 
 #[tokio::test]

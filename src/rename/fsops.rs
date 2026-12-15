@@ -3,10 +3,15 @@
 //! is one `renameat2(RENAME_NOREPLACE)` inside a single filesystem, which is atomic: either the
 //! old or the new name exists, never both and never neither. Cross-device moves are refused, not
 //! emulated by copying.
+use super::DirGeneration;
 use crate::recycle_bin::fsops::{FsError, open_dir, split};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
-use std::fs::File;
+use std::{
+    fs::{File, Metadata},
+    os::unix::fs::MetadataExt,
+    time::SystemTime,
+};
 
 /// Entries read when searching a directory for sidecars; larger directories are refused.
 pub(crate) const MAX_DIR_ENTRIES: usize = 50_000;
@@ -86,6 +91,156 @@ impl Ident {
         }
     }
 }
+
+// Device/inode identify a live descriptor, not an incarnation across restarts. ctime
+// changes on rename and directory mtime on unrelated siblings, so use birth time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Directory {
+    #[serde(flatten)]
+    id: Ident,
+    generation: DirGeneration,
+}
+fn generation(dir: &File) -> R<DirGeneration> {
+    DirGeneration::read(dir)
+        .map_err(|_| MoveError::Io)?
+        .ok_or(MoveError::Unsafe)
+}
+impl Directory {
+    fn read(dir: &File) -> R<Self> {
+        let m = dir.metadata().map_err(|_| MoveError::Io)?;
+        Ok(Self {
+            id: Ident {
+                dev: m.dev() as i64,
+                ino: m.ino() as i64,
+            },
+            generation: generation(dir)?,
+        })
+    }
+    fn check(self, path: &str) -> R<()> {
+        if Directory::read(&open_dir(path)?)? != self {
+            return Err(MoveError::Changed);
+        }
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proof {
+    root: Directory,
+    source: Directory,
+    // Missing season folders may be created by the journaled move.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    destination: Option<Directory>,
+    content: Content,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Content {
+    File { created: SystemTime, sha256: String },
+    Directory(DirGeneration),
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Witness {
+    #[serde(flatten)]
+    pub id: Ident,
+    // Old journals contain only (dev, ino). They are readable, not permission to move.
+    proof: Option<Proof>,
+}
+impl Witness {
+    pub(crate) fn unverified(id: Ident) -> Self {
+        Self { id, proof: None }
+    }
+    pub(crate) fn verified(&self, kind: Kind) -> bool {
+        self.proof
+            .as_ref()
+            .is_some_and(|p| match (kind, &p.content) {
+                (Kind::File, Content::File { sha256, .. }) => {
+                    sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                }
+                (Kind::Dir, Content::Directory(_)) => true,
+                _ => false,
+            })
+    }
+    pub(crate) fn needs_destination(&self) -> bool {
+        self.proof.as_ref().is_some_and(|p| p.destination.is_none())
+    }
+    /// The journal is already durable. Seal a newly created season directory before
+    /// the first file moves; after a crash an unsealed intent can only be at source.
+    pub(crate) fn bind_destination(
+        &mut self,
+        root: &str,
+        old: &str,
+        new: &str,
+        kind: Kind,
+        sidecars: &mut [Sidecar],
+    ) -> R<()> {
+        let (op, _) = parent_and_name(old)?;
+        let (np, _) = parent_and_name(new)?;
+        let proof = self.proof.as_ref().ok_or(MoveError::Changed)?;
+        if kind != Kind::File || !within(root, old) || !within(root, new) {
+            return Err(MoveError::Unsafe);
+        }
+        proof.root.check(root)?;
+        proof.source.check(&op)?;
+        for (from, to, witness) in std::iter::once((old, new, &*self)).chain(
+            sidecars
+                .iter()
+                .map(|s| (s.old.as_str(), s.new.as_str(), &s.ident)),
+        ) {
+            if !witness.verified(kind)
+                || !witness.needs_destination()
+                || parent_and_name(from)?.0 != op
+                || parent_and_name(to)?.0 != np
+                || pair_state(from, to, kind, witness.id)? != PairState::Source
+            {
+                return Err(MoveError::Changed);
+            }
+        }
+        let dir = destination_parent(root, &np, proof.root)?;
+        let id = Directory::read(&dir)?;
+        id.check(&np)?;
+        for witness in std::iter::once(self).chain(sidecars.iter_mut().map(|s| &mut s.ident)) {
+            witness
+                .proof
+                .as_mut()
+                .ok_or(MoveError::Changed)?
+                .destination = Some(id);
+        }
+        Ok(())
+    }
+    /// A fresh intent must still be wholly at source. Only explicit legacy recovery
+    /// may admit a group whose media or sidecars have already moved.
+    pub(crate) fn admit(
+        &mut self,
+        root: &str,
+        old: &str,
+        new: &str,
+        kind: Kind,
+        sidecars: &mut [Sidecar],
+        allow_moved: bool,
+    ) -> R<()> {
+        let entry = Opened::read(root, old, new, kind, self)?;
+        if (!allow_moved && entry.state != PairState::Source)
+            || (kind == Kind::Dir && !sidecars.is_empty())
+        {
+            return Err(MoveError::Changed);
+        }
+        for side in sidecars {
+            let file = Opened::read(root, &side.old, &side.new, Kind::File, &side.ident)?;
+            if (!allow_moved && file.state != PairState::Source)
+                || entry.proof.root != file.proof.root
+                || entry.proof.source != file.proof.source
+                || entry.proof.destination != file.proof.destination
+            {
+                return Err(MoveError::Changed);
+            }
+            side.ident.proof = Some(file.proof);
+        }
+        entry.check_leaf()?;
+        self.proof = Some(entry.proof);
+        Ok(())
+    }
+}
 /// Where an entry is parked for the middle of a two-step case-only rename. It depends only on
 /// the journalled identity, so recovery can find the entry without any extra journal field, and
 /// it stays short enough for any name length.
@@ -126,7 +281,10 @@ pub(crate) fn observe(path: &str, kind: Kind) -> R<Option<Ident>> {
         Err(FsError::Missing) => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    match stat_in(&dir, &name)? {
+    leaf_id(&dir, &name, kind)
+}
+fn leaf_id(dir: &File, name: &str, kind: Kind) -> R<Option<Ident>> {
+    match stat_in(dir, name)? {
         None => Ok(None),
         Some(s) if kind_ok(&s, kind) => Ok(Some(Ident::of(&s))),
         Some(_) => Err(MoveError::NotRegular),
@@ -220,7 +378,8 @@ pub(crate) fn probe(root: &str, old: &str, new: &str, kind: Kind) -> Probe {
 }
 fn open_or_create_dir(parent: &File, name: &str) -> R<File> {
     match fs::mkdirat(parent, name, Mode::from_bits_truncate(0o755)) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Ok(()) => parent.sync_all().map_err(|_| MoveError::Io)?,
+        Err(rustix::io::Errno::EXIST) => {}
         Err(e) => return Err(errno(e)),
     }
     Ok(fs::openat(
@@ -233,110 +392,263 @@ fn open_or_create_dir(parent: &File, name: &str) -> R<File> {
     .into())
 }
 /// Opens the destination parent, creating missing directories below `root` only.
-fn destination_parent(root: &str, parent: &str) -> R<File> {
-    if let Ok(d) = open_dir(parent) {
-        return Ok(d);
+fn destination_parent(root: &str, parent: &str, expected: Directory) -> R<File> {
+    let mut dir = open_dir(root)?;
+    if Directory::read(&dir)? != expected {
+        return Err(MoveError::Changed);
     }
     let root = root.trim_end_matches('/');
     let tail = parent
         .strip_prefix(root)
         .and_then(|t| t.strip_prefix('/'))
         .ok_or(MoveError::Unsafe)?;
-    let mut dir = open_dir(root)?;
-    for part in tail.split('/') {
+    for part in tail.split('/').filter(|p| !p.is_empty()) {
         dir = open_or_create_dir(&dir, part)?;
     }
     Ok(dir)
 }
-/// Renames `on` to `nn` inside `dir` where the names differ only by case. Never replaces a
-/// distinct entry.
-fn rename_case_only(dir: &File, on: &str, nn: &str, expect: Ident) -> R<()> {
-    if names(dir)?.iter().any(|n| n == nn) {
-        return Err(MoveError::Exists);
-    }
-    match stat_in(dir, nn)? {
-        // Nothing answers to the new name: an ordinary rename in a case-sensitive directory.
-        None => fs::renameat_with(dir, on, dir, nn, RenameFlags::NOREPLACE).map_err(errno),
-        // The new spelling resolves to this very entry: the directory folds case. There the
-        // kernel treats renameat(old, new) as a same-inode no-op that succeeds without changing
-        // the stored spelling, so the entry is parked under a recoverable name in between.
-        Some(alias) if Ident::of(&alias) == expect => {
-            let parked = transit_name(expect);
-            fs::renameat_with(dir, on, dir, &parked, RenameFlags::NOREPLACE).map_err(errno)?;
-            if let Err(e) = fs::renameat_with(dir, &parked, dir, nn, RenameFlags::NOREPLACE) {
-                // Restore the original spelling before reporting; recovery handles a failure here.
-                let _ = fs::renameat_with(dir, &parked, dir, on, RenameFlags::NOREPLACE);
-                return Err(errno(e));
-            }
-            Ok(())
+
+/// Keep the file descriptor through the rename. A descriptor detaches from its old
+/// name on unlink; check the no-follow directory entry too, including after hashing.
+struct Opened {
+    file: File,
+    metadata: Metadata,
+    dir: File,
+    name: String,
+    state: PairState,
+    proof: Proof,
+}
+impl Opened {
+    fn read(root: &str, old: &str, new: &str, kind: Kind, expect: &Witness) -> R<Self> {
+        if !within(root, old) || !within(root, new) {
+            return Err(MoveError::Unsafe);
         }
-        Some(_) => Err(MoveError::Exists),
+        let (op, on) = parent_and_name(old)?;
+        let (np, nn) = parent_and_name(new)?;
+        let root_id = Directory::read(&open_dir(root)?)?;
+        let source = open_dir(&op)?;
+        let destination = match open_dir(&np) {
+            Ok(dir) => Some(dir),
+            Err(FsError::Missing) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let source_id = Directory::read(&source)?;
+        let destination_id = destination.as_ref().map(Directory::read).transpose()?;
+        if let Some(p) = &expect.proof
+            && (root_id != p.root
+                || source_id != p.source
+                || (p.destination.is_some() && destination_id != p.destination))
+        {
+            return Err(MoveError::Changed);
+        }
+        let source_id_at_name = leaf_id(&source, &on, kind)?;
+        let target_id_at_name = match &destination {
+            Some(d) => leaf_id(d, &nn, kind)?,
+            None => None,
+        };
+        let state = classify_pair(old, new, source_id_at_name, target_id_at_name, expect.id)?;
+        let (dir, name) = match state {
+            PairState::Source => (source, on),
+            PairState::Moved => (destination.ok_or(MoveError::Missing)?, nn),
+            PairState::Transit => (source, transit_name(expect.id)),
+            PairState::Anomaly
+                if source_id_at_name == Some(expect.id) && target_id_at_name.is_some() =>
+            {
+                return Err(MoveError::Exists);
+            }
+            PairState::Anomaly if source_id_at_name.is_none() && target_id_at_name.is_none() => {
+                return Err(MoveError::Missing);
+            }
+            PairState::Anomaly => return Err(MoveError::Changed),
+        };
+        let stat = stat_in(&dir, &name)?.ok_or(MoveError::Missing)?;
+        if !kind_ok(&stat, kind) || Ident::of(&stat) != expect.id {
+            return Err(MoveError::Changed);
+        }
+        let mut file: File = fs::openat(
+            &dir,
+            name.as_str(),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(errno)?
+        .into();
+        let metadata = file.metadata().map_err(|_| MoveError::Io)?;
+        if metadata.dev() as i64 != expect.id.dev
+            || metadata.ino() as i64 != expect.id.ino
+            || !(if kind == Kind::File {
+                metadata.is_file()
+            } else {
+                metadata.is_dir()
+            })
+        {
+            return Err(MoveError::Changed);
+        }
+        let content = match kind {
+            Kind::Dir => Content::Directory(generation(&file)?),
+            Kind::File => {
+                let created = metadata.created().map_err(|_| MoveError::Unsafe)?;
+                if let Some(Proof {
+                    content:
+                        Content::File {
+                            created: expected, ..
+                        },
+                    ..
+                }) = &expect.proof
+                    && *expected != created
+                {
+                    return Err(MoveError::Changed);
+                }
+                let sha256 = crate::import::hash_file(&mut file).map_err(|e| match e.code() {
+                    "identity_changed" => MoveError::Changed,
+                    _ => MoveError::Io,
+                })?;
+                Content::File { created, sha256 }
+            }
+        };
+        if expect.proof.as_ref().is_some_and(|p| p.content != content) {
+            return Err(MoveError::Changed);
+        }
+        let entry = Self {
+            file,
+            metadata,
+            dir,
+            name,
+            state,
+            proof: Proof {
+                root: root_id,
+                source: source_id,
+                destination: destination_id,
+                content,
+            },
+        };
+        entry.check_dirs(root, &op, &np)?;
+        entry.check_leaf()?;
+        Ok(entry)
+    }
+    fn check_dirs(&self, root: &str, op: &str, np: &str) -> R<()> {
+        self.proof.root.check(root)?;
+        self.proof.source.check(op)?;
+        if let Some(destination) = self.proof.destination {
+            destination.check(np)?;
+        }
+        Ok(())
+    }
+    fn check_leaf(&self) -> R<()> {
+        let stat = stat_in(&self.dir, &self.name)?.ok_or(MoveError::Missing)?;
+        if stat.st_dev != self.metadata.dev()
+            || stat.st_ino != self.metadata.ino()
+            || stat.st_ctime as i64 != self.metadata.ctime()
+            || stat.st_ctime_nsec as i64 != self.metadata.ctime_nsec()
+        {
+            return Err(MoveError::Changed);
+        }
+        Ok(())
+    }
+    fn rename(&mut self, dir: File, name: String) -> R<()> {
+        self.check_leaf()?;
+        // Metadata checks can block after the last digest read. Both legs of a
+        // case-only move (and rollback) pass this gate just before the syscall.
+        if crate::import::WORKER_HASH
+            .try_with(|tx| tx.is_closed())
+            .unwrap_or(false)
+        {
+            return Err(MoveError::Changed);
+        }
+        fs::renameat_with(
+            &self.dir,
+            self.name.as_str(),
+            &dir,
+            name.as_str(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(errno)?;
+        let now = self.file.metadata().map_err(|_| MoveError::Io)?;
+        if now.len() != self.metadata.len()
+            || now.mtime() != self.metadata.mtime()
+            || now.mtime_nsec() != self.metadata.mtime_nsec()
+        {
+            return Err(MoveError::Changed);
+        }
+        self.metadata = now;
+        self.dir.sync_all().map_err(|_| MoveError::Io)?;
+        self.dir = dir;
+        self.name = name;
+        self.check_leaf()
     }
 }
-/// Flushes the directory holding `path`, so a rename already made there survives a crash.
-pub(crate) fn sync_parent(root: &str, path: &str) -> R<()> {
-    if !within(root, path) {
-        return Err(MoveError::Unsafe);
+
+/// The pinned descriptor remains live while the rest of the group settles. The last
+/// check catches writes or a detached parent during a later sidecar's potentially long hash.
+pub(crate) struct Settled(Opened);
+impl Settled {
+    pub(crate) fn check(&self, root: &str, old: &str, new: &str) -> R<()> {
+        let (op, _) = parent_and_name(old)?;
+        let (np, _) = parent_and_name(new)?;
+        self.0.check_dirs(root, &op, &np)?;
+        self.0.check_leaf()
     }
-    let (parent, _) = parent_and_name(path)?;
-    open_dir(&parent)?.sync_all().map_err(|_| MoveError::Io)
 }
-/// Finishes (`forward`) or undoes an interrupted two-step case-only rename: the entry sits under
-/// its parked name and is moved to the new or the original spelling.
-pub(crate) fn settle_transit(
+
+/// Both directions use the same content and root checks, even when a crash left a pair
+/// at its intended spelling already. Never infer move authority from a transit name.
+pub(crate) fn move_path(
     root: &str,
     old: &str,
     new: &str,
     kind: Kind,
-    expect: Ident,
+    expect: &Witness,
     forward: bool,
-) -> R<()> {
-    if !within(root, old) || !within(root, new) {
-        return Err(MoveError::Unsafe);
-    }
-    let (op, on) = parent_and_name(old)?;
-    let (_, nn) = parent_and_name(new)?;
-    let dir = open_dir(&op)?;
-    let parked = transit_name(expect);
-    let s = stat_in(&dir, &parked)?.ok_or(MoveError::Missing)?;
-    if !kind_ok(&s, kind) {
-        return Err(MoveError::NotRegular);
-    }
-    if Ident::of(&s) != expect {
+) -> R<Settled> {
+    if !expect.verified(kind) {
         return Err(MoveError::Changed);
     }
-    let target = if forward { &nn } else { &on };
-    fs::renameat_with(&dir, &parked, &dir, target, RenameFlags::NOREPLACE).map_err(errno)?;
-    dir.sync_all().map_err(|_| MoveError::Io)
-}
-/// Moves `old` to `new` if `old` still has identity `expect`. Never replaces an existing entry
-/// except the case-only same-entry rename on case-insensitive filesystems.
-pub(crate) fn move_path(root: &str, old: &str, new: &str, kind: Kind, expect: Ident) -> R<()> {
-    if !within(root, old) || !within(root, new) {
-        return Err(MoveError::Unsafe);
-    }
+    let mut entry = Opened::read(root, old, new, kind, expect)?;
     let (op, on) = parent_and_name(old)?;
     let (np, nn) = parent_and_name(new)?;
-    let od = open_dir(&op)?;
-    let s = stat_in(&od, &on)?.ok_or(MoveError::Missing)?;
-    if !kind_ok(&s, kind) {
-        return Err(MoveError::NotRegular);
-    }
-    if Ident::of(&s) != expect {
+    let goal = if forward {
+        PairState::Moved
+    } else {
+        PairState::Source
+    };
+    if expect.needs_destination() && (forward || entry.state != PairState::Source) {
         return Err(MoveError::Changed);
     }
-    let nd = destination_parent(root, &np)?;
-    if op == np && on != nn && on.to_lowercase() == nn.to_lowercase() {
-        rename_case_only(&nd, &on, &nn, expect)?;
-    } else {
-        fs::renameat_with(&od, on.as_str(), &nd, nn.as_str(), RenameFlags::NOREPLACE)
-            .map_err(errno)?;
+    if entry.state != goal {
+        let (parent, name) = if forward { (&np, &nn) } else { (&op, &on) };
+        let target = open_dir(parent)?;
+        let expected = if forward {
+            entry.proof.destination
+        } else {
+            Some(entry.proof.source)
+        };
+        if Some(Directory::read(&target)?) != expected {
+            return Err(MoveError::Changed);
+        }
+        if entry.state != PairState::Transit
+            && op == np
+            && on != nn
+            && on.to_lowercase() == nn.to_lowercase()
+            && let Some(alias) = stat_in(&target, name)?
+        {
+            if Ident::of(&alias) != expect.id || names(&target)?.contains(name) {
+                return Err(MoveError::Exists);
+            }
+            // A same-inode rename on a folding mount is a no-op. If the second step
+            // fails the normal, fully verified rollback handles the parked entry.
+            entry.rename(
+                target.try_clone().map_err(|_| MoveError::Io)?,
+                transit_name(expect.id),
+            )?;
+        }
+        entry.check_dirs(root, &op, &np)?;
+        entry.rename(target, name.clone())?;
     }
-    od.sync_all().map_err(|_| MoveError::Io)?;
-    if op != np {
-        nd.sync_all().map_err(|_| MoveError::Io)?;
+    entry.dir.sync_all().map_err(|_| MoveError::Io)?;
+    if pair_state(old, new, kind, expect.id)? != goal {
+        return Err(MoveError::Changed);
     }
-    Ok(())
+    Ok(Settled(entry))
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PairState {
@@ -403,7 +715,7 @@ fn classify_pair(
 pub(crate) struct Sidecar {
     pub old: String,
     pub new: String,
-    pub ident: Ident,
+    pub ident: Witness,
 }
 /// Files in the media file's directory named `<stem>.<suffix>` with an allow-listed final
 /// extension, renamed to `<new_stem>.<suffix>`. Paths in `tracked` (other media files) are skipped.
@@ -447,7 +759,7 @@ pub(crate) fn discover_sidecars(
         out.push(Sidecar {
             old,
             new: format!("{np}/{new_stem}.{}", &name[prefix.len()..]),
-            ident: Ident::of(&stat),
+            ident: Witness::unverified(Ident::of(&stat)),
         });
     }
     Ok(out)
@@ -464,6 +776,38 @@ mod tests {
     fn s(p: &std::path::Path, rel: &str) -> String {
         format!("{}/{rel}", p.display())
     }
+    fn admitted(root: &str, old: &str, new: &str, kind: Kind) -> Witness {
+        let mut ident = Witness::unverified(observe(old, kind).unwrap().unwrap());
+        ident.admit(root, old, new, kind, &mut [], false).unwrap();
+        ident
+    }
+    #[test]
+    fn cancelled_after_verification_cannot_publish_either_rename_leg() {
+        let d = scratch();
+        let root = d.display().to_string();
+        let old = s(&d, "old.mkv");
+        let new = s(&d, "OLD.mkv");
+        std::fs::write(&old, b"media").unwrap();
+        let witness = admitted(&root, &old, &new, Kind::File);
+        let mut entry = Opened::read(&root, &old, &new, Kind::File, &witness).unwrap();
+        let transit = transit_name(witness.id);
+        let (tx, rx) = tokio::sync::watch::channel(());
+        drop(rx);
+        for name in [transit, "OLD.mkv".to_owned()] {
+            let target = d.join(&name);
+            let result = crate::import::WORKER_HASH.sync_scope(tx.clone(), || {
+                entry.rename(open_dir(&root).unwrap(), name.clone())
+            });
+            assert_eq!(result, Err(MoveError::Changed));
+            assert!(!target.exists());
+            let (live, _owner) = tokio::sync::watch::channel(());
+            crate::import::WORKER_HASH
+                .sync_scope(live, || entry.rename(open_dir(&root).unwrap(), name))
+                .unwrap();
+            assert_eq!(std::fs::read(target).unwrap(), b"media");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[test]
     fn within_requires_whole_components() {
         assert!(within("/a/b", "/a/b/c"));
@@ -477,42 +821,65 @@ mod tests {
         std::fs::write(d.join("a.mkv"), b"a").unwrap();
         std::fs::write(d.join("b.mkv"), b"b").unwrap();
         let root = d.display().to_string();
-        let a = observe(&s(&d, "a.mkv"), Kind::File).unwrap().unwrap();
+        let mut a = admitted(&root, &s(&d, "a.mkv"), &s(&d, "new/deep/a.mkv"), Kind::File);
         assert_eq!(
             probe(&root, &s(&d, "a.mkv"), &s(&d, "b.mkv"), Kind::File),
             Probe::Exists
         );
         assert_eq!(
-            move_path(&root, &s(&d, "a.mkv"), &s(&d, "b.mkv"), Kind::File, a),
-            Err(MoveError::Exists)
+            move_path(
+                &root,
+                &s(&d, "a.mkv"),
+                &s(&d, "b.mkv"),
+                Kind::File,
+                &a,
+                true
+            )
+            .err(),
+            Some(MoveError::Exists)
         );
         assert_eq!(std::fs::read(d.join("b.mkv")).unwrap(), b"b");
         assert_eq!(
             probe(&root, &s(&d, "a.mkv"), &s(&d, "new/deep/a.mkv"), Kind::File),
             Probe::Ready
         );
+        a.bind_destination(
+            &root,
+            &s(&d, "a.mkv"),
+            &s(&d, "new/deep/a.mkv"),
+            Kind::File,
+            &mut [],
+        )
+        .unwrap();
         move_path(
             &root,
             &s(&d, "a.mkv"),
             &s(&d, "new/deep/a.mkv"),
             Kind::File,
-            a,
+            &a,
+            true,
         )
         .unwrap();
         assert!(d.join("new/deep/a.mkv").exists() && !d.join("a.mkv").exists());
         assert_eq!(
-            pair_state(&s(&d, "a.mkv"), &s(&d, "new/deep/a.mkv"), Kind::File, a),
+            pair_state(&s(&d, "a.mkv"), &s(&d, "new/deep/a.mkv"), Kind::File, a.id),
             Ok(PairState::Moved)
         );
         // A changed source identity is refused.
-        let b = observe(&s(&d, "b.mkv"), Kind::File).unwrap().unwrap();
+        let b = admitted(&root, &s(&d, "b.mkv"), &s(&d, "c.mkv"), Kind::File);
         std::fs::remove_file(d.join("b.mkv")).unwrap();
         std::fs::write(d.join("b.mkv"), b"replaced").unwrap();
-        let moved = move_path(&root, &s(&d, "b.mkv"), &s(&d, "c.mkv"), Kind::File, b);
-        assert!(
-            matches!(moved, Err(MoveError::Changed))
-                || b != observe(&s(&d, "b.mkv"), Kind::File).unwrap().unwrap()
+        let moved = move_path(
+            &root,
+            &s(&d, "b.mkv"),
+            &s(&d, "c.mkv"),
+            Kind::File,
+            &b,
+            true,
         );
+        assert_eq!(moved.err(), Some(MoveError::Changed));
+        assert_eq!(std::fs::read(d.join("b.mkv")).unwrap(), b"replaced");
+        assert!(!d.join("c.mkv").exists());
         // Outside the root is unsafe.
         assert_eq!(
             probe(&root, &s(&d, "b.mkv"), "/tmp/elsewhere.mkv", Kind::File),
@@ -527,12 +894,22 @@ mod tests {
         std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
         std::fs::write(d.join("a.mkv"), b"a").unwrap();
         let root = d.display().to_string();
-        let a = observe(&s(&d, "a.mkv"), Kind::File).unwrap().unwrap();
+        let a = admitted(&root, &s(&d, "a.mkv"), &s(&d, "real/a.mkv"), Kind::File);
         assert_eq!(
             probe(&root, &s(&d, "a.mkv"), &s(&d, "link/a.mkv"), Kind::File),
             Probe::Unsafe
         );
-        assert!(move_path(&root, &s(&d, "a.mkv"), &s(&d, "link/a.mkv"), Kind::File, a).is_err());
+        assert!(
+            move_path(
+                &root,
+                &s(&d, "a.mkv"),
+                &s(&d, "link/a.mkv"),
+                Kind::File,
+                &a,
+                true
+            )
+            .is_err()
+        );
         assert!(d.join("a.mkv").exists() && !d.join("real/a.mkv").exists());
         // A symlink leaf is never a media file.
         std::os::unix::fs::symlink(d.join("a.mkv"), d.join("sym.mkv")).unwrap();
@@ -543,6 +920,60 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
+    fn reparenting_both_intact_directories_does_not_transfer_the_root_grant() {
+        let d = scratch();
+        let root = s(&d, "owner");
+        let old = s(&d, "owner/one/old.mkv");
+        let new = s(&d, "owner/two/new.mkv");
+        std::fs::create_dir_all(d.join("owner/one")).unwrap();
+        std::fs::create_dir(d.join("owner/two")).unwrap();
+        std::fs::write(&old, b"media").unwrap();
+        let witness = admitted(&root, &old, &new, Kind::File);
+        std::fs::rename(&root, d.join("original")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        for subdir in ["one", "two"] {
+            std::fs::rename(
+                d.join("original").join(subdir),
+                d.join("owner").join(subdir),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            move_path(&root, &old, &new, Kind::File, &witness, true).err(),
+            Some(MoveError::Changed)
+        );
+        assert_eq!(std::fs::read(old).unwrap(), b"media");
+        assert!(!std::path::Path::new(&new).exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn folder_recreation_does_not_authorize_a_different_tree() {
+        let d = scratch();
+        let root = d.to_str().unwrap();
+        let old = s(&d, "old");
+        let new = s(&d, "new");
+        for _ in 0..16 {
+            std::fs::create_dir(&old).unwrap();
+            let original = admitted(root, &old, &new, Kind::Dir);
+            std::fs::remove_dir(&old).unwrap();
+            std::fs::create_dir(&old).unwrap();
+            std::fs::write(d.join("old/unrelated.mkv"), b"other").unwrap();
+            assert_eq!(
+                move_path(root, &old, &new, Kind::Dir, &original, true).err(),
+                Some(MoveError::Changed)
+            );
+            assert_eq!(
+                std::fs::read(d.join("old/unrelated.mkv")).unwrap(),
+                b"other"
+            );
+            assert!(!d.join("new").exists());
+            std::fs::remove_dir_all(&old).unwrap();
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn case_only_rename_and_sidecar_discovery() {
         let d = scratch();
         std::fs::write(d.join("show.mkv"), b"a").unwrap();
@@ -550,7 +981,7 @@ mod tests {
         std::fs::write(d.join("show2.srt"), b"x").unwrap();
         std::fs::write(d.join("show.mp4"), b"other media").unwrap();
         let root = d.display().to_string();
-        let a = observe(&s(&d, "show.mkv"), Kind::File).unwrap().unwrap();
+        let a = admitted(&root, &s(&d, "show.mkv"), &s(&d, "Show.mkv"), Kind::File);
         assert_eq!(
             probe(&root, &s(&d, "show.mkv"), &s(&d, "Show.mkv"), Kind::File),
             Probe::Ready
@@ -564,12 +995,20 @@ mod tests {
         .unwrap();
         assert!(tracked.is_empty());
         assert_eq!(
-            pair_state(&s(&d, "show.mkv"), &s(&d, "Show.mkv"), Kind::File, a),
+            pair_state(&s(&d, "show.mkv"), &s(&d, "Show.mkv"), Kind::File, a.id),
             Ok(PairState::Source)
         );
-        move_path(&root, &s(&d, "show.mkv"), &s(&d, "Show.mkv"), Kind::File, a).unwrap();
+        move_path(
+            &root,
+            &s(&d, "show.mkv"),
+            &s(&d, "Show.mkv"),
+            Kind::File,
+            &a,
+            true,
+        )
+        .unwrap();
         assert_eq!(
-            pair_state(&s(&d, "show.mkv"), &s(&d, "Show.mkv"), Kind::File, a),
+            pair_state(&s(&d, "show.mkv"), &s(&d, "Show.mkv"), Kind::File, a.id),
             Ok(PairState::Moved)
         );
         let names: Vec<_> = std::fs::read_dir(&d)
@@ -593,11 +1032,12 @@ mod tests {
                 Kind::File => std::fs::write(&old, b"media").unwrap(),
                 Kind::Dir => std::fs::create_dir(&old).unwrap(),
             }
-            let ident = observe(&old, kind).unwrap().unwrap();
+            let witness = admitted(&root, &old, &new, kind);
+            let ident = witness.id;
             assert_eq!(pair_state(&old, &new, kind, ident), Ok(PairState::Source));
-            move_path(&root, &old, &new, kind, ident).unwrap();
+            move_path(&root, &old, &new, kind, &witness, true).unwrap();
             assert_eq!(pair_state(&old, &new, kind, ident), Ok(PairState::Moved));
-            move_path(&root, &new, &old, kind, ident).unwrap();
+            move_path(&root, &old, &new, kind, &witness, false).unwrap();
             assert_eq!(pair_state(&old, &new, kind, ident), Ok(PairState::Source));
         }
         std::fs::remove_dir_all(d).unwrap();
@@ -670,17 +1110,19 @@ mod tests {
                 Kind::File => std::fs::write(&old, b"a").unwrap(),
                 Kind::Dir => std::fs::create_dir(&old).unwrap(),
             }
-            let ident = observe(&old, kind).unwrap().unwrap();
+            let root = d.to_str().unwrap();
+            let witness = admitted(root, &old, &new, kind);
+            let ident = witness.id;
             let parked = s(&d, &transit_name(ident));
             let state = || pair_state(&old, &new, kind, ident).unwrap();
             assert_eq!(state(), PairState::Source);
             // Neither spelling resolves and nothing is parked: not a transit.
             std::fs::rename(&old, &parked).unwrap();
             assert_eq!(state(), PairState::Transit);
-            settle_transit(d.to_str().unwrap(), &old, &new, kind, ident, false).unwrap();
+            move_path(root, &old, &new, kind, &witness, false).unwrap();
             assert_eq!(state(), PairState::Source);
             std::fs::rename(&old, &parked).unwrap();
-            settle_transit(d.to_str().unwrap(), &old, &new, kind, ident, true).unwrap();
+            move_path(root, &old, &new, kind, &witness, true).unwrap();
             assert_eq!(state(), PairState::Moved);
             // A parked name that holds a different entry is never adopted.
             std::fs::rename(&new, &old).unwrap();
@@ -694,8 +1136,19 @@ mod tests {
                 PairState::Anomaly
             );
             assert_eq!(
-                settle_transit(d.to_str().unwrap(), &old, &new, kind, other, true),
-                Err(MoveError::Missing)
+                move_path(
+                    root,
+                    &old,
+                    &new,
+                    kind,
+                    &Witness {
+                        id: other,
+                        ..witness
+                    },
+                    true
+                )
+                .err(),
+                Some(MoveError::Missing)
             );
             std::fs::rename(&parked, &old).unwrap();
             match kind {

@@ -245,6 +245,14 @@ pub(super) async fn available(
     }
     Ok(())
 }
+pub(super) async fn replacement_files(c: &Connection, operation: &str) -> Result<Vec<OldFile>> {
+    Ok(facts(c, operation)
+        .await?
+        .replacements
+        .into_iter()
+        .map(|r| r.old)
+        .collect())
+}
 pub(super) async fn placement_old(
     c: &Connection,
     operation: &str,
@@ -474,6 +482,7 @@ pub(super) async fn quarantined(
         }
         out.push(super::recycle::Retired {
             old: r.old,
+            checkpoint: r.retirement.ok_or_else(Error::internal)?,
             targets,
         });
     }
@@ -517,6 +526,7 @@ pub(super) async fn retire(
                 let p = plan.clone();
                 let s = stage.clone();
                 let checkpoint = leased(lease, move || {
+                    p.verify_original_root(&original)?;
                     if original.path == p.destination {
                         original.prepare_exchange_retirement(&p, &s)
                     } else {
@@ -538,6 +548,7 @@ pub(super) async fn retire(
         let original = old.clone();
         leased(lease, move || {
             p.verify_destination(&s)?;
+            p.verify_original_root(&original)?;
             if original.path == p.destination {
                 original.retire_exchanged(&p, &s, &checkpoint)
             } else {

@@ -6,6 +6,7 @@ mod recycle;
 pub(crate) mod scan;
 pub(crate) mod scan_cleanup;
 mod scan_owned;
+pub(crate) use fs::hash as hash_file;
 pub(crate) use fs::scan as scan_fs;
 pub(crate) use owned::{OwnedImport, prepare_owned};
 pub(crate) use scan_owned::{ScanChildAdmission, ScanChildStart, prepare_scan, start_scan};
@@ -576,9 +577,7 @@ fn json<T: Serialize>(v: &T) -> Result<String> {
     serde_json::to_string(v).map_err(|_| Error::internal())
 }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| Error::internal())?
+    file_task(f).await.map_err(|_| Error::internal())?
 }
 pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation> {
     local(&db)?;
@@ -831,6 +830,21 @@ pub(crate) fn acquire_cleanup_guard(db: &Arc<Database>, command_id: &str) -> Res
             )
         })
 }
+// Tokio task locals do not propagate to the blocking pool.
+tokio::task_local! {
+    pub(crate) static WORKER_HASH: tokio::sync::watch::Sender<()>;
+}
+
+fn file_task<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let progress = WORKER_HASH.try_with(Clone::clone).ok();
+    tokio::task::spawn_blocking(move || match progress {
+        Some(sender) => WORKER_HASH.sync_scope(sender, f),
+        None => f(),
+    })
+}
+
 /// Explicit library-file deletion and recycle-bin cleanup share the single global effect
 /// permit, so no import, scan cleanup or other deletion touches files while they run.
 pub(crate) struct DeletionGuard {
@@ -846,7 +860,7 @@ impl DeletionGuard {
         f: impl FnOnce() -> T + Send + 'static,
     ) -> std::result::Result<T, tokio::task::JoinError> {
         let lease = self._permit.clone();
-        tokio::task::spawn_blocking(move || {
+        file_task(move || {
             let _lease = lease;
             f()
         })
@@ -1154,8 +1168,9 @@ async fn run_inner(
         rec.phase = "staged".into();
     }
     let mut stage = rec.stage.ok_or_else(Error::internal)?;
-    let same_path = owned::placement_old(&c, opid, &plan).await?.is_some();
-    if same_path && matches!(rec.phase.as_str(), "staged" | "published") {
+    let same_path = matches!(rec.phase.as_str(), "staged" | "published")
+        && owned::verify_originals(&c, opid, &plan, lease).await?;
+    if same_path {
         owned::before(&c, opid, &rec.target).await?;
         owned::install(&c, opid, &rec.target, &plan, &stage, lease).await?;
     }
@@ -1205,7 +1220,7 @@ async fn run_inner(
         // Journaled part of retirement: with a configured bin, each quarantined original moves
         // into it (or is recorded as retained) before the import can complete.
         committed_owner(&c, opid, &rec.target, &plan).await?;
-        recycle::settle(&c, opid, &rec.target, &plan, lease)
+        recycle::settle(&c, opid, &rec.target, &plan, &stage, lease)
             .await
             .map_err(|e| e.boundary(PathBoundary::Cleanup))?;
         let p = plan.clone();

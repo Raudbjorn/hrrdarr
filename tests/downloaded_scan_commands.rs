@@ -43,6 +43,19 @@ impl Harness {
             .execute_batch(SEED)
             .await
             .unwrap();
+        Self::serve(db, Scratch(path)).await
+    }
+    async fn reopen(mut self) -> Self {
+        self.stop_worker().await;
+        self._server.0.abort();
+        let _ = (&mut self._server.0).await;
+        drop(self.db);
+        let db = Database::open_local(self.scratch.0.join("db"))
+            .await
+            .unwrap();
+        Self::serve(Arc::new(db), self.scratch).await
+    }
+    async fn serve(db: Arc<Database>, scratch: Scratch) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = commands::router(db.clone())
@@ -54,7 +67,7 @@ impl Harness {
         Self {
             db,
             base,
-            scratch: Scratch(path),
+            scratch,
             _server: server,
             worker: None,
         }
@@ -1367,6 +1380,168 @@ async fn cancel_between_children_stops_after_current_and_never_transfers_the_nex
 }
 
 #[tokio::test]
+async fn cleanup_resume_does_not_remove_a_recreated_root_or_credit_a_recreated_parent() {
+    for replace_parent in [false, true] {
+        let mut h = Harness::new().await;
+        let (_, library) = h.library().await;
+        let parent = h.dir("cleanup-restart");
+        let source = parent.join("Harbor.2020.1080p.WEB-DL");
+        let name = "Harbor.2020.1080p.WEB-DL.flv";
+        write(&source.join(name), &payload(19));
+        let id = Uuid::new_v4();
+        // Lose the settlement after rmdir. Only the published evidence and removal intent
+        // survive; the next worker must not infer ownership from the new directory.
+        let c = h.db.connect().await.unwrap();
+        c.execute_batch("CREATE TRIGGER lose_cleanup_settlement BEFORE UPDATE OF cleanup_state ON downloaded_scan_commands WHEN NEW.cleanup_state IN ('complete','retained') BEGIN SELECT RAISE(ABORT,'lost settlement'); END;").await.unwrap();
+        assert_eq!(h.admit("movies", id, &source, "move").await.0, 202);
+        h.start_worker().await;
+        h.wait("movies", id, |v| v["cleanup"]["recovery_required"] == true)
+            .await;
+        h.stop_worker().await;
+        assert!(!source.exists());
+        if replace_parent {
+            std::fs::remove_dir(&parent).unwrap();
+            std::fs::create_dir(&parent).unwrap();
+        } else {
+            std::fs::create_dir(&source).unwrap();
+        }
+        c.execute_batch("DROP TRIGGER lose_cleanup_settlement;")
+            .await
+            .unwrap();
+        let key = id.to_string();
+        let row = c
+            .query(
+                "SELECT cleanup_json FROM downloaded_scan_commands WHERE id=?",
+                [key.as_str()],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        let evidence: Value = serde_json::from_str(&row.get::<String>(0).unwrap()).unwrap();
+        drop(row);
+        for field in ["root_identity", "parent_identity"] {
+            let sql = format!(
+                "UPDATE downloaded_scan_commands SET cleanup_json=json_remove(cleanup_json,'$.{field}.generation') WHERE id=?"
+            );
+            assert!(c.execute(&sql, [key.as_str()]).await.is_err());
+        }
+        // Reordered/pretty-printed objects are the same authority, not a new intent.
+        c.execute(
+            "UPDATE downloaded_scan_commands SET cleanup_json=? WHERE id=?",
+            libsql::params![serde_json::to_string_pretty(&evidence).unwrap(), key],
+        )
+        .await
+        .unwrap();
+        drop(c);
+        h = h.reopen().await;
+        let (code, reply) = h
+            .call(
+                "POST",
+                &format!("/api/v1/movies/downloaded-scan-commands/{id}/resume-cleanup"),
+                json!({"inventory_revision":1,"expected_cleanup_resume_generation":0}),
+            )
+            .await;
+        assert_eq!(code, 200, "{reply}");
+        h.start_worker().await;
+        let done = h.settled("movies", id).await;
+        h.stop_worker().await;
+        assert_eq!(done["cleanup"]["state"], "retained", "{done}");
+        assert_eq!(done["cleanup"]["reason"], "identity_changed", "{done}");
+        assert_eq!(done["cleanup"]["removed"], 0);
+        assert!(parent.is_dir());
+        assert_eq!(source.is_dir(), !replace_parent);
+        assert_eq!(std::fs::read(library.join(name)).unwrap(), payload(19));
+        assert_eq!(
+            h.count("SELECT count(*) FROM import_history", vec![]).await,
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn restarted_cleanup_retains_replaced_children_and_move_quarantine() {
+    let mut h = Harness::new().await;
+    let (_, library) = h.library().await;
+    let source = h.dir("cleanup-children/Harbor.2020.1080p.WEB-DL");
+    let name = "Harbor.2020.1080p.WEB-DL.flv";
+    write(&source.join(name), &payload(20));
+    let child = source.join("Subs");
+    // A similar prefix does not make an inventoried directory a private quarantine.
+    let original = source.join(".hrrdarr-move-notes");
+    let unproven = source.join(format!(".hrrdarr-move-{}", Uuid::new_v4()));
+    std::fs::create_dir(&unproven).unwrap();
+    std::fs::create_dir(&child).unwrap();
+    std::fs::create_dir(&original).unwrap();
+    let c = h.db.connect().await.unwrap();
+    c.execute_batch("CREATE TRIGGER park_observed_cleanup AFTER UPDATE OF cleanup_state ON downloaded_scan_commands WHEN json_extract(NEW.cleanup_json,'$.phase')='observed' BEGIN UPDATE downloaded_scan_commands SET next_attempt_at=4102444800 WHERE id=NEW.id; END;").await.unwrap();
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("movies", id, &source, "move").await.0, 202);
+    h.start_worker().await;
+    h.wait("movies", id, |v| v["cleanup"]["phase"] == "observed")
+        .await;
+    h.stop_worker().await;
+    let entries = by_path(&h.children("movies", id, "").await);
+    let operation = operation_of(&entries[name]);
+    assert!(c.execute("UPDATE import_journal SET stage_json=json_remove(stage_json,'$.quarantine_generation') WHERE operation_id=?", [operation.as_str()]).await.is_err());
+    let row = c
+        .query(
+            "SELECT stage_json FROM import_journal WHERE operation_id=?",
+            [operation.as_str()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let stage: Value = serde_json::from_str(&row.get::<String>(0).unwrap()).unwrap();
+    drop(row);
+    c.execute(
+        "UPDATE import_journal SET stage_json=? WHERE operation_id=?",
+        libsql::params![
+            serde_json::to_string_pretty(&stage).unwrap(),
+            operation.as_str()
+        ],
+    )
+    .await
+    .unwrap();
+    let quarantine = source.join(format!(".hrrdarr-move-{operation}"));
+    for path in [&child, &quarantine] {
+        std::fs::remove_dir(path).unwrap();
+        std::fs::create_dir(path).unwrap();
+    }
+    c.execute_batch("DROP TRIGGER park_observed_cleanup;")
+        .await
+        .unwrap();
+    c.execute(
+        "UPDATE downloaded_scan_commands SET next_attempt_at=0 WHERE id=?",
+        [id.to_string()],
+    )
+    .await
+    .unwrap();
+    drop(c);
+    h = h.reopen().await;
+    h.start_worker().await;
+    let done = h.settled("movies", id).await;
+    h.stop_worker().await;
+    assert_eq!(done["cleanup"]["state"], "retained", "{done}");
+    assert_eq!(done["cleanup"]["reason"], "unknown_leftovers", "{done}");
+    assert_eq!(done["cleanup"]["removed"], 1);
+    assert!(!original.exists());
+    assert!(child.is_dir());
+    assert!(quarantine.is_dir());
+    assert!(unproven.is_dir());
+    assert_eq!(std::fs::read(library.join(name)).unwrap(), payload(20));
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_history", vec![]).await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn worker_restart_during_an_import_settles_the_same_operation_once_without_reimporting() {
     let mut h = Harness::new().await;
     let (_, movie_root) = h.library().await;
@@ -1449,4 +1624,34 @@ async fn worker_restart_during_an_import_settles_the_same_operation_once_without
     );
     assert!(!film.exists());
     h.stop_worker().await;
+}
+
+#[tokio::test]
+async fn retained_observation_schedules_health_without_a_tracked_receipt() {
+    let h = Harness::new().await;
+    h.library().await;
+    let source = h.dir("cleanup-health/Harbor.2020.1080p.WEB-DL");
+    write(&source.join("Harbor.2020.1080p.WEB-DL.flv"), &payload(20));
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("movies", id, &source, "move").await.0, 202);
+    let (_, client) = providers::router_with_refresh(h.db.clone(), None);
+    let metadata = Arc::new(
+        MetadataClient::with_origins("http://127.0.0.1:1/", "http://127.0.0.1:1/").unwrap(),
+    );
+    let driver = commands::start_driven_with_metadata(h.db.clone(), client, metadata)
+        .await
+        .unwrap();
+    let c = h.db.connect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while h.count("SELECT count(*) FROM downloaded_scan_children WHERE disposition='imported'", vec![]).await == 0 {
+            if !driver.step().await.unwrap() { tokio::time::sleep(Duration::from_millis(100)).await; }
+        }
+        // Stop after the import and force observation itself to settle cleanup.
+        std::fs::rename(&source,source.with_file_name("kept")).unwrap();
+        c.execute("UPDATE health_checks SET due_at=NULL,pending_reasons=0 WHERE scope='movies' AND check_key='remote_path_mapping'",()).await.unwrap();
+        while h.count("SELECT count(*) FROM downloaded_scan_commands WHERE cleanup_state='retained'",vec![]).await == 0 {
+            if !driver.step().await.unwrap() { tokio::time::sleep(Duration::from_millis(100)).await; }
+        }
+    }).await.unwrap();
+    assert_eq!(h.count("SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key='remote_path_mapping' AND due_at<=unixepoch() AND pending_reasons & 8 != 0",vec![]).await,1);
 }
