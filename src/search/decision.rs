@@ -98,6 +98,7 @@ pub(crate) async fn evaluate_with_pending(
     // ponytail: serial matching caps each scan at 10,000 rows; index normalized
     // identities and batch evaluation when larger-library throughput requires it.
     let mut candidates = Vec::new();
+    let mut scene_refusal = None;
     if tv {
         let ReleaseIdentifiers::Tv {
             tvdb_id,
@@ -141,7 +142,12 @@ pub(crate) async fn evaluate_with_pending(
                 }
                 parser::Numbering::Daily { .. } => continue,
                 parser::Numbering::Absolute { episode } => {
-                    Some(downloaded::absolute_candidates(c, id, scene, *episode).await?)
+                    let hits = downloaded::absolute_candidates(c, id, scene, *episode).await?;
+                    if hits.unverified_scene {
+                        scene_refusal.get_or_insert("scene_mapping_unverified");
+                        continue;
+                    }
+                    Some(hits.ids)
                 }
                 _ => None,
             };
@@ -157,6 +163,7 @@ pub(crate) async fn evaluate_with_pending(
             let mut monitored = r.get::<i64>(3)? == 1;
             let mut scanned_episodes = 0;
             let mut unverified = false;
+            let mut incomplete_scene = false;
             while let Some(e) = eps.next().await? {
                 let episode_id = e.get::<i64>(0)?;
                 scanned_episodes += 1;
@@ -186,8 +193,10 @@ pub(crate) async fn evaluate_with_pending(
                     }
                 };
                 if matches {
-                    if scene && resolved.is_none() && e.get::<Option<i64>>(12)? == Some(1) {
-                        unverified = true;
+                    if scene && resolved.is_none() {
+                        unverified |= e.get::<Option<i64>>(12)? == Some(1);
+                        // A scene season alone cannot establish episode membership.
+                        incomplete_scene |= number.is_none();
                     }
                     ids.push(e.get(0)?);
                     if let Some(n) = number {
@@ -211,6 +220,14 @@ pub(crate) async fn evaluate_with_pending(
             }
             let complete = match parsed.numbering.as_ref().unwrap() {
                 parser::Numbering::Episodes { episodes, .. } => {
+                    // Check uniqueness before trust, just like a single-file receipt.
+                    if scene
+                        && matched_numbers.len() == episodes.len()
+                        && ids.len() > episodes.len()
+                    {
+                        scene_refusal.get_or_insert("ambiguous_scene_number");
+                        continue;
+                    }
                     episodes.len() == ids.len()
                         && episodes.iter().all(|n| matched_numbers.contains(n))
                 }
@@ -219,7 +236,15 @@ pub(crate) async fn evaluate_with_pending(
                 }
                 _ => !ids.is_empty(),
             };
-            if !complete || unverified {
+            if !complete {
+                continue;
+            }
+            if incomplete_scene || unverified {
+                scene_refusal.get_or_insert(if incomplete_scene {
+                    "scene_mapping_incomplete"
+                } else {
+                    "scene_mapping_unverified"
+                });
                 continue;
             }
             candidates.push(Candidate {
@@ -318,9 +343,11 @@ pub(crate) async fn evaluate_with_pending(
         }
         titles.apply(best, &mut parsed);
     }
-    if candidates.len() != 1 {
+    // A second plausible identity with unresolved scene data cannot safely
+    // disambiguate a same-title series. An explicit TVDb ID filters it above.
+    if candidates.len() != 1 || scene_refusal.is_some() {
         return Ok(ReleaseDecision::reject(if candidates.is_empty() {
-            "no_library_match"
+            scene_refusal.unwrap_or("no_library_match")
         } else {
             "ambiguous_library_match"
         }));

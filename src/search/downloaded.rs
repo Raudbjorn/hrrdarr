@@ -23,6 +23,11 @@ fn rejected(reason: &str) -> DownloadedDecision {
     }
 }
 
+pub(super) struct AbsoluteMatches {
+    pub(super) ids: Vec<i64>,
+    pub(super) unverified_scene: bool,
+}
+
 // This retains the existing native scene-policy switch; upstream sceneSource/origin mapping
 // is a separate unfinished contract. Local rescans deliberately do not call this resolver.
 pub(super) async fn absolute_candidates(
@@ -30,14 +35,16 @@ pub(super) async fn absolute_candidates(
     series_id: i64,
     scene: bool,
     episode: i64,
-) -> super::Result<Vec<i64>> {
+) -> super::Result<AbsoluteMatches> {
     if scene {
-        let hits = absolute_hits(c, series_id, "scene_absolute_episode_number", episode).await?;
-        if hits.len() == 1 {
+        let hits = absolute_hits(c, series_id, true, episode).await?;
+        // A unique but unverified override must not fall through to another
+        // episode with the same ordinary absolute number.
+        if hits.ids.len() == 1 {
             return Ok(hits);
         }
     }
-    absolute_hits(c, series_id, "absolute_episode_number", episode).await
+    absolute_hits(c, series_id, false, episode).await
 }
 
 #[cfg(test)]
@@ -395,30 +402,35 @@ pub(super) async fn daily_candidates(
     Ok(all.into_iter().map(|(id, _)| id).collect())
 }
 
-/// Counts episodes in a series whose `column` equals `number`, bounded the
-/// same way the rest of this module bounds unindexed scans.
+/// Retain verification only for the coordinate actually used to resolve the release.
 async fn absolute_hits(
     c: &Connection,
     series_id: i64,
-    column: &str,
+    scene: bool,
     number: i64,
-) -> super::Result<Vec<i64>> {
-    let mut rows = c
-        .query(
-            &format!("SELECT id FROM episodes WHERE series_id=? AND {column}=? LIMIT 1001"),
-            params![series_id, number],
-        )
-        .await?;
+) -> super::Result<AbsoluteMatches> {
+    let column = if scene {
+        "scene_absolute_episode_number"
+    } else {
+        "absolute_episode_number"
+    };
+    let mut rows = c.query(
+        &format!("SELECT id, unverified_scene_numbering FROM episodes WHERE series_id=? AND {column}=? LIMIT 1001"),
+        params![series_id, number],
+    ).await?;
     let mut ids = Vec::new();
-    let mut count = 0;
+    let mut unverified_scene = false;
     while let Some(row) = rows.next().await? {
-        count += 1;
-        if count > 1000 {
+        if ids.len() == 1000 {
             return Err(SearchError("episode_match_limit"));
         }
         ids.push(row.get::<i64>(0)?);
+        unverified_scene |= scene && row.get::<Option<i64>>(1)? == Some(1);
     }
-    Ok(ids)
+    Ok(AbsoluteMatches {
+        ids,
+        unverified_scene,
+    })
 }
 
 /// Absolute (anime) matching, mirroring Sonarr's ParsingService.GetAnimeEpisodes:
@@ -440,7 +452,10 @@ async fn match_absolute(
     episode: i64,
 ) -> super::Result<Option<&'static str>> {
     let hits = absolute_candidates(c, series_id, scene, episode).await?;
-    match hits.len() {
+    if hits.unverified_scene {
+        return Ok(Some("scene_mapping_unverified"));
+    }
+    match hits.ids.len() {
         0 => {
             if target_absolute.is_none() && (!scene || target_scene_absolute.is_none()) {
                 Ok(Some("episode_absolute_number_unknown"))
@@ -448,7 +463,7 @@ async fn match_absolute(
                 Ok(Some("filename_target_mismatch"))
             }
         }
-        1 => Ok((hits[0] != episode_id).then_some("filename_target_mismatch")),
+        1 => Ok((hits.ids[0] != episode_id).then_some("filename_target_mismatch")),
         _ => Ok(Some("ambiguous_absolute_match")),
     }
 }
@@ -1026,6 +1041,23 @@ mod tests {
             INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL);
             UPDATE library_settings SET quality_profile_id=1;
             UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
+        let anime = MediaTarget::Episode(2);
+        let absolute = "Comet - 042 1080p WEB-DL.mkv";
+        c.execute_batch("UPDATE episodes SET scene_absolute_episode_number=42,unverified_scene_numbering=1 WHERE id=2;").await.unwrap();
+        assert_eq!(
+            evaluate_fresh_release(&c, &anime, absolute, 1073741824)
+                .await
+                .unwrap()
+                .reasons,
+            ["scene_mapping_unverified"]
+        );
+        c.execute_batch("UPDATE episodes SET unverified_scene_numbering=0 WHERE id=2;")
+            .await
+            .unwrap();
+        let accepted = evaluate_fresh_release(&c, &anime, absolute, 1073741824)
+            .await
+            .unwrap();
+        assert!(accepted.accepted.is_some(), "{:?}", accepted.reasons);
         let name = "Harbor.S03E08.1080p.WEB-DL.mkv";
         let target = MediaTarget::Episode(1);
         let result = evaluate_fresh_release(&c, &target, name, 1073741824)
