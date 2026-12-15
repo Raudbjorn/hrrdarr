@@ -696,6 +696,81 @@ async fn abandoned_startup_wait_keeps_interrupted_link_recovery_owned_in_both_do
     held_recovery_retains_ownership(HeldEffect::InterruptedLink).await;
 }
 
+#[tokio::test]
+async fn cancelled_follow_up_wait_still_backs_off_and_settles_the_next_row() {
+    let base = scratch_dir(&std::env::temp_dir(), "follow-up-timeout");
+    let _scratch = Scratch(vec![base.clone()]);
+    let db = Arc::new(Database::open_local(base.join("library.db")).await.unwrap());
+    library(&db, &base).await;
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for media in [MediaDomain::Movies, MediaDomain::Tv] {
+        configure(&db, media, &bin).await;
+    }
+    let (_, refresh) = crate::providers::router_with_refresh(db.clone(), None);
+    let driver = crate::commands::start_driven(db.clone(), refresh)
+        .await
+        .unwrap();
+    let (source, copy, _) = seed_effect(
+        &db,
+        &base,
+        &bin,
+        MediaDomain::Movies,
+        HeldEffect::CommittedCopy,
+    )
+    .await;
+    let (episode, link, _) = seed_effect(
+        &db,
+        &base,
+        &bin,
+        MediaDomain::Tv,
+        HeldEffect::InterruptedLink,
+    )
+    .await;
+    let c = db.connect().await.unwrap();
+    c.execute(
+        "UPDATE file_deletions SET recovery_next_at=0,recovery_attempts=CASE media_type WHEN 'movies' THEN 1 ELSE 2 END",
+        (),
+    )
+    .await
+    .unwrap();
+    let parent = source.parent().unwrap();
+    let _unlock = Unlock(vec![parent.to_owned()]);
+    if !lock_blocks(parent, "cancelled_follow_up_wait") {
+        return;
+    }
+    let mut held = Held::arm(source.to_str().unwrap());
+    // Drop the same future the worker deadline drops, precisely inside the first effect.
+    tokio::select! {
+        _ = held.entered() => {}
+        result = driver.step() => panic!("pass returned before its effect: {result:?}"),
+    }
+    assert!(crate::import::acquire_deletion_guard(&db, "still-owned").is_err());
+    held.release();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while crate::import::permit_held(db.permit_id()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    lock(parent, false);
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM file_deletions WHERE media_type='movies' AND phase='committed' AND error_code IS NOT NULL AND recovery_attempts=2 AND recovery_next_at>updated_at").await,
+        1
+    );
+    assert_eq!(std::fs::read(source).unwrap(), std::fs::read(copy).unwrap());
+    assert!(!episode.exists() && link.is_file());
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletion_history WHERE media_type='episode'"
+        )
+        .await,
+        2
+    );
+}
+
 /// Restores permissions on drop so scratch cleanup can remove a directory a test locked.
 struct Unlock(Vec<PathBuf>);
 impl Drop for Unlock {

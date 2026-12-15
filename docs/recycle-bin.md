@@ -74,18 +74,19 @@ database ownership until its filesystem work and journal updates finish, then lo
 state=background code=…`). An operating-system call that blocks indefinitely cannot be forcibly
 stopped; it holds the permit for as long as it blocks.
 
-Each recovery pass reconciles at most 64 unfinished rows (migration 0097). It selects rows whose
+Each recovery pass considers up to 64 unfinished rows per journal (migration 0097), selecting rows whose
 retry time has come, fewest recovery attempts first, then oldest. A row the pass leaves unfinished
 keeps its phase and error code, counts one attempt (`recovery_attempts`) and is not selected again
 for 60 s, doubling per attempt up to one hour (`recovery_next_at`). Permanently blocked rows
-therefore cannot fill every pass: a row never attempted is reached within
-ceil((older never-attempted rows + 1) / 64) passes, and once its backoff expires a row competes with
+cannot fill every pass if their observations return: with 64 older never-attempted rows,
+the next unattempted row is reached within two completed passes. Once its backoff expires a row competes with
 other rows at the same attempt count by age. Attempt counts and retry times are durable, so a
 restart resumes from them. A blocked row recovers on a later pass after the problem is fixed; no
 row is marked complete or aborted because it was skipped. Later passes do not depend on another
 deletion or restart: the command worker checks every step (two indexed reads) whether any deferred
 row's retry time has passed and, if the permit is free, runs a follow-up pass of both deletion and
-upgrade-recycle recovery.
+upgrade-recycle recovery. As at startup, the worker waits up to 10 seconds for that pass.
+The pass owns the permit through journal settlement even if the worker stops waiting.
 
 - `admitted`, rename: if the file is at the destination and gone from the source, roll forward
   (commit); if still at the source, abort.
@@ -198,14 +199,12 @@ deletion holds the permit, a ready cleanup is deferred instead: it keeps its `qu
 start of the current wait) and becomes ready again 60 s later. Waiting is one row update per
 minute per domain, with no waiter task. TV and movie cleanups defer on the same cadence and,
 once the permit is free, are claimed in the worker's usual priority and age order. Each check tries
-the permit first, so a cleanup that finds it free runs however long it waited. A check that finds
-it still busy six hours or more after the wait began fails the cleanup `import_busy` without
-spending an attempt; `waiting_since` stays set to identify the expired wait (so a cleanup blocked throughout fails at the first check at or after six hours,
-within about a minute of that). A new cleanup comes from the daily schedule, if a bin and a
-retention are configured, or from an operator. Execution failures (an interrupted or storage-failed run) keep the separate
-three-attempt retry policy. Cancelling a waiting cleanup makes it terminal and it never runs.
+the permit first. The original request stays eligible until it runs or is cancelled, even
+after a restart. Waiting preserves any previous execution error and start time. Claiming the
+permit clears the current wait and spends one attempt. Interrupted or storage-failed runs
+keep the separate three-attempt retry policy. Cancelling a waiting cleanup is terminal.
 `waiting_since` and `busy_deferrals` are durable, so a restart continues the same wait.
-Logs: `event=recycle_bin_cleanup_deferred reason=import_busy state=waiting|wait_expired`.
+Logs: `event=recycle_bin_cleanup_deferred reason=import_busy state=waiting`.
 
 ## Health
 

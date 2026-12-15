@@ -536,7 +536,17 @@ pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> 
     let c = db.connect().await?;
     let mut rows = c
         .query(
-            &format!("SELECT r.id,r.operation_id,o.media_type,o.episode_id,o.movie_id FROM upgrade_recycles r JOIN operations o ON o.id=r.operation_id WHERE r.phase IN ('admitted','copied') AND (r.recovery_next_at IS NULL OR r.recovery_next_at<=?) ORDER BY {} LIMIT ?", crate::recycle_bin::RECOVERY_ORDER.split(',').map(|c| format!("r.{c}")).collect::<Vec<_>>().join(",")),
+            &format!(
+                "WITH pending AS NOT MATERIALIZED (
+                    SELECT * FROM upgrade_recycles WHERE phase IN ('admitted','copied')
+                 )
+                 SELECT r.id,r.operation_id,o.media_type,o.episode_id,o.movie_id
+                 FROM pending r JOIN operations o ON o.id=r.operation_id
+                 WHERE r.recovery_next_at IS NULL OR r.recovery_next_at<=?1
+                 ORDER BY r.{} {}",
+                crate::recycle_bin::RECOVERY_ORDER.replace(',', ",r."),
+                crate::recycle_bin::RECOVERY_LIMIT
+            ),
             libsql::params![now()?, crate::recycle_bin::RECOVERY_BATCH],
         )
         .await?;

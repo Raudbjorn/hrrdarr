@@ -35,6 +35,11 @@ pub(crate) const RECOVERY_BACKOFF_MAX_SECONDS: i64 = 60 * 60;
 /// A row never attempted is therefore reached within ceil((older unattempted rows + 1) / 64)
 /// passes, however many attempted rows are still blocked.
 pub(crate) const RECOVERY_ORDER: &str = "recovery_attempts,created_at,id";
+/// Probe the first entry of the retry-time index (NULL sorts first). LIMIT 0 skips the
+/// attempt-ordered scan entirely when the whole journal is backed off.
+pub(crate) const RECOVERY_LIMIT: &str = "LIMIT CASE WHEN (
+    SELECT coalesce(recovery_next_at,0)<=?1 FROM pending ORDER BY recovery_next_at LIMIT 1
+) THEN ?2 ELSE 0 END";
 /// `SET` clause recording one recovery attempt that left a row unfinished; `?1` is now.
 pub(crate) const RECOVERY_DEFER: &str = "recovery_attempts=recovery_attempts+1,recovery_next_at=?1+min(?2,?3*(1<<min(recovery_attempts,12)))";
 

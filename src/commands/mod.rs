@@ -97,7 +97,15 @@ fn domain(value: MediaDomain) -> &'static str {
         MediaDomain::Movies => "movies",
     }
 }
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_COMMAND_NOW: i64;
+}
 pub(crate) fn now() -> Result<i64> {
+    #[cfg(test)]
+    if let Ok(timestamp) = TEST_COMMAND_NOW.try_with(|&timestamp| timestamp) {
+        return Ok(timestamp);
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

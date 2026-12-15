@@ -12,11 +12,8 @@ const MAX_REMOVALS: u64 = 10_000;
 const RUN_SECONDS: u64 = 30;
 // An import can retain the effect permit for its entire multi-file transfer. A ready cleanup that
 // finds the permit busy is deferred before it is claimed, so waiting never spends one of its three
-// execution attempts: it is re-checked once a minute (one row update, no waiter task) ...
+// execution attempts. One row update per deferral, no waiter task.
 const BUSY_RETRY_SECONDS: i64 = 60;
-// ... for at most six hours from its first deferral, then fails `import_busy` (the daily schedule
-// or an operator admits a new one). Execution failures keep their own three-attempt policy.
-const MAX_PERMIT_WAIT_SECONDS: i64 = 6 * 60 * 60;
 /// Returns the retention applied to one bin. A shared bin has no per-entry domain marker, so the
 /// longest retention wins; zero disables cleanup for the shared path.
 fn effective_cleanup_days(own: i64, other: Option<i64>, shared: bool) -> Option<i64> {
@@ -371,14 +368,12 @@ pub(super) async fn claim(
 pub(super) enum Admission {
     /// Claimed (one execution attempt spent) with the permit held for the run.
     Claimed(RecycleBinCleanupCommand, crate::import::DeletionGuard),
-    /// The permit was busy: deferred without an attempt, or failed after the wait bound.
+    /// No execution attempt was spent.
     Deferred,
 }
 /// Claims a ready cleanup only if the file-effect permit is free. Otherwise the command keeps its
-/// status and attempts, counts one deferral and becomes ready again in [`BUSY_RETRY_SECONDS`];
-/// after [`MAX_PERMIT_WAIT_SECONDS`] of continuous waiting it fails `import_busy` without an
-/// attempt, keeping `waiting_since` so clients can tell an expired wait from a failed run. Cancellation
-/// while waiting is the ordinary queued/retry-wait cancellation; restart keeps the durable state.
+/// status and attempts, counts one deferral and becomes ready again in [`BUSY_RETRY_SECONDS`].
+/// The same request remains cancellable across restarts, regardless of how long it has waited.
 pub(super) async fn admit(
     db: &Arc<Database>,
     c: &Connection,
@@ -397,17 +392,9 @@ pub(super) async fn admit(
     if let Ok(guard) = crate::import::acquire_deletion_guard(db, &id.to_string()) {
         return Ok(Admission::Claimed(claim(c, id, timestamp).await?, guard));
     }
-    let expired = c.execute("UPDATE recycle_bin_cleanup_commands SET status='failed',completed_at=?1,error_code='import_busy' WHERE id=?2 AND status IN ('queued','retry_wait') AND waiting_since IS NOT NULL AND waiting_since<=?1-?3",params![timestamp,id.to_string(),MAX_PERMIT_WAIT_SECONDS]).await?;
-    if expired == 0 {
-        c.execute("UPDATE recycle_bin_cleanup_commands SET busy_deferrals=busy_deferrals+1,next_attempt_at=max(next_attempt_at,?1+?2),waiting_since=coalesce(waiting_since,?1) WHERE id=?3 AND status IN ('queued','retry_wait')",params![timestamp,BUSY_RETRY_SECONDS,id.to_string()]).await?;
-    }
+    c.execute("UPDATE recycle_bin_cleanup_commands SET busy_deferrals=busy_deferrals+1,next_attempt_at=max(next_attempt_at,?1+?2),waiting_since=coalesce(waiting_since,?1) WHERE id=?3 AND status IN ('queued','retry_wait')",params![timestamp,BUSY_RETRY_SECONDS,id.to_string()]).await?;
     eprintln!(
-        "event=recycle_bin_cleanup_deferred command_id={id} reason=import_busy state={}",
-        if expired == 0 {
-            "waiting"
-        } else {
-            "wait_expired"
-        }
+        "event=recycle_bin_cleanup_deferred command_id={id} reason=import_busy state=waiting"
     );
     Ok(Admission::Deferred)
 }
@@ -652,38 +639,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_wait_is_bounded_and_execution_failures_keep_their_own_attempts() {
-        let f = fixture("bounded").await;
+    async fn waiting_never_expires_and_execution_failures_keep_their_own_attempts() {
+        let f = fixture("long-wait").await;
         let t0 = now().unwrap();
         let tv = enqueue_at(&f.c, MediaDomain::Tv, t0).await;
         let import = crate::import::acquire_deletion_guard(&f.db, "stalled-import").unwrap();
         deferred(admit(&f.db, &f.c, tv, t0).await.unwrap());
-        deferred(
-            admit(&f.db, &f.c, tv, t0 + MAX_PERMIT_WAIT_SECONDS - 1)
-                .await
-                .unwrap(),
-        );
-        assert!(matches!(
-            read(&f.c, tv).await.unwrap().status,
-            CommandStatus::Queued
-        ));
-        deferred(
-            admit(&f.db, &f.c, tv, t0 + MAX_PERMIT_WAIT_SECONDS)
-                .await
-                .unwrap(),
-        );
-        let expired = read(&f.c, tv).await.unwrap();
-        assert!(matches!(expired.status, CommandStatus::Failed));
-        assert_eq!(expired.error_code.as_deref(), Some("import_busy"));
-        assert_eq!(
-            expired.attempts, 0,
-            "the wait bound is not an execution attempt"
-        );
-        assert_eq!(
-            expired.waiting_since,
-            Some(t0),
-            "the expired wait stays identifiable"
-        );
+        // Elapsed time alone cannot terminate the original request.
+        let later = t0 + 7 * 60 * 60;
+        deferred(admit(&f.db, &f.c, tv, later).await.unwrap());
+        let waiting = read(&f.c, tv).await.unwrap();
+        assert!(matches!(waiting.status, CommandStatus::Queued));
+        assert_eq!((waiting.attempts, waiting.busy_deferrals), (0, 2));
+        assert_eq!(waiting.waiting_since, Some(t0));
+        assert_eq!(waiting.next_attempt_at, later + BUSY_RETRY_SECONDS);
+        assert!(waiting.error_code.is_none() && waiting.completed_at.is_none());
         drop(import);
 
         // A genuine execution failure (an interrupted run) uses the three-attempt policy; a
@@ -721,18 +691,50 @@ mod tests {
     }
 
     // 0097 upgrades a populated database in every published history: a queued and a retry-wait
-    // cleanup and an unfinished deletion keep their state and gain neutral defaults.
+    // cleanup and both kinds of unfinished journal keep their state and gain neutral defaults.
     #[tokio::test]
     async fn migration_0097_keeps_queued_cleanups_and_unfinished_journals() {
+        use libsql::Value;
+
+        // Compare every persisted field, including the typed owner, paths and captured inode.
+        async fn journal_row(
+            c: &Connection,
+            table: &str,
+            id: Uuid,
+        ) -> std::collections::BTreeMap<String, Value> {
+            let row = c
+                .query(
+                    &format!("SELECT * FROM {table} WHERE id=?"),
+                    [id.to_string()],
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            (0..row.column_count())
+                .map(|i| {
+                    (
+                        row.column_name(i).unwrap().to_owned(),
+                        row.get_value(i).unwrap(),
+                    )
+                })
+                .collect()
+        }
+
         for history in crate::db::test_migration_histories() {
             let root =
                 Scratch(std::env::temp_dir().join(format!("hrrdarr-0097-{}", Uuid::new_v4())));
             std::fs::create_dir(&root.0).unwrap();
             let path = root.0.join("library.db");
-            let (raw, c) =
-                crate::db::published_prefix_tests::seed_lineage(&path, history, history.len() - 1)
-                    .await
-                    .unwrap();
+            let prefix = history
+                .iter()
+                .position(|(name, _)| *name == "recovery_fairness")
+                .unwrap();
+            let (raw, c) = crate::db::published_prefix_tests::seed_lineage(&path, history, prefix)
+                .await
+                .unwrap();
             let (queued, waiting, journal) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
             c.execute(
                 "INSERT INTO recycle_bin_cleanup_commands(id,name,media_type,origin,priority,status,attempts,next_attempt_at,created_at) VALUES(?1,'clean_up_recycle_bin','tv','manual',0,'queued',0,5,5),(?2,'clean_up_recycle_bin','movies','automatic',0,'queued',0,5,5)",
@@ -752,12 +754,76 @@ mod tests {
             )
             .await
             .unwrap();
-            c.execute(
-                "INSERT INTO file_deletions(id,batch_id,media_type,file_id,owner_id,path,mode,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,phase,error_code,created_at,updated_at) VALUES(?1,?1,'movies',9,9,'/m/x.mkv','permanent','1','1',1,1,0,'admitted','permission_denied',3,3)",
-                [journal.to_string()],
+            c.execute_batch(
+                "INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(9,109,'Delete'),(10,110,'Upgrade');
+                 INSERT INTO movies(id,metadata_id,path) VALUES(9,9,'/m'),(10,10,'/movies/film');
+                 INSERT INTO movie_files(id,movie_id,path) VALUES(9,9,'/m/x.mkv'),(12,10,'/movies/film/old.mkv');",
             )
             .await
             .unwrap();
+            c.execute(
+                "INSERT INTO file_deletions(id,batch_id,media_type,file_id,owner_id,path,mode,source_dev,source_ino,source_size,source_mtime,source_mtime_ns,phase,error_code,created_at,updated_at) VALUES(?1,?2,'movies',9,9,'/m/x.mkv','permanent','1','1',1,1,0,'admitted','permission_denied',3,3)",
+                params![journal.to_string(), Uuid::new_v4().to_string()],
+            )
+            .await
+            .unwrap();
+
+            // A published, untracked movie scan replaces file 12. Keep the admission triggers
+            // active: the upgrade requires committed history, a quarantined original and a bin.
+            c.execute_batch(
+                r#"UPDATE recycle_bin_settings SET path='/recycle/movies',revision=revision+1 WHERE media_type='movies';
+                   INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,ready_order_at,next_attempt_at,created_at)
+                     VALUES('00000000-0000-4000-8000-000000000001','movies','/download','copy',4,4,4);
+                   UPDATE downloaded_scan_commands SET status='running',attempts=1,run_generation=1,started_at=4;
+                   INSERT INTO downloaded_scan_children(id,command_id,ordinal,relative_path,source_path,source_identity_json,source_dev,source_ino,
+                     decision_json,selected,movie_id,expected_old_movie_file_id,destination,resolved_mode,quality_id,revision_json)
+                     SELECT '00000000-0000-4000-8000-000000000002',id,0,'film.mkv','/download/film.mkv',
+                       '{"version":1,"dev":1,"ino":4,"size":20,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0}','1','4',
+                       '{"version":1,"observation":{"version":1,"state":"unavailable","reason":"probe_executable_missing"}}',
+                       1,10,12,'/movies/film/new.mkv','copy',1,'{"version":1,"real":0,"is_repack":false}'
+                     FROM downloaded_scan_commands;
+                   UPDATE downloaded_scan_commands SET inventory_revision=1,inventory_json='{"version":1}',inventory_count=1,
+                     inventory_bytes=(SELECT bytes FROM downloaded_scan_inventory_size)+length('{"version":1}');
+                   INSERT INTO operations(id,media_type,movie_id,source,mode,destination,status,message)
+                     SELECT '00000000-0000-4000-8000-000000000003','movie',movie_id,source_path,resolved_mode,destination,'preview',''
+                     FROM downloaded_scan_children;
+                   INSERT INTO import_journal(operation_id,plan_json,phase)
+                     SELECT id,json_object('destination',destination),'preview' FROM operations;
+                   INSERT INTO scan_import_facts(operation_id,child_id,command_id,inventory_revision,run_generation,quality_id,revision_json,expected_size,comparison_facts_json)
+                     SELECT o.id,c.id,c.command_id,1,1,c.quality_id,c.revision_json,20,
+                       '{"version":1,"title":"Film","source":0,"resolution":0,"modifier":0}'
+                     FROM operations o JOIN downloaded_scan_children c ON c.movie_id=o.movie_id;
+                   INSERT INTO scan_import_replacements(operation_id,media_type,old_file_id,old_movie_file_id,old_file_json)
+                     SELECT operation_id,'movies',12,12,json_object('version',1,'file_id',12,'path','/movies/film/old.mkv',
+                       'quarantine_name','.hrrdarr-replaced-'||operation_id||'-12','metadata',NULL,
+                       'parent',json('{"dev":1,"ino":2,"size":0,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0}'),
+                       'file',json('{"dev":1,"ino":3,"size":10,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0}'))
+                     FROM scan_import_facts;
+                   UPDATE downloaded_scan_children SET operation_id=(SELECT operation_id FROM scan_import_facts),disposition='importing';
+                   UPDATE import_journal SET phase='published',stage_json=json_object('sha256',printf('%064d',0)),path_failure_code='unresolved_attempt';
+                   UPDATE movie_files SET path='/movies/film/new.mkv' WHERE id=12;
+                   INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256)
+                     SELECT id,media_type,movie_id,12,source,destination,20,printf('%064d',0) FROM operations;
+                   UPDATE import_journal SET phase='committed';
+                   UPDATE scan_import_replacements SET retirement_state='quarantined',
+                     retirement_json='{"directory":{"dev":1,"ino":5,"size":0,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0}}';"#,
+            )
+            .await
+            .unwrap();
+            let upgrade = Uuid::new_v4();
+            c.execute(
+                "INSERT INTO upgrade_recycles(id,operation_id,media_type,old_file_id,owner_id,original_path,source,bin_path,destination,
+                   source_dev,source_ino,source_size,source_mtime,source_mtime_ns,phase,created_at,updated_at)
+                 SELECT ?,operation_id,media_type,old_file_id,10,json_extract(old_file_json,'$.path'),
+                   '/movies/film/'||json_extract(old_file_json,'$.quarantine_name')||'/original',
+                   '/recycle/movies','/recycle/movies/film/old.mkv','1','3',10,1,0,'admitted',5,5
+                 FROM scan_import_replacements",
+                [upgrade.to_string()],
+            )
+            .await
+            .unwrap();
+            let deletion_before = journal_row(&c, "file_deletions", journal).await;
+            let upgrade_before = journal_row(&c, "upgrade_recycles", upgrade).await;
             drop(c);
             drop(raw);
             let db = Arc::new(Database::open_local(&path).await.unwrap());
@@ -772,21 +838,19 @@ mod tests {
             assert!(matches!(b.status, CommandStatus::RetryWait));
             assert_eq!((b.attempts, b.next_attempt_at, b.busy_deferrals), (1, 7, 0));
             assert_eq!(b.error_code.as_deref(), Some("interrupted"));
-            let row = c
-                .query(
-                    "SELECT phase,error_code,recovery_attempts,recovery_next_at FROM file_deletions WHERE id=?",
-                    [journal.to_string()],
-                )
-                .await
-                .unwrap()
-                .next()
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(row.get::<String>(0).unwrap(), "admitted");
-            assert_eq!(row.get::<String>(1).unwrap(), "permission_denied");
-            assert_eq!(row.get::<i64>(2).unwrap(), 0);
-            assert_eq!(row.get::<Option<i64>>(3).unwrap(), None);
+            for (table, id, before) in [
+                ("file_deletions", journal, deletion_before),
+                ("upgrade_recycles", upgrade, upgrade_before),
+            ] {
+                let mut row = journal_row(&c, table, id).await;
+                assert_eq!(row["phase"], Value::Text("admitted".into()));
+                if id == journal {
+                    assert_eq!(row["error_code"], Value::Text("permission_denied".into()));
+                }
+                assert_eq!(row.remove("recovery_attempts"), Some(Value::Integer(0)));
+                assert_eq!(row.remove("recovery_next_at"), Some(Value::Null));
+                assert_eq!(row, before, "{table} changed during upgrade");
+            }
             // The upgraded queued command defers under the new trigger.
             let import = crate::import::acquire_deletion_guard(&db, "import").unwrap();
             deferred(admit(&db, &c, queued, 10).await.unwrap());

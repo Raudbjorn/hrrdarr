@@ -1824,4 +1824,186 @@ mod tests {
         );
         assert_eq!(state(c).await, ("cancelled".into(), 0, 1, true));
     }
+
+    // #65: simulate command time only. Both domains go through the public routes, the real
+    // worker's ready selection and an on-disk reopen; file age uses the real filesystem clock.
+    #[tokio::test]
+    async fn cleanup_wait_survives_worker_restart_until_release_or_cancellation() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use serde_json::Value;
+        use tower_service::Service;
+
+        const BASE: &str = "/api/v1/recycle-bin/cleanup-commands";
+        const START: i64 = 1_800_000_000;
+        const LATE: i64 = START + 7 * 3600;
+
+        async fn api(app: &mut Router, request: Request<Body>, expected: StatusCode) -> Value {
+            let response = app.call(request).await.unwrap();
+            assert_eq!(response.status(), expected);
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        async fn detail(app: &mut Router, id: &str) -> Value {
+            let request = Request::get(format!("{BASE}/{id}"))
+                .body(Body::empty())
+                .unwrap();
+            api(app, request, StatusCode::OK).await
+        }
+        async fn launch(db: Arc<Database>, at: i64) -> Driver {
+            let (_, client) = crate::providers::router_with_refresh(db.clone(), None);
+            let driver = TEST_COMMAND_NOW
+                .scope(at, start_driven(db, client))
+                .await
+                .unwrap();
+            // Backup precedes the ready union. Keep it and startup/grace health work out of
+            // the simulated window on both starts so every eligible step belongs to this pair.
+            let later = START + 86_400;
+            let c = driver.db.connect().await.unwrap();
+            c.execute_batch(&format!(
+                "UPDATE backup_settings SET next_backup_at={later};
+                 UPDATE health_lifecycle SET grace_due_at={later},next_scheduled_at={later};
+                 UPDATE health_checks SET due_at={later} WHERE due_at IS NOT NULL;"
+            ))
+            .await
+            .unwrap();
+            driver
+        }
+        async fn step_at(driver: &Driver, at: i64) -> bool {
+            TEST_COMMAND_NOW.scope(at, driver.step()).await.unwrap()
+        }
+
+        for cancel_tv in [false, true] {
+            let root =
+                Scratch(std::env::temp_dir().join(format!("hrrdarr-wait-{}", Uuid::new_v4())));
+            std::fs::create_dir(&root.0).unwrap();
+            let path = root.0.join("db");
+            let db = Arc::new(Database::open_local(&path).await.unwrap());
+            let c = db.connect().await.unwrap();
+            let mut app = router(db.clone());
+            let mut jobs = Vec::new();
+            for media in ["tv", "movies"] {
+                let bin = root.0.join(media);
+                std::fs::create_dir(&bin).unwrap();
+                let file = bin.join("expired.mkv");
+                std::fs::write(&file, media).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&file)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(8 * 86_400))
+                    .unwrap();
+                c.execute(
+                    "UPDATE recycle_bin_settings SET path=?,cleanup_days=7 WHERE media_type=?",
+                    [bin.to_str().unwrap(), media],
+                )
+                .await
+                .unwrap();
+                let input = json!({"target":{"media_type":media},"priority":"high"});
+                let request = Request::post(BASE)
+                    .header("content-type", "application/json")
+                    .body(Body::from(input.to_string()))
+                    .unwrap();
+                let queued = TEST_COMMAND_NOW
+                    .scope(START - 2, api(&mut app, request, StatusCode::ACCEPTED))
+                    .await;
+                let id = queued["id"].as_str().unwrap().to_owned();
+                // In the cancellation case the peer has a real spent attempt: let startup
+                // recover an interrupted execution, rather than manufacturing retry_wait.
+                let retry = cancel_tv && media == "movies";
+                if retry {
+                    c.execute(
+                        "UPDATE recycle_bin_cleanup_commands SET status='running',attempts=1,started_at=? WHERE id=?",
+                        params![START - 1, id.as_str()],
+                    )
+                    .await
+                    .unwrap();
+                }
+                jobs.push((media, id, file, retry));
+            }
+            drop(c);
+            let waiting = async |app: &mut Router, deferrals: i64, due: i64| {
+                for (media, id, file, retry) in &jobs {
+                    let cmd = detail(app, id).await;
+                    assert_eq!(cmd["id"], *id);
+                    assert_eq!(cmd["target"]["media_type"], *media);
+                    assert_eq!(cmd["status"], if *retry { "retry_wait" } else { "queued" });
+                    assert_eq!(cmd["attempts"], i64::from(*retry));
+                    assert_eq!(cmd["started_at"], json!(retry.then_some(START - 1)));
+                    assert_eq!(cmd["error_code"], json!(retry.then_some("interrupted")));
+                    assert_eq!(cmd["completed_at"], Value::Null);
+                    assert_eq!(cmd["busy_deferrals"], deferrals);
+                    assert_eq!(cmd["waiting_since"], START);
+                    assert_eq!(cmd["next_attempt_at"], due);
+                    assert_eq!(cmd["files_removed"], 0);
+                    assert_eq!(std::fs::read(file).unwrap(), media.as_bytes());
+                }
+            };
+
+            let driver = launch(db, START).await;
+            let import = crate::import::acquire_deletion_guard(&driver.db, "long-import").unwrap();
+            for round in 1..=15 {
+                let at = START + (round - 1) * 60;
+                // A deferral reports no claim, but the other ID is still due.
+                assert!(!step_at(&driver, at).await);
+                assert!(!step_at(&driver, at).await);
+                waiting(&mut app, round, at + 60).await;
+                if round == 1 {
+                    assert!(!step_at(&driver, at + 59).await);
+                    waiting(&mut app, round, at + 60).await;
+                }
+            }
+            drop((import, driver, app));
+
+            let db = Arc::new(Database::open_local(&path).await.unwrap());
+            let mut app = router(db.clone());
+            let driver = launch(db, START + 15 * 60).await;
+            let import = crate::import::acquire_deletion_guard(&driver.db, "long-import").unwrap();
+            waiting(&mut app, 15, START + 15 * 60).await;
+            assert!(!step_at(&driver, LATE).await);
+            assert!(!step_at(&driver, LATE).await);
+            waiting(&mut app, 16, LATE + 60).await;
+            if cancel_tv {
+                let id = &jobs[0].1;
+                let request = Request::post(format!("{BASE}/{id}/cancel"))
+                    .body(Body::empty())
+                    .unwrap();
+                let cancelled = TEST_COMMAND_NOW
+                    .scope(LATE + 1, api(&mut app, request, StatusCode::OK))
+                    .await;
+                assert_eq!(cancelled["id"], *id);
+                assert_eq!(cancelled["status"], "cancelled");
+            }
+            drop(import);
+            assert!(!step_at(&driver, LATE + 59).await);
+            assert!(step_at(&driver, LATE + 60).await);
+            assert_eq!(step_at(&driver, LATE + 60).await, !cancel_tv);
+            assert!(!step_at(&driver, LATE + 120).await);
+            for (media, id, file, retry) in jobs {
+                let cmd = detail(&mut app, &id).await;
+                assert_eq!(cmd["id"], id);
+                assert_eq!(cmd["busy_deferrals"], 16);
+                assert_eq!(cmd["error_code"], Value::Null);
+                if cancel_tv && media == "tv" {
+                    assert_eq!(cmd["status"], "cancelled");
+                    assert_eq!(cmd["attempts"], 0);
+                    assert_eq!(cmd["started_at"], Value::Null);
+                    assert_eq!(cmd["completed_at"], LATE + 1);
+                    assert_eq!(cmd["files_removed"], 0);
+                    assert_eq!(std::fs::read(file).unwrap(), media.as_bytes());
+                } else {
+                    assert_eq!(cmd["status"], "succeeded");
+                    assert_eq!(cmd["attempts"], i64::from(retry) + 1);
+                    assert_eq!(cmd["waiting_since"], Value::Null);
+                    assert_eq!(cmd["started_at"], LATE + 60);
+                    assert_eq!(cmd["completed_at"], LATE + 60);
+                    assert_eq!(cmd["outcome"], "cleaned");
+                    assert_eq!(cmd["files_removed"], 1);
+                    assert!(!file.try_exists().unwrap());
+                }
+            }
+        }
+    }
 }

@@ -12,35 +12,24 @@ pub(super) async fn fixture(
     // Any (-1) keeps this fixture language-unrestricted; Original (-2) requires audio matching.
     c.execute_batch("UPDATE episodes SET runtime=45; UPDATE movie_metadata SET year=2020,runtime=100; INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',1,0,1),(1,'tv',3,1,1),(2,'movies',1,0,1),(2,'movies',3,1,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1); INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)VALUES('tv',1,1,'standard',0); INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)VALUES('movies',1,2,'released'); UPDATE quality_definitions SET min_size=0,max_size=NULL WHERE quality_id=3;").await.unwrap();
     let domain = if movie { "movies" } else { "tv" };
-    let basename = if movie {
-        "Movie.2020.1080p.WEB-DL.mkv"
-    } else {
-        "TV.S01E01.1080p.WEB-DL.mkv"
-    };
-    let source = dir.path(&format!("downloads/{basename}"));
-    let destination = dir.path(&format!("{domain}/{basename}"));
-    std::fs::write(&source, b"new-media-content").unwrap();
-    let oldpath = dir.path(&format!("{domain}/old.mkv"));
-    std::fs::write(&oldpath, b"original-media").unwrap();
-    if movie {
-        c.execute(
-            "INSERT INTO movie_files(id,movie_id,path,edition)VALUES(1,1,?,'Old edition')",
-            [oldpath],
-        )
-        .await
-        .unwrap();
-        c.execute("INSERT INTO file_metadata(media_type,movie_file_id,quality_id,size)VALUES('movies',1,1,14)",()).await.unwrap();
-    } else {
-        c.execute(
-            "INSERT INTO episode_files(id,series_id,path)VALUES(1,1,?)",
-            [oldpath],
-        )
-        .await
-        .unwrap();
-        c.execute("UPDATE episodes SET episode_file_id=1 WHERE id=1", ())
-            .await
-            .unwrap();
-        c.execute("INSERT INTO file_metadata(media_type,episode_file_id,quality_id,size)VALUES('tv',1,1,14)",()).await.unwrap();
+    let client = Uuid::new_v4().to_string();
+    let indexer = Uuid::new_v4().to_string();
+    let command = Uuid::new_v4().to_string();
+    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'qbittorrent','Client',1,1,1,1,'http://fixture.invalid')",[client.clone()]).await.unwrap();
+    c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",params![client.clone(),domain,domain]).await.unwrap();
+    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'torznab','Indexer',1,1,1,1,'http://fixture.invalid')",[indexer.clone()]).await.unwrap();
+    c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year)VALUES(?,'torznab',?,'[5000]','[]',?,?)",params![indexer.clone(),domain,(!movie).then_some(0),movie.then_some(0)]).await.unwrap();
+    c.execute("INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)VALUES(?,'rss_sync',?,?,1,?,1,100,100)",params![command,domain,indexer,client.clone()]).await.unwrap();
+    // Migration 0041 adds inheritance; this recovery fixture intentionally owns
+    // explicit-on copy authority at revision 1, rather than inheriting a default.
+    c.execute(
+        "INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,1,1,'copy',1)",
+        params![client, domain],
+    )
+    .await
+    .unwrap();
+    let input = fixture_at(dir, &c, movie, 1).await;
+    if !movie {
         if shared {
             c.execute("INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(2,1,1,2,'Second',1)",()).await.unwrap();
         }
@@ -51,25 +40,97 @@ pub(super) async fn fixture(
         .await
         .unwrap();
     }
-    let client = Uuid::new_v4().to_string();
-    let indexer = Uuid::new_v4().to_string();
-    let command = Uuid::new_v4().to_string();
+    input
+}
+
+/// Add a distinct target and observed receipt to the same fixture command and policy.
+pub(super) async fn fixture_at(dir: &Scratch, c: &Connection, movie: bool, id: i64) -> OwnedImport {
+    let domain = if movie { "movies" } else { "tv" };
+    let suffix = if id == 1 {
+        String::new()
+    } else {
+        format!("-{id}")
+    };
+    let root = dir.path(&format!("{domain}{suffix}"));
+    let downloads = dir.path(&format!("downloads{suffix}"));
+    if id != 1 {
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&downloads).unwrap();
+        if movie {
+            c.execute(
+                "INSERT INTO movie_metadata(id,title,year,runtime) VALUES(?,'Movie',2020,100)",
+                [id],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO movies(id,metadata_id,path) VALUES(?1,?1,?2)",
+                params![id, root.clone()],
+            )
+            .await
+            .unwrap();
+            c.execute("INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability) VALUES('movies',?,2,'released')", [id]).await.unwrap();
+        } else {
+            c.execute(
+                "INSERT INTO series(id,title,path) VALUES(?,'TV',?)",
+                params![id, root.clone()],
+            )
+            .await
+            .unwrap();
+            c.execute("INSERT INTO seasons(series_id,number) VALUES(?,1)", [id])
+                .await
+                .unwrap();
+            c.execute("INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(?1,?1,1,1,'Episode',45)", [id]).await.unwrap();
+            c.execute("INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES('tv',?,1,'standard',0)", [id]).await.unwrap();
+        }
+    }
+    let basename = if movie {
+        "Movie.2020.1080p.WEB-DL.mkv"
+    } else {
+        "TV.S01E01.1080p.WEB-DL.mkv"
+    };
+    let source = format!("{downloads}/{basename}");
+    let destination = format!("{root}/{basename}");
+    std::fs::write(&source, b"new-media-content").unwrap();
+    let oldpath = format!("{root}/old.mkv");
+    std::fs::write(&oldpath, b"original-media").unwrap();
+    if movie {
+        c.execute(
+            "INSERT INTO movie_files(id,movie_id,path,edition)VALUES(?1,?1,?2,'Old edition')",
+            params![id, oldpath],
+        )
+        .await
+        .unwrap();
+        c.execute("INSERT INTO file_metadata(media_type,movie_file_id,quality_id,size)VALUES('movies',?,1,14)",[id]).await.unwrap();
+    } else {
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path)VALUES(?1,?1,?2)",
+            params![id, oldpath],
+        )
+        .await
+        .unwrap();
+        c.execute("UPDATE episodes SET episode_file_id=?1 WHERE id=?1", [id])
+            .await
+            .unwrap();
+        c.execute("INSERT INTO file_metadata(media_type,episode_file_id,quality_id,size)VALUES('tv',?,1,14)",[id]).await.unwrap();
+    }
     let candidate = Uuid::new_v4().to_string();
-    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'qbittorrent','Client',1,1,1,1,'http://fixture.invalid')",[client.clone()]).await.unwrap();
-    c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",params![client.clone(),domain,domain]).await.unwrap();
-    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'torznab','Indexer',1,1,1,1,'http://fixture.invalid')",[indexer.clone()]).await.unwrap();
-    c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year)VALUES(?,'torznab',?,'[5000]','[]',?,?)",params![indexer.clone(),domain,(!movie).then_some(0),movie.then_some(0)]).await.unwrap();
-    c.execute("INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)VALUES(?,'rss_sync',?,?,1,?,1,100,100)",params![command.clone(),domain,indexer.clone(),client.clone()]).await.unwrap();
-    c.execute("INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at)VALUES(?,?,?,?,1,?,1,?,'Release',?,?,?,'pending','[]',100,100)",params![candidate.clone(),command,domain,indexer,client.clone(),"f".repeat(64),vec![1u8;29],(!movie).then_some(1),movie.then_some(1)]).await.unwrap();
+    let hash = format!("{id:040x}");
+    c.execute(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at)
+         SELECT ?,id,media_type,indexer_id,indexer_revision,client_id,client_revision,?,'Release',?,?,?,'pending','[]',100,100
+         FROM rss_commands WHERE media_type=?",
+        params![candidate.clone(),format!("{id:064x}"),vec![1u8;29],(!movie).then_some(id),movie.then_some(id),domain],
+    ).await.unwrap();
     if !movie {
         c.execute(
-            "INSERT INTO rss_candidate_episodes VALUES(?,1,1)",
-            [candidate.clone()],
+            "INSERT INTO rss_candidate_episodes VALUES(?1,?2,?2)",
+            params![candidate.clone(), id],
         )
         .await
         .unwrap();
     }
-    let identity = serde_json::json!({"version":1,"target":{"media_type":if movie{"movie"}else{"episode"},"id":1},"hashes":["a".repeat(40)],"settings_fingerprint":"b".repeat(64),"payload_sha256":"c".repeat(64)});
+    let identity = serde_json::json!({"version":1,"target":{"media_type":if movie{"movie"}else{"episode"},"id":id},"hashes":[hash],"settings_fingerprint":"b".repeat(64),"payload_sha256":"c".repeat(64)});
     c.execute(
         "UPDATE rss_candidates SET status='prepared',submission_identity_json=? WHERE id=?",
         params![identity.to_string(), candidate.clone()],
@@ -77,8 +138,8 @@ pub(super) async fn fixture(
     .await
     .unwrap();
     c.execute(
-        "INSERT INTO rss_hash_claims VALUES(?,?,?)",
-        params![client.clone(), "a".repeat(40), candidate.clone()],
+        "INSERT INTO rss_hash_claims SELECT client_id,?,id FROM rss_candidates WHERE id=?",
+        params![hash.clone(), candidate.clone()],
     )
     .await
     .unwrap();
@@ -100,27 +161,19 @@ pub(super) async fn fixture(
     .unwrap();
     c.execute(
         "UPDATE rss_candidates SET status='observed',observed_hash=? WHERE id=?",
-        params!["a".repeat(40), candidate.clone()],
-    )
-    .await
-    .unwrap();
-    // Migration 0041 adds inheritance; this recovery fixture intentionally owns
-    // explicit-on copy authority at revision 1, rather than inheriting a default.
-    c.execute(
-        "INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,1,1,'copy',1)",
-        params![client, domain],
+        params![hash, candidate.clone()],
     )
     .await
     .unwrap();
     c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)VALUES(?,1,'queued',100,100,100)",[candidate.clone()]).await.unwrap();
     c.execute("UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=1 WHERE candidate_id=?",[candidate.clone()]).await.unwrap();
-    c.execute("INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path)VALUES(?,'fixture.invalid','/downloads','posix','/downloads',?)",params![domain,dir.path("downloads")]).await.unwrap();
+    c.execute("INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path)VALUES(?1,'fixture.invalid',?2,'posix',?2,?3)",params![domain,format!("/downloads{suffix}"),downloads]).await.unwrap();
     OwnedImport {
         candidate_id: candidate,
         target: if movie {
-            MediaTarget::Movie(1)
+            MediaTarget::Movie(id)
         } else {
-            MediaTarget::Episode(1)
+            MediaTarget::Episode(id)
         },
         source,
         destination,

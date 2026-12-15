@@ -1063,7 +1063,15 @@ pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> 
     let c = db.connect().await?;
     let mut rows = c
         .query(
-            &format!("SELECT id FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND (recovery_next_at IS NULL OR recovery_next_at<=?) ORDER BY {} LIMIT ?", super::RECOVERY_ORDER),
+            &format!(
+                "WITH pending AS NOT MATERIALIZED (
+                    SELECT * FROM file_deletions WHERE phase IN ('admitted','copied','committed')
+                 )
+                 SELECT id FROM pending WHERE recovery_next_at IS NULL OR recovery_next_at<=?1
+                 ORDER BY {} {}",
+                super::RECOVERY_ORDER,
+                super::RECOVERY_LIMIT
+            ),
             params![now()?, super::RECOVERY_BATCH],
         )
         .await?;
@@ -1119,6 +1127,16 @@ pub(super) async fn startup_within(db: &Arc<Database>, wait: std::time::Duration
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
+    run_owned_pass(db, guard, wait).await
+}
+
+/// Both startup and worker follow-ups may lose their waiter while a file effect is in flight.
+/// Keep the entire pass, including journal settlement and backoff, under the same ownership.
+async fn run_owned_pass(
+    db: &Arc<Database>,
+    guard: DeletionGuard,
+    wait: std::time::Duration,
+) -> Result<()> {
     // Exactly one side observes the other finishing first: the waiter reports a detached pass,
     // and only a detached pass reports its own outcome.
     let handoff = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1181,7 +1199,7 @@ pub(crate) async fn recover_due(db: &Arc<Database>) -> Result<bool> {
     let Ok(guard) = crate::import::acquire_deletion_guard(db, "recovery-follow-up") else {
         return Ok(false);
     };
-    startup_recovery(db, &guard).await?;
+    run_owned_pass(db, guard, STARTUP_WAIT).await?;
     Ok(true)
 }
 async fn startup_recovery(db: &Database, guard: &DeletionGuard) -> Result<()> {

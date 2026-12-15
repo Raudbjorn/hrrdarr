@@ -12,16 +12,20 @@ ALTER TABLE upgrade_recycles ADD COLUMN recovery_attempts INTEGER NOT NULL DEFAU
  CHECK(typeof(recovery_attempts)='integer' AND recovery_attempts BETWEEN 0 AND 9007199254740991);
 ALTER TABLE upgrade_recycles ADD COLUMN recovery_next_at INTEGER
  CHECK(recovery_next_at IS NULL OR (typeof(recovery_next_at)='integer' AND recovery_next_at BETWEEN 0 AND 9007199254740991));
--- The selectors' order over unfinished rows, with the retry time in the index so eligibility and
--- the worker's follow-up check for expired backoffs read only the index.
+-- Fair batch order and earliest retry are different access paths. Keep both partial: completed
+-- receipts should cost nothing on a worker tick or when checking an empty batch.
 CREATE INDEX file_deletions_recovery ON file_deletions(recovery_attempts,created_at,id,recovery_next_at)
  WHERE phase IN ('admitted','copied','committed');
 CREATE INDEX upgrade_recycles_recovery ON upgrade_recycles(recovery_attempts,created_at,id,recovery_next_at)
  WHERE phase IN ('admitted','copied');
+CREATE INDEX file_deletions_due ON file_deletions(recovery_next_at)
+ WHERE phase IN ('admitted','copied','committed');
+CREATE INDEX upgrade_recycles_due ON upgrade_recycles(recovery_next_at)
+ WHERE phase IN ('admitted','copied');
 
 -- A cleanup command that finds the shared file-effect permit busy is deferred before it is
 -- claimed: it keeps its status and execution attempts, counts the deferral, and records when it
--- first started waiting (cleared on claim) so the wait itself is bounded.
+-- first started waiting (cleared on claim). The wait does not expire.
 ALTER TABLE recycle_bin_cleanup_commands ADD COLUMN busy_deferrals INTEGER NOT NULL DEFAULT 0
  CHECK(typeof(busy_deferrals)='integer' AND busy_deferrals BETWEEN 0 AND 9007199254740991);
 ALTER TABLE recycle_bin_cleanup_commands ADD COLUMN waiting_since INTEGER
