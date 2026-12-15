@@ -755,9 +755,26 @@ async fn blocked_journals_cannot_starve_later_recovery_in_either_domain() {
     lock(&locked, true);
     let blocked = "SELECT count(*) FROM file_deletions WHERE file_id>=1000 AND phase='admitted' AND error_code IS NOT NULL";
 
-    // Request 1's recovery pass spends its 64 rows on the oldest blocked journals, then its own
-    // TV deletion crashes between move and commit. Request 2's pass reaches the 6 remaining
-    // blocked rows and the TV crash (attempted rows wait out their backoff), then crashes itself.
+    // Two direct passes: the first spends its 64 rows on the oldest blocked journals, the second
+    // reaches the 6 others (the first 64 wait out their backoff). Running them here, not inside
+    // the HTTP requests below, keeps each request's own pass short under a loaded test host.
+    recovery_pass(&db).await;
+    {
+        let c = db.connect().await.unwrap();
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM file_deletions WHERE recovery_attempts=1"
+            )
+            .await,
+            64,
+            "one bounded pass"
+        );
+    }
+    recovery_pass(&db).await;
+    // Request 1's TV deletion crashes between move and commit. Request 2's recovery pass reaches
+    // that crash although 70 older journals are still unfinished (the old oldest-first selector
+    // would spend it on 64 of them), then its own movie deletion crashes.
     let marker = base.file_name().unwrap().to_str().unwrap().to_owned();
     arm(&marker);
     let (url, server) = serve(db.clone()).await;
