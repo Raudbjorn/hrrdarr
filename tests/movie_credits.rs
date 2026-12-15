@@ -170,7 +170,7 @@ async fn migration_0047_fresh_and_upgrade_from_0046_preserve_data_and_enforce_sc
     let c = db.connect().await?;
     assert_eq!(
         count(&c, "SELECT max(version) FROM schema_migrations").await,
-        90 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
+        hrrdarr::db::latest_schema_version() as i64
     );
     assert_eq!(
         count(
@@ -263,7 +263,7 @@ async fn migration_0047_fresh_and_upgrade_from_0046_preserve_data_and_enforce_sc
     let c = db.connect().await?;
     assert_eq!(
         count(&c, "SELECT max(version) FROM schema_migrations").await,
-        90 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
+        hrrdarr::db::latest_schema_version() as i64
     );
     assert_eq!(count(&c, "SELECT count(*) FROM movie_credits").await, 0);
     assert_eq!(

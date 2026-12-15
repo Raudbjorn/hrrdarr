@@ -135,7 +135,7 @@ async fn snapshot_profile_schema19_backfill_rollback_reopen_and_intact_mapping_g
         let db = Database::open_local(&copy).await?;
         assert!(db.migration_backup().is_some());
         let c = db.connect().await?;
-        assert_eq!(version(&c).await?, 90); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
+        assert_eq!(version(&c).await?, crate::db::latest_schema_version());
         assert_eq!(
             scalar(&c, "SELECT count(*) FROM quality_profile_policies").await?,
             0

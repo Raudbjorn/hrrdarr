@@ -37,13 +37,16 @@ async fn collection(State(p): State<Peer>, Path(id): Path<i64>) -> axum::respons
     use axum::response::IntoResponse;
     let (limited, body) = {
         let p = p.lock().unwrap();
+        let body = &p["collection"][id.to_string()];
         (
-            p["rate_limit"].clone(),
-            p["collection"][id.to_string()].clone(),
+            body["rate_limit"]
+                .as_i64()
+                .or_else(|| p["rate_limit"].as_i64()),
+            body.clone(),
         )
     };
-    // `rate_limit` is the Retry-After seconds the peer answers 429 with while it is set.
-    if let Some(seconds) = limited.as_i64() {
+    // A per-collection Retry-After lets a slice make progress before the first 429.
+    if let Some(seconds) = limited {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [("retry-after", seconds.to_string())],
@@ -52,22 +55,35 @@ async fn collection(State(p): State<Peer>, Path(id): Path<i64>) -> axum::respons
     }
     match body {
         Value::Null => (StatusCode::NOT_FOUND, Json(Value::Null)).into_response(),
+        Value::String(s) if s == "unavailable" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         v => (StatusCode::OK, Json(v)).into_response(),
     }
 }
 async fn server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    server_until(app, std::future::pending()).await
+}
+async fn server_until(
+    app: Router,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     (
         format!("http://{address}"),
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(stop)
+                .await
+                .unwrap()
+        }),
     )
 }
 fn film(id: i64, title: &str, year: i64, collection: Value) -> Value {
     json!({"tmdbId":id,"title":title,"year":year,"runtime":100,"collection":collection})
 }
 struct H {
-    _files: Scratch,
+    files: Arc<Scratch>,
+    stop_api: Arc<tokio::sync::Notify>,
     db: Arc<Database>,
     peer: Peer,
     client: Arc<MetadataClient>,
@@ -90,9 +106,21 @@ async fn harness() -> Result<H, Error> {
 /// With a release key the providers API is served too, so tests can configure indexers and the
 /// worker can seal search offers.
 async fn harness_with(key: Option<&str>) -> Result<H, Error> {
+    let mut h = idle_harness(key).await?;
+    h.worker = Some(
+        commands::start_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap(),
+    );
+    Ok(h)
+}
+async fn idle_harness(key: Option<&str>) -> Result<H, Error> {
     let dir = std::env::temp_dir().join(format!("hrrdarr-collections-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(&dir)?;
     let peer: Peer = Arc::new(Mutex::new(json!({"movie":{},"collection":{}})));
+    open_harness(Arc::new(Scratch(dir)), peer, key).await
+}
+async fn open_harness(files: Arc<Scratch>, peer: Peer, key: Option<&str>) -> Result<H, Error> {
     let (origin, up) = server(
         Router::new()
             .route("/movie/{id}", get(movie))
@@ -104,14 +132,11 @@ async fn harness_with(key: Option<&str>) -> Result<H, Error> {
         &format!("{origin}/"),
         &format!("{origin}/"),
     )?);
-    let db = Arc::new(Database::open_local(dir.join("db")).await?);
+    let db = Arc::new(Database::open_local(files.0.join("db")).await?);
     let (provider_api, refresh_client) = providers::router_with_refresh(
         db.clone(),
         key.map(|hex| Arc::new(providers::CredentialKey::from_hex(hex).unwrap())),
     );
-    let worker = commands::start_with_metadata(db.clone(), refresh_client.clone(), client.clone())
-        .await
-        .unwrap();
     let mut routes = library::metadata_router(db.clone(), client.clone())
         .merge(library::router(db.clone()))
         .merge(tags::router(db.clone()))
@@ -121,9 +146,11 @@ async fn harness_with(key: Option<&str>) -> Result<H, Error> {
     if key.is_some() {
         routes = routes.merge(provider_api);
     }
-    let (api, app) = server(routes).await;
+    let stop_api = Arc::new(tokio::sync::Notify::new());
+    let (api, app) = server_until(routes, stop_api.clone().notified_owned()).await;
     Ok(H {
-        _files: Scratch(dir),
+        files,
+        stop_api,
         db,
         peer,
         client,
@@ -135,7 +162,7 @@ async fn harness_with(key: Option<&str>) -> Result<H, Error> {
             // same tests passed serially; the timeout only bounds a hung request.
             .timeout(std::time::Duration::from_secs(30))
             .build()?,
-        worker: Some(worker),
+        worker: None,
         tasks: vec![up, app],
     })
 }
@@ -545,6 +572,14 @@ async fn clear_removes_membership_and_unavailable_peer_fails_the_command() -> Re
         ),
         (Some(0), Some(1))
     );
+    assert!(settled["error_code"].is_null());
+    // A real outage, unlike the 404 above, means the run could not verify any collection.
+    h.peer.lock().unwrap()["collection"]["900"] = json!("unavailable");
+    let outage = h.refresh_collections().await;
+    assert_eq!(outage["status"], "failed", "{outage}");
+    assert_eq!(outage["error_code"], "metadata_unavailable");
+    assert_eq!(outage["collections_failed"], 1);
+    assert_eq!(outage["collections_checked"], 0);
     // Explicit null clears membership and retires a collection with no library members; the movie remains.
     h.peer.lock().unwrap()["movie"]["101"] = film(101, "Saga One", 2001, Value::Null);
     let c = h.db.connect().await?;
@@ -649,6 +684,226 @@ async fn a_rate_limited_refresh_is_requeued_and_completes_once_the_peer_recovers
         (Some(1), Some(0))
     );
     h.finish().await;
+    Ok(())
+}
+
+// Run the real scheduler one slice at a time. Sparse local IDs distinguish a cursor from a
+// result count, and the upstream IDs are deliberately different from both.
+async fn queued_refresh(size: i64) -> Result<(H, String), Error> {
+    let h = idle_harness(None).await?;
+    h.db.connect()
+        .await?
+        .execute(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?)
+         INSERT INTO movie_collections(id,tmdb_id,title) SELECT 10*x,1000+x,'Series '||x FROM n",
+            [size],
+        )
+        .await?;
+    let id = h.enqueue_refresh().await;
+    Ok((h, id))
+}
+
+impl H {
+    async fn reopen_refresh(mut self) -> Result<Self, Error> {
+        // Drain the API connections before releasing the exclusive local database owner.
+        let files = self.files.clone();
+        let peer = self.peer.clone();
+        self.stop_api.notify_one();
+        self.tasks.pop().unwrap().await?;
+        drop(self);
+        open_harness(files, peer, None).await
+    }
+
+    async fn refresh_slice(
+        &self,
+        id: &str,
+        attempt: i64,
+        status: &str,
+        checked: i64,
+        failed: i64,
+    ) -> Result<Value, Error> {
+        let driver = commands::start_driven_with_metadata(
+            self.db.clone(),
+            self.refresh.clone(),
+            self.client.clone(),
+        )
+        .await
+        .unwrap();
+        if attempt > 1 {
+            // Skip only the wait. Claims, counters and cursor transitions belong to the worker.
+            assert_eq!(self.db.connect().await?.execute(
+                "UPDATE collection_refresh_commands SET next_attempt_at=0 WHERE id=? AND status='queued'",
+                [id],
+            ).await?, 1);
+        }
+        let path = format!("/api/v1/movies/collections/refresh-commands/{id}");
+        // A scheduled backup or health command can win the shared claim first.
+        for _ in 0..8 {
+            driver.step().await.unwrap();
+            let (s, run) = self.call("GET", &path, None).await;
+            assert_eq!(s, 200, "{run}");
+            if run["attempts"] != attempt {
+                continue;
+            }
+            assert_eq!(run["status"], status, "{run}");
+            if status == "failed" {
+                assert_eq!(run["error_code"], "metadata_unavailable", "{run}");
+            } else {
+                assert!(run["error_code"].is_null(), "{run}");
+            }
+            assert_eq!(run["collections_checked"], checked, "{run}");
+            assert_eq!(run["collections_failed"], failed, "{run}");
+            assert_eq!(
+                self.scalar("SELECT cursor FROM collection_refresh_commands")
+                    .await,
+                10 * (checked + failed),
+                "{run}"
+            );
+            return Ok(run);
+        }
+        panic!("refresh {id} did not reach attempt {attempt}");
+    }
+
+    async fn assert_retry_delay(&self, before: i64, seconds: i64) {
+        let next = self
+            .scalar("SELECT next_attempt_at FROM collection_refresh_commands")
+            .await;
+        assert!(
+            (before + seconds..=chrono::Utc::now().timestamp() + seconds).contains(&next),
+            "wrong delay for queued refresh: {next}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn zero_success_refresh_remembers_outages_across_slice_boundaries_and_reopen()
+-> Result<(), Error> {
+    // Outage prefix + 404 tail used to succeed because only the final slice was consulted.
+    // Reverse the sequence and also put the only outage after a full slice of 404s.
+    for outages in [1..=50, 2..=51, 51..=51] {
+        let (h, id) = queued_refresh(51).await?;
+        {
+            let mut p = h.peer.lock().unwrap();
+            for n in outages.clone() {
+                p["collection"][(1000 + n).to_string()] = json!("unavailable");
+            }
+        }
+        h.refresh_slice(&id, 1, "queued", 0, 50).await?;
+        let h = h.reopen_refresh().await?;
+        h.refresh_slice(&id, 2, "failed", 0, 51).await?;
+        assert_eq!(
+            h.scalar("SELECT unavailable FROM collection_refresh_commands")
+                .await,
+            outages.count() as i64
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_lane_preserves_the_outage_and_retries_the_throttled_collection() -> Result<(), Error>
+{
+    let (h, id) = queued_refresh(2).await?;
+    {
+        let mut p = h.peer.lock().unwrap();
+        p["collection"]["1001"] = json!("unavailable");
+        p["collection"]["1002"] = json!({"rate_limit":86400});
+    }
+    let before = chrono::Utc::now().timestamp();
+    h.refresh_slice(&id, 1, "queued", 0, 1).await?;
+    h.assert_retry_delay(before, 3600).await;
+    let h = h.reopen_refresh().await?;
+    h.peer.lock().unwrap()["collection"]["1002"] = Value::Null;
+    {
+        // Poll a real request once to acquire the shared movie lane; hold it without driving
+        // its response until the worker has offered the same collection again.
+        let mut held = std::pin::pin!(h.client.movie(204));
+        tokio::select! {
+            biased;
+            _ = &mut held => panic!("movie request did not wait for the peer"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(matches!(
+            h.client.movie(205).await,
+            Err(hrrdarr::metadata::MetadataError::Busy)
+        ));
+        let before = chrono::Utc::now().timestamp();
+        h.refresh_slice(&id, 2, "queued", 0, 1).await?;
+        h.assert_retry_delay(before, 30).await;
+    }
+    h.refresh_slice(&id, 3, "failed", 0, 2).await?;
+    assert_eq!(
+        h.scalar("SELECT unavailable FROM collection_refresh_commands")
+            .await,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_refresh_does_not_replay_additions_or_searches_and_exhausted_429_fails()
+-> Result<(), Error> {
+    for exhausted in [false, true] {
+        let (h, id) = queued_refresh(4).await?;
+        h.db.connect()
+            .await?
+            .execute_batch(
+                "INSERT INTO root_folders(media_type,path) VALUES('movies','/library/movies');
+             INSERT INTO quality_profiles VALUES(2,'movies','HD');",
+            )
+            .await?;
+        h.policy("/api/v1/movies/collections/10", true).await;
+        {
+            let mut p = h.peer.lock().unwrap();
+            p["collection"]["1001"] = json!({"tmdbId":1001,"name":"Saga","parts":[
+                {"tmdbId":204,"title":"Delta Film","year":2010}]});
+            p["collection"]["1002"] = json!("unavailable");
+            p["collection"]["1003"] = json!({"rate_limit":60});
+            p["collection"]["1004"] = json!("unavailable");
+        }
+        let first = h.refresh_slice(&id, 1, "queued", 1, 1).await?;
+        assert_eq!(first["movies_added"], 1);
+        assert_eq!(first["searches_requested"], 1);
+        assert_eq!(first["searches_pending"], 1);
+        let h = h.reopen_refresh().await?;
+        // A second fetch of the settled prefix would add a different member and intent.
+        h.peer.lock().unwrap()["collection"]["1001"]["parts"] =
+            json!([{"tmdbId":205,"title":"Epsilon Film","year":2012}]);
+        let settled = if exhausted {
+            // Simulate a seven-hour-old run. A remaining throttle wins even over prior success.
+            h.db.connect().await?.execute(
+                "UPDATE collection_refresh_commands SET started_at=unixepoch()-7*3600 WHERE id=?",
+                [id.as_str()],
+            ).await?;
+            h.refresh_slice(&id, 2, "failed", 1, 1).await?
+        } else {
+            h.peer.lock().unwrap()["collection"]["1003"] = Value::Null;
+            h.refresh_slice(&id, 2, "succeeded", 1, 3).await?
+        };
+        assert_eq!(
+            h.scalar("SELECT unavailable FROM collection_refresh_commands")
+                .await,
+            if exhausted { 1 } else { 2 }
+        );
+        assert_eq!(settled["movies_added"], 1);
+        assert_eq!(settled["searches_requested"], 1);
+        assert_eq!(settled["searches_pending"], 1);
+        assert_eq!(h.scalar("SELECT count(*) FROM movies").await, 1);
+        assert_eq!(
+            h.scalar("SELECT count(*) FROM collection_search_requests")
+                .await,
+            1
+        );
+        let movie = h.movie_id(204).await;
+        assert_eq!(
+            h.scalar(&format!(
+                "SELECT count(*) FROM collection_search_requests WHERE movie_id={movie}
+             AND collection_id=10 AND refresh_command_id='{id}' AND status='pending'"
+            ))
+            .await,
+            1
+        );
+    }
     Ok(())
 }
 
@@ -885,7 +1140,7 @@ impl H {
         );
         (id, format!("/api/v1/movies/collections/{id}"))
     }
-    async fn refresh_collections(&self) -> Value {
+    async fn enqueue_refresh(&self) -> String {
         let (s, cmd) = self
             .call(
                 "POST",
@@ -894,7 +1149,10 @@ impl H {
             )
             .await;
         assert_eq!(s, 202, "{cmd}");
-        let id = cmd["id"].as_str().unwrap().to_owned();
+        cmd["id"].as_str().unwrap().to_owned()
+    }
+    async fn refresh_collections(&self) -> Value {
+        let id = self.enqueue_refresh().await;
         for _ in 0..200 {
             let (_, v) = self
                 .call(

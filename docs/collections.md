@@ -90,9 +90,12 @@ Each collection graph is fetched (`movie/collection/{tmdbId}`, bounded, 1000 par
 applied atomically: title/overview/last sync, member set replaced (authoritative), and for monitored collections the
 missing members are added. A run spans worker slices through a cursor and survives restarts. Automatic
 refreshes rank below ordinary commands; continuations yield through their ready timestamp, and
-transient rate limits retry with bounded delay. Per-collection fetch
-failures are counted; if nothing succeeded and the service was unavailable the command fails
-(`metadata_unavailable`). Migration `0067_collections.sql`.
+a busy service or rate limit leaves the cursor before the affected collection and retries
+with bounded delay. Exhausting the retry window fails the command (`metadata_unavailable`).
+Missing collections count as failures but do not by themselves fail the command. If no
+collection succeeded and the service was unavailable for any lookup, even in an earlier
+slice before restart, the command fails with `metadata_unavailable`. Migration
+`0098_collection_refresh_outages.sql` starts existing commands at zero known outages.
 
 `movies_added` and `searches_requested` commit in each collection's transaction, together with the
 additions and their intents. `searches_requested` counts intents that this run committed.

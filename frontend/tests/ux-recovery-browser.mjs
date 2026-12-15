@@ -526,7 +526,7 @@ try {
   await checkRootOptions(collections, 'movies');
 
   // ===== #72: Import lists lock writes after ambiguous outcomes and reconcile explicitly =====
-  api.lists[0].tag_ids = [2];
+  api.lists[0].tag_ids = [2, 77];
   sticky.set('GET tags:movies', { status: 503, message: 'List tags unavailable.' });
   shortRootPage('tv');
   await go('Import lists');
@@ -537,16 +537,17 @@ try {
   const listName = lists.getByLabel('Name', { exact: true });
   const tvItem = lists.locator('li:has(span[aria-label="Media type TV"])');
 
-  step('#72 an unavailable import-list tag catalog exposes selected IDs; retry preserves the draft');
+  step('#72 retrying import-list tags resolves known selections and keeps missing IDs and draft edits');
   await lists.getByRole('button', { name: 'Edit Shared feed', exact: true }).click();
   const listTags = lists.getByRole('group', { name: 'Tags', exact: true });
-  await listTags.getByText('List tags unavailable.').waitFor();
+  await listTags.getByRole('alert').getByText('Movie tags could not be loaded: List tags unavailable.', { exact: true }).waitFor();
   assert.equal(await listTags.getByText(/No Movies tags exist/i).count(), 0);
-  assert.match(await listTags.innerText(), /\b2\b/, 'the saved tag ID is still visible');
+  await listTags.getByText('2 selected tags are kept unchanged. IDs: 2, 77.', { exact: true }).waitFor();
   await listName.fill('Unsaved edit');
   sticky.delete('GET tags:movies');
-  await listTags.getByRole('button', { name: 'Retry movie tags' }).click();
-  assert.equal(await listTags.getByRole('checkbox', { name: 'uhd-movies' }).isChecked(), true);
+  await listTags.getByRole('button', { name: 'Retry movie tags', exact: true }).click();
+  await listTags.getByText('1 selected tag is kept unchanged. IDs: 77.', { exact: true }).waitFor();
+  assert.equal(await listTags.getByRole('checkbox', { name: 'uhd-movies', exact: true }).isChecked(), true);
   assert.equal(await listTags.getByRole('alert').count(), 0);
   assert.equal(await listName.inputValue(), 'Unsaved edit');
   await lists.getByRole('button', { name: 'Cancel', exact: true }).click();

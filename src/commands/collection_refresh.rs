@@ -58,13 +58,16 @@ pub struct CollectionRefreshCommand {
     #[serde(skip)]
     #[ts(skip)]
     cursor: i64,
+    #[serde(skip)]
+    #[ts(skip)]
+    unavailable: i64,
 }
 /// The stored `searches_pending` column keeps its historical name for schema compatibility across
 /// supported lineages (migration 0093); it counts committed intents and is exposed as
 /// `searches_requested`. The outstanding count is derived.
 fn columns() -> String {
     format!(
-        "id,origin,status,attempts,created_at,started_at,completed_at,error_code,collections_checked,collections_failed,movies_added,searches_pending,cursor,(SELECT count(*) FROM collection_search_requests q WHERE q.refresh_command_id=collection_refresh_commands.id AND {})",
+        "id,origin,status,attempts,created_at,started_at,completed_at,error_code,collections_checked,collections_failed,movies_added,searches_pending,cursor,(SELECT count(*) FROM collection_search_requests q WHERE q.refresh_command_id=collection_refresh_commands.id AND {}),unavailable",
         collections::OUTSTANDING_SEARCH
     )
 }
@@ -89,6 +92,7 @@ fn row(r: libsql::Row) -> Result<CollectionRefreshCommand> {
         searches_requested: r.get(11)?,
         cursor: r.get(12)?,
         searches_pending: r.get(13)?,
+        unavailable: r.get(14)?,
     })
 }
 async fn read(c: &Connection, id: Uuid) -> Result<CollectionRefreshCommand> {
@@ -343,7 +347,7 @@ pub(super) async fn run(
         cursor = *collection_id;
     }
     // Additions were counted in their own transactions above.
-    let progress = "collections_checked=collections_checked+?,collections_failed=collections_failed+?,cursor=?";
+    let progress = "collections_checked=collections_checked+?,collections_failed=collections_failed+?,unavailable=unavailable+?,cursor=?";
     if let Some(delay) = retry_after {
         let timestamp = now()?;
         let gave_up = command
@@ -352,7 +356,7 @@ pub(super) async fn run(
         if !gave_up {
             c.execute(
                 &format!("UPDATE collection_refresh_commands SET {progress},status='queued',next_attempt_at=? WHERE id=? AND status='running'"),
-                params![checked, failed, cursor, timestamp + delay, id.to_string()],
+                params![checked, failed, unavailable, cursor, timestamp + delay, id.to_string()],
             )
             .await?;
             eprintln!("event=collection_refresh_retry command_id={id} delay_seconds={delay}");
@@ -370,23 +374,24 @@ pub(super) async fn run(
     if more && !gave_up {
         c.execute(
             &format!("UPDATE collection_refresh_commands SET {progress},status='queued',next_attempt_at=max(next_attempt_at+1,?) WHERE id=? AND status='running'"),
-            params![checked, failed, cursor, now()?, id.to_string()],
+            params![checked, failed, unavailable, cursor, now()?, id.to_string()],
         )
         .await?;
         return Ok(());
     }
     let total_checked = command.collections_checked + checked;
     let total_failed = command.collections_failed + failed;
-    let all_unavailable = gave_up || (total_checked == 0 && total_failed > 0 && unavailable > 0);
+    let outage = gave_up || (total_checked == 0 && command.unavailable + unavailable > 0);
     c.execute(
         &format!("UPDATE collection_refresh_commands SET {progress},status=?,completed_at=?,error_code=? WHERE id=? AND status='running'"),
         params![
             checked,
             failed,
+            unavailable,
             cursor,
-            if all_unavailable { "failed" } else { "succeeded" },
+            if outage { "failed" } else { "succeeded" },
             now()?,
-            if all_unavailable { Some("metadata_unavailable") } else { None },
+            outage.then_some("metadata_unavailable"),
             id.to_string()
         ],
     )
