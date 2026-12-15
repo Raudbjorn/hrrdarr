@@ -750,6 +750,64 @@ async fn observed_receipts_allow_fresh_rss_and_replay_then_recover_across_pages(
     restart_with_processing_backlog(case).await;
 }
 
+#[tokio::test]
+async fn interrupted_processing_pages_commit_across_restarts_without_spending_queued_attempts() {
+    let case = CapacityCase::new().await;
+    case.park(33, 29).await;
+    case.observe_parked().await;
+    case.c.execute_batch(
+        "INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
+         SELECT r.id,p.revision,'queued',100,100,100 FROM rss_candidates r
+         JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type;
+         UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=1;"
+    ).await.unwrap();
+    assert_eq!(
+        scalar(
+            &case.c,
+            "SELECT count(*) FROM download_processing WHERE status='checking'"
+        )
+        .await,
+        33
+    );
+    drop(case.driver);
+    case.server.stop().await;
+    drop(case.c);
+
+    // Reopen the actual database each time. Committed rows have transitioned
+    // to retry_wait (queued with a deadline), so no in-memory cursor is needed.
+    for outstanding in [17, 1, 0, 0] {
+        let db = Arc::new(
+            Database::open_local(case.scratch.0.join("db"))
+                .await
+                .unwrap(),
+        );
+        let (_, server, client) = app(db.clone()).await;
+        let c = db.connect().await.unwrap();
+        let driver = commands::start_driven(db, client).await.unwrap();
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM download_processing WHERE status='checking'"
+            )
+            .await,
+            outstanding
+        );
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM download_processing WHERE status='queued'
+            AND error_code='interrupted' AND preflight_attempts=1 AND total_preflight_attempts=1
+            AND next_attempt_at=updated_at+2"
+            )
+            .await,
+            33 - outstanding
+        );
+        drop(driver);
+        server.stop().await;
+    }
+    assert!(case.remote.adds.lock().unwrap().is_empty());
+}
+
 async fn restart_with_processing_backlog(case: CapacityCase) {
     let c = &case.c;
     c.execute_batch(
