@@ -89,7 +89,7 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
                 *queue = kept;
                 for slot in done {
                     let name = slot["filename"].as_str().unwrap();
-                    let failed=s.fail_original.load(Ordering::SeqCst)&&!name.contains("-ALT");
+                    let failed=s.fail_original.load(Ordering::SeqCst)&&!name.contains(".ALT");
                     s.history.lock().unwrap().push(json!({"fail_message":"","loaded":false,"size":"1 MB","category":category,"pp":"D","retry":0,"script":"None","nzb_name":format!("{name}.nzb"),"download_time":1,"storage":format!("/remote/{category}/{name}"),"status":if failed {"Failed"}else{"Completed"},"completed":1700000000,"nzo_id":slot["nzo_id"],"downloaded":FILE_BYTES,"report":"","password":"","path":"/incomplete/x","postproc_time":1,"name":name,"url":"","md5sum":"","archive":false,"bytes":FILE_BYTES,"url_info":"","stage_log":[]}));
                 }
             }
@@ -107,8 +107,8 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
             let (stem, _) = name.rsplit_once(".hrrdarr-").expect("job name carries the marker");
             // Replacement fixtures receive a distinct release group and GUID.
             let expected=title(category == "tv");
-            if s.fail_original.load(Ordering::SeqCst) && stem.ends_with("-ALT"){
-                assert_eq!(stem,format!("{expected}-ALT"));
+            if s.fail_original.load(Ordering::SeqCst) && stem.ends_with(".ALT"){
+                assert_eq!(stem,format!("{expected}.ALT"));
             }else{assert_eq!(stem,expected);}
             // The client "downloads" into its category folder, which the remote path mapping exposes locally.
             let folder = s.local_roots.lock().unwrap()[&category].join(&category).join(&name);
@@ -160,7 +160,8 @@ async fn remote(
             let feed=format!(r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>{title}</title><guid isPermaLink="false">PRIVATE_RSS_GUID-{id}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{link}</link><enclosure url="{link}" length="1073741824" type="application/x-nzb"/><newznab:attr name="category" value="{category}"/><newznab:attr name="size" value="1073741824"/></item></channel></rss>"#);
             if s.fail_original.load(Ordering::SeqCst) && !s.history.lock().unwrap().is_empty() {
                 let item=feed.split_once("<item>").unwrap().1.split_once("</item>").unwrap().0;
-                let alt=item.replace(title,&format!("{title}-ALT")).replace("PRIVATE_RSS_GUID","PRIVATE_RSS_GUID-ALT").replace(".nzb?", "-alt.nzb?");
+                // Separate the alternative from WEB-DL so it remains an eligible quality.
+                let alt=item.replace(title,&format!("{title}.ALT")).replace("PRIVATE_RSS_GUID","PRIVATE_RSS_GUID-ALT").replace(".nzb?", "-alt.nzb?");
                 feed.replace("</channel>",&format!("<item>{alt}</item></channel>")).into_response()
             }else{feed.into_response()}
         }
@@ -538,6 +539,9 @@ async fn usenet_flow(dsm: bool) {
                 "Harbor.2020.1080p.WEB-DL"
             }
         );
+        // The remote job ID differs from the submission token. Both domains still own their receipts.
+        assert!(items[0]["receipt_id"].is_string(), "{page}");
+        assert_eq!(items[0]["processing"], "imported", "{page}");
         assert_eq!(
             items[0]["association"]["media_type"],
             if media == "tv" { "episode" } else { "movie" },

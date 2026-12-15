@@ -148,6 +148,8 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
         ("transmission", "download_client", "torrent"),
         // Migration 0103 registers Vuze as a separate client despite the shared RPC.
         ("vuze", "download_client", "torrent"),
+        // 0105 keeps DSM's NZB provider distinct from its torrent registry entry.
+        ("usenetdownloadstation", "download_client", "usenet"),
         ("torrentrss", "indexer", "torrent"),
         // Reasoning: 0090 (indexer breadth) registers the nine tracker indexers; Fanzub is Usenet.
         ("nyaa", "indexer", "torrent"),

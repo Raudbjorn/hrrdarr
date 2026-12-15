@@ -16,7 +16,6 @@ use super::{
     sabnzbd::{self, PreparedNzb, UsenetJob},
 };
 use crate::{api::MediaDomain, db::MediaTarget};
-use serde_json::Value;
 use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, QbitError>;
 const MAX_ITEMS: usize = 1000;
