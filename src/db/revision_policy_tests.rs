@@ -46,7 +46,7 @@ async fn revision_policy_upgrade37_rollback_and_reopen_preserves_facts() -> Resu
     drop(raw);
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
-    assert_eq!(version(&c).await?, 90); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
+    assert_eq!(version(&c).await?, crate::db::latest_schema_version());
     assert_eq!(
         c.query("SELECT revision_json FROM file_metadata", ())
             .await?
@@ -67,6 +67,9 @@ async fn revision_policy_upgrade37_rollback_and_reopen_preserves_facts() -> Resu
     drop(c);
     drop(db);
     let reopened = Database::open_local(&path).await?;
-    assert_eq!(version(&reopened.connect().await?).await?, 90); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
+    assert_eq!(
+        version(&reopened.connect().await?).await?,
+        crate::db::latest_schema_version()
+    );
     Ok(())
 }

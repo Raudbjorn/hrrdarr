@@ -382,12 +382,16 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "recovery_fairness",
         include_str!("../../migrations/0097_recovery_fairness.sql"),
     ),
+    (
+        "collection_refresh_outages",
+        include_str!("../../migrations/0098_collection_refresh_outages.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 90];
+    let mut history = [("", ""); MIGRATIONS.len()];
     let mut index = 0;
-    while index < 78 {
+    while index < MIGRATIONS.len() {
         history[index] = MIGRATIONS[index];
         index += 1;
     }
@@ -396,21 +400,15 @@ const MAIN_MIGRATIONS: &[Migration] = &{
     history[80] = MIGRATIONS[82];
     history[81] = MIGRATIONS[78];
     history[82] = MIGRATIONS[79];
-    history[83] = MIGRATIONS[83];
-    history[84] = MIGRATIONS[84];
-    history[85] = MIGRATIONS[85];
-    history[86] = MIGRATIONS[86];
-    history[87] = MIGRATIONS[87];
-    history[88] = MIGRATIONS[88];
-    history[89] = MIGRATIONS[89];
+    // Only the published prefix differs. Later migrations retain canonical order.
     history
 };
 
 // PR #32's published main-merged history (8032213) keeps tracker/receipt ordinals 82–83.
 const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 90];
+    let mut history = [("", ""); MIGRATIONS.len()];
     let mut index = 0;
-    while index < 81 {
+    while index < MAIN_MIGRATIONS.len() {
         history[index] = MAIN_MIGRATIONS[index];
         index += 1;
     }
@@ -418,18 +416,14 @@ const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
     history[82] = MIGRATIONS[84];
     history[83] = MIGRATIONS[78];
     history[84] = MIGRATIONS[79];
-    history[85] = MIGRATIONS[85];
-    history[86] = MIGRATIONS[86];
-    history[87] = MIGRATIONS[87];
-    history[88] = MIGRATIONS[88];
-    history[89] = MIGRATIONS[89];
+    // Only the published prefix differs. Later migrations retain canonical order.
     history
 };
 // PR #32 before that merge (3987479) keeps tracker/receipt ordinals 79–80.
 const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 90];
+    let mut history = [("", ""); MIGRATIONS.len()];
     let mut index = 0;
-    while index < 78 {
+    while index < MIGRATIONS.len() {
         history[index] = MIGRATIONS[index];
         index += 1;
     }
@@ -440,11 +434,7 @@ const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
     history[82] = MIGRATIONS[82];
     history[83] = MIGRATIONS[78];
     history[84] = MIGRATIONS[79];
-    history[85] = MIGRATIONS[85];
-    history[86] = MIGRATIONS[86];
-    history[87] = MIGRATIONS[87];
-    history[88] = MIGRATIONS[88];
-    history[89] = MIGRATIONS[89];
+    // Only the published prefix differs. Later migrations retain canonical order.
     history
 };
 const HISTORIES: [&[Migration]; 5] = [

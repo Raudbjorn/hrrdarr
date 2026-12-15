@@ -466,6 +466,42 @@ pub(crate) async fn seed_lineage(
     Ok((raw, c))
 }
 
+#[tokio::test]
+async fn collection_outages_preserve_in_flight_progress_in_every_history() -> Result<(), Error> {
+    for history in HISTORIES {
+        let files = Scratch::new();
+        let path = files.0.join("db");
+        let prefix = history
+            .iter()
+            .position(|(name, _)| *name == "collection_refresh_outages")
+            .unwrap();
+        let (raw, c) = seed_lineage(&path, history, prefix).await?;
+        c.execute("INSERT INTO collection_refresh_commands(id,name,origin,attempts,cursor,next_attempt_at,created_at,collections_failed)
+                   VALUES('00000000-0000-4000-8000-000000000001','refresh_collections','manual',1,50,60,1,50)", ()).await?;
+        // A failed write in the migration transaction must also roll back the added column.
+        let tx = c.transaction().await?;
+        tx.execute_batch(history[prefix].1).await?;
+        assert!(
+            tx.execute("UPDATE collection_refresh_commands SET unavailable=-1", ())
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+        assert_eq!(scalar(&c, "SELECT count(*) FROM pragma_table_info('collection_refresh_commands') WHERE name='unavailable'").await?, 0);
+        drop(c);
+        drop(raw);
+        let db = Database::open_local(&path).await?;
+        let c = db.connect().await?;
+        assert_eq!(scalar(&c, "SELECT count(*) FROM collection_refresh_commands WHERE cursor=50 AND status='queued' AND attempts=1 AND next_attempt_at=60 AND collections_failed=50 AND unavailable=0").await?, 1);
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM pragma_foreign_key_check").await?,
+            0
+        );
+        assert_eq!(version(&c).await?, history.len());
+    }
+    Ok(())
+}
+
 async fn delivery_rows(c: &Connection) -> Result<Vec<Vec<libsql::Value>>, Error> {
     let mut rows=c.query("SELECT id,event_sequence,notification_id,state,attempts,next_attempt_at,lease_until,last_error,created_at,completed_at FROM notification_deliveries ORDER BY id",()).await?;
     let mut values = vec![];

@@ -26,6 +26,10 @@ Recovery fairness (`0097_recovery_fairness.sql`) appends at 90, or 94 for the
 original-main/legacy history. Existing cleanup requests and unfinished file
 journals keep their identities. Wait and retry counters start at zero with no
 recorded wait or retry deadline.
+Collection refresh outage tracking (`0098_collection_refresh_outages.sql`) then
+appends at 91, or 95 for the original-main/legacy history. Existing commands
+retain their progress and start with zero known outages: earlier failure counts
+alone cannot distinguish service failures from missing metadata.
 
 The supported histories converge to compatible application schemas while keeping
 their own ledger identities. The normal transactional runner validates a backup

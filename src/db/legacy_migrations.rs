@@ -388,4 +388,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "recovery_fairness",
         include_str!("../../migrations/0097_recovery_fairness.sql"),
     ),
+    (
+        "collection_refresh_outages",
+        include_str!("../../migrations/0098_collection_refresh_outages.sql"),
+    ),
 ];

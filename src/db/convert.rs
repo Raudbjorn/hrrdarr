@@ -308,6 +308,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "search_commands" => &["dispatch_completed_at"],
             "file_deletions" | "upgrade_recycles" => &["recovery_attempts", "recovery_next_at"],
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
+            // No historical evidence distinguishes outages from missing collections.
+            "collection_refresh_commands" => &["unavailable"],
             _ => &[],
         };
         let mut expected = old

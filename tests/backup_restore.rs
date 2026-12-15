@@ -1625,6 +1625,16 @@ impl Drop for Process {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uploaded_backup_restores_into_an_isolated_binary_instance_on_restart() -> Result<(), Error>
 {
+    restore_uploaded_backup(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploaded_backup_rewrites_an_interrupted_original_marker_and_applies_once()
+-> Result<(), Error> {
+    restore_uploaded_backup(true).await
+}
+
+async fn stage_uploaded_backup(dir: &Path) -> (String, Vec<u8>, Value) {
     let source = Sandbox::new();
     let a = Instance::start(&source.db(), ApiLimits::default()).await;
     seed(&a.db).await;
@@ -1637,8 +1647,7 @@ async fn uploaded_backup_restores_into_an_isolated_binary_instance_on_restart() 
     let archive = download(&a.origin(), &id).await;
     a.stop().await;
 
-    let isolated = Sandbox::new();
-    let mut b = Process::spawn(&isolated.0, 1);
+    let mut b = Process::spawn(dir, 1);
     let origin = b.ready().await;
     let (_, series) = call(&origin, "GET", "/api/v1/tv/series", None).await;
     assert_eq!(series["total"], 0, "fresh isolated instance");
@@ -1648,60 +1657,180 @@ async fn uploaded_backup_restores_into_an_isolated_binary_instance_on_restart() 
     let (_, still) = call(&origin, "GET", "/api/v1/tv/series", None).await;
     assert_eq!(still["total"], 0, "restore applies only on restart");
     b.stop();
+    (provider, sealed, staged)
+}
 
-    let mut b = Process::spawn(&isolated.0, 2);
-    let origin = b.ready().await;
-    assert!(
-        b.output()
-            .contains("event=backup_restore_applied original=.instance.db.restore-original-"),
-        "{}",
-        b.output()
-    );
-    let (_, series) = call(&origin, "GET", "/api/v1/tv/series", None).await;
-    assert_eq!(series["total"], 1, "{series}");
-    assert_eq!(series["items"][0]["title"], "Backup Harbor");
-    assert_eq!(series["items"][0]["id"], 1);
-    let (status, movie) = call(&origin, "GET", "/api/v1/movies/1", None).await;
-    assert_eq!(status, 200, "{movie}");
-    assert_eq!(
-        (movie["title"].as_str(), movie["media_type"].as_str()),
-        (Some("Backup Movie"), Some("movies"))
-    );
-    let (status, episode) = call(&origin, "GET", "/api/v1/episodes/1", None).await;
-    assert_eq!(status, 200, "{episode}");
-    assert_eq!(episode["title"], "Backup pilot");
-    let (_, providers) = call(&origin, "GET", "/api/v1/providers?media_type=movies", None).await;
-    assert_eq!(providers["total"], 1, "{providers}");
-    assert_eq!(providers["items"][0]["id"], provider.as_str());
-    assert_eq!(providers["items"][0]["has_credentials"], true);
-    assert!(!providers.to_string().contains(SECRET));
-    let (_, pending) = call(&origin, "GET", "/api/v1/system/restore", None).await;
-    assert_eq!(pending["pending"], Value::Null);
-    b.stop();
+fn instance_originals(dir: &Path) -> Vec<String> {
+    names_in(dir)
+        .into_iter()
+        .filter(|n| n.starts_with(".instance.db.restore-original-"))
+        .collect()
+}
+
+// A killed binary can leave committed data in the WAL, not just the main database.
+fn database_digests(dir: &Path, name: &str) -> [Option<String>; 4] {
+    ["", "-wal", "-shm", "-journal"].map(|suffix| {
+        let path = dir.join(format!("{name}{suffix}"));
+        if !suffix.is_empty() && !path.try_exists().unwrap() {
+            return None;
+        }
+        Some(sha256(&std::fs::read(path).unwrap()))
+    })
+}
+
+async fn expect_restore_refusal(dir: &Path, run: u32) -> Result<(), Error> {
+    let mut b = Process::spawn(dir, run);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = b.child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline || b.output().contains("hrrdarr listening on ") {
+            return Err(format!("expected startup refusal: {}", b.output()).into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let output = b.output();
+    let event: Value = serde_json::from_str(output.trim())?;
+    if status.success() || event["event"] != "process_failed" || event["phase"] != "backup_restore"
+    {
+        return Err(format!("unexpected startup outcome {status}: {output}").into());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploaded_backup_refuses_nonregular_partial_markers_before_replacement() -> Result<(), Error>
+{
+    let isolated = Sandbox::new();
+    let dir = &isolated.0;
+    stage_uploaded_backup(dir).await;
+    let pending = dir.join(".instance.db.restore-pending");
+    let partial = pending.join("original.partial");
+    let target = dir.join("unrelated");
+    std::fs::write(&target, b"keep me")?;
+    let snapshot = || {
+        assert!(instance_originals(dir).is_empty());
+        assert!(!pending.join("original").try_exists().unwrap());
+        (
+            database_digests(dir, "instance.db"),
+            database_digests(&pending, "database.db"),
+            std::fs::read(pending.join("restore.json")).unwrap(),
+        )
+    };
+    let before = snapshot();
+    std::os::unix::fs::symlink(&target, &partial)?;
+    expect_restore_refusal(dir, 2).await?;
+    assert_eq!(snapshot(), before);
+    assert_eq!(std::fs::read_link(&partial)?, target);
+    assert_eq!(std::fs::read(&target)?, b"keep me");
+
+    std::fs::remove_file(&partial)?;
+    std::fs::create_dir(&partial)?;
+    expect_restore_refusal(dir, 3).await?;
+    assert_eq!(snapshot(), before);
+    assert!(std::fs::symlink_metadata(&partial)?.is_dir());
+    Ok(())
+}
+
+async fn restore_uploaded_backup(interrupted: bool) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let isolated = Sandbox::new();
+    let dir = &isolated.0;
+    let (provider, sealed, staged) = stage_uploaded_backup(dir).await;
+    let live = database_digests(dir, "instance.db");
+    let pending = dir.join(".instance.db.restore-pending");
+    let mut recorded = None;
+    if interrupted {
+        let partial = pending.join("original.partial");
+        std::fs::write(&partial, b".instance.db.restore-orig")?;
+        // Leave pending writable, but stop apply at creation of the retention directory.
+        // This exposes the rewritten marker before a successful startup consumes it.
+        std::fs::File::create(dir.join("output-2"))?;
+        let permissions = std::fs::metadata(dir)?.permissions();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500))?;
+        let refusal = expect_restore_refusal(dir, 2).await;
+        std::fs::set_permissions(dir, permissions)?;
+        refusal?;
+        assert!(!partial.try_exists()?);
+        let name = std::fs::read_to_string(pending.join("original"))?;
+        assert!(name.starts_with(".instance.db.restore-original-"));
+        assert!(instance_originals(dir).is_empty());
+        assert_eq!(database_digests(dir, "instance.db"), live);
+        recorded = Some(name);
+    }
+
+    let first = if interrupted { 3 } else { 2 };
+    for run in [first, first + 1] {
+        let mut b = Process::spawn(dir, run);
+        let origin = b.ready().await;
+        let output = b.output();
+        assert_eq!(
+            output.matches("event=backup_restore_applied").count(),
+            usize::from(run == first),
+            "{output}"
+        );
+        let originals = instance_originals(dir);
+        assert_eq!(originals.len(), 1);
+        let name = recorded.get_or_insert_with(|| originals[0].clone());
+        assert_eq!(originals[0], *name, "reuse the published original");
+        if run == first {
+            assert!(output.contains(&format!("event=backup_restore_applied original={name}")));
+        }
+        let original = dir.join(&originals[0]);
+        assert_eq!(database_digests(&original, "database.db"), live);
+        let applied = std::fs::read(original.join("restore-applied.json"))?;
+        assert_eq!(serde_json::from_slice::<Value>(&applied)?, staged);
+        assert!(!pending.try_exists()?);
+        assert_uploaded_library(&origin, &provider).await;
+        b.stop();
+    }
 
     // Credentials arrive as the same ciphertext; the key only ever came from the environment.
-    let restored = libsql::Builder::new_local(isolated.0.join("instance.db"))
+    let restored = libsql::Builder::new_local(dir.join("instance.db"))
         .build()
         .await?;
     let stored: Vec<u8> = restored
         .connect()?
-        .query("SELECT credentials FROM providers", ())
+        .query("SELECT credentials FROM providers WHERE id=?1", [provider])
         .await?
         .next()
         .await?
         .unwrap()
         .get(0)?;
+    assert!(!contains(&sealed, SECRET.as_bytes()));
     assert_eq!(stored, sealed);
-    let originals: Vec<String> = names_in(&isolated.0)
-        .into_iter()
-        .filter(|n| n.starts_with(".instance.db.restore-original-"))
-        .collect();
-    assert_eq!(originals.len(), 1);
-    assert!(
-        isolated.0.join(&originals[0]).join("database.db").is_file(),
-        "replaced database retained"
-    );
     Ok(())
+}
+
+async fn assert_uploaded_library(origin: &str, provider: &str) {
+    let (_, series) = call(origin, "GET", "/api/v1/tv/series", None).await;
+    assert_eq!(series["total"], 1, "{series}");
+    assert_eq!(series["items"][0]["title"], "Backup Harbor");
+    assert_eq!(series["items"][0]["id"], 1);
+    let (_, movies) = call(origin, "GET", "/api/v1/movies", None).await;
+    assert_eq!(movies["total"], 1, "{movies}");
+    let (status, movie) = call(origin, "GET", "/api/v1/movies/1", None).await;
+    assert_eq!(status, 200, "{movie}");
+    assert_eq!(
+        (movie["title"].as_str(), movie["media_type"].as_str()),
+        (Some("Backup Movie"), Some("movies"))
+    );
+    let (status, episode) = call(origin, "GET", "/api/v1/episodes/1", None).await;
+    assert_eq!(status, 200, "{episode}");
+    assert_eq!(episode["title"], "Backup pilot");
+    for domain in ["tv", "movies"] {
+        let path = format!("/api/v1/providers?media_type={domain}");
+        let (_, providers) = call(origin, "GET", &path, None).await;
+        assert_eq!(providers["total"], 1, "{providers}");
+        assert_eq!(providers["items"][0]["id"], provider);
+        assert_eq!(providers["items"][0]["has_credentials"], true);
+        assert!(!providers.to_string().contains(SECRET));
+    }
+    let (status, pending) = call(origin, "GET", "/api/v1/system/restore", None).await;
+    assert_eq!(status, 200, "{pending}");
+    assert_eq!(pending, json!({"pending":null}));
 }
 
 /// Update backups: an upgrade publishes the pre-migration snapshot as a typed `update` archive;
@@ -1786,6 +1915,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE upgrade_recycles DROP COLUMN recovery_next_at; \
                  ALTER TABLE recycle_bin_cleanup_commands DROP COLUMN busy_deferrals; \
                  ALTER TABLE recycle_bin_cleanup_commands DROP COLUMN waiting_since;"
+            }
+            "collection_refresh_outages" => {
+                "ALTER TABLE collection_refresh_commands DROP COLUMN unavailable;"
             }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
