@@ -10,6 +10,23 @@ Native workflows and the separate `/sonarr` and `/radarr` V3 client contracts re
 
 The [historical register at `0567691`](https://github.com/Raudbjorn/hrrdarr/blob/0567691f67df29fe73f506c933ce3170f31712a0/docs/parity-ledger.md) used S `76c684e097f16ac216e6213845e5cac372774995` and R `c90668a520664ad0c91812cfee57c41928ad2148`. Its 279 nine-column rows (41 Verified, 164 Partial, 74 Missing) exclude command crosswalks. Those counts and old passes describe that baseline only. Retain the original IDs as a work index; use the December domain crosswalks for changes in scope. Source inspection is not runtime verification.
 
+Of the 279 original IDs, 178 map to the [December domain crosswalks](#december-domain-crosswalks), 91 have [native checks](#december-native-checks) and the ten exceptions above retain their history. The domain crosswalks add 47 IDs. These 225 IDs cover 387 distinct pairs of ID and domain, including 12 scheduled declarations per domain, 74 TV providers and 78 movie providers. The one unpaired Radarr command, [`cmd.027`](#other-command-declarations), stays Blocked under [#116][i116].
+
+The [86 V3 groups](#december-client-contract-crosswalk) track separate wire obligations. See [tracker #101][i101] for delivery order and [issue ownership](#deferred-work-open-issues) for all 402 active IDs.
+
+### Verification at the published baseline
+
+On 2026-12-15, [#106][i106] checked [`abc1cc7`](https://github.com/Raudbjorn/hrrdarr/commit/abc1cc791b3b38848cd7c747d2021cee756664a2) in an isolated checkout with Rust 1.98.1, Node 26.12.0 and npm 12.2.0. GitHub Actions was disabled. GitHub reported zero workflow runs, check runs and commit statuses for that revision. Keep `fnd.003` and `fnd.004` Partial pending a successful CI run on `main`.
+
+| Local check | Evidence |
+| --- | --- |
+| `npm --prefix frontend ci`, `npm --prefix frontend test` and `npm --prefix frontend run build` | Lockfile install and production build succeeded. All 320 unit tests passed (`fnd.005`). |
+| `npm --prefix frontend run check` | Generated TypeScript matched. Svelte reported zero errors and warnings (`fnd.005`, `fnd.014`). |
+| `cargo test --locked --test api_contract --test libsql_capabilities` | Three API contract tests and one embedded migration capability test passed (`fnd.014`, `fnd.006`). |
+| `cargo test --locked --test v3_contract` with both pinned OpenAPI files | The ledger matched all 226 Sonarr and 228 Radarr operations. Both tests check inventory only. |
+
+The focused tests had no ignored cases. They exclude the full Rust suite, two opt-in case-insensitive rename tests, the manual library UI fixture, browser journeys, remote storage and live providers. [#139][i139] tracks the eight integrated release scenarios.
+
 ## Historical register provenance
 
 - Row IDs, scope, domain, slice and upstream references come from a private working ledger (278 rows, statuses last updated 2026-10-03) that is not published. Its private evidence notes are not reproduced.
@@ -465,6 +482,106 @@ A scenario is Verified only when automated tests exercise it for both domains.
 | hc.035 | Library item path on a read-only mount | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/MountCheck.cs` | 5 | **Verified** | `src/health/mounts.rs`; `src/health/library_tests.rs::read_only_mounts_are_detected_per_domain_from_an_injected_table`; `docs/health.md`; [CI 2bba378][ci-proof] | unit | Linux mountinfo only; other platforms report an explicit Notice |
 | hc.036 | Recycle bin path missing or not writable | Both | S+R `src/NzbDrone.Core/HealthCheck/Checks/RecyclingBinCheck.cs` | 4 | **Verified** | `src/health/recycle_bin.rs`; `tests/file_deletion.rs::recycle_bin_health_reports_missing_bin_and_restores_per_domain`; ::recycle_bin_health_reports_unwritable_bin_per_domain_and_recovers; [CI 2bba378][ci-proof] | integration |  |
 | hc.037 | Legacy Mono/pre-.NET runtime checks | — | N/A | — | Missing | none | source | not applicable to hrrdarr: Rust build with no Mono runtime history; intentionally no check (Missing only because no status means N/A) |
+
+## December native checks
+
+Look up each ID in the register above for its owner, reference paths and test evidence. The TV and Movie columns give independent December assessments. A dash in either column means the requirement does not apply. Partial includes historical passes awaiting revalidation against the December requirements. See the [local verification record](#verification-at-the-published-baseline) for the checks run here.
+
+Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domain}`. An entry point identifies where to exercise existing behavior. File references identify checks or owners without a dedicated route. The [V3 crosswalk](#december-client-contract-crosswalk) maps the pinned controllers to their native IDs. The shared tag operation `api.001` is defined by `src/Sonarr.Api.V3/ApplyTags.cs` and `src/Radarr.Api.V3/ApplyTags.cs`.
+
+| ID | Requirement | Slice | TV | Movie | Entry point | Issue |
+| --- | --- | --- | --- | --- | --- | --- |
+| fnd.001 | Commit episode associations on import | 1 | Partial | — | `imports/{id}/execute` | [#107][i107] |
+| fnd.002 | Resolve snapshot file IDs to paths | 1 | Partial | — | `migrations` | [#107][i107] |
+| fnd.003 | Pinned Rust toolchain in CI | 0 | Partial | Partial | `rust-toolchain.toml` | [#106][i106] |
+| fnd.004 | Locked frontend install in CI | 0 | Partial | Partial | `frontend/package-lock.json` | [#106][i106] |
+| fnd.005 | Frontend type checks and unit tests | 0 | Verified | Verified | `frontend/package.json` | [#106][i106] |
+| fnd.006 | Embedded libSQL migration capabilities | 0 | Verified | Verified | `tests/libsql_capabilities.rs` | [#106][i106] |
+| fnd.007 | Series, season, episode and file relationships | 0 | Partial | — | `tv/series` | [#107][i107] |
+| fnd.008 | Movie, catalog, file and collection relationships | 0 | — | Partial | `movies` | [#107][i107] |
+| fnd.009 | Media targets on shared operations | 0 | Partial | Partial | `commands` | [#108][i108] |
+| fnd.010 | Snapshot import and collision handling | 0–1 | Partial | Partial | `migrations` | [#107][i107] |
+| fnd.011 | Preserve existing data on failed migration | 1 | Partial | — | `migrations` | [#107][i107] |
+| fnd.012 | Default listener and port | — | Partial | Partial | `src/host.rs` | [#109][i109] |
+| fnd.013 | File metadata and bounded reads | 0–1 | Partial | Partial | `{domain}/files` | [#116][i116] |
+| fnd.014 | Generated TypeScript and wire specimens | 0–1 | Verified | Verified | `src/bin/generate-api.rs` | [#106][i106] |
+| fnd.015 | Manual library editing | 0–1 | Partial | Partial | `tv/series`, `movies` | [#110][i110] |
+| fnd.016 | Provider registry and scopes | 1 | Partial | Partial | `providers` | [#117][i117] |
+| fnd.017 | Snapshot provider reconstruction | 0–1 | Partial | Partial | `migrations` | [#107][i107] |
+| fnd.018 | Root folders and filesystem checks | 0–1 | Partial | Partial | `{domain}/root-folders` | [#110][i110] |
+| fnd.019 | Naming settings and examples | 1 (foundation) / 4 (gates naming acceptance) | Partial | Partial | `{domain}/config/naming/examples` | [#116][i116] |
+| api.001 | Bulk tags across owners | 5 | Partial | Partial | `tv/series/editor`, `movies/editor` | [#110][i110] |
+| api.002 | Automatic tagging | 5 | Partial | Partial | `{domain}/autotagging` | [#110][i110] |
+| api.003 | Blocklist operations | 2 | Partial | Partial | `blocklist` | [#115][i115] |
+| api.004 | Calendar and iCal | 5 | Partial | Partial | `{domain}/calendar` | [#131][i131] |
+| api.005 | Commands and progress | 2 | Partial | Partial | `commands` | [#127][i127] |
+| api.006 | Shared and scoped configuration | 1 | Partial | Partial | `config/host`, `{domain}/config/naming` | [#127][i127] |
+| api.007 | Saved filters | 5 | Missing | Missing | No native route | [#131][i131] |
+| api.008 | Custom formats and bulk edits | 3 | Partial | Partial | `{domain}/custom-formats` | [#113][i113] |
+| api.009 | Disk usage | 5 | Partial | Partial | `{domain}/root-folders` observations | [#128][i128] |
+| api.010 | Download client configuration and tests | 1 | Partial | Partial | `providers` | [#118][i118] |
+| api.011 | Filesystem browsing and media discovery | 1 | Partial | Partial | `filesystem` | [#116][i116] |
+| api.012 | Health status | 5 | Partial | Partial | `health` | [#130][i130] |
+| api.013 | Filtered and per-item history | 2 | Partial | Partial | `history` | [#115][i115] |
+| api.014 | Lists, sync and exclusions | 5 | Partial | Partial | `importlist` | [#121][i121] |
+| api.015 | Indexer configuration and tests | 1 | Partial | Partial | `providers` | [#117][i117] |
+| api.016 | Localization | 5 | Missing | Missing | No native route | [#131][i131] |
+| api.017 | Events, application and update logs | 5 | Missing | Missing | No native route | [#128][i128] |
+| api.018 | Manual import | 1 | Partial | Partial | `manual-import/commands` | [#116][i116] |
+| api.019 | Cached posters and covers | 5 | Missing | Missing | No native route | [#122][i122] |
+| api.020 | Metadata writer settings | 5 | Missing | Missing | No native route | [#126][i126] |
+| api.021 | Notification settings and routing | 5 | Partial | Partial | `notifications` | [#125][i125] |
+| api.022 | Release parsing and matching | 3 | Partial | Partial | `{domain}/parse` | [#113][i113] |
+| api.023 | Quality profiles | 3 | Partial | Partial | `{domain}/quality-profiles` | [#113][i113] |
+| api.024 | Quality definitions and reset | 0 | Partial | Partial | `{domain}/quality-definitions` | [#113][i113] |
+| api.025 | Queue and removal actions | 2 | Partial | Partial | `queue` | [#115][i115] |
+| api.026 | Remote path mappings | 1 | Partial | Partial | `{domain}/remote-path-mappings` | [#118][i118] |
+| api.027 | Root folders and unmapped directories | 1 | Partial | Partial | `{domain}/root-folders` | [#110][i110] |
+| api.028 | System operations, tasks and backups | 5 | Partial | Partial | `system/backups` | [#128][i128] |
+| api.029 | Tags and owners | 5 | Partial | Partial | `{domain}/tags` | [#110][i110] |
+| api.030 | Update checks and installation | 5 | Missing | Missing | No native route | [#129][i129] |
+| api.031 | Missing and cutoff views | 5 | Partial | Partial | `{domain}/wanted/missing`, `{domain}/wanted/cutoff` | [#114][i114] |
+| api.032 | Episode files and bulk editing | 0–1 | Partial | — | `tv/files` | [#116][i116] |
+| api.033 | Episode query and monitoring | 0–1 | Partial | — | `episodes` | [#110][i110] |
+| api.034 | Series and season monitoring | 5 | Partial | — | `tv/series/editor` | [#110][i110] |
+| api.035 | Series lookup, editing and totals | 0–1 | Partial | — | `tv/series` | [#110][i110] |
+| api.036 | Collection policy and adoption | 5 | — | Partial | `movies/collections` | [#122][i122] |
+| api.037 | Credits | 5 | — | Partial | `movies/credits` | [#122][i122] |
+| api.038 | Extra files | 4 | — | Missing | No native route | [#116][i116] |
+| api.039 | Movie files and bulk editing | 0–1 | — | Partial | `movies/files` | [#116][i116] |
+| api.040 | Movie lookup, editing and totals | 0–1 | — | Partial | `movies` | [#110][i110] |
+| api.042 | Interactive releases, grab and push | 3 | Partial | Partial | `search/commands` | [#114][i114] |
+| api.043 | TV language-profile facade (V3 only) | 6 | Missing | — | TV V3 only (`api.057`) | [#133][i133] |
+| api.044 | Series and season rename previews | 5 | Partial | — | `tv/rename-preview` | [#116][i116] |
+| api.045 | Indexer flags | 5 | Partial | Partial | `{domain}/custom-formats/schema` | [#113][i113] |
+| api.046 | Delay profiles and order | 3 | Partial | Partial | `{domain}/delay-profiles` | [#113][i113] |
+| api.047 | Release restrictions | 3 | Partial | Partial | `{domain}/release-profiles` | [#113][i113] |
+| api.048 | Movie rename previews | 5 | — | Partial | `movies/rename-preview` | [#116][i116] |
+| api.049 | Alternative titles | 5 | — | Partial | `src/library/refresh.rs` storage | [#112][i112] |
+| api.050 | Discovery and bulk add | 5 | — | Missing | No discovery route | [#122][i122] |
+| api.051 | Language catalogs | 5 | Partial | Partial | `{domain}/custom-formats/schema` choices | [#113][i113] |
+| grb.001 | Release acceptance and upgrade rules | 3 | Partial | Partial | `search/commands` | [#113][i113] |
+| grb.002 | RSS and background eligibility | 2–3 | Partial | Partial | `rss/commands` | [#113][i113] |
+| grb.003 | Explicit search exception | 3 | Partial | Partial | `search/commands` | [#113][i113] |
+| grb.004 | Shared custom-format conditions | 3 | Partial | Partial | `{domain}/custom-formats` | [#113][i113] |
+| grb.005 | TV release types and packs | 3 | Partial | — | `tv/parse` | [#111][i111] |
+| grb.006 | Movie edition, modifier and year | 3 | — | Partial | `movies/parse` | [#112][i112] |
+| per.001 | Import and upgrade recovery | 4 | Partial | Partial | `imports/{id}/execute` | [#107][i107] |
+| per.002 | Validated backup and isolated restore | 5 | Partial | Partial | `system/restore` | [#107][i107] |
+| per.003 | Atomic settings writes | 1 | Partial | Partial | `{domain}/config/naming` | [#127][i127] |
+| per.004 | Single-worker ownership | 2 | Partial | Partial | `src/commands/worker.rs` | [#108][i108] |
+| per.005 | Credential redaction | 1 | Partial | Partial | `tests/runtime_logging.rs` | [#123][i123] |
+| per.006 | Structural JSON predicates | 0 | Partial | Partial | `tests/schema_migrations.rs` | [#107][i107] |
+| sys.001 | Host and identity settings | 1 | Partial | Partial | `config/host` | [#123][i123] |
+| sys.002 | Installed UI and API on one origin | 5 | Partial | Partial | `src/main.rs::with_web_ui` | [#109][i109] |
+| scn.001 | Fresh install, upgrade and both snapshot orders | 0–1 | Partial | Partial | `migrations` | [#139][i139] |
+| scn.002 | Numbering, remakes, availability and user search | 3 | Partial | Partial | `{domain}/parse`, `search/commands` | [#139][i139] |
+| scn.003 | RSS, search, decisions and failure replacement | 3 | Partial | Partial | `rss/commands`, `search/commands` | [#139][i139] |
+| scn.004 | Shared client with concurrent TV and movie jobs | 2, 4 | Partial | Partial | `download-processing` | [#139][i139] |
+| scn.005 | Transfers, sidecars, deletion and upgrade interruption | 4 | Partial | Partial | `imports`, `rename/commands` | [#139][i139] |
+| scn.006 | Lists, collections, defaults, exclusions and cleanup | 5 | Partial | Partial | `importlist`, `movies/collections` | [#139][i139] |
+| scn.007 | Calendar, Wanted, bulk actions and live Activity | 5 | Partial | Partial | `{domain}/calendar`, `queue` | [#139][i139] |
+| scn.008 | Restore, credentials, logging and system settings | 5 | Partial | Partial | `system/restore`, `filesystem` | [#139][i139] |
 
 ## December client contract crosswalk
 
@@ -1064,7 +1181,7 @@ All eight derive from `MetadataBase`. `meta.002` (Kometa) is historical only: no
 
 | Issue | Deliverable | Ledger IDs |
 | --- | --- | --- |
-| [#106][i106] | Ledger, build pins and generated types | `fnd.003–006`, `fnd.014` |
+| [#106][i106] | [Native checks](#december-native-checks), build pins and generated types. [Local checks passed](#verification-at-the-published-baseline). Main CI remains unavailable. | `fnd.003–006`, `fnd.014` |
 | [#107][i107] | Snapshot import, backup, restore and file recovery | `fnd.001–002`, `fnd.007–008`, `fnd.010–011`, `fnd.017`, `job.002`, `job.004`, `per.001–002`, `per.006`, `ui.020` |
 | [#108][i108] | Automation, receipts and restart | `cmd.003–004`, `fnd.009`, `job.008`, `per.004` |
 | [#109][i109] | Installed application and first journeys | `fnd.012`, `sys.002`, `ui.007`, `ui.028–029`, `ui.036` |
