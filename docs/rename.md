@@ -82,9 +82,15 @@ Older binaries could settle an unrestorable group as `failed` with `rollback_inc
 count it in `items_failed` while the media sat at its new (or partly moved) path and the
 database still named the old path. Current code keeps such an item `planned`, but the historical
 rows are not selected by automatic recovery. They stay retained by housekeeping and are repaired
-only by an explicit request. The class is exactly `state='failed' AND error_code='rollback_incomplete'`;
-any other failed item (`destination_exists`, `target_changed`, ...) is unrelated evidence and
-is refused as `not_legacy`.
+only by an explicit request. Other failed items are refused as `not_legacy`.
+
+The same route accepts older `planned` rows with no error or `rollback_incomplete` when neither
+the media nor any sidecar has a recorded proof. A matching device and inode for every entry is
+required. Confirm the files before applying recovery. The request records their current contents
+and directory identities, which cannot prove what the files contained before the upgrade.
+Startup and dry runs never create those proofs. Once recorded, they cannot be replaced by
+another recovery request. These rows were never counted as failed, so both actions leave
+`items_failed` unchanged.
 
 * `GET /api/v1/rename/legacy-recovery[?media_type=tv|movies&limit=1..25&offset=]` is a read-only
   inventory (one assessment per row, nothing is written).
@@ -100,15 +106,15 @@ transition would make, and either an `action` or a `refusal`:
 
 | Layout | Action / outcome |
 | --- | --- |
-| `moved` or `partial` | `roll_forward`: reopen as `planned` and decrement the command's `items_failed` once. The worker's existing journal recovery then moves any remaining pair and commits the database path, the rename event and `items_renamed` (or, if that forward move fails and rollback restores the layout, settles `rolled_back` and counts the failure again). |
-| `at_source` | `settle_restored`: the original layout is verified intact, so the row becomes `rolled_back` / `legacy_rollback_verified` without any media change; `items_failed` already counted it. |
+| `moved` or `partial` | `roll_forward`: reopen as `planned` and decrement `items_failed` once for a previously failed item. The worker's existing journal recovery then moves any remaining pair and commits the database path, the rename event and `items_renamed` (or, if that forward move fails and rollback restores the layout, settles `rolled_back` and counts the failure again). |
+| `at_source` | `settle_restored`: the original layout is verified intact, so the row becomes `rolled_back` / `legacy_rollback_verified` without any media change. The failure counter stays unchanged. |
 | `conflict`, `unreadable` | Refused (`layout_conflict`, `layout_unreadable` with the filesystem code in `layout_error`): an unrelated file at the old name, changed identity, a symlink or an unreadable path. Nothing is written; remove the obstacle and ask again. |
 
 Other refusals: `journal_invalid` (identity or sidecar JSON does not parse), `owner_missing`,
 `database_path_changed` (the file/series/movie row no longer names the old path), `owner_busy`
 (a queued, running or retrying rename command targets the owner), `unsettled_journal` (another
 planned journal overlaps the same file or folder), `counter_inconsistent` (`items_failed` is
-already 0, so it cannot be decremented without going negative).
+already 0 for a failed item that needs its count decremented).
 
 The transition is one Immediate transaction that is repeated against the database facts inside
 that transaction. It touches no media; filesystem effects stay with the single command worker
@@ -153,7 +159,7 @@ transaction, then calls observers registered with
   built by the test, not a killed process.
 * Journalled moves are atomic renames, not cross-device copies. Regular media and sidecar
   bytes are checked against recorded digests, and directory generations guard path reuse.
-  A planned row without proof cannot authorize a move. Eligible legacy failed items require
+  A planned row without proof cannot authorize a move. Eligible legacy items require
   explicit reauthorization; read-only inventory never grants it.
 * Empty source folders are not removed; other tables holding paths under a renamed folder (for
   example scan inventories, historical import destinations) are not rewritten.

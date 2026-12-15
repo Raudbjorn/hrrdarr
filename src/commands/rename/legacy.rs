@@ -1,4 +1,4 @@
-//! Explicit, opt-in recovery of rename journals that older binaries settled as
+//! Explicit recovery of planned journals predating content proofs and journals settled as
 //! `failed` / `rollback_incomplete` while the media still sat at its new path (or partly moved)
 //! and the database still named the old path. Current code keeps such an item `planned` so
 //! startup recovery finishes it; the historical rows were excluded from that recovery.
@@ -33,8 +33,12 @@ async fn blocking_assessment<T: Send + 'static>(
     .await
     .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))
 }
-/// Exactly the class older binaries wrote; every other failed item is unrelated evidence.
-const LEGACY: &str = "i.state='failed' AND i.error_code='rollback_incomplete'";
+// A current planned journal must never have its evidence replaced, even on explicit request.
+const LEGACY: &str = "((i.state='failed' AND i.error_code='rollback_incomplete')
+ OR (i.state='planned' AND (i.error_code IS NULL OR i.error_code='rollback_incomplete')
+     AND json_type(i.identity_json,'$.proof') IS NULL
+     AND NOT EXISTS(SELECT 1 FROM json_each(i.sidecars_json) s
+         WHERE json_type(i.sidecars_json,'$['||s.key||'].ident.proof') IS NOT NULL)))";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -96,7 +100,7 @@ pub struct LegacyRenameItem {
     pub sidecars: Vec<LegacySidecar>,
     pub layout: LegacyLayout,
     pub layout_error: Option<String>,
-    /// The owning command's current `items_failed` (the old binary counted this attempt).
+    /// The owning command's current `items_failed`.
     pub command_items_failed: i64,
     /// Present only when the item may be admitted.
     pub action: Option<LegacyAction>,
@@ -139,9 +143,18 @@ fn default_listed() -> u16 {
 struct Stored {
     journal: Result<Journal>,
     item: LegacyRenameItem,
-    legacy: bool,
+    legacy: Option<Evidence>,
 }
-const SELECT: &str = "SELECT i.id,i.command_id,i.kind,i.series_id,i.movie_id,i.file_id,i.old_path,i.new_path,i.identity_json,i.sidecars_json,c.items_failed,CASE WHEN i.state='failed' AND i.error_code='rollback_incomplete' THEN 1 ELSE 0 END FROM rename_items i JOIN rename_commands c ON c.id=i.command_id";
+struct Evidence {
+    state: String,
+    identity: String,
+    sidecars: String,
+}
+fn select() -> String {
+    format!(
+        "SELECT i.id,i.command_id,i.kind,i.series_id,i.movie_id,i.file_id,i.old_path,i.new_path,i.identity_json,i.sidecars_json,c.items_failed,CASE WHEN {LEGACY} THEN i.state END FROM rename_items i JOIN rename_commands c ON c.id=i.command_id"
+    )
+}
 fn owner(r: &libsql::Row) -> Result<(MediaDomain, i64)> {
     match (r.get::<Option<i64>>(3)?, r.get::<Option<i64>>(4)?) {
         (Some(series), None) => Ok((MediaDomain::Tv, series)),
@@ -243,16 +256,26 @@ fn stored(row: &libsql::Row) -> Result<Stored> {
     Ok(Stored {
         journal: parse_journal(row),
         item,
-        legacy: row.get::<i64>(11)? == 1,
+        legacy: match row.get(11)? {
+            Some(state) => Some(Evidence {
+                state,
+                identity: row.get(8)?,
+                sidecars: row.get(9)?,
+            }),
+            None => None,
+        },
     })
 }
 
-async fn assess(c: &Connection, s: Stored) -> Result<(LegacyRenameItem, Option<Journal>)> {
+async fn assess(
+    c: &Connection,
+    s: Stored,
+) -> Result<(LegacyRenameItem, Option<(Journal, Evidence)>)> {
     let mut item = s.item;
-    if !s.legacy {
+    let Some(legacy) = s.legacy else {
         item.refusal = Some(LegacyRefusal::NotLegacy);
         return Ok((item, None));
-    }
+    };
     let Ok(mut journal) = s.journal else {
         item.refusal = Some(LegacyRefusal::JournalInvalid);
         return Ok((item, None));
@@ -269,7 +292,7 @@ async fn assess(c: &Connection, s: Stored) -> Result<(LegacyRenameItem, Option<J
         .collect();
     if let Some(refusal) = database_gate(c, &mut journal).await? {
         item.refusal = Some(refusal);
-        return Ok((item, Some(journal)));
+        return Ok((item, None));
     }
     let journal = Arc::new(journal);
     let observed = journal.clone();
@@ -282,7 +305,10 @@ async fn assess(c: &Connection, s: Stored) -> Result<(LegacyRenameItem, Option<J
         LegacyLayout::Unreadable => item.refusal = Some(LegacyRefusal::LayoutUnreadable),
         LegacyLayout::AtSource => item.action = Some(LegacyAction::SettleRestored),
         LegacyLayout::Moved | LegacyLayout::Partial => {
-            if item.command_items_failed < 1 {
+            if legacy.state == "planned" {
+                // An interrupted planned move was never counted as a failed item.
+                item.action = Some(LegacyAction::RollForward);
+            } else if item.command_items_failed < 1 {
                 item.refusal = Some(LegacyRefusal::CounterInconsistent);
             } else {
                 item.action = Some(LegacyAction::RollForward);
@@ -291,7 +317,7 @@ async fn assess(c: &Connection, s: Stored) -> Result<(LegacyRenameItem, Option<J
         }
         LegacyLayout::Unknown => item.refusal = Some(LegacyRefusal::JournalInvalid),
     }
-    Ok((item, Some(journal)))
+    Ok((item, Some((journal, legacy))))
 }
 
 /// Applies one admitted item atomically. The row can only leave the legacy class here, so a
@@ -302,6 +328,7 @@ async fn apply(
     item: &mut LegacyRenameItem,
     mut journal: Journal,
     action: LegacyAction,
+    original: Evidence,
 ) -> Result<()> {
     // Only this explicit, non-dry-run selection can establish fresh evidence for
     // historical rows. Never invent a digest on startup, or replace an existing one.
@@ -351,21 +378,26 @@ async fn apply(
         if journal.root != root {
             return Ok(Some(LegacyRefusal::DatabasePathChanged));
         }
-        let moved = match action {
-            LegacyAction::RollForward => {
-                tx.execute("UPDATE rename_items SET state='planned',identity_json=?,sidecars_json=? WHERE id=? AND command_id=? AND old_path=? AND new_path=? AND series_id IS ? AND movie_id IS ? AND file_id IS ? AND state='failed' AND error_code='rollback_incomplete'",
-                    params![serde_json::to_string(&journal.ident).map_err(|_| bad())?,
-                    serde_json::to_string(&journal.sidecars).map_err(|_| bad())?, journal.id,
-                    journal.command_id.as_str(), journal.old.as_str(), journal.new.as_str(), journal.series_id, journal.movie_id, journal.file_id]).await?
-            }
-            LegacyAction::SettleRestored => {
-                tx.execute("UPDATE rename_items SET state='rolled_back',error_code='legacy_rollback_verified' WHERE id=? AND state='failed' AND error_code='rollback_incomplete'", [journal.id]).await?
-            }
-        };
+        let Evidence { state, identity, sidecars } = original;
+        let forward = action == LegacyAction::RollForward;
+        // Compare the exact admission evidence under the writer lock, including every sidecar.
+        let moved = tx.execute(&format!("UPDATE rename_items AS i SET
+            state=CASE WHEN ?1 THEN 'planned' ELSE 'rolled_back' END,
+            error_code=CASE WHEN ?1 THEN error_code ELSE 'legacy_rollback_verified' END,
+            identity_json=?2,sidecars_json=?3
+            WHERE {LEGACY} AND i.id=?4 AND i.command_id=?5 AND i.old_path=?6 AND i.new_path=?7
+              AND i.series_id IS ?8 AND i.movie_id IS ?9 AND i.file_id IS ?10 AND i.kind=?11
+              AND i.state=?12 AND i.identity_json=?13 AND i.sidecars_json=?14"),
+            params![i64::from(forward), serde_json::to_string(&journal.ident).map_err(|_| bad())?,
+                serde_json::to_string(&journal.sidecars).map_err(|_| bad())?, journal.id,
+                journal.command_id.as_str(), journal.old.as_str(), journal.new.as_str(),
+                journal.series_id, journal.movie_id, journal.file_id,
+                if journal.kind == Kind::Dir { "folder" } else { "file" },
+                state.as_str(), identity, sidecars]).await?;
         if moved != 1 {
             return Ok(Some(LegacyRefusal::NotLegacy));
         }
-        if action == LegacyAction::RollForward
+        if forward && state == "failed"
             && tx
                 .execute(
                     "UPDATE rename_commands SET items_failed=items_failed-1 WHERE id=? AND items_failed>0",
@@ -431,7 +463,10 @@ pub(super) async fn inventory(
         .get(0)?;
     let mut rows = c
         .query(
-            &format!("{SELECT} WHERE {LEGACY} AND {scope} ORDER BY i.id LIMIT ?2 OFFSET ?3"),
+            &format!(
+                "{} WHERE {LEGACY} AND {scope} ORDER BY i.id LIMIT ?2 OFFSET ?3",
+                select()
+            ),
             params![media, i64::from(q.limit), i64::from(q.offset)],
         )
         .await?;
@@ -470,7 +505,7 @@ pub(super) async fn recover(
     let mut items = vec![];
     for id in &input.item_ids {
         let row = c
-            .query(&format!("{SELECT} WHERE i.id=?"), [*id])
+            .query(&format!("{} WHERE i.id=?", select()), [*id])
             .await?
             .next()
             .await?
@@ -480,9 +515,11 @@ pub(super) async fn recover(
         items.push(assess(&c, record).await?);
     }
     let mut report = vec![];
-    for (mut item, journal) in items {
-        if let (false, Some(action), Some(journal)) = (input.dry_run, item.action, journal) {
-            apply(&db, &guard, &mut item, journal, action).await?;
+    for (mut item, admission) in items {
+        if let (false, Some(action), Some((journal, original))) =
+            (input.dry_run, item.action, admission)
+        {
+            apply(&db, &guard, &mut item, journal, action, original).await?;
         }
         report.push(item);
     }

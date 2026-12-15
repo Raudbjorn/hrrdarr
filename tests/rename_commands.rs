@@ -1980,6 +1980,71 @@ async fn repeated_unlink_recreate_does_not_transfer_rename_authority() -> R {
 }
 
 #[tokio::test]
+async fn planned_legacy_rename_requires_explicit_proof_without_charging_a_failure() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    let (old, new) = (s.s("film/old.mkv"), s.s("film/new.mkv"));
+    seed_movie(&c, 1, "Film", &s.s("film"), Some((1, &old))).await;
+    s.write("film/old.mkv");
+    s.write("film/old.srt");
+    let identity = |path: &str| {
+        let m = std::fs::metadata(path).unwrap();
+        json!({"dev":m.dev() as i64,"ino":m.ino() as i64})
+    };
+    let side = json!([{"old":s.s("film/old.srt"),"new":s.s("film/new.srt"),
+        "ident":identity(&s.s("film/old.srt"))}]);
+    plant_journal(
+        &c,
+        1,
+        true,
+        1,
+        false,
+        Some(1),
+        (&old, &new),
+        &identity(&old),
+        side,
+    )
+    .await;
+    std::fs::rename(&old, &new)?;
+    const ROUTE: &str = "/api/v1/rename/legacy-recovery";
+    let selection = |dry_run: bool| Some(json!({"item_ids":[1],"dry_run":dry_run}));
+    assert_eq!(api.ok("GET", ROUTE, None, 200).await["total"], 1);
+    worker(&db, &api).await.shutdown().await;
+    assert_eq!(path_of(&c, "movie_files", 1).await, old);
+    assert!(s.exists("film/old.srt"));
+    let dry = api.ok("POST", ROUTE, selection(true), 200).await;
+    assert_eq!(dry["items"][0]["action"], "roll_forward");
+    assert_eq!(dry["items"][0]["items_failed_delta"], 0);
+    assert_eq!(dry["items"][0]["reopened"], false);
+    // A changed sidecar identity must block even an explicit request.
+    std::fs::rename(s.s("film/old.srt"), s.s("film/saved.srt"))?;
+    s.write("film/old.srt");
+    let refused = api.ok("POST", ROUTE, selection(false), 200).await;
+    assert_eq!(refused["items"][0]["refusal"], "layout_conflict");
+    std::fs::rename(s.s("film/old.srt"), s.s("film/unrelated.srt"))?;
+    std::fs::rename(s.s("film/saved.srt"), s.s("film/old.srt"))?;
+    let applied = api.ok("POST", ROUTE, selection(false), 200).await;
+    assert_eq!(applied["items"][0]["reopened"], true);
+    assert_eq!(applied["items"][0]["items_failed_delta"], 0);
+    assert!(s.exists("film/old.srt"));
+    let repeated = api.ok("POST", ROUTE, selection(false), 200).await;
+    assert_eq!(repeated["items"][0]["refusal"], "not_legacy");
+    for _ in 0..2 {
+        worker(&db, &api).await.shutdown().await;
+        assert_eq!(path_of(&c, "movie_files", 1).await, new);
+        assert!(s.exists("film/new.srt"));
+        assert_eq!(event_total(&api).await, 1);
+        let row = c
+            .query("SELECT items_failed,items_renamed FROM rename_commands", ())
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        assert_eq!((row.get::<i64>(0)?, row.get::<i64>(1)?), (0, 1));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn explicit_legacy_reopening_seals_the_observed_file_before_worker_recovery() -> R {
     let (_lock, s, db, c, api) = setup().await?;
     let (old, new) = (s.s("film/old.mkv"), s.s("film/new.mkv"));
