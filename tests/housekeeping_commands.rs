@@ -176,7 +176,7 @@ async fn seed(
         ).replace("VALUES('", &format!("VALUES('clean_up_recycle_bin','{domain}','manual',{},'", if status == "succeeded" { "'not_configured'" } else { "NULL" })),
         "rename_commands" => format!(
             "INSERT INTO rename_commands(name,media_type,{common})"
-        ).replace("VALUES('", &format!("VALUES('{}','{domain}',", if domain == "tv" { "rename_series" } else { "rename_movie" })),
+        ).replace("VALUES('", &format!("VALUES('{}','{domain}','", if domain == "tv" { "rename_series" } else { "rename_movie" })),
         other => panic!("unknown table {other}"),
     };
     c.execute(&sql, ())
