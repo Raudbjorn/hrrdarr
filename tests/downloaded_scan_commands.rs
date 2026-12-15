@@ -1469,7 +1469,10 @@ async fn restarted_cleanup_retains_replaced_children_and_move_quarantine() {
     let name = "Harbor.2020.1080p.WEB-DL.flv";
     write(&source.join(name), &payload(20));
     let child = source.join("Subs");
-    let original = source.join("Original");
+    // A similar prefix does not make an inventoried directory a private quarantine.
+    let original = source.join(".hrrdarr-move-notes");
+    let unproven = source.join(format!(".hrrdarr-move-{}", Uuid::new_v4()));
+    std::fs::create_dir(&unproven).unwrap();
     std::fs::create_dir(&child).unwrap();
     std::fs::create_dir(&original).unwrap();
     let c = h.db.connect().await.unwrap();
@@ -1530,6 +1533,7 @@ async fn restarted_cleanup_retains_replaced_children_and_move_quarantine() {
     assert!(!original.exists());
     assert!(child.is_dir());
     assert!(quarantine.is_dir());
+    assert!(unproven.is_dir());
     assert_eq!(std::fs::read(library.join(name)).unwrap(), payload(20));
     assert_eq!(
         h.count("SELECT count(*) FROM import_history", vec![]).await,
@@ -1620,4 +1624,34 @@ async fn worker_restart_during_an_import_settles_the_same_operation_once_without
     );
     assert!(!film.exists());
     h.stop_worker().await;
+}
+
+#[tokio::test]
+async fn retained_observation_schedules_health_without_a_tracked_receipt() {
+    let h = Harness::new().await;
+    h.library().await;
+    let source = h.dir("cleanup-health/Harbor.2020.1080p.WEB-DL");
+    write(&source.join("Harbor.2020.1080p.WEB-DL.flv"), &payload(20));
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("movies", id, &source, "move").await.0, 202);
+    let (_, client) = providers::router_with_refresh(h.db.clone(), None);
+    let metadata = Arc::new(
+        MetadataClient::with_origins("http://127.0.0.1:1/", "http://127.0.0.1:1/").unwrap(),
+    );
+    let driver = commands::start_driven_with_metadata(h.db.clone(), client, metadata)
+        .await
+        .unwrap();
+    let c = h.db.connect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while h.count("SELECT count(*) FROM downloaded_scan_children WHERE disposition='imported'", vec![]).await == 0 {
+            if !driver.step().await.unwrap() { tokio::time::sleep(Duration::from_millis(100)).await; }
+        }
+        // Stop after the import and force observation itself to settle cleanup.
+        std::fs::rename(&source,source.with_file_name("kept")).unwrap();
+        c.execute("UPDATE health_checks SET due_at=NULL,pending_reasons=0 WHERE scope='movies' AND check_key='remote_path_mapping'",()).await.unwrap();
+        while h.count("SELECT count(*) FROM downloaded_scan_commands WHERE cleanup_state='retained'",vec![]).await == 0 {
+            if !driver.step().await.unwrap() { tokio::time::sleep(Duration::from_millis(100)).await; }
+        }
+    }).await.unwrap();
+    assert_eq!(h.count("SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key='remote_path_mapping' AND due_at<=unixepoch() AND pending_reasons & 8 != 0",vec![]).await,1);
 }

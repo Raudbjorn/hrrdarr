@@ -316,7 +316,7 @@ failed child), one checkpoint per worker turn, before the parent settles:
    parent and root identities are re-checked; only directories matching the exact path and
    generation of a published
    inventory directory, or an imported child's `.hrrdarr-move-{operation}` directory matched by
-   name **and** its journal-recorded identity, are entered; each is removed with `rmdir`
+   name **and** its journal-recorded generation, device and inode, are entered; each is removed with `rmdir`
    semantics (`AT_REMOVEDIR`) only after its own contents were pruned, so the kernel refuses any
    non-empty directory. No file is ever removed, nothing unknown is entered, nothing above the
    scanned folder is touched. The scanned folder itself is removed last if it became empty.
@@ -346,7 +346,11 @@ nothing to recover is `409 downloaded_scan_cleanup_resume_not_required`; unknown
 the other domain `404`. The worker consumes the request once, before cancellation handling, and
 re-runs the same anchored walk. An absent scanned folder under the **same** parent with no
 replacement is then reconciled as `complete` (the earlier attempt removed it); on a first attempt
-an absent folder is `identity_changed`. A second uncertain failure needs another generation.
+an absent folder is `identity_changed`. Pre-0100 inventories and intents without the recorded
+root and parent generations settle as `retained` with `identity_changed` even if the folder is
+absent. A private move directory without its own journaled generation stays in place. Ordinary
+inventory names such as `.hrrdarr-move-notes` use the inventory generation check.
+A second uncertain failure needs another generation.
 
 Every cleanup transition that is effectful or settles (intent, settlement, uncertain failure)
 invalidates the domain's `remote_path_mapping` Health generation in the same transaction (an

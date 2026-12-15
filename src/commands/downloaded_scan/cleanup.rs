@@ -202,7 +202,7 @@ async fn observe(c: &Connection, claim: &ScanClaim, key: &str, s: State) -> Resu
             )
             .await?;
         if changed_rows == 1 && cleanup_state == "retained" {
-            changed(&tx, s.media).await?;
+            signal(&tx, s.media, crate::health::PathDiagnosticChange::Completion).await?;
         }
         Ok(changed_rows)
     }
@@ -230,7 +230,8 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
         if relative
             .rsplit('/')
             .next()
-            .is_some_and(|name| name.starts_with(".hrrdarr-move-"))
+            .and_then(|name| name.strip_prefix(".hrrdarr-move-"))
+            .is_some_and(|name| Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name))
         {
             continue; // A private move directory always needs its own operation's proof.
         }
