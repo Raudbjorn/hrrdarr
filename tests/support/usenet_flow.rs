@@ -137,7 +137,12 @@ async fn remote(
     match uri.path() {
         "/shows/en/101" => axum::Json(json!({"tvdbId":101,"title":"Harbor","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","runtime":45,"airDate":"2020-01-01","airDateUtc":"2020-01-01T00:00:00Z","absoluteEpisodeNumber":1}]})).into_response(),
         "/movie/201" => axum::Json(json!({"tmdbId":201,"title":"Harbor","year":2020,"runtime":100,"digitalRelease":"2020-01-01T00:00:00Z"})).into_response(),
-        "/getnzb/1.nzb"|"/getnzb/2.nzb"=>"<nzb><file><segments><segment bytes='1' number='1'>sample@invalid</segment></segments></file></nzb>".into_response(),
+        "/getnzb/1.nzb"|"/getnzb/2.nzb"=>{
+            // Both domains must retain the indexer locator on fetch. The multipart
+            // assertion below independently guards against forwarding it to DSM.
+            assert_eq!(q.get("apikey").map(String::as_str),Some("PRIVATE_RSS_LOCATOR"));
+            "<nzb><file><segments><segment bytes='1' number='1'>sample@invalid</segment></segments></file></nzb>".into_response()
+        }
         path if path.starts_with("/webapi/")=>dsm_request(&s,path,&body),
         "/sabnzbd/api" => {
             assert_eq!(q.get("output").map(String::as_str), Some("json"));

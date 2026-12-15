@@ -366,7 +366,15 @@ pub(super) async fn submit_inner(
                 hash: job.item.hash,
             });
         }
-        let bytes = op.get(&prepared.url, &[]).await?;
+        // The bounded transport accepts query-free endpoints. Keep Newznab's
+        // locator parameters on the indexer GET only, never on the DSM upload.
+        let mut locator = url::Url::parse(&prepared.url).map_err(|_| QbitError::InvalidRequest)?;
+        let query = locator
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect::<Vec<_>>();
+        locator.set_query(None);
+        let bytes = op.get(locator.as_str(), &query).await?;
         validate_nzb(&bytes)?;
         wire.prepare_destination(&configured.category, &token)
             .await?;
