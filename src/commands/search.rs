@@ -214,7 +214,8 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
                    WHERE f.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
                      THEN p.revision IS NOT f.recovery_policy_revision
                      ELSE (p.provider_revision=r.client_revision AND p.revision=f.policy_revision AND p.retry=1) IS NOT TRUE END),
-                 EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id)
+                 EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id),
+                 EXISTS (SELECT 1 FROM wanted_tv_scopes WHERE command_id=search_commands.id)
                FROM search_commands WHERE id=?",
             [command.id.to_string()],
         )
@@ -225,6 +226,10 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
     // A policy edit can stop a pending grab, but cannot revoke an observed receipt.
     if command.selected_candidate_status.as_deref() != Some("observed") && !stored.get::<bool>(1)? {
         return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+    }
+    if stored.get::<bool>(3)? && !crate::wanted::scope_still_eligible(c, command.id, now()?).await?
+    {
+        return Err(Error(StatusCode::CONFLICT, "target_changed"));
     }
     if (stored.get::<bool>(2)? && !super::failures::eligible(c, &command.target, now()?).await?)
         || identity(c, &command.target).await? != stored.get::<String>(0)?
@@ -946,6 +951,7 @@ async fn wanted_receipt(
 /// admitted. `skip_active` omits targets that already have an active search command.
 /// `select` returns targets in admission order (Wanted: oldest-searched-first); duplicates
 /// keep their first position, and children are admitted, claimed and returned in that order.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn admit_wanted<F>(
     db: &Database,
@@ -955,6 +961,35 @@ pub(crate) async fn admit_wanted<F>(
     source: rss::RssTargetInput,
     priority: CommandPriority,
     skip_active: bool,
+    select: F,
+) -> Result<WantedAdmission>
+where
+    F: AsyncFnOnce(&Connection, i64) -> Result<Vec<i64>>,
+{
+    admit_wanted_scoped(
+        db,
+        client,
+        request_id,
+        digest,
+        source,
+        priority,
+        skip_active,
+        None,
+        select,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_wanted_scoped<F>(
+    db: &Database,
+    client: &RefreshClient,
+    request_id: Uuid,
+    digest: [u8; 32],
+    source: rss::RssTargetInput,
+    priority: CommandPriority,
+    skip_active: bool,
+    scope: Option<crate::wanted::TvScope>,
     select: F,
 ) -> Result<WantedAdmission>
 where
@@ -1091,6 +1126,10 @@ where
             let ordinal = u16::try_from(ordinal).map_err(|_| bad())?;
             let command_id = ordered_child_id(request_id, &digest, media, *id, ordinal);
             insert(&tx, command_id, mode, &target, &captured, source, priority, timestamp).await?;
+            if let Some(scope)=scope{
+                tx.execute("INSERT INTO wanted_tv_scopes(command_id,series_id,season,kind) VALUES(?,?,?,?)",
+                    params![command_id.to_string(),scope.series_id,scope.season,match scope.kind{crate::wanted::WantedKind::Missing=>"missing",crate::wanted::WantedKind::Cutoff=>"cutoff"}]).await?;
+            }
             children.push(WantedChild { target, command_id });
         }
         // Same transaction as the children: either the whole admission and its receipt exist, or

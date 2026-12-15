@@ -331,6 +331,7 @@ pub fn render() -> String {
         crate::wanted::WantedPage<crate::wanted::MovieWantedItem>,
         crate::wanted::WantedSearchInput,
         crate::wanted::WantedSearchReceipt,
+        crate::wanted::WantedProgress,
         crate::calendar::CalendarQuery,
         crate::calendar::CalendarFeedQuery,
         crate::calendar::CalendarPage<crate::calendar::TvCalendarEntry>,

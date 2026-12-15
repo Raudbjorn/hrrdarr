@@ -1747,3 +1747,112 @@ async fn native_last_search_records_dispatch_with_caught_failure_never_admission
     assert_eq!(ids(&movies), [2, 1], "{movies}");
     assert!(item_by_id(&movies, 1)["last_search_time"].is_string());
 }
+
+#[tokio::test]
+async fn series_and_season_capture_monitored_aired_members_and_keep_group_progress() {
+    let app = app().await;
+    seed(&app).await;
+    let (indexer, client) = providers(&app).await;
+    let c = app.db.connect().await.unwrap();
+    // Keep the boundary deterministic on loaded hosts and give the disabled season an aired member.
+    c.execute_batch("UPDATE episodes SET air_date_utc='2099-01-01T00:00:00Z' WHERE id=17;
+        INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc) VALUES(20,1,2,3,'Other season',1,'2019-02-03T00:00:00Z');").await.unwrap();
+    let key = uuid::Uuid::new_v4().to_string();
+    let body = search_body(
+        &key,
+        "missing",
+        json!({"kind":"season","series_id":1,"season":1}),
+        &indexer,
+        &client,
+    );
+    let (status, v) = request(
+        &app.base,
+        "POST",
+        "/api/v1/movies/wanted/search",
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, 400, "{v}");
+    let (status, season) = request(&app.base, "POST", TV, Some(body.clone())).await;
+    assert_eq!(status, 202, "{season}");
+    assert_eq!(
+        command_targets(&season),
+        [("episode".into(), 1), ("episode".into(), 18)]
+    );
+    let series = search_body(
+        &uuid::Uuid::new_v4().to_string(),
+        "missing",
+        json!({"kind":"series","series_id":1}),
+        &indexer,
+        &client,
+    );
+    let (status, group) = request(&app.base, "POST", TV, Some(series)).await;
+    assert_eq!(status, 202, "{group}");
+    assert_eq!(counts(&group), (Some(3), Some(2), Some(1)));
+    assert_eq!(command_targets(&group), [("episode".into(), 5)]);
+    c.execute(
+        "UPDATE seasons SET monitored=0 WHERE series_id=1 AND number=1",
+        (),
+    )
+    .await
+    .unwrap();
+    let (code, replay) = request(&app.base, "POST", TV, Some(body)).await;
+    assert_eq!(code, 202, "{replay}");
+    assert_eq!(replay["commands"], season["commands"]);
+    let path = format!("{TV}/{key}");
+    let progress = get(&app.base, &path).await;
+    assert_eq!(progress["commands"].as_array().unwrap().len(), 2);
+    assert!(
+        progress["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["status"] == "queued")
+    );
+    assert_eq!(
+        request(
+            &app.base,
+            "GET",
+            &format!("/api/v1/movies/wanted/search/{key}"),
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    let command = season["commands"][0]["command_id"].as_str().unwrap();
+    assert!(
+        c.execute("DELETE FROM wanted_tv_scopes WHERE command_id=?", [command])
+            .await
+            .is_err()
+    );
+    let (status, v) = request(
+        &app.base,
+        "POST",
+        &format!("/api/v1/search/commands/{command}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    c.execute("DELETE FROM search_commands WHERE status='cancelled'", ())
+        .await
+        .unwrap();
+    let after = get(&app.base, &path).await;
+    assert!(
+        after["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == command && r["status"].is_null())
+    );
+    let cutoff = search_body(
+        &uuid::Uuid::new_v4().to_string(),
+        "cutoff",
+        json!({"kind":"series","series_id":4}),
+        &indexer,
+        &client,
+    );
+    let (status, v) = request(&app.base, "POST", TV, Some(cutoff)).await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(command_targets(&v), [("episode".into(), 15)]);
+}

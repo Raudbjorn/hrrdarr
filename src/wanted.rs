@@ -2,7 +2,7 @@
 //! GET reads count, page and diagnostics from one read transaction with one captured clock; it
 //! performs no writes, filesystem checks or provider requests. File presence is the active DB
 //! association (retired replacement files do not count). Wanted searches admit ordinary durable
-//! user-search commands through `commands::search::admit_wanted`.
+//! user-search commands through `commands::search::admit_wanted_scoped`.
 use crate::{
     api::{ApiErrorEnvelope, MediaDomain},
     commands::{self, CommandPriority, search::MAX_WANTED_TARGETS},
@@ -17,7 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use libsql::{Connection, TransactionBehavior};
+use libsql::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -264,7 +264,16 @@ pub struct MovieWantedItem {
 pub enum WantedSelection {
     /// Explicit targets (episode IDs on TV routes, movie IDs on movie routes), searched even
     /// when unmonitored or already being searched. Duplicates are removed before bounds.
-    Ids { ids: Vec<i64> },
+    Ids {
+        ids: Vec<i64>,
+    },
+    Series {
+        series_id: i64,
+    },
+    Season {
+        series_id: i64,
+        season: u16,
+    },
     /// Every current member of the list under this filter, captured at admission. Targets
     /// with an active search command are skipped and counted.
     All {
@@ -336,10 +345,96 @@ pub fn router(db: Arc<Database>, client: RefreshClient) -> Router {
             "/api/v1/movies/wanted/search",
             post(|s, q, b| search(s, q, b, Movies)),
         )
+        .route(
+            "/api/v1/tv/wanted/search/{id}",
+            get(|s, p| progress(s, p, Tv)),
+        )
+        .route(
+            "/api/v1/movies/wanted/search/{id}",
+            get(|s, p| progress(s, p, Movies)),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(axum::middleware::from_fn(deadline))
         .with_state(Context { db, client })
 }
+#[derive(Serialize, ts_rs::TS)]
+pub struct WantedProgressItem {
+    pub id: Uuid,
+    pub target: MediaTarget,
+    pub status: Option<commands::CommandStatus>,
+    pub error_code: Option<String>,
+    pub fetched: Option<i64>,
+    pub candidate_status: Option<String>,
+}
+#[derive(Serialize, ts_rs::TS)]
+pub struct WantedProgress {
+    pub request_id: Uuid,
+    pub media_type: MediaDomain,
+    pub expires_at: i64,
+    pub commands: Vec<WantedProgressItem>,
+}
+
+// Read all <=1024 admitted targets in a single snapshot. Pruned command history
+// is distinct from queued work and never loses the original membership.
+async fn progress(
+    State(ctx): State<Context>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    media: MediaDomain,
+) -> Result<Json<WantedProgress>> {
+    let request_id = Uuid::parse_str(&id).map_err(|_| invalid("Invalid Wanted request ID"))?;
+    let c = ctx.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::ReadOnly)
+        .await?;
+    let found=tx.query("SELECT expires_at,admitted FROM wanted_search_receipts WHERE request_id=? AND media_type=? AND expires_at>?",
+        params![request_id.to_string(),domain_name(media),clock()?]).await?.next().await?;
+    let Some(found) = found else {
+        return Err(Error(
+            StatusCode::NOT_FOUND,
+            "wanted_receipt_unavailable",
+            "Wanted search receipt expired or unavailable",
+        ));
+    };
+    let expires_at = found.get(0)?;
+    let count = found.get::<i64>(1)?;
+    let mut rows=tx.query("SELECT t.command_id,t.target_id,c.status,c.error_code,c.fetched,r.status
+        FROM wanted_search_receipt_targets t LEFT JOIN search_commands c ON c.id=t.command_id AND c.media_type=?
+        LEFT JOIN search_results s ON s.command_id=c.id AND s.selected_candidate_id IS NOT NULL
+        LEFT JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE t.request_id=? ORDER BY t.command_id LIMIT ?",
+        params![domain_name(media),request_id.to_string(),MAX_WANTED_TARGETS as i64+1]).await?;
+    let mut commands = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let target = match media {
+            MediaDomain::Tv => MediaTarget::Episode(row.get(1)?),
+            MediaDomain::Movies => MediaTarget::Movie(row.get(1)?),
+        };
+        commands.push(WantedProgressItem {
+            id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| state_invalid())?,
+            target,
+            status: row
+                .get::<Option<String>>(2)?
+                .as_deref()
+                .map(commands::CommandStatus::parse)
+                .transpose()
+                .map_err(|_| state_invalid())?,
+            error_code: row.get(3)?,
+            fetched: row.get(4)?,
+            candidate_status: row.get(5)?,
+        });
+    }
+    drop(rows);
+    if commands.len() as i64 != count {
+        return Err(state_invalid());
+    }
+    tx.commit().await?;
+    Ok(Json(WantedProgress {
+        request_id,
+        media_type: media,
+        expires_at,
+        commands,
+    }))
+}
+
 async fn deadline(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     match tokio::time::timeout(REQUEST_DEADLINE, next.run(request)).await {
         Ok(response) => response,
@@ -990,6 +1085,102 @@ async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Vec<i64>> {
     }
     Ok(ids)
 }
+#[derive(Clone, Copy)]
+pub(crate) struct TvScope {
+    pub series_id: i64,
+    pub season: Option<i64>,
+    pub kind: WantedKind,
+}
+
+// Restrict whole-series/season expansion independently of the list's display filters.
+// A series-scoped search must never inherit explicit individual-ID monitoring overrides.
+async fn scoped_targets(
+    c: &Connection,
+    scope: TvScope,
+    indexer: Uuid,
+    now: i64,
+    member: Option<i64>,
+) -> Result<Vec<i64>> {
+    let filter = Filter {
+        media: MediaDomain::Tv,
+        kind: scope.kind,
+        monitored: WantedMonitored::Monitored,
+        availability: WantedAvailability::All,
+    };
+    let ranks = ranks_cte(c, filter.media, filter.kind).await?;
+    let from = from(filter.media);
+    let membership = membership_sql(&filter, now);
+    let order = oldest_first_sql(filter.media);
+    // During dispatch a newly prepared candidate may be this very command's.
+    // The submission path independently checks all conflicting owners under its writer.
+    let sql=format!("{ranks} SELECT e.id {from}
+        WHERE s.id=?1 AND (?2 IS NULL OR e.season=?2) AND s.monitored=1 AND se.monitored=1 AND e.monitored=1
+          AND {TV_AIRED_END}<={now} AND {membership}
+          AND (NOT EXISTS(SELECT 1 FROM provider_scope_tags pt WHERE pt.provider_id=?3 AND pt.media_type='tv')
+            OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
+                WHERE pt.provider_id=?3 AND pt.media_type='tv' AND st.series_id=s.id))
+          AND ((?4 IS NOT NULL AND e.id=?4) OR (?4 IS NULL AND NOT EXISTS(
+            SELECT 1 FROM rss_candidate_episodes ce JOIN rss_candidates owner ON owner.id=ce.candidate_id
+            WHERE ce.episode_id=e.id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention')
+              AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id AND f.replacement IN ('admitted','released'))
+              AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete')
+              AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))))
+        {order} LIMIT ?5");
+    let mut rows = c
+        .query(
+            &sql,
+            params![
+                scope.series_id,
+                scope.season,
+                indexer.to_string(),
+                member,
+                MAX_WANTED_TARGETS as i64 + 1
+            ],
+        )
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(r) = rows.next().await? {
+        ids.push(r.get(0)?)
+    }
+    Ok(ids)
+}
+
+pub(crate) async fn scope_still_eligible(
+    c: &Connection,
+    command: Uuid,
+    now: i64,
+) -> std::result::Result<bool, commands::Error> {
+    let Some(row) = c
+        .query(
+            "SELECT w.series_id,w.season,w.kind,c.indexer_id,c.requested_episode_id
+        FROM wanted_tv_scopes w JOIN search_commands c ON c.id=w.command_id WHERE w.command_id=?",
+            [command.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(false);
+    };
+    let kind = match row.get::<String>(2)?.as_str() {
+        "missing" => WantedKind::Missing,
+        "cutoff" => WantedKind::Cutoff,
+        _ => return Ok(false),
+    };
+    let scope = TvScope {
+        series_id: row.get(0)?,
+        season: row.get(1)?,
+        kind,
+    };
+    let indexer = Uuid::parse_str(&row.get::<String>(3)?)
+        .map_err(|_| command_error("invalid_command_request"))?;
+    let id = row.get::<i64>(4)?;
+    Ok(!scoped_targets(c, scope, indexer, now, Some(id))
+        .await
+        .map_err(|e| commands::Error(e.0, e.1))?
+        .is_empty())
+}
+
 /// Explicit selections are admitted oldest-searched-first too. Unknown IDs order as never
 /// searched and still fail admission as a whole (`target_changed`).
 async fn order_explicit(c: &Connection, media: MediaDomain, ids: &[i64]) -> Result<Vec<i64>> {
@@ -1040,7 +1231,23 @@ async fn search(
     if !(1..=MAX_SAFE_ID).contains(&input.indexer_revision) {
         return Err(command_error("invalid_command_request"));
     }
+    let mut scope = None;
     let (selection, skip_active, filter) = match &input.selection {
+        WantedSelection::Series { series_id } | WantedSelection::Season { series_id, .. } => {
+            if media != MediaDomain::Tv || !(1..=MAX_SAFE_ID).contains(series_id) {
+                return Err(command_error("invalid_command_request"));
+            }
+            let season = match &input.selection {
+                WantedSelection::Season { season, .. } => Some(i64::from(*season)),
+                _ => None,
+            };
+            scope = Some(TvScope {
+                series_id: *series_id,
+                season,
+                kind: input.kind,
+            });
+            (serde_json::json!(&input.selection), true, None)
+        }
         WantedSelection::Ids { ids } => {
             let unique: BTreeSet<i64> = ids.iter().copied().collect();
             if unique.is_empty() || unique.iter().any(|id| !(1..=MAX_SAFE_ID).contains(id)) {
@@ -1102,7 +1309,7 @@ async fn search(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
-        WantedSelection::All { .. } => Vec::new(),
+        _ => Vec::new(),
     };
     let source = commands::rss::RssTargetInput {
         media_type: media,
@@ -1112,7 +1319,7 @@ async fn search(
         client_id: None,
         client_revision: None,
     };
-    let admission = commands::search::admit_wanted(
+    let admission = commands::search::admit_wanted_scoped(
         &ctx.db,
         &ctx.client,
         input.request_id,
@@ -1120,11 +1327,15 @@ async fn search(
         source,
         input.priority,
         skip_active,
-        async move |c: &Connection, now: i64| match filter {
-            None => order_explicit(c, media, &explicit)
+        scope,
+        async move |c: &Connection, now: i64| match (scope, filter) {
+            (Some(scope), _) => scoped_targets(c, scope, input.indexer_id, now, None)
+                .await
+                .map_err(|e| commands::Error(e.0, e.1)),
+            (_, None) => order_explicit(c, media, &explicit)
                 .await
                 .map_err(|error| commands::Error(error.0, error.1)),
-            Some(filter) => capture(c, filter, now)
+            (_, Some(filter)) => capture(c, filter, now)
                 .await
                 .map_err(|error| commands::Error(error.0, error.1)),
         },
