@@ -65,6 +65,19 @@ try{
  await staleRead.waitFor({state:'detached'});
  console.log('PASS controlled page two read failure preserved both domains and recovered');
  await allIssues.uncheck();await idle(health);
+ // A failed change to the cross-page filter must keep page two readable under its own heading.
+ await coverage.getByRole('button',{name:'Next checks'}).click();await idle(health);
+ const pageTwo=await coverage.getByRole('article').allTextContents();
+ assert.ok(pageTwo.length);
+ await page.route(laterPage,route=>route.fulfill({status:503,json:{error:{code:'owned',message:'Page two unavailable'}}}));
+ await allIssues.check();await staleRead.waitFor();
+ assert.equal(await coverage.getByRole('heading',{name:'All checks',exact:true}).count(),1);
+ assert.equal(await coverage.getByText(/^Page 2 of /).count(),1);
+ assert.deepEqual(await coverage.getByRole('article').allTextContents(),pageTwo);
+ await page.unroute(laterPage);await refresh();await staleRead.waitFor({state:'detached'});
+ await coverage.getByRole('heading',{name:'Issues and failed checks',exact:true}).waitFor();
+ for(const domain of ['tv','movies'])await communicationRow(domain).waitFor();
+ await allIssues.uncheck();await idle(health);
  // Check exact UI membership on every page against the migration inventory.
  for(const scope of ['all','tv','movies']){
   if(scope!=='all')await showScope(scope);

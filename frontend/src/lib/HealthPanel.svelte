@@ -19,13 +19,12 @@
     const label=key.check_key.replaceAll('_',' ').replace(/\brss\b/g,'RSS');
     return `${scopeNames[key.scope]} · ${label}`;
   }
-  let issuesOnly=$state(true);
+  let issuesOnly=$state(true), displayedIssuesOnly=$state(true);
   let coverageHeading = $state<HTMLHeadingElement>();
   let focusPageVersion = -1;
   function checkPage(next:number) {
     focusPageVersion=version+1;
     offset=next;
-    snapshot=null;
     changed();
   }
   const date=(value:number|null)=>value===null?'Not recorded':new Date(value*1000).toLocaleString();
@@ -39,7 +38,7 @@
     return check.evaluation==='current' ? 3 : 2;
   }
   const orderedChecks=$derived((snapshot?.checks ?? [])
-    .filter(check=>!issuesOnly || priority(check)<=1)
+    .filter(check=>!displayedIssuesOnly || priority(check)<=1)
     .sort((a,b)=>priority(a)-priority(b)));
   function tokenStatus(admission:HealthAdmission){
     if(!snapshot||snapshotError)return 'Unverified — refresh the requested checks.';
@@ -60,7 +59,7 @@
     reading=false;
     if(!alive)return;
     if(ticket!==version||!active||document.hidden){if(active&&!document.hidden)void refresh();return;}
-    if(health.ok){snapshot=health.data;snapshotError='';}else snapshotError=health.error;
+    if(health.ok){snapshot=health.data;displayedIssuesOnly=issuesOnly;snapshotError='';}else snapshotError=health.error;
     requestObservation=observed?.ok?observed.data:null;requestReadError=observed&&!observed.ok?observed.error:'';
     if(commands.ok){history=commands.data;historyError='';}else historyError=commands.error;
     if(events.ok){transitions=events.data;gap=gap||events.data.gap;transitionError='';}else transitionError=events.error;
@@ -116,11 +115,11 @@
   {#if snapshotError}<p role="alert">Health read failed: {snapshotError}. Retained observations may be stale.</p>{/if}
   {#if !snapshot}<p>{reading?'Reading health…':'No health snapshot loaded.'}</p>{:else}
     <section aria-label="Registered check coverage">
-      <h2 bind:this={coverageHeading} tabindex="-1">{issuesOnly ? (scope==='all' ? 'Issues and failed checks' : scopeNames[scope]+' issues and failed checks') : scopeNames[scope]}</h2>
+      <h2 bind:this={coverageHeading} tabindex="-1">{displayedIssuesOnly ? (scope==='all' ? 'Issues and failed checks' : scopeNames[scope]+' issues and failed checks') : scopeNames[scope]}</h2>
       <p>{snapshot.summary.current} of {snapshot.summary.total} checks current.
         {snapshot.summary.failed} failed to run, {snapshot.summary.stale} stale, {snapshot.summary.never_run} never evaluated.</p>
     {#if snapshot.summary.total===0}<p>No registered checks in this scope.</p>{:else if !snapshotError&&snapshot.summary.current===snapshot.summary.total&&snapshot.summary.failed===0&&snapshot.summary.non_ok===0}<p>No current issues in registered checks.</p>{/if}
-    {#if issuesOnly}
+    {#if displayedIssuesOnly}
       <p>{snapshot.issues.length} cached issues across this scope.
         {#if snapshot.total>16}Pages are read separately and can change during refresh.{/if}</p>
     {:else if snapshot.summary.non_ok}
@@ -128,12 +127,15 @@
         {#if snapshot.summary.non_ok>snapshot.issues.length}Check other pages or narrow the health scope.{/if}
       </p>
     {/if}
-    {#if !issuesOnly && (snapshot.total>16 || offset>0)}
-      <nav aria-label="Check pages" class="controls">
-        <button disabled={mutating||offset===0} onclick={()=>checkPage(Math.max(0,offset-16))}>Previous checks</button>
-        <button disabled={mutating||offset+16>=snapshot.total||offset>=127} onclick={()=>checkPage(Math.min(127,offset+16))}>Next checks</button>
-        <span>Page {Math.floor(offset/16)+1} of {Math.ceil(snapshot.total/16)}</span>
-      </nav>
+    {#if !displayedIssuesOnly && (snapshot.total>16 || snapshot.offset>0)}
+      {@const pageOffset=snapshot.offset}
+      {#key pageOffset}
+        <nav aria-label="Check pages" class="controls">
+          <button disabled={mutating||issuesOnly||pageOffset===0} onclick={()=>checkPage(Math.max(0,pageOffset-16))}>Previous checks</button>
+          <button disabled={mutating||issuesOnly||pageOffset+16>=snapshot.total||pageOffset>=127} onclick={()=>checkPage(Math.min(127,pageOffset+16))}>Next checks</button>
+          <span>Page {Math.floor(pageOffset/16)+1} of {Math.ceil(snapshot.total/16)}</span>
+        </nav>
+      {/key}
     {/if}
     {#if snapshot.lifecycle.schedule_error}<p role="alert">Scheduler error: {snapshot.lifecycle.schedule_error}</p>{/if}
     <div class="checks">
@@ -160,7 +162,7 @@
           </details>
         </article>
       {:else}
-        {#if !issuesOnly}
+        {#if !displayedIssuesOnly}
           <p>No checks on this page. Scoped summary above covers all registered checks.</p>
         {:else if snapshot.summary.total && snapshot.summary.current!==snapshot.summary.total}
           <p>No cached issues or failed checks to display. Clear the filter to review checks awaiting evaluation.</p>
