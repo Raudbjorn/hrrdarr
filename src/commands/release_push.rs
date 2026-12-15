@@ -1,0 +1,205 @@
+//! External releases are background evidence. An expected target constrains a
+//! decision, never grants a manual-search availability or monitoring exception.
+use super::*;
+use crate::providers::Protocol;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushInput {
+    request_id: Uuid,
+    source: RssTargetInput,
+    target: ReleaseTarget,
+    release: PushRelease,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushRelease {
+    guid: String,
+    title: String,
+    published_at: String,
+    size_bytes: u64,
+    category: u32,
+    download_url: String,
+    seeders: Option<u32>,
+    #[serde(default)]
+    languages: Vec<String>,
+}
+
+pub(crate) fn router(db: Arc<Database>, client: RefreshClient) -> Router {
+    Router::new()
+        .route("/api/v1/release-push", post(push))
+        .layer(DefaultBodyLimit::max(8192))
+        .layer(axum::middleware::from_fn(deadline))
+        .with_state((db, client))
+}
+
+fn text_ok(value: &str, limit: usize) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.len() <= limit
+        && !value.chars().any(char::is_control)
+}
+
+impl PushRelease {
+    fn into_release(
+        self,
+        media: MediaDomain,
+        protocol: Protocol,
+        endpoint: &str,
+    ) -> Result<indexer::Release> {
+        if !text_ok(&self.guid, 2048)
+            || !text_ok(&self.title, 1024)
+            || self.title.contains("://")
+            || self.title.contains('?')
+            || self.title.contains('=')
+            || !(1..=MAX_REVISION as u64).contains(&self.size_bytes)
+            || self.languages.len() > 16
+            || self.languages.iter().any(|s| {
+                !text_ok(s, 40)
+                    || !s
+                        .chars()
+                        .all(|ch| ch.is_alphabetic() || matches!(ch, ' ' | '-'))
+            })
+            || !text_ok(&self.download_url, 4096)
+        {
+            return Err(bad());
+        }
+        let date = chrono::DateTime::parse_from_rfc3339(&self.published_at).map_err(|_| bad())?;
+        if !(0..=now()?).contains(&date.timestamp()) {
+            return Err(bad());
+        }
+        let url = url::Url::parse(&self.download_url).map_err(|_| bad())?;
+        let torrent = protocol == Protocol::Torrent;
+        let magnet_url = if torrent && url.scheme() == "magnet" {
+            // Do not forward caller-supplied auxiliary tracker or web-seed URLs.
+            if url.query_pairs().any(|(k, _)| k != "xt") {
+                return Err(bad());
+            }
+            qbittorrent::magnet_hashes(&self.download_url).map_err(|_| bad())?;
+            Some(self.download_url.clone())
+        } else {
+            let origin = url::Url::parse(endpoint).map_err(|_| bad())?.origin();
+            if !matches!(url.scheme(), "http" | "https")
+                || url.origin() != origin
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.fragment().is_some()
+                || (!torrent && self.seeders.is_some())
+            {
+                return Err(bad());
+            }
+            None
+        };
+        let identifiers = match media {
+            MediaDomain::Tv => indexer::ReleaseIdentifiers::Tv {
+                tvdb_id: None,
+                tvmaze_id: None,
+                tvrage_id: None,
+                tmdb_id: None,
+                imdb_id: None,
+            },
+            MediaDomain::Movies => indexer::ReleaseIdentifiers::Movie {
+                tmdb_id: None,
+                imdb_id: None,
+            },
+        };
+        Ok(indexer::Release {
+            metadata: indexer::ReleaseMetadata {
+                title: Some(self.title),
+                size_bytes: Some(self.size_bytes),
+                published_at: date
+                    .with_timezone(&chrono::Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                categories: vec![self.category],
+                seeders: self.seeders,
+                leechers: None,
+                peers: None,
+                languages: self.languages,
+            },
+            guid: Some(self.guid),
+            download_url: self.download_url,
+            attributes: Default::default(),
+            facts: indexer::ReleaseFacts {
+                identifiers,
+                scene: None,
+                nuked: None,
+                subtitles: vec![],
+                has_subtitles: None,
+                comments_url: None,
+                info_url: None,
+                torrent: torrent.then_some(indexer::TorrentFacts {
+                    info_hash: None,
+                    magnet_url,
+                    download_volume_factor: None,
+                    upload_volume_factor: None,
+                    minimum_ratio: None,
+                    minimum_seed_seconds: None,
+                    internal: None,
+                }),
+            },
+        })
+    }
+}
+
+async fn push(
+    State((db, client)): State<(Arc<Database>, RefreshClient)>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+    input: std::result::Result<Json<PushInput>, JsonRejection>,
+) -> Result<(StatusCode, Json<RssCandidate>)> {
+    q.map_err(|_| bad())?;
+    let PushInput {
+        request_id,
+        source,
+        target,
+        release,
+    } = input.map_err(|_| bad())?.0;
+    let source = source.normalize()?;
+    let valid = match &target {
+        ReleaseTarget::Tv {
+            series_id,
+            episode_ids,
+        } => {
+            source.media_type == MediaDomain::Tv
+                && *series_id > 0
+                && episode_ids.len() == 1
+                && episode_ids[0] > 0
+        }
+        ReleaseTarget::Movies { movie_id } => {
+            source.media_type == MediaDomain::Movies && *movie_id > 0
+        }
+    };
+    if !valid || request_id.is_nil() {
+        return Err(bad());
+    }
+    let mut bytes = serde_json::to_vec(&(source, &target, &release)).map_err(|_| bad())?;
+    let hash = digest(&bytes);
+    bytes.fill(0);
+    let c = connection(&db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome=async {
+        if let Some(r)=tx.query("SELECT request_digest,candidate_id FROM release_push_receipts WHERE request_id=?",[request_id.to_string()]).await?.next().await?{
+            if r.get::<String>(0)?!=hash {return Err(Error(StatusCode::CONFLICT,"release_push_conflict"));}
+            let id=Uuid::parse_str(&r.get::<String>(1)?).map_err(|_|bad())?;
+            return Ok((StatusCode::OK,bounded(public_candidate(&tx,id).await?)?));
+        }
+        if protocol_mismatch(&tx,source).await? {return Err(protocol_rejection());}
+        if !valid_target(&tx,source,IndexerOperation::Rss).await? {return Err(Error(StatusCode::CONFLICT,"provider_changed"));}
+        let config=tx.query("SELECT p.endpoint FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND s.media_type=? AND (EXISTS(SELECT 1 FROM json_each(s.categories) WHERE value=?) OR EXISTS(SELECT 1 FROM json_each(s.anime_categories) WHERE value=?))",params![source.indexer_id.to_string(),domain(source.media_type),i64::from(release.category),i64::from(release.category)]).await?.next().await?.ok_or(Error(StatusCode::CONFLICT,"release_category_mismatch"))?;
+        let protocol=indexer_protocol(&tx,source.indexer_id).await?.ok_or_else(bad)?;
+        let fingerprint=digest(release.guid.as_bytes());
+        let title=release.title.clone();
+        let release=release.into_release(source.media_type,protocol,&config.get::<String>(0)?)?;
+        let identity=super::super::search::identity(&tx,&selected_target(&target)?).await?;
+        let id=Uuid::new_v4();
+        if target_owned(&tx,id,&target).await? {return Err(Error(StatusCode::CONFLICT,"target_conflict"));}
+        let mut operation=crate::search::operation_evidence().map_err(|e|Error(StatusCode::SERVICE_UNAVAILABLE,e.0))?;
+        super::super::search::expire_payloads(&tx).await?;
+        insert_captured(&tx,&client,CaptureSource::Push(source,&target),CapturedRelease{id,fingerprint,title,release},now()?,&mut operation).await?;
+        tx.execute("INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,captured_target_json) VALUES(?,?,?,?)",params![request_id.to_string(),hash,id.to_string(),identity]).await?;
+        Ok((StatusCode::ACCEPTED,bounded(public_candidate(&tx,id).await?)?))
+    }.await;
+    finish(tx, outcome).await
+}

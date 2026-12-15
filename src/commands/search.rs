@@ -251,7 +251,34 @@ pub(super) async fn origin(c: &Connection, id: Uuid) -> Result<CandidateOrigin> 
 }
 pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext> {
     match origin(c, id).await? {
-        CandidateOrigin::Rss => Ok(SearchContext::Rss),
+        CandidateOrigin::Rss => {
+            if let Some(row) = c
+                .query(
+                    "SELECT captured_target_json FROM release_push_receipts WHERE candidate_id=?",
+                    [id.to_string()],
+                )
+                .await?
+                .next()
+                .await?
+            {
+                let captured = row.get::<String>(0)?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&captured).map_err(|_| bad())?;
+                let target = match value["media_type"].as_str() {
+                    Some("movies") => {
+                        MediaTarget::Movie(value["movie_id"].as_i64().ok_or_else(bad)?)
+                    }
+                    Some("tv") => {
+                        MediaTarget::Episode(value["episode_id"].as_i64().ok_or_else(bad)?)
+                    }
+                    _ => return Err(bad()),
+                };
+                if identity(c, &target).await? != captured {
+                    return Err(Error(StatusCode::CONFLICT, "target_changed"));
+                }
+            }
+            Ok(SearchContext::Rss)
+        }
         CandidateOrigin::Search { command_id, .. } => {
             let command = read(c, command_id).await?;
             check_identity(c, &command).await?;
