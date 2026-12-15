@@ -367,15 +367,27 @@ async fn drive(
                     } else {
                         "rename"
                     };
-                    return complete(c, &row, transfer, &retired.targets).await;
+                    return complete(c, &row, transfer, &retired.targets, None).await;
                 }
             }
         }
         _ => return Err(Error::internal()),
     };
     let (r, p, d) = (Arc::clone(&retired), plan.clone(), destination.clone());
-    leased(lease, move || finish_copy(&r, &p, &d, dev, ino)).await?;
-    complete(c, &row, "copy", &retired.targets).await
+    match leased(lease, move || finish_copy(&r, &p, &d, dev, ino)).await? {
+        CopyOutcome::Missing => retain(c, &row, "recycled_copy_missing").await,
+        CopyOutcome::Removed => complete(c, &row, "copy", &retired.targets, None).await,
+        CopyOutcome::BothVerified => {
+            complete(
+                c,
+                &row,
+                "copy",
+                &retired.targets,
+                Some("recycle_source_retained"),
+            )
+            .await
+        }
+    }
 }
 
 /// The retention timestamp changes on publication. A renamed/linked inode must still
@@ -452,15 +464,36 @@ fn transfer(
     }
 }
 
+enum CopyOutcome {
+    Removed,
+    Missing,
+    BothVerified,
+}
+
+fn original_at_checkpoint(retired: &Retired, plan: &Plan) -> Result<fsops::Present> {
+    let Source::Present(original) = retired.source(plan)? else {
+        return Err(source_error(FsError::Missing));
+    };
+    if original.identity != retired.old.bin_identity() {
+        return Err(source_error(FsError::Changed));
+    }
+    Ok(original)
+}
+
 fn finish_copy(
     retired: &Retired,
     plan: &Plan,
     destination: &str,
     dev: u64,
     ino: u64,
-) -> Result<()> {
+) -> Result<CopyOutcome> {
     let Source::Present(copy) = fsops::inspect(destination).map_err(source_error)? else {
-        return Err(source_error(FsError::Missing));
+        let original = original_at_checkpoint(retired, plan)?;
+        let proof = retired.verify(&original)?;
+        proof
+            .recheck(&original_at_checkpoint(retired, plan)?)
+            .map_err(source_error)?;
+        return Ok(CopyOutcome::Missing);
     };
     if !copy.identity.same_inode(dev, ino) {
         return Err(source_error(FsError::Changed));
@@ -468,23 +501,52 @@ fn finish_copy(
     let copied = retired.verify(&copy)?;
     let Source::Present(original) = retired.source(plan)? else {
         // A crash after unlink is distinguishable from a missing or replaced parent.
-        return Ok(());
+        return Ok(CopyOutcome::Removed);
     };
     if original.identity != retired.old.bin_identity() {
         return Err(source_error(FsError::Changed));
     }
     let source = retired.verify(&original)?;
-    // The two reads can be long. Resolve both names through their roots once more
-    // while both verified inodes remain pinned, immediately before unlink.
-    let Source::Present(live_copy) = fsops::inspect(destination).map_err(source_error)? else {
-        return Err(source_error(FsError::Missing));
+    // Resolve both names through their roots after the long reads and again
+    // after a failed unlink, keeping both verified handles pinned throughout.
+    let check_original = || -> Result<fsops::Present> {
+        let live = original_at_checkpoint(retired, plan)?;
+        source.recheck(&live).map_err(source_error)?;
+        Ok(live)
     };
-    let Source::Present(live_original) = retired.source(plan)? else {
-        return Err(source_error(FsError::Missing));
+    let check_copy = || -> Result<bool> {
+        let Source::Present(live) = fsops::inspect(destination).map_err(source_error)? else {
+            return Ok(false);
+        };
+        copied.recheck(&live).map_err(source_error)?;
+        Ok(true)
     };
-    copied.recheck(&live_copy).map_err(source_error)?;
-    source.recheck(&live_original).map_err(source_error)?;
-    fsops::unlink_source(&live_original).map_err(source_error)
+    let live_original = check_original()?;
+    if !check_copy()? {
+        return Ok(CopyOutcome::Missing);
+    }
+    let unlink = fsops::remove_verified(
+        &live_original.dir,
+        &live_original.name,
+        &live_original.identity,
+    );
+    if let Err(error) = unlink {
+        if error != FsError::Denied {
+            return Err(source_error(error));
+        }
+        check_original()?;
+        if !check_copy()? {
+            return Err(source_error(error));
+        }
+        return Ok(CopyOutcome::BothVerified);
+    }
+    // Once unlink succeeds the artifact is gone. A sync error must leave the
+    // journal open, never report a retained source.
+    live_original
+        .dir
+        .sync_all()
+        .map_err(|_| source_error(FsError::Io))?;
+    Ok(CopyOutcome::Removed)
 }
 
 async fn checkpoint_copied(c: &Connection, row: &Row, dev: u64, ino: u64) -> Result<()> {
@@ -505,6 +567,7 @@ async fn complete(
     row: &Row,
     transfer: &str,
     targets: &[MediaTarget],
+    code: Option<&'static str>,
 ) -> Result<()> {
     let destination = row.destination.clone().ok_or_else(Error::internal)?;
     let tx = c
@@ -533,8 +596,8 @@ async fn complete(
         }
         let changed = tx
             .execute(
-                "UPDATE upgrade_recycles SET phase='complete',transfer=coalesce(transfer,?),error_code=NULL,updated_at=? WHERE id=? AND phase IN ('admitted','copied')",
-                params![transfer, now()?, row.id.to_string()],
+                "UPDATE upgrade_recycles SET phase='complete',transfer=coalesce(transfer,?),error_code=?,updated_at=? WHERE id=? AND phase IN ('admitted','copied')",
+                params![transfer, code, now()?, row.id.to_string()],
             )
             .await?;
         if changed != 1 {
@@ -546,6 +609,9 @@ async fn complete(
     match outcome {
         Ok(()) => {
             tx.commit().await?;
+            if let Some(code) = code {
+                log_retained(row.id, row.media, row.old_file_id, code);
+            }
             eprintln!(
                 "{}",
                 serde_json::json!({"level":"INFO","component":"upgrade_recycle","event":"replaced_file_recycled","recycle_id":row.id,"media_type":label(row.media),"file_id":row.old_file_id,"transfer":transfer,"targets":targets.len()})
@@ -594,6 +660,17 @@ async fn retain(c: &Connection, row: &Row, code: &'static str) -> Result<()> {
 /// the global file-effect permit, so no import owns these rows. The import itself still completes
 /// on its next resume; this only finishes the recorded transfer.
 pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> {
+    const RECOVERY_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+    recover_with_budget(db, guard, RECOVERY_INPUT_BYTES).await
+}
+
+/// Bound checkpointed input bytes per permit. A single oversized row must
+/// still make progress. Never cancel a partially completed filesystem effect.
+pub(super) async fn recover_with_budget(
+    db: &Database,
+    guard: &DeletionGuard,
+    mut remaining: u64,
+) -> Result<()> {
     let lease = guard._permit.clone();
     let c = db.connect().await?;
     let mut rows =
@@ -613,7 +690,7 @@ pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> 
         ));
     }
     drop(rows);
-    for (id, opid, target) in pending {
+    for (index, (id, opid, target)) in pending.into_iter().enumerate() {
         // One unresolvable row never prevents the others from rolling forward.
         let outcome = async {
             let row = reload(&c, id).await?;
@@ -634,10 +711,22 @@ pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> 
                     "The recycled original is no longer a quarantined retirement",
                 ));
             };
+            let bytes = stage.size().saturating_add(entry.old.bin_identity().size);
+            if index > 0 && bytes > remaining {
+                // NULL is only selected at startup/deletion. Mark this row
+                // immediately due so the worker continues on a fresh permit.
+                c.execute("UPDATE upgrade_recycles SET recovery_next_at=0 WHERE id=? AND phase IN ('admitted','copied')", [id.to_string()]).await?;
+                return Ok(false);
+            }
+            remaining = remaining.saturating_sub(bytes);
             verify_replacement(&plan, &stage, &lease).await?;
-            drive(&c, row, Arc::new(entry), &plan, &lease).await
+            drive(&c, row, Arc::new(entry), &plan, &lease).await?;
+            Ok(true)
         }
         .await;
+        if matches!(outcome, Ok(false)) {
+            break;
+        }
         // Whatever happened, a row still unsettled counts this attempt and backs off, so blocked
         // rows cannot fill every startup pass.
         c.execute(

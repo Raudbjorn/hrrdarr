@@ -137,7 +137,10 @@ import `complete` while any row is `admitted` or `copied`. No database transacti
 Each later run of the same import (an explicit resume, or a downloaded-scan resume) and the command
 worker's startup recovery (under the same global file-effect permit as deletions) reconcile a row
 from the journal, captured original digest and observed disk state. Missing or mismatched
-content evidence cannot justify removing an artifact. Startup recovery takes at most 64 rows per pass with
+content evidence cannot justify removing an artifact. Each startup or follow-up pass admits at most 64 rows and 512 MiB of combined replacement
+and original sizes. A single larger row runs alone. This is an input budget, so copying and
+rechecking can read additional bytes. Recovery finishes an admitted row before releasing the
+file-effect permit. A row skipped for budget is marked immediately due for a fresh worker pass with
 the same attempt-count ordering and backoff as deletion recovery (above), so unsettled rows that
 cannot be resolved do not hide later ones:
 
@@ -147,22 +150,23 @@ cannot be resolved do not hide later ones:
 - `admitted`, artifact still the recorded file and the destination free: remove only this row's own
   partial file and perform the transfer. An occupied destination is never adopted or replaced.
 - `copied`: the verified copy is at the destination with the recorded identity; remove the artifact
-  if it is still the recorded file, then complete. A vanished copy settles as `retained`.
+  if it is still the recorded file, then complete. A vanished copy settles as `retained` with `recycled_copy_missing` only if the original still verifies against its checkpoint and digest.
 - A crash after the import commits but before the row is admitted simply admits it on the next run.
   A failed import commit leaves the original at its library path with its association (the
   recycle step never runs before commit).
 
-A filesystem refusal or failure (bin missing or unwritable, bin path
-traversing a symlink, occupied destination, changed or missing artifact, transfer limit) settles the
-row as `retained` with an `error_code` (`recycle_bin_unavailable`, `recycle_bin_unwritable`,
-`recycle_bin_unsafe`, `recycle_destination_exists`, `recycle_source_changed`,
-`recycle_source_missing`, `recycled_copy_missing`, `transfer_limit`, `recycle_filesystem_error`):
-the artifact keeps the bytes and the import still completes. A retained outcome marks the domain's
+A missing or unwritable bin, unsafe bin path, occupied destination or failed transfer can
+settle as `retained` only after the original artifact verifies. The artifact holds the bytes
+and the import can complete. If the artifact is missing at admission, `admit` reports
+`recycle_source_missing` before inserting a recycle row. The import stays `committed` without
+a retained outcome. An uncertain identity or digest likewise leaves the operation open.
+
+A retained outcome marks the domain's
 `recycle_bin` health check for re-evaluation, logs `upgrade_recycle_retained` at ERROR, and is shown
 by the import status message (`GET /api/v1/imports/{id}`) and by `recycle_state` on
 `GET /api/v1/download-processing` (`recovery_bytes_retained` stays true). `complete` with
 `error_code` `recycle_source_retained` means the bin holds the verified copy but removing the
-artifact failed, so both copies remain. Storage errors are not settled: the import stays
+artifact failed and both files still verified. A directory sync failure after successful unlink leaves the journal open. Storage errors are not settled: the import stays
 `committed` and is resumed.
 
 History rows (`upgrade_recycle_history`, reason `upgrade`, one per affected episode or the movie)
