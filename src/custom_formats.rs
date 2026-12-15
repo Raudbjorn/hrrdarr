@@ -68,6 +68,11 @@ pub fn router(db: Arc<Database>) -> Router {
         let prefix = format!("/api/v1/{media}/custom-formats");
         router = router.merge(
             Router::new()
+                .route(&format!("/api/v1/{media}/languages"), get(languages))
+                .route(
+                    &format!("/api/v1/{media}/indexer-flags"),
+                    get(indexer_flags),
+                )
                 .route(&prefix, get(list).post(create))
                 .route(&format!("{prefix}/schema"), get(schema))
                 .route(
@@ -379,6 +384,53 @@ pub struct Schema {
     pub max_specifications: usize,
     pub regex: String,
 }
+async fn languages(Extension(media): Extension<String>) -> Result<Json<Vec<Choice>>> {
+    Ok(Json(choices_from_pairs(
+        crate::languages::language_choices(domain(&media)?),
+    )))
+}
+
+async fn indexer_flags(Extension(media): Extension<String>) -> Json<Vec<Choice>> {
+    Json(flag_choices(media == "movies"))
+}
+
+fn choices_from_pairs(pairs: Vec<(i32, &str)>) -> Vec<Choice> {
+    pairs
+        .into_iter()
+        .map(|(value, label)| Choice {
+            value,
+            label: label.into(),
+        })
+        .collect()
+}
+
+fn flag_choices(movies: bool) -> Vec<Choice> {
+    let mut flags = vec![(1, "Freeleech"), (2, "Halfleech"), (4, "Double upload")];
+    if movies {
+        flags.extend([
+            (8, "PTP Golden"),
+            (16, "PTP Approved"),
+            (32, "Internal"),
+            (64, "AHD Internal (legacy)"),
+            (128, "Scene"),
+            (256, "75% download counted"),
+            (512, "25% download counted"),
+            (1024, "AHD user release (legacy)"),
+            (2048, "Nuked"),
+        ]);
+    } else {
+        flags.extend([
+            (8, "Internal"),
+            (16, "Scene"),
+            (32, "75% download counted"),
+            (64, "25% download counted"),
+            (128, "Nuked"),
+            (256, "Subtitles"),
+        ]);
+    }
+    choices_from_pairs(flags)
+}
+
 async fn schema(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<String>,
@@ -424,18 +476,9 @@ async fn schema(
         conditions.push(C::ReleaseType { value: 0 });
     }
     let mut choices = std::collections::BTreeMap::new();
-    let make = |pairs: Vec<(i32, &str)>| {
-        pairs
-            .into_iter()
-            .map(|(value, label)| Choice {
-                value,
-                label: label.into(),
-            })
-            .collect::<Vec<_>>()
-    };
     choices.insert(
         "language".into(),
-        make(crate::languages::language_choices(domain)),
+        choices_from_pairs(crate::languages::language_choices(domain)),
     );
     let source = if movies {
         vec![
@@ -464,7 +507,7 @@ async fn schema(
     };
     choices.insert(
         "source".into(),
-        make(
+        choices_from_pairs(
             source
                 .into_iter()
                 .enumerate()
@@ -474,7 +517,7 @@ async fn schema(
     );
     choices.insert(
         "resolution".into(),
-        make(vec![
+        choices_from_pairs(vec![
             (0, "Unknown"),
             (360, "360p"),
             (480, "480p"),
@@ -485,22 +528,10 @@ async fn schema(
             (2160, "2160p"),
         ]),
     );
-    let mut flags = vec![(1, "Freeleech"), (2, "Halfleech"), (4, "Double upload")];
     if movies {
-        flags.extend([
-            (8, "PTP Golden"),
-            (16, "PTP Approved"),
-            (32, "Internal"),
-            (64, "AHD Internal (legacy)"),
-            (128, "Scene"),
-            (256, "75% download counted"),
-            (512, "25% download counted"),
-            (1024, "AHD user release (legacy)"),
-            (2048, "Nuked"),
-        ]);
         choices.insert(
             "quality_modifier".into(),
-            make(vec![
+            choices_from_pairs(vec![
                 (0, "None"),
                 (1, "Regional"),
                 (2, "Screener"),
@@ -510,17 +541,9 @@ async fn schema(
             ]),
         );
     } else {
-        flags.extend([
-            (8, "Internal"),
-            (16, "Scene"),
-            (32, "75% download counted"),
-            (64, "25% download counted"),
-            (128, "Nuked"),
-            (256, "Subtitles"),
-        ]);
         choices.insert(
             "release_type".into(),
-            make(vec![
+            choices_from_pairs(vec![
                 (0, "Unknown"),
                 (1, "Single episode"),
                 (2, "Multiple episodes"),
@@ -528,7 +551,7 @@ async fn schema(
             ]),
         );
     }
-    choices.insert("indexer_flag".into(), make(flags));
+    choices.insert("indexer_flag".into(), flag_choices(movies));
     let mut presets = built_in_presets();
     for format in catalog(&db.connect().await?, domain).await? {
         for specification in format.definition.specifications {

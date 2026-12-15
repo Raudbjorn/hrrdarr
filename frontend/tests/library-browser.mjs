@@ -127,10 +127,56 @@ async function add(domain, title, path, setup, query = 'Fixture', create = false
   const hash = `#/${tv ? 'tv/series' : 'movies'}/${item.id}`;
   assert.equal(new URL(page.url()).hash, hash);
   if (!setup) {
+    // Exercise broken local artwork and absent artwork on the same real library records.
+    const listing = url => url.pathname === collection && url.searchParams.has('offset');
+    const missing = '/api/v1/fixture-missing-poster.jpg';
+    await page.route(listing, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const row of json.items) row.poster = tv ? missing : null;
+      await route.fulfill({response, json});
+    });
+    await page.route(`**${missing}`, route=>route.fulfill({status:404}));
     await page.reload();
     await detail.getByRole('heading',{name:title,exact:true}).waitFor();
     await detail.getByText(path,{exact:true}).waitFor();
+    const panel = page.getByRole('complementary',{name:'Library collection'});
+    const table = panel.getByRole('table',{name:tv?'Series':'Movies'});
+    const select = panel.getByRole('checkbox',{name:`Select ${title}`,exact:true});
+    await table.getByRole('columnheader',{name:'Title'}).waitFor();
+    await select.check();
+    await panel.getByRole('button',{name:'Posters'}).press('Enter');
+    const tile = panel.getByRole('button',{name:new RegExp('^'+title)});
+    if (tv) await tile.locator('img[hidden]').waitFor({state:'attached'});
+    await tile.getByText(title.slice(0,2).toUpperCase(),{exact:true}).waitFor();
+    assert.ok(await select.isChecked());
+    await panel.getByRole('button',{name:'Table'}).click();
+    await table.waitFor();
+    assert.ok(await select.isChecked());
+    await select.uncheck();
+    await page.unroute(listing);
+    await page.unroute(`**${missing}`);
     assert.equal(new URL(page.url()).hash, hash);
+    // On narrow screens keyboard users can return without traversing the list or the detail.
+    const previous = page.viewportSize();
+    await page.setViewportSize({width:390,height:844});
+    const back = page.getByRole('link',{name:tv?'Back to series list':'Back to movies list'});
+    await back.press('Enter');
+    await page.waitForURL(`**/#/${tv?'tv/series':'movies'}`);
+    await detail.waitFor({state:'hidden'});
+    await table.getByRole('button',{name:new RegExp('^'+title)}).press('Enter');
+    await detail.getByRole('heading',{name:title,exact:true}).waitFor();
+    assert.equal(new URL(page.url()).hash,hash);
+    assert.equal(await page.evaluate(()=>document.activeElement.tagName),'H1');
+    await page.keyboard.press('Tab');
+    assert.ok(await back.evaluate(el=>document.activeElement===el));
+    assert.ok(await detail.evaluate(el=>el.getBoundingClientRect().top<innerHeight));
+    assert.ok((await detail.boundingBox()).y<(await table.boundingBox()).y);
+    await page.goBack();
+    await detail.waitFor({state:'hidden'});
+    await page.goForward();
+    await detail.getByRole('heading',{name:title,exact:true}).waitFor();
+    await page.setViewportSize(previous);
   }
   return {item, profile, root};
 }
@@ -381,6 +427,20 @@ async function verifyDownloadProcessing() {
   const processing=async(domain,timeout=10000)=>(await (await page.request.get(`${origin}/api/v1/download-processing?provider_id=${client.id}&media_type=${domain}`,{timeout})).json()).items;
   await expectStatus(await page.request.post(`${providerOrigin}/fixture-processing`),204);
   await expectStatus(await page.request.post(`${providerOrigin}/fixture-mode?mode=0`),204);
+  // A fresh client schedules two initial observations on the same worker as RSS.
+  // Confirm both setup effects before starting the separately timed acquisition.
+  const deadline=Date.now()+10000;
+  const observed=new Set();
+  while(Date.now()<deadline && observed.size<2){
+    const response=await page.request.get(`${origin}/api/v1/commands?limit=25&offset=0`,{timeout:Math.max(1,deadline-Date.now())});
+    assert.equal(response.status(),200);
+    for(const command of (await response.json()).items){
+      if(command.target.provider_id===client.id && command.status==='succeeded' &&
+         command.origin==='automatic' && !command.manual_bypass) observed.add(command.target.media_type);
+    }
+    if(observed.size<2)await page.waitForTimeout(150);
+  }
+  assert.deepEqual([...observed].sort(),['movies','tv'],'both inherited refreshes must complete');
   for(const domain of ['tv','movies']) {
     const profileResponse=await page.request.post(`${origin}/api/v1/${domain}/quality-profiles`,{data:{name:`Completed ${domain}`,items:[{kind:'quality',quality_id:1,allowed:true,min_size:0},{kind:'quality',quality_id:3,allowed:true,min_size:0}],policy:{upgrade_allowed:true,cutoff:{kind:'quality',quality_id:3},min_format_score:0,cutoff_format_score:0,min_upgrade_format_score:1,language_id:domain==='movies'?-2:null,format_items:[]}}});
     await expectStatus(profileResponse,201);const profile=await profileResponse.json();
@@ -751,7 +811,11 @@ async function verifyMetadataRefresh() {
   await panel.getByRole('button',{name:'Confirm delete metadata history',exact:true}).click();
   assert.equal((await history('movies')).some(command=>command.status==='cancelled'),false);
   await mode(2);
-  await panel.getByRole('button',{name:'Refresh metadata',exact:true}).click();
+  // A 5s UI poll can land during the next attempt and miss retry_wait entirely.
+  // Check the accepted command and request a UI read while its retry is pending.
+  const retryCommand=await submit(panel.getByRole('button',{name:'Refresh metadata',exact:true}),'/api/v1/metadata-refresh/commands',202);
+  await waitForCommand('/api/v1/metadata-refresh/commands',retryCommand.id,'retry_wait');
+  await panel.getByRole('button',{name:'Check metadata status',exact:true}).click();
   await panel.getByRole('heading',{name:'refresh_movie: retry_wait',exact:true}).waitFor();
   assert.match(await panel.innerText(),/metadata_unavailable/);
   await panel.getByRole('button',{name:'Cancel metadata refresh',exact:true}).click();

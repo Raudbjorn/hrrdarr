@@ -444,6 +444,13 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
     for row in &mut upgraded[0] {
         row.push(Value::Null);
     }
+    // 0101 moves original_language to the end of series and movie_metadata without changing values.
+    for (table, column) in [(0, 7), (4, 10)] {
+        for row in &mut upgraded[table] {
+            let language = row.remove(column);
+            row.push(language);
+        }
+    }
     // Reasoning: 0079 wanted_last_search appends a NULL native_last_search_at to episodes [2] and
     // movies [5]; every predecessor column value stays exact.
     for index in [2, 5] {

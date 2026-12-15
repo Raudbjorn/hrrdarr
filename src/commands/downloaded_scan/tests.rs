@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn edition_phrase_in_movie_title_keeps_distinct_scan_owner_keys() {
+    assert_ne!(
+        owner_key("The.Final.Cut.2004.1080p.WEB-DL", false),
+        owner_key("The.2004.1080p.WEB-DL", false)
+    );
+}
+
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {

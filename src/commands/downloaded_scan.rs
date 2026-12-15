@@ -1725,6 +1725,9 @@ fn owner_key(raw: &str, tv: bool) -> (String, Option<i64>) {
         .or_else(|| raw.strip_prefix("_FAILED_"))
         .unwrap_or(raw);
     match parser::parse_downloaded(stripped, tv) {
+        // A pre-year edition can be part of an actual title. Do not reuse a
+        // shorter title's cached owner before the library resolves that choice.
+        Ok(p) if p.parsed.edition.is_some() => (format!("edition:{stripped}"), p.parsed.year),
         Ok(p) => (parser::normalize(&p.parsed.title), p.parsed.year),
         Err(_) => (parser::normalize(stripped), None),
     }

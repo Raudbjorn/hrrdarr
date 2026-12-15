@@ -140,12 +140,28 @@ async fn evaluate_bound(
             let target_number = r.get::<i64>(7)?;
             let mismatch = match &parsed.numbering {
                 Some(parser::Numbering::Episodes { season, episodes }) => {
-                    // This arm only reads season/number (not
-                    // scene_season_number/scene_episode_number), so a
-                    // scene-numbered series -- of any series_type -- is a
-                    // separate, pre-existing gap left unfixed here.
                     if scene {
-                        Some("numbering_unsupported")
+                        // This path owns one episode. A shared scene number needs a multi-file scan.
+                        if let [number] = episodes.as_slice() {
+                            let mut hits = c.query("SELECT id,unverified_scene_numbering FROM episodes WHERE series_id=? AND scene_season_number=? AND scene_episode_number=? LIMIT 2",params![series_id,*season,*number]).await?;
+                            // libSQL row values are valid only until the next step.
+                            let Some(row) = hits.next().await? else {
+                                return Ok(rejected("numbering_unsupported"));
+                            };
+                            let matched_id = row.get::<i64>(0)?;
+                            let unverified = row.get::<Option<i64>>(1)?;
+                            if hits.next().await?.is_some() {
+                                Some("ambiguous_scene_number")
+                            } else if matched_id != *id {
+                                Some("filename_target_mismatch")
+                            } else if unverified == Some(1) {
+                                Some("scene_mapping_unverified")
+                            } else {
+                                None
+                            }
+                        } else {
+                            Some("filename_target_mismatch")
+                        }
                     } else {
                         (*season != target_season || episodes.as_slice() != [target_number])
                             .then_some("filename_target_mismatch")
@@ -195,8 +211,9 @@ async fn evaluate_bound(
             if parsed.year.is_none() || (parsed.year != year && parsed.year != secondary) {
                 return Ok(rejected("filename_year_mismatch"));
             }
-            let mut matches = parser::normalize(&parsed.title) == parser::normalize(&title);
-            if !matches {
+            let titles = parser::TitleChoices::new(stem, Some(&parsed));
+            let mut rank = titles.rank(&title);
+            if rank != Some(titles.full_rank()) {
                 let mut rows = c
                     .query(
                         "SELECT title FROM movie_alternative_titles WHERE metadata_id=? LIMIT 1001",
@@ -209,13 +226,13 @@ async fn evaluate_bound(
                     if count > 1000 {
                         return Err(SearchError("library_match_limit"));
                     }
-                    matches |=
-                        parser::normalize(&r.get::<String>(0)?) == parser::normalize(&parsed.title);
+                    rank = rank.max(titles.rank(&r.get::<String>(0)?));
                 }
             }
-            if !matches {
+            let Some(rank) = rank else {
                 return Ok(rejected("filename_target_mismatch"));
-            }
+            };
+            titles.apply(rank, &mut parsed);
             (
                 ReleaseTarget::Movies { movie_id: *id },
                 root,
@@ -298,6 +315,7 @@ async fn evaluate_bound(
         &parsed,
         &evidence,
         original,
+        Some(&root),
         context,
         chrono::Utc::now().timestamp(),
         &mut result,
@@ -967,7 +985,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scene_numbered_series_reject_standard_style_filenames_regardless_of_series_type() {
+    async fn scene_numbered_import_requires_one_verified_mapping() {
         let scratch = Scratch(
             std::env::temp_dir().join(format!("hrrdarr-downloaded-scene-{}", uuid::Uuid::new_v4())),
         );
@@ -990,9 +1008,7 @@ mod tests {
         .unwrap();
         for (target, name) in [
             (MediaTarget::Episode(1), "Harbor.S01E01.1080p.WEB-DL.mkv"),
-            // A scene-numbered anime series given a standard-style (SxxExx)
-            // filename hits the same unimplemented Episodes arm -- this is
-            // not gated by series_type, only by use_scene_numbering.
+            // An absent mapping must not fall through to the ordinary coordinate.
             (MediaTarget::Episode(2), "Comet.S01E01.1080p.WEB-DL.mkv"),
         ] {
             let result = evaluate_fresh_release(&c, &target, name, 1073741824)
@@ -1005,6 +1021,35 @@ mod tests {
                 result.reasons
             );
         }
+        c.execute_batch("INSERT INTO quality_profiles VALUES(1,'tv','HD');
+            INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',3,0,1);
+            INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL);
+            UPDATE library_settings SET quality_profile_id=1;
+            UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
+        let name = "Harbor.S03E08.1080p.WEB-DL.mkv";
+        let target = MediaTarget::Episode(1);
+        let result = evaluate_fresh_release(&c, &target, name, 1073741824)
+            .await
+            .unwrap();
+        assert!(result.accepted.is_some(), "{:?}", result.reasons);
+        c.execute_batch("UPDATE episodes SET unverified_scene_numbering=1 WHERE id=1")
+            .await
+            .unwrap();
+        assert_eq!(
+            evaluate_fresh_release(&c, &target, name, 1073741824)
+                .await
+                .unwrap()
+                .reasons,
+            ["scene_mapping_unverified"]
+        );
+        c.execute_batch("INSERT INTO episodes(id,series_id,season,number,title,scene_season_number,scene_episode_number) VALUES(3,1,1,2,'Other',3,8)").await.unwrap();
+        assert_eq!(
+            evaluate_fresh_release(&c, &target, name, 1073741824)
+                .await
+                .unwrap()
+                .reasons,
+            ["ambiguous_scene_number"]
+        );
     }
 
     #[tokio::test]
@@ -1481,8 +1526,9 @@ pub(crate) async fn resolve_scan_owner(
     let parsed = parser::parse_downloaded(raw, media == MediaDomain::Tv).ok();
     let title = parsed.as_ref().map_or(raw, |p| p.parsed.title.as_str());
     let year = parsed.as_ref().and_then(|p| p.parsed.year);
-    let wanted = parser::normalize(title);
-    if wanted.is_empty() {
+    let titles = parser::TitleChoices::new(raw, parsed.as_ref().map(|p| &p.parsed));
+    let mut best = 0;
+    if parser::normalize(title).is_empty() {
         return Err(SearchError("missing_owner_identification"));
     }
     let sql = if media == MediaDomain::Tv {
@@ -1506,10 +1552,16 @@ pub(crate) async fn resolve_scan_owner(
         }
         let primary_year = r.get::<Option<i64>>(2)?;
         let secondary_year = r.get::<Option<i64>>(3)?;
-        if parser::normalize(&title) == wanted
-            && (media == MediaDomain::Tv
-                || year.is_none_or(|y| primary_year == Some(y) || secondary_year == Some(y)))
+        if media != MediaDomain::Tv
+            && year.is_some_and(|y| primary_year != Some(y) && secondary_year != Some(y))
         {
+            continue;
+        }
+        if let Some(rank) = titles.rank(&title).filter(|&rank| rank >= best) {
+            if rank > best {
+                matches.clear();
+                best = rank;
+            }
             matches.insert(scan_id(r.get(0)?)?);
         }
     }
@@ -2045,24 +2097,40 @@ async fn evaluate_scan_inner(
         return Ok(scan_rejected("excluded_media_path"));
     }
     // "Sample" can be a title; measured runtime and excluded directory segments decide samples.
-    let mut parsed = match parser::parse_downloaded(stem, tv) {
+    // Resolve every independent observation against this owner before
+    // comparing identities or deriving edition-dependent import evidence.
+    let parse_identity = |value: &str| {
+        let mut file = parser::parse_downloaded(value, tv)?;
+        if !tv && file.parsed.edition.is_some() {
+            let titles = parser::TitleChoices::new(value, Some(&file.parsed));
+            if let Some(rank) = std::iter::once(&facts.title)
+                .chain(facts.alternatives.iter())
+                .filter_map(|name| titles.rank(name))
+                .max()
+            {
+                titles.apply(rank, &mut file.parsed);
+            }
+        }
+        Ok(file)
+    };
+    let mut parsed = match parse_identity(stem) {
         Ok(p) => p,
         Err(code) => return Ok(scan_rejected(code)),
     };
     let folder = file
         .folder_name
         .map(folder_identity)
-        .map(|s| parser::parse_downloaded(s, tv))
+        .map(parse_identity)
         .transpose()
         .map_err(SearchError)?;
     let download = file
         .download_name
-        .map(|s| parser::parse_downloaded(s, tv))
+        .map(parse_identity)
         .transpose()
         .map_err(SearchError)?;
     let receipt_parsed = receipt
         .as_ref()
-        .map(|r| parser::parse_downloaded(&r.title, tv))
+        .map(|r| parse_identity(&r.title))
         .transpose()
         .map_err(SearchError)?;
     let mut identified = false;
@@ -2205,7 +2273,8 @@ async fn evaluate_scan_inner(
     .await?;
     let quality = match decision::assess_downloaded_quality(
         c,
-        owner.media(),
+        &target,
+        &facts.root,
         facts.profile,
         &files,
         &parsed.parsed,
@@ -2389,6 +2458,43 @@ mod scan_tests {
         }
     }
     #[tokio::test]
+    async fn edition_phrase_in_movie_title_survives_download_and_scan_verification() {
+        let (_scratch, _db, c) = fixture().await;
+        c.execute_batch("UPDATE movie_metadata SET title='The Final Cut',year=2004 WHERE id=1;
+          INSERT INTO movie_metadata(id,title,year,runtime) VALUES(2,'The',2004,100);
+          INSERT INTO movies(id,metadata_id,path) VALUES(2,2,'/fictional/short');
+          UPDATE quality_profile_items SET allowed=1 WHERE profile_id=2;
+          UPDATE quality_profile_policies SET language_id=-1,min_format_score=0 WHERE profile_id=2;")
+            .await.unwrap();
+        let owner = ScanOwner::Movies { movie_id: 1 };
+        let authority = ScanAuthority::Local { owner };
+        for (name, edition) in [
+            ("The.Final.Cut.2004.1080p.WEB-DL.mkv", None),
+            (
+                "The.Final.Cut.2004.Extended.1080p.WEB-DL.mkv",
+                Some("Extended"),
+            ),
+            (
+                "The.Final.Cut.Directors.Cut.2004.1080p.WEB-DL.mkv",
+                Some("Directors Cut"),
+            ),
+        ] {
+            let decision = evaluate_fresh_release(&c, &MediaTarget::Movie(1), name, 1073741824)
+                .await
+                .unwrap();
+            let accepted = decision
+                .accepted
+                .unwrap_or_else(|| panic!("{name}: {:?}", decision.reasons));
+            assert_eq!(accepted.edition.as_deref(), edition);
+            let mut source = input(name);
+            source.folder_name = Some("The.Final.Cut.2004");
+            let scan = eligible(assess(&c, &authority, source).await);
+            assert_eq!(scan.parsed.parsed.title, "The Final Cut");
+            assert_eq!(scan.evidence.edition.as_deref(), edition);
+        }
+    }
+
+    #[tokio::test]
     async fn scan_observation_consumes_real_source_policy_and_retains_metadata() {
         use crate::import::{scan, scan_fs::Inventory};
         use std::{
@@ -2542,6 +2648,93 @@ mod scan_tests {
                 .is_err()
             );
         }
+    }
+    #[tokio::test]
+    async fn scan_movie_upgrade_uses_rendered_score_and_explains_rename_loss() {
+        let (_s, _db, c) = fixture().await;
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Movies { movie_id: 1 },
+        };
+        let file = input("Harbor.2020.1080p.WEB-DL.mkv");
+        c.execute_batch(
+            r#"INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'/fictional/movie/current.mkv');
+            INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json)
+            VALUES('movies',1,3,'{"version":1,"real":0,"is_repack":false}');"#,
+        )
+        .await
+        .unwrap();
+        for (id, pattern, score) in [
+            (1, "WEB-DL[.]mkv$", 60),
+            (2, "renamed[.]mkv$", 20),
+            (3, "current[.]mkv$", 50),
+        ] {
+            let specs = serde_json::json!([{"name":"Filename","required":false,"negate":false,"condition":{"kind":"release_title","pattern":pattern}}]);
+            c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES(?,'movies',?,0,?)",params![id,format!("Filename {id}"),specs.to_string()]).await.unwrap();
+            c.execute(
+                "INSERT INTO quality_profile_format_scores VALUES(2,?,'movies',?)",
+                params![id, score],
+            )
+            .await
+            .unwrap();
+        }
+        let before = eligible(assess(&c, &authority, file).await);
+        assert_eq!(before.quality.score, 60);
+        assert_eq!(before.quality.originals[0].score, 50);
+        let stale = warm_scan_file(&c, &authority, file).await.unwrap();
+        c.execute_batch("UPDATE naming_settings SET revision=revision+1,rename_enabled=1,standard_movie_format='{Movie Title} renamed' WHERE domain='movies'").await.unwrap();
+        c.execute_batch("BEGIN").await.unwrap();
+        assert!(matches!(
+            evaluate_scan_file(&c, &authority, file, None, &stale).await,
+            Err(SearchError("scan_preflight_changed"))
+        ));
+        c.execute_batch("ROLLBACK").await.unwrap();
+
+        // Radarr UpgradeSpecificationFixture: a 60 -> 20 loss against 50 explains the rejection.
+        let warm = warm_scan_file(&c, &authority, file).await.unwrap();
+        assert_eq!(warm.rejected_quality.unwrap().score, 20);
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade_after_rename"])
+        );
+        // The receipt-driven importer must not replace a file the scanner would protect.
+        c.execute_batch("UPDATE quality_profile_items SET allowed=1 WHERE profile_id=2;
+            UPDATE quality_profile_policies SET upgrade_allowed=1,min_format_score=0,min_upgrade_format_score=1,language_id=-1 WHERE profile_id=2;
+            UPDATE quality_definitions SET min_size=0,max_size=NULL WHERE media_type='movies' AND quality_id=3").await.unwrap();
+        let receipt = evaluate_fresh_release(&c, &MediaTarget::Movie(1), file.basename, file.size)
+            .await
+            .unwrap();
+        assert!(receipt.accepted.is_none());
+        assert_eq!(receipt.reasons, ["not_custom_format_upgrade_after_rename"]);
+        // Revision preference takes precedence even when the renamed score would also lose.
+        c.execute_batch(r#"UPDATE file_metadata SET revision_json='{"version":2,"real":0,"is_repack":false}' WHERE movie_file_id=1"#).await.unwrap();
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_revision_upgrade"])
+        );
+        let receipt = evaluate_fresh_release(&c, &MediaTarget::Movie(1), file.basename, file.size)
+            .await
+            .unwrap();
+        assert!(receipt.accepted.is_none());
+        assert_eq!(receipt.reasons, ["not_revision_upgrade"]);
+        c.execute_batch("UPDATE revision_policies SET mode='do_not_prefer',revision=revision+1 WHERE media_type='movies'").await.unwrap();
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade_after_rename"])
+        );
+        // Tying the current score before rename was never an improvement.
+        c.execute_batch("UPDATE quality_profile_format_scores SET score=50 WHERE format_id=1")
+            .await
+            .unwrap();
+        assert!(
+            matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade"])
+        );
+        // Early rendering for scoring must preserve the processing worker's naming diagnosis.
+        c.execute_batch("UPDATE naming_settings SET revision=revision+1,standard_movie_format='{Unsupported}' WHERE domain='movies'").await.unwrap();
+        assert!(matches!(
+            evaluate_fresh_release(&c, &MediaTarget::Movie(1), file.basename, file.size).await,
+            Err(SearchError("naming_render_failed"))
+        ));
+        assert!(matches!(
+            warm_scan_file(&c, &authority, file).await,
+            Err(SearchError("invalid_template"))
+        ));
     }
     #[tokio::test]
     async fn scan_complete_members_runtime_and_both_domain_import_equality() {

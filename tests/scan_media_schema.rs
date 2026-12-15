@@ -86,7 +86,7 @@ fn unavailable() -> String {
     serde_json::json!({"version":1,"observation":{"version":1,"state":"unavailable","reason":"probe_executable_missing"}}).to_string()
 }
 async fn library(c: &Connection) -> Result<(), Error> {
-    c.execute_batch("INSERT INTO series(id,title,path,runtime)VALUES(1,'TV','/tv',0);INSERT INTO seasons(series_id,number)VALUES(1,1);INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,title)VALUES(1,'Film');INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');").await?;
+    c.execute_batch("INSERT INTO series(id,title,path,runtime,original_language)VALUES(1,'TV','/tv',0,52);INSERT INTO seasons(series_id,number)VALUES(1,1);INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,title,original_language)VALUES(1,'Film',57);INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');").await?;
     Ok(())
 }
 async fn parent(c: &Connection) -> Result<String, Error> {
@@ -153,10 +153,14 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         // Reasoning: 0077/78 append snapshot collection/provider markers and 0079 appends
         // episodes/movies.native_last_search_at after this predecessor; every predecessor column
         // stays in the witness and only those appended columns are excluded.
-        let columns = if matches!(table, "snapshot_imports" | "episodes" | "movies") {
+        // 0101 moves original_language to the end. Compare every parent field by name.
+        let columns = if matches!(
+            table,
+            "snapshot_imports" | "episodes" | "movies" | "series" | "movie_metadata"
+        ) {
             let mut names = Vec::new();
             let mut rows = c
-                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at') ORDER BY cid"), ())
+                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at') ORDER BY name"), ())
                 .await?;
             while let Some(row) = rows.next().await? {
                 names.push(row.get::<String>(0)?);

@@ -385,7 +385,7 @@ fn read_file(row: &Row, movie: i64, id: i64, settings: &Settings) -> Result<File
     } else {
         None
     };
-    if language.is_some_and(|v| !(0..=57).contains(&v)) {
+    if language.is_some_and(|v| !(0..=crate::languages::MAX_MOVIE_LANGUAGE).contains(&v)) {
         invalid = true;
     }
     Ok(File {

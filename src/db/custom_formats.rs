@@ -73,7 +73,7 @@ pub fn decode_specifications(
             Condition::Language { value, .. } => {
                 *value == -2
                     || (movies && *value == -1)
-                    || (0..=if movies { 57 } else { 52 }).contains(value)
+                    || (0..=crate::languages::max_language_id(!movies)).contains(&i64::from(*value))
             }
             Condition::Size { min_gib, max_gib } => {
                 min_gib.is_finite() && max_gib.is_finite() && *min_gib >= 0.0 && max_gib > min_gib

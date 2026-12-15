@@ -728,7 +728,8 @@ pub async fn log_probe_capability() {
 /// other's permit as `import_busy`.
 static PERMITS: std::sync::Mutex<std::collections::BTreeMap<u64, String>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
-const MAX_FAILED_OWNED: usize = 1024; // Same cap as durable RSS receipts; no eviction of failed work.
+// Only failed or interrupted journal writes need memory. Never evict uncertain work.
+const MAX_FAILED_OWNED: usize = 1024;
 static FAILED_OWNED: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 static FAILED_LATCH_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -738,6 +739,20 @@ fn failed_owned(opid: &str) -> Result<bool> {
             .lock()
             .map_err(|_| Error::internal())?
             .contains(opid))
+}
+// The permit excludes retries until this guard settles, including on cancellation.
+struct UnrecordedFailure<'a>(Option<&'a str>);
+impl UnrecordedFailure<'_> {
+    fn recorded(mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for UnrecordedFailure<'_> {
+    fn drop(&mut self) {
+        if let Some(opid) = self.0 {
+            latch_owned_failure(opid);
+        }
+    }
 }
 fn latch_owned_failure(opid: &str) {
     match FAILED_OWNED.lock() {
@@ -890,18 +905,19 @@ fn launch(
     tokio::spawn(async move {
         let result = run(db.clone(), &opid, &permit).await;
         if let Err(e) = &result {
-            if owned && !matches!(e.code, "rescan_active" | "import_busy") {
-                latch_owned_failure(&opid);
-            }
+            let failed = !matches!(e.code, "rescan_active" | "import_busy");
+            let unrecorded = UnrecordedFailure((owned && failed).then_some(opid.as_str()));
             eprintln!(
                 "{}",
                 serde_json::json!({"level":"ERROR","component":"manual_import","operation_id":opid,"code":e.code,"diagnostic":e.diagnostic})
             );
-            if e.started_attempt || !matches!(e.code, "rescan_active" | "import_busy") {
+            if e.started_attempt || failed {
                 let persisted = async {
                     let c = db.connect().await?;
                     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).await?;
-                    tx.execute("UPDATE import_journal SET error_code=?,path_failure_code=coalesce(?,path_failure_code),updated_at=CURRENT_TIMESTAMP WHERE operation_id=?", params![e.code,e.path_failure_code(),opid.clone()]).await?;
+                    if tx.execute("UPDATE import_journal SET error_code=?,path_failure_code=coalesce(?,path_failure_code),updated_at=CURRENT_TIMESTAMP WHERE operation_id=?", params![e.code,e.path_failure_code(),opid.clone()]).await? != 1 {
+                        return Err(Error::internal());
+                    }
                     diagnostic_changed(&tx, &opid, crate::health::PathDiagnosticChange::Failure).await?;
                     tx.commit().await?;
                     Ok::<(),Error>(())
@@ -911,6 +927,8 @@ fn launch(
                         "{}",
                         serde_json::json!({"level":"ERROR","component":"manual_import","operation_id":opid,"condition":"error_status_persistence_failed","diagnostic":error.diagnostic})
                     );
+                } else {
+                    unrecorded.recorded();
                 }
             }
         }

@@ -222,8 +222,81 @@ async fn detail(
     let d = domain(&media)?;
     let id = parse_id(&id)?;
     let c = db.connect().await?;
-    let mut rows = fetch(&c, d, "f.id=?", vec![Value::Integer(id)], 1, 0).await?;
-    Ok(Json(rows.pop().ok_or_else(missing)?))
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::ReadOnly)
+        .await?;
+    let mut file = fetch(&tx, d, "f.id=?", vec![Value::Integer(id)], 1, 0)
+        .await?
+        .pop()
+        .ok_or_else(missing)?;
+    let (domain, owner, sql, core) = match &mut file {
+        FileResource::Tv(tv) => (
+            crate::api::MediaDomain::Tv,
+            tv.series_id,
+            "SELECT l.quality_profile_id,s.original_language FROM library_settings l JOIN series s ON s.id=l.series_id WHERE l.media_type='tv' AND s.id=? AND l.quality_profile_id IS NOT NULL",
+            &mut tv.core,
+        ),
+        FileResource::Movies(movie) => (
+            crate::api::MediaDomain::Movies,
+            movie.movie_id,
+            "SELECT l.quality_profile_id,d.original_language FROM library_settings l JOIN movies m ON m.id=l.movie_id JOIN movie_metadata d ON d.id=m.metadata_id WHERE l.media_type='movies' AND m.id=? AND l.quality_profile_id IS NOT NULL",
+            &mut movie.core,
+        ),
+    };
+    let settings = tx.query(sql, [owner]).await?.next().await?;
+    if let Some(row) = settings
+        && let Some(policy) = crate::quality_profiles::fetch_policy(&tx, d.name, row.get(0)?)
+            .await
+            .map_err(|e| Error(e.0, e.1, e.2))?
+    {
+        let language = row.get(1)?;
+        let formats = crate::custom_formats::catalog(&tx, domain)
+            .await
+            .map_err(|e| Error(e.0, e.1, e.2))?;
+        let evidence = crate::custom_formats::existing(&tx, domain, id)
+            .await
+            .map_err(|e| {
+                Error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    e.0,
+                    "Could not read file scoring facts",
+                )
+            })?;
+        // Match only after the snapshot closes. Bulk reads and write transactions never run regexes.
+        tx.commit().await?;
+        let score = crate::custom_formats::score(
+            &formats,
+            domain,
+            evidence,
+            language,
+            policy.format_items,
+            false,
+        )
+        .await
+        .map_err(|e| {
+            Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                e.0,
+                "Could not evaluate file custom formats",
+            )
+        })?;
+        core.custom_formats = Some(score.format_ids);
+        core.custom_format_score = Some(score.score);
+        if serde_json::to_vec(&file)
+            .map_err(|_| bad("Invalid stored metadata"))?
+            .len()
+            > MAX_RESPONSE_BYTES
+        {
+            return Err(Error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "response_too_large",
+                "File response exceeds 8 MiB",
+            ));
+        }
+    } else {
+        tx.commit().await?;
+    }
+    Ok(Json(file))
 }
 fn parse_id(id: &str) -> Result<i64> {
     id.parse()
@@ -245,7 +318,7 @@ async fn fetch(
         "NULL"
     };
     let sql = format!(
-        "SELECT f.id,f.{owner},f.path,p.path,{edition},m.quality_id,m.revision_json,m.languages_json,m.size,m.date_added,m.season_number,m.original_file_path,m.release_group,m.indexer_flags,m.release_type,m.media_info_json FROM {table} f JOIN {root} p ON p.id=f.{owner} LEFT JOIN file_metadata m ON m.{target}=f.id AND m.media_type=? WHERE {filter} AND {active} ORDER BY f.id LIMIT ? OFFSET ?",
+        "SELECT f.id,f.{owner},f.path,p.path,{edition},m.quality_id,m.revision_json,m.languages_json,m.size,m.date_added,m.season_number,m.original_file_path,m.release_group,m.indexer_flags,m.release_type,m.media_info_json,s.quality_profile_id FROM {table} f JOIN {root} p ON p.id=f.{owner} LEFT JOIN library_settings s ON s.{owner}=f.{owner} LEFT JOIN file_metadata m ON m.{target}=f.id AND m.media_type=? WHERE {filter} AND {active} ORDER BY f.id LIMIT ? OFFSET ?",
         owner = d.owner,
         table = d.table,
         root = d.root,
@@ -257,6 +330,7 @@ async fn fetch(
     values.push(Value::Integer(offset));
     let mut rows = c.query(&sql, values).await?;
     let mut result = vec![];
+    let mut thresholds = std::collections::BTreeMap::new();
     // Reserve framing for list/bulk envelopes and separators as well as escaped items.
     let mut bytes = 1024;
     while let Some(row) = rows.next().await? {
@@ -268,6 +342,26 @@ async fn fetch(
         let quality = row.get::<Option<i64>>(5)?;
         let revision = parse_stored(row.get::<Option<String>>(6)?)?;
         let languages = parse_stored(row.get::<Option<String>>(7)?)?;
+        // A shared file has one owner profile. Use the same grouped ranks as Wanted.
+        let quality_cutoff_not_met = match (row.get::<Option<i64>>(16)?, quality) {
+            (Some(profile_id), Some(id)) => {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    thresholds.entry(profile_id)
+                {
+                    let profile = crate::quality_profiles::fetch(c, d.name, profile_id)
+                        .await
+                        .map_err(|e| Error(e.0, e.1, e.2))?;
+                    entry.insert(crate::quality_profiles::quality_threshold(&profile));
+                }
+                thresholds[&profile_id].as_ref().and_then(|t| {
+                    t.ranks
+                        .iter()
+                        .find(|(q, _)| *q == id)
+                        .map(|(_, rank)| *rank < t.threshold)
+                })
+            }
+            _ => None,
+        };
         let core = FileCore {
             id: row.get(0)?,
             path,
@@ -289,9 +383,9 @@ async fn fetch(
                     "Invalid stored media info",
                 )
             })?,
-            custom_formats: (),
-            custom_format_score: (),
-            quality_cutoff_not_met: (),
+            custom_formats: None,
+            custom_format_score: None,
+            quality_cutoff_not_met,
         };
         let item = if d.name == "tv" {
             FileResource::Tv(TvFileResource {
@@ -598,7 +692,7 @@ pub(crate) fn languages(
         .as_array()
         .filter(|a| a.len() <= 64)
         .ok_or("Invalid language ids")?;
-    let max = if media == "tv" { 52 } else { 57 };
+    let max = crate::languages::max_language_id(media == "tv");
     let mut ids = BTreeSet::new();
     for v in a {
         let id = v
@@ -654,9 +748,9 @@ pub struct FileCore {
     pub indexer_flags: Option<i64>,
     pub scene_name: (),
     pub media_info: Option<media_info::MediaInfo>,
-    pub custom_formats: (),
-    pub custom_format_score: (),
-    pub quality_cutoff_not_met: (),
+    pub custom_formats: Option<Vec<i64>>,
+    pub custom_format_score: Option<i64>,
+    pub quality_cutoff_not_met: Option<bool>,
 }
 #[derive(Debug, serde::Serialize, ts_rs::TS)]
 pub struct TvFileResource {

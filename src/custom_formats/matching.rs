@@ -221,12 +221,8 @@ pub(crate) fn validate_evidence(
         || evidence.languages.as_ref().is_some_and(|l| {
             l.len() > MAX_LANGUAGE_FACTS
                 || l.iter().any(|id| {
-                    !(0..=if matches!(media, MediaDomain::Tv) {
-                        52
-                    } else {
-                        57
-                    })
-                        .contains(id)
+                    !(0..=crate::languages::max_language_id(matches!(media, MediaDomain::Tv)))
+                        .contains(&i64::from(*id))
                 })
         })
     {

@@ -421,7 +421,10 @@ fn validate_policy(input: &ProfileInput, media: &str) -> Result<()> {
         return Err(invalid("Minimum upgrade format score must be at least one"));
     }
     if (media == "tv" && policy.language_id.is_some())
-        || (media == "movies" && !policy.language_id.is_some_and(|id| (-2..=57).contains(&id)))
+        || (media == "movies"
+            && !policy.language_id.is_some_and(|id| {
+                (-2..=crate::languages::MAX_MOVIE_LANGUAGE).contains(&i64::from(id))
+            }))
     {
         return Err(invalid("Invalid profile language for this media domain"));
     }
@@ -436,7 +439,11 @@ fn validate_policy(input: &ProfileInput, media: &str) -> Result<()> {
     }
     Ok(())
 }
-async fn fetch_policy(conn: &Connection, media: &str, id: i64) -> Result<Option<Policy>> {
+pub(crate) async fn fetch_policy(
+    conn: &Connection,
+    media: &str,
+    id: i64,
+) -> Result<Option<Policy>> {
     let row=conn.query("SELECT p.upgrade_allowed,p.cutoff_quality_id,g.position,p.min_format_score,p.cutoff_format_score,p.min_upgrade_format_score,p.language_id FROM quality_profile_policies p LEFT JOIN quality_profile_groups g ON g.id=p.cutoff_group_id AND g.profile_id=p.profile_id WHERE p.profile_id=? AND p.media_type=?",params![id,media]).await?.next().await?;
     let Some(row) = row else {
         return Ok(None);

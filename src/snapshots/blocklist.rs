@@ -247,8 +247,10 @@ pub(super) fn read(
                     }
                 }
                 if value.as_array().is_some_and(|a| {
-                    a.iter()
-                        .any(|v| v.as_i64().is_some_and(|n| n > if tv { 52 } else { 57 }))
+                    a.iter().any(|v| {
+                        v.as_i64()
+                            .is_some_and(|n| n > crate::languages::max_language_id(tv))
+                    })
                 }) {
                     issue(unsupported, "Languages.unsupported");
                     supported = false;

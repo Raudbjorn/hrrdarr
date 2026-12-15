@@ -68,7 +68,7 @@ pub(crate) async fn evaluate_with_pending(
 ) -> Result<ReleaseDecision> {
     let tv = matches!(media, MediaDomain::Tv);
     let title = release.metadata.title.as_deref().unwrap_or("");
-    let parsed = match parser::parse(title, tv) {
+    let mut parsed = match parser::parse(title, tv) {
         Ok(v) => v,
         Err(code) => return Ok(ReleaseDecision::reject(code)),
     };
@@ -148,7 +148,7 @@ pub(crate) async fn evaluate_with_pending(
             if resolved.as_ref().is_some_and(|ids| ids.len() != 1) {
                 continue;
             }
-            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
+            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc,e.unverified_scene_numbering FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
             let mut ids = Vec::new();
             let mut matched_numbers = std::collections::BTreeSet::new();
             let mut air_dates = Vec::new();
@@ -156,6 +156,7 @@ pub(crate) async fn evaluate_with_pending(
             let mut runtime = Some(0i64);
             let mut monitored = r.get::<i64>(3)? == 1;
             let mut scanned_episodes = 0;
+            let mut unverified = false;
             while let Some(e) = eps.next().await? {
                 let episode_id = e.get::<i64>(0)?;
                 scanned_episodes += 1;
@@ -185,6 +186,9 @@ pub(crate) async fn evaluate_with_pending(
                     }
                 };
                 if matches {
+                    if scene && resolved.is_none() && e.get::<Option<i64>>(12)? == Some(1) {
+                        unverified = true;
+                    }
                     ids.push(e.get(0)?);
                     if let Some(n) = number {
                         matched_numbers.insert(n);
@@ -215,7 +219,7 @@ pub(crate) async fn evaluate_with_pending(
                 }
                 _ => !ids.is_empty(),
             };
-            if !complete {
+            if !complete || unverified {
                 continue;
             }
             candidates.push(Candidate {
@@ -240,6 +244,9 @@ pub(crate) async fn evaluate_with_pending(
         let ReleaseIdentifiers::Movie { tmdb_id, imdb_id } = &release.facts.identifiers else {
             unreachable!()
         };
+        let titles = parser::TitleChoices::new(title, Some(&parsed));
+        let mut best = 0;
+        let identified = tmdb_id.is_some() || imdb_id.is_some();
         let mut rows=c.query("SELECT m.id,d.id,d.title,d.year,d.secondary_year,d.tmdb_id,d.imdb_id,m.monitored,l.quality_profile_id,l.minimum_availability,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.original_language,f.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN library_settings l ON l.movie_id=m.id LEFT JOIN movie_files f ON f.movie_id=m.id ORDER BY m.id LIMIT 10001",()).await?;
         let mut scanned = 0;
         while let Some(r) = rows.next().await? {
@@ -258,27 +265,40 @@ pub(crate) async fn evaluate_with_pending(
             if parsed.year != r.get::<Option<i64>>(3)? && parsed.year != r.get::<Option<i64>>(4)? {
                 continue;
             }
-            if tmdb_id.is_none() && imdb_id.is_none() {
-                let mut names = vec![r.get::<String>(2)?];
+            let mut rank = titles.rank(&r.get::<String>(2)?);
+            if !identified || (titles.full_rank() > 0 && rank != Some(titles.full_rank())) {
                 let mut aliases = c
                     .query(
                         "SELECT title FROM movie_alternative_titles WHERE metadata_id=? LIMIT 65",
                         [r.get::<i64>(1)?],
                     )
                     .await?;
+                let mut count = 0;
                 while let Some(a) = aliases.next().await? {
-                    names.push(a.get(0)?)
-                }
-                if names.len() > 65 {
-                    return Err(SearchError("movie_alias_limit"));
-                }
-                if !names
-                    .iter()
-                    .any(|s| parser::normalize(s) == parser::normalize(&parsed.title))
-                {
-                    continue;
+                    count += 1;
+                    if count > 64 {
+                        // The extra row detects overflow. An external ID still
+                        // identifies the movie without relying on more aliases.
+                        if identified {
+                            break;
+                        }
+                        return Err(SearchError("movie_alias_limit"));
+                    }
+                    rank = rank.max(titles.rank(&a.get::<String>(0)?));
                 }
             }
+            // IDs remain authoritative. Without one, only compare candidates
+            // matching the longest library title or alias, preserving ties.
+            let Some(rank) = rank.or(identified.then_some(0)) else {
+                continue;
+            };
+            if !identified && rank < best {
+                continue;
+            }
+            if !identified && rank > best {
+                candidates.clear();
+            }
+            best = rank;
             candidates.push(Candidate {
                 target: ReleaseTarget::Movies {
                     movie_id: r.get(0)?,
@@ -296,6 +316,7 @@ pub(crate) async fn evaluate_with_pending(
                 air_dates: Vec::new(),
             });
         }
+        titles.apply(best, &mut parsed);
     }
     if candidates.len() != 1 {
         return Ok(ReleaseDecision::reject(if candidates.is_empty() {
@@ -362,6 +383,7 @@ pub(crate) async fn evaluate_with_pending(
         &parsed,
         &evidence,
         candidate.language,
+        None,
         context,
         now,
         &mut result,
@@ -469,6 +491,53 @@ pub(super) struct QualityAssessment {
     pub highest_allowed: bool,
     pub revision_bypass: bool,
 }
+async fn import_evidence(
+    c: &Connection,
+    target: Option<&ReleaseTarget>,
+    root: Option<&str>,
+    quality_id: i64,
+    parsed: &parser::ParsedRelease,
+    evidence: &crate::custom_formats::Evidence,
+    has_formats: bool,
+    render_error: impl FnOnce(crate::naming::destination::RenderFailure) -> SearchError,
+) -> Result<crate::custom_formats::Evidence> {
+    // Keep the grabbed title and source facts intact. Only the filename changes at import.
+    let mut destination = evidence.clone();
+    if let (Some(ReleaseTarget::Movies { movie_id }), Some(root)) = (target, root)
+        && has_formats
+    {
+        use crate::naming::destination::{DestinationError, resolve_owned_destination};
+        let path = resolve_owned_destination(
+            c,
+            &crate::db::MediaTarget::Movie(*movie_id),
+            root,
+            evidence
+                .filename
+                .as_deref()
+                .ok_or(SearchError("invalid_scan_file"))?,
+            quality_id,
+            parsed
+                .revision
+                .as_ref()
+                .ok_or(SearchError("scan_facts_invalid"))?,
+            evidence.edition.as_deref(),
+            evidence,
+        )
+        .await
+        .map_err(|e| match e {
+            DestinationError::Db(error) => SearchError::from(error),
+            DestinationError::Unavailable(_) => SearchError("release_storage_error"),
+            DestinationError::Internal(_) => SearchError("scan_facts_invalid"),
+            DestinationError::Render(failure) => render_error(failure),
+        })?;
+        destination.filename = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
+    }
+    Ok(destination)
+}
+
 pub(super) async fn apply_quality(
     c: &Connection,
     media: MediaDomain,
@@ -479,6 +548,7 @@ pub(super) async fn apply_quality(
     parsed: &crate::search::parser::ParsedRelease,
     evidence: &crate::custom_formats::Evidence,
     original_language: Option<i64>,
+    import_root: Option<&str>,
     search_context: SearchContext,
     now: i64,
     result: &mut ReleaseDecision,
@@ -527,10 +597,25 @@ pub(super) async fn apply_quality(
                     let formats = crate::custom_formats::catalog(c, media)
                         .await
                         .map_err(|error| settings_error(error, "custom_format_catalog_invalid"))?;
+                    let destination = import_evidence(
+                        c,
+                        result.target.as_ref(),
+                        import_root,
+                        quality_id,
+                        parsed,
+                        evidence,
+                        !formats.is_empty() && files.iter().any(Option::is_some),
+                        |failure| {
+                            eprintln!("{}",serde_json::json!({"level":"ERROR","event":"naming_render_failed","field":failure.field,"error_class":failure.class}));
+                            SearchError("naming_render_failed")
+                        },
+                    )
+                    .await?;
+                    let renamed = destination.filename != evidence.filename;
                     let score = crate::custom_formats::score(
                         &formats,
                         media,
-                        evidence.clone(),
+                        destination,
                         original_language,
                         policy.format_items.clone(),
                         !c.is_autocommit(),
@@ -657,6 +742,26 @@ pub(super) async fn apply_quality(
                             group: old_group.as_deref(),
                             date_added: old_date,
                         };
+                        if renamed && rank == old_rank && score.score < old_score {
+                            let before = crate::custom_formats::score(
+                                &formats,
+                                media,
+                                evidence.clone(),
+                                original_language,
+                                policy.format_items.clone(),
+                                !c.is_autocommit(),
+                            )
+                            .await?;
+                            for reason in revision::compare_import(
+                                &incoming,
+                                &current,
+                                mode,
+                                Some(before.score),
+                            ) {
+                                result.deny(reason);
+                            }
+                            continue;
+                        }
                         let comparison =
                             revision::compare(&incoming, &current, &comparison_policy, &context);
                         assessment.revision_bypass |= comparison.delay_bypass(tv, true, mode);
@@ -704,6 +809,8 @@ pub(crate) struct ImportQualityAssessment {
     pub quality_id: i64,
     pub rank: usize,
     pub score: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_before_rename: Option<i64>,
     pub format_ids: Vec<i64>,
     pub mode: crate::revision_policy::Mode,
     pub policy_fingerprint: String,
@@ -746,7 +853,8 @@ pub(super) fn facts_digest(value: &impl serde::Serialize) -> Result<String> {
 /// CF evaluation and revision facts, deliberately without release-selection vetoes.
 pub(super) async fn assess_downloaded_quality(
     c: &Connection,
-    media: MediaDomain,
+    target: &ReleaseTarget,
+    root: &str,
     profile_id: Option<i64>,
     files: &[Option<i64>],
     parsed: &parser::ParsedRelease,
@@ -754,6 +862,10 @@ pub(super) async fn assess_downloaded_quality(
     original_language: Option<i64>,
     warmed: Option<&ImportQualityAssessment>,
 ) -> Result<ImportQualityAssessment> {
+    let media = match target {
+        ReleaseTarget::Tv { .. } => MediaDomain::Tv,
+        ReleaseTarget::Movies { .. } => MediaDomain::Movies,
+    };
     if files.len() > parser::MAX_DOWNLOADED_MEMBERS {
         return Err(SearchError("episode_match_limit"));
     }
@@ -794,7 +906,23 @@ pub(super) async fn assess_downloaded_quality(
         .await
         .map_err(|e| SearchError(e.code()))?;
     let policy_fingerprint = facts_digest(&(&profile, &formats, &mode, original_language))?;
-    let evidence_fingerprint = facts_digest(evidence)?;
+    let destination = import_evidence(
+        c,
+        Some(target),
+        Some(root),
+        quality_id,
+        parsed,
+        evidence,
+        !formats.is_empty(),
+        |failure| SearchError(failure.class),
+    )
+    .await?;
+    let renamed = destination.filename != evidence.filename;
+    let evidence_fingerprint = if renamed {
+        facts_digest(&(evidence, &destination.filename))?
+    } else {
+        facts_digest(evidence)?
+    };
     let score = if let Some(warm) = warmed {
         if warm.policy_fingerprint != policy_fingerprint
             || warm.evidence_fingerprint != evidence_fingerprint
@@ -814,12 +942,35 @@ pub(super) async fn assess_downloaded_quality(
         crate::custom_formats::score(
             &formats,
             media,
-            evidence.clone(),
+            destination,
             original_language,
             policy.format_items.clone(),
             false,
         )
         .await?
+    };
+    let score_before_rename = if renamed && files.iter().any(Option::is_some) {
+        if let Some(warm) = warmed {
+            Some(
+                warm.score_before_rename
+                    .ok_or(SearchError("scan_preflight_changed"))?,
+            )
+        } else {
+            Some(
+                crate::custom_formats::score(
+                    &formats,
+                    media,
+                    evidence.clone(),
+                    original_language,
+                    policy.format_items.clone(),
+                    false,
+                )
+                .await?
+                .score,
+            )
+        }
+    } else {
+        None
     };
     let warmed_originals: std::collections::BTreeMap<_, _> = warmed
         .into_iter()
@@ -904,7 +1055,7 @@ pub(super) async fn assess_downloaded_quality(
             date_added: None,
         };
         reasons.extend(
-            revision::compare_import(&incoming, &current, mode.mode)
+            revision::compare_import(&incoming, &current, mode.mode, score_before_rename)
                 .into_iter()
                 .map(str::to_owned),
         );
@@ -933,6 +1084,7 @@ pub(super) async fn assess_downloaded_quality(
         quality_id,
         rank,
         score: score.score,
+        score_before_rename,
         format_ids: score.format_ids,
         mode: mode.mode,
         policy_fingerprint,

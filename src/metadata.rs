@@ -873,7 +873,7 @@ impl SeriesDetails {
             !matches!(status, "deleted" | "continuing" | "ended" | "upcoming")
         }) || self
             .original_language
-            .is_some_and(|value| !(0..=52).contains(&value))
+            .is_some_and(|value| !(0..=crate::languages::MAX_TV_LANGUAGE).contains(&value))
             || self.seasons.len() > 1000
             || self.episodes.len() > MAX_EPISODES
         {
@@ -1001,7 +1001,7 @@ impl MovieDetails {
         if self.runtime.is_some_and(|v| !(0..=10080).contains(&v))
             || self
                 .original_language
-                .is_some_and(|v| !(0..=57).contains(&v))
+                .is_some_and(|v| !(0..=crate::languages::MAX_MOVIE_LANGUAGE).contains(&v))
             || self.status.as_deref().is_some_and(|v| {
                 !matches!(
                     v,

@@ -334,6 +334,24 @@ async fn schema54_actual53_upgrade_backup_reopen_and_exact_admission_sql() -> Re
             .await?
             .ok_or("missing preserved object")?
             .get(0)?;
+        // 0101 moves original_language to the end and widens both movie language bounds.
+        // Require the exact new column definition and compare the remaining DDL byte for byte.
+        let expected = match name.as_str() {
+            "movie_metadata" => {
+                let prior = ", original_language INTEGER CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 57))";
+                assert!(expected.contains(prior));
+                let ddl = expected.replacen(prior, "", 1);
+                format!(
+                    "{}, original_language INTEGER\n CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 58)))",
+                    ddl.strip_suffix(')').unwrap()
+                )
+            }
+            "quality_profile_policies" => expected.replace(
+                "language_id BETWEEN -2 AND 57",
+                "language_id BETWEEN -2 AND 58",
+            ),
+            _ => expected,
+        };
         // 0099 changes only slot and ciphertext accounting. Restore just those expressions
         // for this comparison so origin, identity and transfer guards must still match.
         let actual = actual

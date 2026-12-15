@@ -49,7 +49,7 @@ export function fileMetadataCatalogs(domain: MediaDomain, definitions: QualityDe
     }
     return result.length ? result : null;
   };
-  const languages = choices('language', n => n >= 0 && n <= (domain === 'tv' ? 52 : 57));
+  const languages = choices('language', n => n >= 0 && n <= (domain === 'tv' ? 53 : 58));
   const indexer_flags = choices('indexer_flag', n => n > 0 && n <= (domain === 'tv' ? 256 : 2048) && (n & (n - 1)) === 0);
   const release_types = domain === 'tv' ? choices('release_type', n => n >= 0 && n <= 3) : [];
   if (!languages || !indexer_flags || !release_types) return fail('Language, flag or release type catalog is invalid.');
@@ -72,7 +72,7 @@ export function buildFileMetadataPatch(domain: MediaDomain, draft: FileMetadataD
         patch.quality = { quality_id: value.quality_id, revision: value.revision === null ? null : { version: value.revision.version, real: value.revision.real, is_repack: value.revision.is_repack } };
         break;
       case 'languages':
-        if (!Array.isArray(value) || value.length > 64 || new Set(value).size !== value.length || value.some(n => !integer(n, 0, domain === 'tv' ? 52 : 57) || !catalogs.languages.some(c => c.value === n))) return fail('Languages must be distinct concrete catalog values.');
+        if (!Array.isArray(value) || value.length > 64 || new Set(value).size !== value.length || value.some(n => !integer(n, 0, domain === 'tv' ? 53 : 58) || !catalogs.languages.some(c => c.value === n))) return fail('Languages must be distinct concrete catalog values.');
         patch.languages = [...value];
         break;
       case 'release_group': case 'edition':
@@ -105,7 +105,13 @@ export function validFileResource(domain: MediaDomain, value: unknown): value is
   if (!['relative_path', 'date_added', 'release_group'].every(nullableString) || !['size', 'indexer_flags'].every(nullableInteger)) return false;
   if (value.quality !== null && (!object(value.quality) || !integer(value.quality.quality_id, 0) || (value.quality.revision !== null && !revisionValid(value.quality.revision)))) return false;
   if (value.languages !== null && (!Array.isArray(value.languages) || value.languages.length > 64 || !value.languages.every(n => integer(n, -2)))) return false;
-  if (!['scene_name', 'custom_formats', 'custom_format_score', 'quality_cutoff_not_met'].every(key => value[key] === null)) return false;
+  if (value.quality_cutoff_not_met !== null && typeof value.quality_cutoff_not_met !== 'boolean') return false;
+  if (value.scene_name !== null) return false;
+  const { custom_formats: formats, custom_format_score: score } = value;
+  if (formats === null) {
+    if (score !== null) return false;
+  } else if (!Array.isArray(formats) || formats.length > 128 || !formats.every(id => integer(id, 1)) ||
+    new Set(formats).size !== formats.length || !integer(score, Number.MIN_SAFE_INTEGER) || (!formats.length && score !== 0)) return false;
   if (value.media_info !== null && !validMediaInfo(value.media_info)) return false;
   return domain === 'tv'
     ? integer(value.series_id, 1) && !('movie_id' in value) && nullableInteger('season_number') && nullableInteger('release_type')

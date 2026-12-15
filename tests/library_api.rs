@@ -160,6 +160,22 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
     let addr = listener.local_addr()?;
     let app = library::router(db);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // Resolve by library ID even when TV IDs collide and the metadata IDs differ.
+    for (id, expected) in [
+        (1, json!(["Harbor 100%_", "Harbor 100%_ extended"])),
+        (2, json!(["Harbor"])),
+        (4, json!([])),
+    ] {
+        let path = format!("/api/v1/movies/{id}/alternative-titles");
+        assert_eq!(request(addr, "GET", &path, "").await, (200, expected));
+    }
+    for (path, status) in [
+        ("/api/v1/movies/41/alternative-titles", 404),
+        ("/api/v1/movies/0/alternative-titles", 400),
+        ("/api/v1/movies/1/alternative-titles?refresh=true", 400),
+    ] {
+        assert_eq!(request(addr, "GET", path, "").await.0, status);
+    }
     for (route, domain, other) in [("tv/series", "tv", "movies"), ("movies", "movies", "tv")] {
         for (query, total, ids) in [
             ("q=match&sort=title&limit=1", 3, vec![2]),

@@ -147,38 +147,176 @@ fn number(value: &str) -> Option<i64> {
         .then(|| value.parse::<i64>().ok())
         .flatten()
 }
+const MAX_RELEASE_EPISODES: usize = 32;
 fn numbering(value: &str) -> Option<Numbering> {
-    let value = value.to_ascii_lowercase();
-    let (value, _) = version_suffix(&value);
-    let tail = value.strip_prefix('s')?;
-    let mut parts = tail.split('e');
-    let season = number(parts.next()?)?;
-    let mut episodes = Vec::new();
-    for part in parts {
-        episodes.push(number(part)?);
-    }
-    if episodes.len() > 32 {
+    let (value, _) = version_suffix(value);
+    let (season, span, separator) = if let Some(tail) = value.strip_prefix('s') {
+        let Some((season, span)) = tail.split_once('e') else {
+            return Some(Numbering::Season {
+                season: number(tail)?,
+            });
+        };
+        (number(season)?, span, 'e')
+    } else {
+        // Width excludes resolution tokens such as 1920x1080.
+        let (season, span) = value.split_once('x')?;
+        if season.len() > 2 {
+            return None;
+        }
+        (number(season)?, span, 'x')
+    };
+    let episodes = if let Some((first, last)) = span.split_once('-') {
+        let first = number(first)?;
+        let last = number(last.strip_prefix(separator).unwrap_or(last))?;
+        if last <= first || last - first >= MAX_RELEASE_EPISODES as i64 {
+            return None;
+        }
+        (first..=last).collect()
+    } else {
+        span.split(separator)
+            .map(number)
+            .collect::<Option<Vec<_>>>()?
+    };
+    if episodes.len() > MAX_RELEASE_EPISODES || episodes.windows(2).any(|p| p[0] >= p[1]) {
         return None;
     }
-    if episodes.is_empty() {
-        Some(Numbering::Season { season })
-    } else if episodes.windows(2).any(|p| p[0] >= p[1]) {
-        None
-    } else {
-        Some(Numbering::Episodes { season, episodes })
+    Some(Numbering::Episodes { season, episodes })
+}
+
+fn daily_date(tokens: &[&str]) -> Option<(String, usize)> {
+    let (text, width) = match tokens {
+        [day, ..] if day.len() == 10 && day.contains('-') => (day.to_string(), 1),
+        [year, month, day, ..] if year.len() == 4 => (format!("{year}-{month}-{day}"), 3),
+        _ => return None,
+    };
+    let date = chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok()?;
+    Some((date.to_string(), width))
+}
+
+fn edition_phrase(tokens: &[String]) -> usize {
+    let word = |i: usize| tokens.get(i).map(String::as_str).unwrap_or("");
+    match (word(0), word(1)) {
+        ("director's" | "directors" | "final" | "assembly" | "extended" | "theatrical", "cut")
+        | (
+            "special" | "extended" | "diamond" | "signature" | "collector's" | "collectors",
+            "edition",
+        )
+        | ("theatrical" | "extended", "version")
+        | ("fan", "edit")
+        | ("open", "matte") => 2,
+        (
+            "extended" | "unrated" | "uncut" | "imax" | "restored" | "remastered" | "fanedit"
+            | "redux" | "despecialized" | "2in1",
+            _,
+        ) => 1,
+        _ => 0,
     }
 }
+
+fn tokenize(value: &str) -> Vec<&str> {
+    value
+        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Consider only complete edition phrases. Each cut leaves at least one title token.
+fn movie_title_ends(lower: &[String], year: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(year), |&end| {
+        (end.saturating_sub(2).max(1)..end)
+            .find(|&start| edition_phrase(&lower[start..end]) == end - start)
+    })
+}
+
+fn movie_edition(
+    tokens: &[&str],
+    lower: &[String],
+    title_end: usize,
+    year: usize,
+) -> Option<String> {
+    let mut words = tokens[title_end..year].to_vec();
+    let mut cursor = year + 1;
+    while cursor < lower.len() {
+        let width = edition_phrase(&lower[cursor..]);
+        if width == 0 {
+            if !words.is_empty() {
+                break;
+            }
+            cursor += 1;
+        } else {
+            words.extend_from_slice(&tokens[cursor..cursor + width]);
+            cursor += width;
+        }
+    }
+    match words.as_slice() {
+        [word] if word.eq_ignore_ascii_case("extended") => Some("Extended".into()),
+        [word] if word.eq_ignore_ascii_case("unrated") => Some("Unrated".into()),
+        [] => None,
+        _ => Some(words.join(" ")),
+    }
+}
+
+/// The public parse is a lexical guess. A library may own a longer identity,
+/// e.g. "The Final Cut", or "The Final Cut" followed by another edition tag.
+/// Rank only complete pre-year phrases, never words following the year.
+pub(super) struct TitleChoices {
+    choices: Vec<(String, String, Option<String>)>,
+}
+impl TitleChoices {
+    pub(super) fn new(value: &str, parsed: Option<&ParsedRelease>) -> Self {
+        let title = parsed.map_or(value, |p| p.title.as_str());
+        let mut choices = vec![(
+            normalize(title),
+            title.to_owned(),
+            parsed.and_then(|p| p.edition.clone()),
+        )];
+        if let Some(p) = parsed.filter(|p| p.year.is_some() && p.edition.is_some()) {
+            let tokens = tokenize(value);
+            let lower: Vec<_> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
+            // The parser already selected the year. Begin after its stripped
+            // title so numeric titles, including repeated years, stay intact.
+            let base = title.split_whitespace().count();
+            if let Some(year) = (base..tokens.len()).find(|&i| number(tokens[i]) == p.year) {
+                let mut ends = movie_title_ends(&lower, year)
+                    .take_while(|&i| i > base)
+                    .collect::<Vec<_>>();
+                while let Some(end) = ends.pop() {
+                    let text = tokens[..end].join(" ");
+                    choices.push((
+                        normalize(&text),
+                        text,
+                        movie_edition(&tokens, &lower, end, year),
+                    ));
+                }
+            }
+        }
+        Self { choices }
+    }
+    pub(super) fn rank(&self, name: &str) -> Option<usize> {
+        let key = normalize(name);
+        self.choices
+            .iter()
+            .rposition(|(candidate, _, _)| *candidate == key)
+    }
+    pub(super) fn full_rank(&self) -> usize {
+        self.choices.len() - 1
+    }
+    pub(super) fn apply(&self, rank: usize, parsed: &mut ParsedRelease) {
+        let (_, title, edition) = &self.choices[rank];
+        parsed.title.clone_from(title);
+        parsed.edition.clone_from(edition);
+    }
+}
+
 pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens: Vec<&str> = value
-        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
-        .filter(|s| !s.is_empty())
-        .collect();
+    let tokens = tokenize(value);
     let lower: Vec<String> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
     let mut boundary = tokens.len();
     let mut parsed_numbering = None;
+    let mut identity_end = None;
     let mut year = None;
     if tv {
         for (i, token) in lower.iter().enumerate() {
@@ -191,15 +329,53 @@ pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
             }
         }
         if parsed_numbering.is_none() {
-            for i in 1..tokens.len().saturating_sub(2) {
-                let date = format!("{}-{}-{}", tokens[i], tokens[i + 1], tokens[i + 2]);
-                if tokens[i].len() == 4
-                    && chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_ok()
-                {
+            for i in 1..tokens.len() {
+                if let Some((date, width)) = daily_date(&tokens[i..]) {
+                    if parsed_numbering.is_some() {
+                        return Err("ambiguous_numbering");
+                    }
                     boundary = i;
+                    identity_end = Some(i + width);
                     parsed_numbering = Some(Numbering::Daily { date });
-                    break;
                 }
+            }
+        }
+        if parsed_numbering.is_none()
+            && let Some(i) = lower.iter().position(|s| s == "season")
+            && let Some(season) = tokens.get(i + 1).and_then(|s| number(s))
+        {
+            let tail = &lower[i + 2..];
+            boundary = i;
+            if tail.first().is_some_and(|s| s == "episode") {
+                let episode = tail
+                    .get(1)
+                    .and_then(|s| number(s))
+                    .ok_or("unsupported_numbering")?;
+                parsed_numbering = Some(Numbering::Episodes {
+                    season,
+                    episodes: vec![episode],
+                });
+                identity_end = Some(i + 4);
+            } else if tail.is_empty()
+                || tail.first().is_some_and(|s| {
+                    s == "complete"
+                        || matches!(
+                            s.as_str(),
+                            "480p"
+                                | "576p"
+                                | "720p"
+                                | "1080p"
+                                | "2160p"
+                                | "hdtv"
+                                | "web-dl"
+                                | "webdl"
+                                | "webrip"
+                                | "bluray"
+                        )
+                })
+            {
+                parsed_numbering = Some(Numbering::Season { season });
+                identity_end = Some(i + 2);
             }
         }
         if parsed_numbering.is_none()
@@ -252,7 +428,7 @@ pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
         boundary,
         parsed_numbering,
         year,
-        None,
+        identity_end,
         false,
     )
 }
@@ -270,7 +446,15 @@ fn finish_parse(
     if boundary == 0 && !allow_missing_title {
         return Err("missing_release_title");
     }
-    let title = tokens[..boundary].join(" ");
+    let (title_end, edition) = if !tv && year.is_some() {
+        let end = movie_title_ends(&lower, boundary)
+            .last()
+            .unwrap_or(boundary);
+        (end, movie_edition(&tokens, &lower, end, boundary))
+    } else {
+        (boundary, None)
+    };
+    let title = tokens[..title_end].join(" ");
     let resolutions: std::collections::BTreeSet<_> = lower
         .iter()
         .filter_map(|s| match s.as_str() {
@@ -309,13 +493,6 @@ fn finish_parse(
                 format!("{}-{r}p", found[0].0)
             }
         })
-    } else {
-        None
-    };
-    let edition = if has("extended") {
-        Some("Extended".into())
-    } else if has("unrated") {
-        Some("Unrated".into())
     } else {
         None
     };
@@ -472,10 +649,7 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens: Vec<&str> = value
-        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
-        .filter(|s| !s.is_empty())
-        .collect();
+    let tokens = tokenize(value);
     let lower = tokens
         .iter()
         .map(|s| s.to_ascii_lowercase())
@@ -605,26 +779,14 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     let mut dates = std::collections::BTreeSet::new();
     let mut i = 0;
     while i < tokens.len() {
-        let (date, consumed) = if tokens[i].len() == 10
-            && chrono::NaiveDate::parse_from_str(tokens[i], "%Y-%m-%d").is_ok()
-        {
-            (Some(tokens[i].to_owned()), 1)
-        } else if i + 2 < tokens.len() && tokens[i].len() == 4 {
-            let date = format!("{}-{}-{}", tokens[i], tokens[i + 1], tokens[i + 2]);
-            if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_ok() {
-                (Some(date), 3)
-            } else {
-                (None, 1)
-            }
-        } else {
-            (None, 1)
-        };
-        if let Some(date) = date {
+        if let Some((date, consumed)) = daily_date(&tokens[i..]) {
             boundary.get_or_insert(i);
             end = i + consumed;
             dates.insert(date);
+            i += consumed;
+        } else {
+            i += 1;
         }
-        i += consumed;
     }
     if !dates.is_empty() {
         let compatible = if dates.len() == 1 {
@@ -833,6 +995,60 @@ mod tests {
         assert!(!decoded.revision_marker);
     }
     #[test]
+    fn iso_daily_and_specials_preserve_technical_suffix() {
+        let daily = parse("Harbor.2024-02-29.1080p.HDTV.PROPER", true).unwrap();
+        assert_eq!(
+            daily.numbering,
+            Some(Numbering::Daily {
+                date: "2024-02-29".into()
+            })
+        );
+        assert!(daily.revision_marker);
+        assert!(parse("Harbor.2023-02-29.1080p.HDTV", true).is_err());
+        let special = parse("Harbor.Season.0.Episode.2.720p.WEB-DL", true).unwrap();
+        assert_eq!(
+            special.numbering,
+            Some(Numbering::Episodes {
+                season: 0,
+                episodes: vec![2]
+            })
+        );
+    }
+    #[test]
+    fn movie_editions_respect_title_year_and_domain() {
+        for (input, title, edition) in [
+            (
+                "Haven.Directors.Cut.2020.1080p.Bluray",
+                "Haven",
+                Some("Directors Cut"),
+            ),
+            (
+                "Haven.2020.Extended.Theatrical.Version.IMAX.1080p.Bluray",
+                "Haven",
+                Some("Extended Theatrical Version IMAX"),
+            ),
+            (
+                "1917.2019.Open.Matte.1080p.WEB-DL",
+                "1917",
+                Some("Open Matte"),
+            ),
+            (
+                "The.Christmas.Edition.1941.1080p.WEB-DL",
+                "The Christmas Edition",
+                None,
+            ),
+            ("Uncut.Gems.2019.1080p.WEB-DL", "Uncut Gems", None),
+        ] {
+            let parsed = parse(input, false).unwrap();
+            assert_eq!(parsed.title, title);
+            assert_eq!(parsed.edition.as_deref(), edition);
+        }
+        assert_eq!(
+            parse("Unrated.S01E01.1080p.WEB-DL", true).unwrap().edition,
+            None
+        );
+    }
+    #[test]
     fn independent_tv_and_movie_corpora() {
         for name in [
             "Harbor.S01E02.1080p.WEB-DL",
@@ -900,7 +1116,7 @@ mod tests {
 mod downloaded_tests {
     use super::*;
     #[test]
-    fn downloaded_complete_sets_do_not_change_release_grammar() {
+    fn downloaded_complete_sets_include_noncanonical_release_forms() {
         for (input, expected) in [
             ("Harbor.S01E01-E03.1080p.WEB-DL", vec![1, 2, 3]),
             ("Harbor.S01E03E01E03.1080p.WEB-DL", vec![1, 3]),
@@ -920,7 +1136,25 @@ mod downloaded_tests {
             assert_eq!(p.parsed.title, "Harbor");
             assert_eq!(p.parsed.quality_name.as_deref(), Some("WEBDL-1080p"));
         }
-        assert!(parse("Harbor.S01E01-E03.1080p.WEB-DL", true).is_err());
+        // Public releases now accept bounded inclusive ranges, never a truncated anchor.
+        assert_eq!(
+            parse("Harbor.S01E01-E03.1080p.WEB-DL", true)
+                .unwrap()
+                .numbering,
+            Some(Numbering::Episodes {
+                season: 1,
+                episodes: vec![1, 2, 3]
+            })
+        );
+        for bad in [
+            "Harbor.S01E03-01",
+            "Harbor.S01E01-E33",
+            "Harbor.1920x1080",
+            "Harbor.Season.1.Part.2",
+            "Harbor.2024-02-29.2024-03-01",
+        ] {
+            assert!(parse(bad, true).is_err(), "{bad}");
+        }
         for input in [
             "Harbor.S01E03-01",
             "Harbor.S01E01-20002",

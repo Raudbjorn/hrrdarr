@@ -79,7 +79,8 @@ async fn profile_policy_upgrade_rollback_constraints_and_reopen() -> Result<(), 
         "INSERT INTO quality_profile_policies VALUES(1,'tv',1,1,NULL,0,0,0,NULL)",
         "INSERT INTO quality_profile_policies VALUES(1,'tv',1,1,NULL,0,0,1,1)",
         "INSERT INTO quality_profile_policies VALUES(2,'movies',1,1,NULL,0,0,1,NULL)",
-        "INSERT INTO quality_profile_policies VALUES(2,'movies',1,1,NULL,0,0,1,58)",
+        // 0101 adds Irish at movie ID 58.
+        "INSERT INTO quality_profile_policies VALUES(2,'movies',1,1,NULL,0,0,1,59)",
     ] {
         assert!(conn.execute(sql, ()).await.is_err(), "{sql}");
     }

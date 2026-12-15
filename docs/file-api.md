@@ -46,8 +46,8 @@ TV `release_type`, and movie `edition`. Omitted fields preserve values;
 explicit null clears them. At least one field is required. `quality` uses
 that domain's immutable catalog ID; nullable/omitted revision remains unknown.
 A supplied revision needs all three fields: version 1..i32::MAX, real 0..i32::MAX,
-and boolean is_repack. Language arrays contain distinct concrete IDs 0..52 (TV)
-or 0..57 (movies), at most 64 entries. Empty means known empty; null means unknown.
+and boolean is_repack. Language arrays contain distinct concrete IDs 0..53 (TV)
+or 0..58 (movies), at most 64 entries. Empty means known empty; null means unknown.
 Policy sentinels Original (-2) / Any (-1) are rejected consistently in these native
 patch routes, rather than emulating the differing upstream single/bulk filtering.
 Release group/edition allow at most 1024 UTF-8 bytes, without NUL. Indexer flag
@@ -61,8 +61,18 @@ from the current parent root, quality, languages, size, date_added, release_grou
 indexer_flags; TV season_number/release_type; movie edition/original_file_path.
 Absent facts remain null. Size is stored bytes, not a live disk measurement.
 No path is accessed and metadata writes do not change files, ownership,
-monitoring, filenames or associations. Unknown `scene_name`, `custom_formats`, `custom_format_score`, and `quality_cutoff_not_met` are null;
-the corresponding parser/policy implementations remain pending. `media_info` is
+monitoring, filenames or associations. The nullable boolean `quality_cutoff_not_met` compares the file's quality to the
+current owner profile using the same grouped ranks as Wanted. Missing profile,
+unranked quality and unknown cutoff produce null. With upgrades disabled, the
+first allowed item is the threshold. This check excludes custom-format scores.
+The single-file GET evaluates the current owner's profile against stored file
+facts. `custom_formats` lists matching format IDs in ascending order and
+`custom_format_score` gives their signed sum. No matches yields `[]` and `0`.
+Both fields are null when the profile or policy is absent and on list and write
+responses. Matching runs after the read snapshot closes. An evaluation failure
+returns an error instead of a fabricated score.
+
+Unknown `scene_name` remains null. `media_info` is
 null when absent, otherwise a validated scan-fact projection as described below.
 
 ## Storage and snapshots
