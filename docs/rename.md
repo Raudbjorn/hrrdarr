@@ -50,7 +50,11 @@ whole group back. If rollback cannot restore the layout, the item stays `planned
 After a crash the journal row's true state is read back from disk: all pairs at source or already
 moved roll forward; anomalies attempt rollback and become `rolled_back` only once restoration
 succeeds. Recovery runs at worker start and before each command, including terminal predecessors
-for the same TV/movie owners. Unresolved items are logged and retained for another recovery pass.
+for the same TV/movie owners. Startup waits at most 45 seconds for rename recovery.
+The worker revisits planned rows even if their command has already ended. It tries one row,
+gives other work a turn, and continues in ID order. It waits 30 seconds before each new pass.
+During these turns each verification read renews the idle deadline. A stalled blocking operation
+keeps its filesystem permit until it exits.
 Cross-device moves are refused (`EXDEV` -> `cross_device`), never copied. Case-only renames (names
 that differ only by case, same directory) have three paths: when no entry answers to the new name it
 is an ordinary `RENAME_NOREPLACE` rename; when a distinct entry already has the new spelling it is

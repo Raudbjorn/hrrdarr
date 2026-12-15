@@ -769,19 +769,89 @@ async fn reconcile(
     drop(c);
     let n = journals.len();
     for j in journals {
-        // Anomalous pairs are rolled back by `drive` through the same forward/rollback logic.
-        let id = j.id;
-        match drive(db, guard, j).await {
-            Err(Error(_, "rollback_incomplete")) => {
-                eprintln!("event=rename_recovery_pending journal_id={id} code=rollback_incomplete");
-            }
-            outcome => {
-                outcome?;
-            }
-        }
+        resume(db, guard, j).await?;
     }
     Ok(n)
 }
+async fn resume(
+    db: &Arc<Database>,
+    guard: &crate::import::DeletionGuard,
+    j: Journal,
+) -> Result<()> {
+    let id = j.id;
+    match drive(db, guard, j).await {
+        Err(Error(_, "rollback_incomplete")) => {
+            eprintln!("event=rename_recovery_pending journal_id={id} code=rollback_incomplete");
+            Ok(())
+        }
+        outcome => outcome.map(|_| ()),
+    }
+}
+
+/// A planned item outlives even a terminal command. Alternate single-item recovery
+/// with ordinary work and advance past a blocked owner before trying it again.
+#[derive(Default)]
+pub(super) struct FollowUp {
+    after: i64,
+    yield_once: bool,
+    retry_at: Option<std::time::Instant>,
+}
+
+impl FollowUp {
+    pub(super) async fn step(&mut self, db: &Arc<Database>) -> Result<bool> {
+        if std::mem::take(&mut self.yield_once)
+            || self
+                .retry_at
+                .is_some_and(|due| due > std::time::Instant::now())
+        {
+            return Ok(false);
+        }
+        let c = connection(db).await?;
+        let row = c
+            .query(
+                "SELECT id FROM rename_items WHERE state='planned' AND id>? ORDER BY id LIMIT 1",
+                [self.after],
+            )
+            .await?
+            .next()
+            .await?;
+        let Some(row) = row else {
+            self.after = 0;
+            self.retry_at = Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_secs(BUSY_RETRY_SECONDS as u64),
+            );
+            return Ok(false);
+        };
+        let Ok(guard) = crate::import::acquire_deletion_guard(db, "rename-follow-up") else {
+            return Ok(false);
+        };
+        self.after = row.get(0)?;
+        self.yield_once = true;
+        // Re-read under exclusion without taking the file permit for empty polls.
+        let Some(row) = c
+            .query(
+                &format!(
+                    "SELECT {JOURNAL_COLUMNS} FROM rename_items WHERE state='planned' AND id=?"
+                ),
+                [self.after],
+            )
+            .await?
+            .next()
+            .await?
+        else {
+            return Ok(false);
+        };
+        let mut journal = parse_journal(&row)?;
+        if !bind_root(&c, &mut journal).await? {
+            return Ok(false);
+        }
+        drop(c);
+        resume(db, &guard, journal).await?;
+        Ok(true)
+    }
+}
+
 /// Worker-startup roll-forward/back, serialized with imports and deletions.
 pub(crate) async fn startup(db: &Arc<Database>) -> Result<()> {
     let Ok(guard) = crate::import::acquire_deletion_guard(db, "rename-startup") else {
@@ -795,7 +865,7 @@ pub(crate) async fn startup(db: &Arc<Database>) -> Result<()> {
 }
 
 // Startup has a total budget, even for a large backlog of healthy files. A
-// later owner command or startup resumes any planned rows. Dropping the watch
+// worker iteration resumes any planned rows. Dropping the watch
 // receiver stops abandoned work, while run_blocking still owns its permit.
 async fn bounded_startup(
     budget: std::time::Duration,

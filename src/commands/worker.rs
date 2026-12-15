@@ -69,13 +69,14 @@ pub async fn start_with_metadata(
         // serialized with this loop's claims. Errors are logged inside and never propagate.
         let mut housekeeping = now().ok().map(housekeeping::Schedule::new);
         let housekeeping_policy = housekeeping::Policy::default();
+        let mut renames = rename::FollowUp::default();
         loop {
             tick.tick().await;
             if let (Some(schedule), Ok(timestamp)) = (housekeeping.as_mut(), now()) {
                 housekeeping::tick(&db, schedule, &housekeeping_policy, timestamp).await;
             }
             // Failures are logged and recovered inside; the next tick retries.
-            let _ = iteration(&db, &client, &metadata).await;
+            let _ = iteration(&db, &client, &metadata, &mut renames).await;
         }
     });
     Ok(Runtime { task: Some(task) })
@@ -90,7 +91,7 @@ pub struct Driver {
     db: Arc<Database>,
     client: RefreshClient,
     metadata: Arc<crate::metadata::MetadataClient>,
-    gate: tokio::sync::Mutex<()>,
+    gate: tokio::sync::Mutex<rename::FollowUp>,
     _owner: Owner,
 }
 #[doc(hidden)]
@@ -109,7 +110,7 @@ pub async fn start_driven_with_metadata(
         db,
         client,
         metadata,
-        gate: tokio::sync::Mutex::new(()),
+        gate: tokio::sync::Mutex::default(),
         _owner: owner,
     })
 }
@@ -117,8 +118,8 @@ impl Driver {
     /// Runs one worker iteration; `Ok` reports whether a command was claimed. `Err` means the
     /// iteration failed or timed out and its storage recovery already ran, as in the loop.
     pub async fn step(&self) -> std::result::Result<bool, IterationFailed> {
-        let _gate = self.gate.lock().await;
-        iteration(&self.db, &self.client, &self.metadata).await
+        let mut renames = self.gate.lock().await;
+        iteration(&self.db, &self.client, &self.metadata, &mut renames).await
     }
 }
 
@@ -177,8 +178,9 @@ async fn iteration(
     db: &Arc<Database>,
     client: &RefreshClient,
     metadata: &crate::metadata::MetadataClient,
+    renames: &mut rename::FollowUp,
 ) -> std::result::Result<bool, IterationFailed> {
-    if let Ok(claimed) = step(db, client, metadata).await {
+    if let Ok(claimed) = step(db, client, metadata, renames).await {
         return Ok(claimed);
     }
     eprintln!("event=command_worker_error code=storage_error");
@@ -332,6 +334,7 @@ async fn step(
     db: &Arc<Database>,
     client: &RefreshClient,
     metadata_client: &crate::metadata::MetadataClient,
+    renames: &mut rename::FollowUp,
 ) -> Result<bool> {
     let (progress, rx) = tokio::sync::watch::channel(());
     with_hash_progress(rx, Duration::from_secs(45), async {
@@ -341,6 +344,13 @@ async fn step(
         // Each intent records its own deferral; a storage failure here must not stall other work.
         if let Err(error) = collection_search::admit_due(db, client).await {
             eprintln!("event=collection_search_admission_error code={}", error.1);
+        }
+        // Unlike startup, a healthy large verification renews this turn's idle deadline.
+        if crate::import::WORKER_HASH
+            .scope(progress.clone(), renames.step(db))
+            .await?
+        {
+            return Ok(true);
         }
         // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
         match crate::recycle_bin::deletion::recover_due(db).await {
@@ -921,7 +931,8 @@ mod tests {
         .await
         .unwrap();
         let metadata = crate::metadata::MetadataClient::new().unwrap();
-        let mut work = Box::pin(step(&db, &client, &metadata));
+        let mut renames = rename::FollowUp::default();
+        let mut work = Box::pin(step(&db, &client, &metadata, &mut renames));
         tokio::time::timeout(crate::TEST_HANG_DETECTOR, async {
             tokio::select! {
                 result = &mut work => panic!("probe unexpectedly settled: {}", result.is_ok()),

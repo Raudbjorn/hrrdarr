@@ -2413,3 +2413,63 @@ async fn rescan_preserves_published_rename_until_typed_recovery() -> R {
     assert_eq!(path_of(&c, "movie_files", 1).await, s.s("movies/Final.mkv"));
     Ok(())
 }
+
+#[tokio::test]
+async fn ordinary_worker_settles_terminal_rename_after_startup_without_an_owner_command() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    seed_series(&c, 1, "Show", &s.s("lib/Show"), Some(0)).await;
+    // Leave a published item and a blocked predecessor for the ordinary worker, as after startup expires.
+    let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+    for id in 1..=2 {
+        let old = format!("lib/Show/old{id}.mkv");
+        let new = format!("lib/Show/new{id}.mkv");
+        s.write(&old);
+        seed_file(&c, id, 1, &s.s(&old)).await;
+        seed_episode(&c, id, 1, 1, id, "T", Some(id)).await;
+        let identity = journal_identity(&s.0.join(&old));
+        std::fs::rename(s.0.join(&old), s.0.join(&new))?;
+        if id == 1 {
+            std::fs::write(s.0.join(&old), b"intruder")?;
+        }
+        plant_journal(
+            &c,
+            id as u32,
+            false,
+            1,
+            false,
+            Some(id),
+            (&s.s(&old), &s.s(&new)),
+            &identity,
+            json!([]),
+        )
+        .await;
+    }
+    for _ in 0..4 {
+        driver.step().await.unwrap();
+    }
+    assert_eq!(
+        path_of(&c, "episode_files", 2).await,
+        s.s("lib/Show/new2.mkv")
+    );
+    assert_eq!(
+        path_of(&c, "episode_files", 1).await,
+        s.s("lib/Show/old1.mkv")
+    );
+    assert_eq!(std::fs::read(s.0.join("lib/Show/old1.mkv"))?, b"intruder");
+    assert_eq!(journal_states(&c).await[0].1, "planned");
+    assert_eq!(journal_states(&c).await[1].1, "committed");
+    assert_eq!(
+        c.query(
+            "SELECT count(*) FROM rename_commands WHERE status='cancelled' AND attempts=1",
+            ()
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get::<i64>(0)?,
+        2
+    );
+    api.stop().await?;
+    Ok(())
+}
