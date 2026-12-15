@@ -404,6 +404,19 @@ async fn authorization(c: &Connection, item: &DownloadProcessing) -> Result<Proc
 }
 pub(super) fn router(db: Arc<Database>) -> Router {
     Router::new()
+        .route(
+            "/api/v1/queue/recover-failure",
+            post(failures::recover_failure),
+        )
+        .route("/api/v1/queue/mark-failed", post(failures::mark_failed))
+        .route(
+            "/api/v1/download-processing/failure-policies/{provider_id}/{media_type}",
+            get(failures::get_policy).put(failures::save_policy),
+        )
+        .route(
+            "/api/v1/download-processing/failures/{provider_id}/{media_type}",
+            get(failures::list),
+        )
         .route("/api/v1/download-processing", get(list).post(process))
         .route("/api/v1/download-processing/{id}", get(detail))
         .route("/api/v1/download-processing/{id}/cancel", post(cancel))
@@ -532,7 +545,7 @@ async fn process(
         let timestamp = now()?;
         let mut rows = Vec::new();
         for id in input.receipt_ids {
-            let valid=tx.query("SELECT 1 FROM rss_candidates WHERE id=? AND status='observed' AND client_id=? AND client_revision=? AND media_type=?",params![id.to_string(),input.provider_id.to_string(),input.provider_revision,domain(input.media_type)]).await?.next().await?.is_some();
+            let valid=tx.query("SELECT 1 FROM rss_candidates WHERE id=? AND status='observed' AND client_id=? AND client_revision=? AND media_type=? AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=rss_candidates.id)",params![id.to_string(),input.provider_id.to_string(),input.provider_revision,domain(input.media_type)]).await?.next().await?.is_some();
             if !valid { return Err(Error(StatusCode::CONFLICT,"invalid_processing_receipt")); }
             // A scan-reserved receipt is retried only through coverage-aware scan authority.
             if scan_reserved(&tx,id).await? || tx.query("SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=? AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=downloaded_scan_commands.candidate_id)",[id.to_string()]).await?.next().await?.is_some() { return Err(reserved_by_scan()); }
@@ -639,8 +652,9 @@ pub(super) async fn observe(
     items: &[crate::providers::qbittorrent::DownloadItem],
     timestamp: i64,
 ) -> Result<()> {
+    failures::observe(c, scope, revision, items, timestamp).await?;
     for item in items.iter().filter(|item| item.completed) {
-        c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at) SELECT r.id,p.revision,'queued',?,?,? FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed' AND r.client_id=? AND r.client_revision=? AND r.media_type=? AND r.observed_hash=? AND p.enabled=1 AND p.provider_revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)",params![timestamp,timestamp,timestamp,scope.provider_id.to_string(),revision,domain(scope.media_type),item.hash.clone()]).await?;
+        c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at) SELECT r.id,p.revision,'queued',?,?,? FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed' AND r.client_id=? AND r.client_revision=? AND r.media_type=? AND r.observed_hash=? AND p.enabled=1 AND p.provider_revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)",params![timestamp,timestamp,timestamp,scope.provider_id.to_string(),revision,domain(scope.media_type),item.hash.clone()]).await?;
     }
     Ok(())
 }

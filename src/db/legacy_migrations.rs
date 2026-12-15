@@ -404,4 +404,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "irish_language",
         include_str!("../../migrations/0101_irish_language.sql"),
     ),
+    (
+        "download_failures",
+        include_str!("../../migrations/0102_download_failures.sql"),
+    ),
 ];

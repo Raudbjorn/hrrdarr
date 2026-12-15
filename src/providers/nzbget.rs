@@ -734,6 +734,53 @@ fn history_item(rpc: &Rpc<'_, '_>, entry: &Value, domain: MediaDomain) -> Result
             }
         }
     }
+    // A failed client operation is not necessarily a bad release. Only consistent,
+    // terminal content evidence authorizes the failure journal. Unknown fields,
+    // user deletions, disk/move errors and fetch failures cannot request a new grab.
+    let summary_failure = matches!(
+        summary.as_str(),
+        "FAILURE/PAR"
+            | "FAILURE/UNPACK"
+            | "FAILURE/HEALTH"
+            | "FAILURE/BAD"
+            | "DELETED/HEALTH"
+            | "DELETED/BAD"
+    );
+    let proven_detail = (par == "FAILURE"
+        || unpack == "FAILURE"
+        || mark == "BAD"
+        || matches!(delete, "BAD" | "HEALTH"))
+        && (ok(par) || par == "FAILURE")
+        && (ok(unpack) || unpack == "FAILURE")
+        && ok(moved)
+        && ok(script)
+        && ok(url)
+        && (ok(delete)
+            || matches!(delete, "BAD" | "HEALTH")
+            || (delete == "MANUAL" && mark == "BAD"))
+        && (ok(mark) || mark == "BAD");
+    if status == DownloadStatus::Failed
+        && !(if has_details {
+            proven_detail && (summary.is_empty() || summary_failure)
+        } else {
+            summary_failure && ok(url)
+        })
+    {
+        diagnostic = Some(if unpack == "SPACE" {
+            DownloadDiagnostic::DiskFull
+        } else if moved == "FAILURE" {
+            DownloadDiagnostic::Moving
+        } else {
+            DownloadDiagnostic::UnknownState
+        });
+    } else if status == DownloadStatus::Completed
+        && (!ok(url)
+            || (!summary.is_empty() && !summary.starts_with("SUCCESS/") && summary != "SUCCESS"))
+    {
+        // A contradictory summary must not authorize a completed import either.
+        status = DownloadStatus::Unknown;
+        diagnostic = Some(DownloadDiagnostic::UnknownState);
+    }
     let completed = status == DownloadStatus::Completed;
     let storage = {
         let final_dir = optional_text(entry, "FinalDir", 4096)?.trim();

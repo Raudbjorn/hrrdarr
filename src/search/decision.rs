@@ -418,9 +418,32 @@ pub(crate) async fn evaluate_with_pending(
         ReleaseTarget::Tv { series_id, .. } => ("series_id", *series_id),
         ReleaseTarget::Movies { movie_id } => ("movie_id", *movie_id),
     };
+    // Ordinary search fingerprints include the request UUID. Compare the stable
+    // GUID/locator digest to avoid resubmitting a failed release under a new UUID.
+    let digest = crate::commands::rss::digest(
+        release
+            .guid
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&release.download_url)
+            .as_bytes(),
+    );
     if c.query(
-        &format!("SELECT 1 FROM blocklist_entries WHERE {column}=? AND source_title=? LIMIT 1"),
-        params![id, title],
+        &format!(
+            "SELECT 1 FROM blocklist_entries WHERE {column}=?1 AND source_title=?2
+         UNION ALL SELECT 1 FROM rss_candidates r JOIN download_failures f ON f.candidate_id=r.id
+         LEFT JOIN search_release_identities i ON i.candidate_id=r.id
+         WHERE r.{column}=?1 AND r.media_type=?3 AND
+           ((f.blocklisted=1 AND r.title=?2) OR
+            (r.indexer_id=?4 AND coalesce(i.digest,r.fingerprint)=?5)) LIMIT 1"
+        ),
+        params![
+            id,
+            title,
+            if tv { "tv" } else { "movies" },
+            indexer.to_string(),
+            digest
+        ],
     )
     .await?
     .next()

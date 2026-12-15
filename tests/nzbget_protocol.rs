@@ -1098,3 +1098,47 @@ fn settings_reject_shared_or_unsafe_categories_and_priorities() {
     assert!(parse(json!({"implementation":"nzbget","endpoint":"http://h:6789","tv":{"category":"tv","recent_priority":"urgent"},"movies":null})).is_err());
     assert!(parse(json!({"implementation":"nzbget","endpoint":"http://h:6789","tv":{"category":"tv","bogus":1},"movies":null})).is_err());
 }
+
+#[tokio::test]
+async fn history_requires_consistent_terminal_evidence_to_replace() {
+    let (fixture, url, task) = fixture().await;
+    let settings = settings(url);
+    let client = HttpClient::new().unwrap();
+    for (key, detail, summary, permanent) in [
+        ("ParStatus", "FAILURE", "FAILURE/PAR", true),
+        ("UnpackStatus", "FAILURE", "FAILURE/UNPACK", true),
+        ("DeleteStatus", "HEALTH", "DELETED/HEALTH", true),
+        ("MarkStatus", "BAD", "FAILURE/BAD", true),
+        ("DeleteStatus", "DUPE", "DELETED/DUPE", false),
+        ("UnpackStatus", "SPACE", "WARNING/SPACE", false),
+        ("MoveStatus", "FAILURE", "FAILURE/MOVE", false),
+        ("UrlStatus", "FAILURE", "FAILURE/FETCH", false),
+        ("ScriptStatus", "FAILURE", "WARNING/SCRIPT", false),
+        ("ParStatus", "NEW_STATE", "FAILURE/PAR", false),
+        ("ParStatus", "FAILURE", "SUCCESS/ALL", false),
+        ("ParStatus", "SUCCESS", "FAILURE/NEW_STATE", false),
+    ] {
+        let mut job = ok_done(71, "Show.Failure", "tv");
+        job[key] = json!(detail);
+        job["Status"] = json!(summary);
+        fixture.0.lock().unwrap().history = vec![job];
+        let items = nzbget::refresh_pages(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &settings,
+            Some(&creds()),
+            MediaDomain::Tv,
+        )
+        .await
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert!(!item.completed, "{key} {detail} {summary}");
+        assert_eq!(
+            item.status == DownloadStatus::Failed
+                && item.diagnostic == Some(DownloadDiagnostic::Error),
+            permanent,
+            "{key} {detail} {summary}"
+        );
+    }
+    task.abort();
+}

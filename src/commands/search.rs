@@ -208,15 +208,27 @@ pub(super) async fn identity(c: &Connection, target: &MediaTarget) -> Result<Str
 async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
     let stored = c
         .query(
-            "SELECT captured_target_json FROM search_commands WHERE id=?",
+            "SELECT captured_target_json,
+                 NOT EXISTS (SELECT 1 FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id
+                   LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
+                   WHERE f.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
+                     THEN p.revision IS NOT f.recovery_policy_revision
+                     ELSE (p.provider_revision=r.client_revision AND p.revision=f.policy_revision AND p.retry=1) IS NOT TRUE END),
+                 EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id)
+               FROM search_commands WHERE id=?",
             [command.id.to_string()],
         )
         .await?
         .next()
         .await?
-        .ok_or_else(bad)?
-        .get::<String>(0)?;
-    if identity(c, &command.target).await? != stored {
+        .ok_or_else(bad)?;
+    // Revalidate the captured failure policy before dispatch, selection and grab.
+    if !stored.get::<bool>(1)? {
+        return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+    }
+    if (stored.get::<bool>(2)? && !super::failures::eligible(c, &command.target, now()?).await?)
+        || identity(c, &command.target).await? != stored.get::<String>(0)?
+    {
         return Err(Error(StatusCode::CONFLICT, "target_changed"));
     }
     Ok(())
@@ -247,7 +259,7 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
 async fn decision_context(c: &Connection, id: Uuid) -> Result<SearchContext> {
     Ok(
         if c.query(
-            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1",
+            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM download_failures WHERE command_id=?1",
             [id.to_string()],
         )
         .await?
@@ -1396,6 +1408,14 @@ async fn select(
         return Err(Error(StatusCode::CONFLICT, "release_rejected"));
     }
     let candidate_id = Uuid::new_v4();
+    let stable_digest = rss::digest(
+        release
+            .guid
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&release.download_url)
+            .as_bytes(),
+    );
     let mut bytes = indexer::encode_private(release)
         .map_err(|_| Error(StatusCode::CONFLICT, "invalid_release"))?;
     let sealed = client.seal_release(&rss::payload_context(candidate_id, command.source), &bytes);
@@ -1413,6 +1433,11 @@ async fn select(
     expire_payloads(c).await?;
     rss::check_dispatch_capacity(c, sealed.len() as i64 - payload.len() as i64).await?;
     c.execute("INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending','[]',?,?,?)",params![candidate_id.to_string(),id.to_string(),domain(command.source.media_type),command.source.indexer_id.to_string(),command.source.indexer_revision,command.source.client_id.map(|v|v.to_string()),command.source.client_revision,fingerprint,title,sealed,series,movie,timestamp,timestamp,command.source.selection_kind.text()]).await?;
+    c.execute(
+        "INSERT INTO search_release_identities(candidate_id,digest) VALUES(?,?)",
+        params![candidate_id.to_string(), stable_digest],
+    )
+    .await?;
     if let Some(episode) = episode {
         c.execute(
             "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",

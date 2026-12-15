@@ -445,7 +445,7 @@ pub(super) fn payload_context(id: Uuid, t: RssTarget) -> String {
         ),
     }
 }
-pub(super) fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -1065,6 +1065,7 @@ async fn target_owned(c: &Connection, id: Uuid, target: &ReleaseTarget) -> Resul
     };
     let sql = format!(
         "SELECT 1 FROM {source} AND c.id!=? AND c.status IN ('prepared','submitting','reconciling','observed','needs_attention')
+         AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=c.id AND f.replacement IN ('admitted','released'))
          AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
              JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete')
          AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id) LIMIT 1"
