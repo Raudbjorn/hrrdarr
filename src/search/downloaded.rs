@@ -140,12 +140,26 @@ async fn evaluate_bound(
             let target_number = r.get::<i64>(7)?;
             let mismatch = match &parsed.numbering {
                 Some(parser::Numbering::Episodes { season, episodes }) => {
-                    // This arm only reads season/number (not
-                    // scene_season_number/scene_episode_number), so a
-                    // scene-numbered series -- of any series_type -- is a
-                    // separate, pre-existing gap left unfixed here.
                     if scene {
-                        Some("numbering_unsupported")
+                        // This path owns one episode. A shared scene number needs a multi-file scan.
+                        if let [number] = episodes.as_slice() {
+                            let mut hits = c.query("SELECT id,unverified_scene_numbering FROM episodes WHERE series_id=? AND scene_season_number=? AND scene_episode_number=? LIMIT 2",params![series_id,*season,*number]).await?;
+                            match hits.next().await? {
+                                None => Some("numbering_unsupported"),
+                                Some(_) if hits.next().await?.is_some() => {
+                                    Some("ambiguous_scene_number")
+                                }
+                                Some(row) if row.get::<i64>(0)? != *id => {
+                                    Some("filename_target_mismatch")
+                                }
+                                Some(row) if row.get::<Option<i64>>(1)? == Some(1) => {
+                                    Some("scene_mapping_unverified")
+                                }
+                                Some(_) => None,
+                            }
+                        } else {
+                            Some("filename_target_mismatch")
+                        }
                     } else {
                         (*season != target_season || episodes.as_slice() != [target_number])
                             .then_some("filename_target_mismatch")
@@ -968,7 +982,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scene_numbered_series_reject_standard_style_filenames_regardless_of_series_type() {
+    async fn scene_numbered_import_requires_one_verified_mapping() {
         let scratch = Scratch(
             std::env::temp_dir().join(format!("hrrdarr-downloaded-scene-{}", uuid::Uuid::new_v4())),
         );
@@ -991,9 +1005,7 @@ mod tests {
         .unwrap();
         for (target, name) in [
             (MediaTarget::Episode(1), "Harbor.S01E01.1080p.WEB-DL.mkv"),
-            // A scene-numbered anime series given a standard-style (SxxExx)
-            // filename hits the same unimplemented Episodes arm -- this is
-            // not gated by series_type, only by use_scene_numbering.
+            // An absent mapping must not fall through to the ordinary coordinate.
             (MediaTarget::Episode(2), "Comet.S01E01.1080p.WEB-DL.mkv"),
         ] {
             let result = evaluate_fresh_release(&c, &target, name, 1073741824)
@@ -1006,6 +1018,35 @@ mod tests {
                 result.reasons
             );
         }
+        c.execute_batch("INSERT INTO quality_profiles VALUES(1,'tv','HD');
+            INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',3,0,1);
+            INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL);
+            UPDATE library_settings SET quality_profile_id=1;
+            UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
+        let name = "Harbor.S03E08.1080p.WEB-DL.mkv";
+        let target = MediaTarget::Episode(1);
+        let result = evaluate_fresh_release(&c, &target, name, 1073741824)
+            .await
+            .unwrap();
+        assert!(result.accepted.is_some(), "{:?}", result.reasons);
+        c.execute_batch("UPDATE episodes SET unverified_scene_numbering=1 WHERE id=1")
+            .await
+            .unwrap();
+        assert_eq!(
+            evaluate_fresh_release(&c, &target, name, 1073741824)
+                .await
+                .unwrap()
+                .reasons,
+            ["scene_mapping_unverified"]
+        );
+        c.execute_batch("INSERT INTO episodes(id,series_id,season,number,title,scene_season_number,scene_episode_number) VALUES(3,1,1,2,'Other',3,8)").await.unwrap();
+        assert_eq!(
+            evaluate_fresh_release(&c, &target, name, 1073741824)
+                .await
+                .unwrap()
+                .reasons,
+            ["ambiguous_scene_number"]
+        );
     }
 
     #[tokio::test]

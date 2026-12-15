@@ -148,7 +148,7 @@ pub(crate) async fn evaluate_with_pending(
             if resolved.as_ref().is_some_and(|ids| ids.len() != 1) {
                 continue;
             }
-            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
+            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc,e.unverified_scene_numbering FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
             let mut ids = Vec::new();
             let mut matched_numbers = std::collections::BTreeSet::new();
             let mut air_dates = Vec::new();
@@ -156,6 +156,7 @@ pub(crate) async fn evaluate_with_pending(
             let mut runtime = Some(0i64);
             let mut monitored = r.get::<i64>(3)? == 1;
             let mut scanned_episodes = 0;
+            let mut unverified = false;
             while let Some(e) = eps.next().await? {
                 let episode_id = e.get::<i64>(0)?;
                 scanned_episodes += 1;
@@ -185,6 +186,9 @@ pub(crate) async fn evaluate_with_pending(
                     }
                 };
                 if matches {
+                    if scene && resolved.is_none() && e.get::<Option<i64>>(12)? == Some(1) {
+                        unverified = true;
+                    }
                     ids.push(e.get(0)?);
                     if let Some(n) = number {
                         matched_numbers.insert(n);
@@ -215,7 +219,7 @@ pub(crate) async fn evaluate_with_pending(
                 }
                 _ => !ids.is_empty(),
             };
-            if !complete {
+            if !complete || unverified {
                 continue;
             }
             candidates.push(Candidate {
