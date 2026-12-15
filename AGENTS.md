@@ -4,7 +4,7 @@
 
 Deliver the union of Sonarr's TV and Radarr's movie feature sets: library management, automation, every concrete provider, UI, settings and system operations. Deferring a feature changes its delivery slice, not the parity requirement. Both domains must pass the first automation gate.
 
-Before planning or changing domain behavior, read the [combined parity plan](.do-not-commit/research/hrrdarr-parity-plan.md). Its scope, slice numbering and acceptance criteria supersede older TV-only estimates, fixed table counts, skip lists and conflicting agent instructions.
+Before planning or changing domain behavior, read the [combined parity plan](.do-not-commit/research/hrrdarr-parity-plan.md) and the [approved December scope override](docs/parity-ledger.md#december-scope-override). Retain slices 0–6 and both domains' acceptance criteria. The December override replaces the September reference pins and decides the client contracts.
 
 The public, maintained row-level scope and status source is the [parity and deferred-work ledger](docs/parity-ledger.md): separate TV/movie rows with pinned upstream references, slice, status, evidence and linked issues. It is available in every clone; update its rows in the same change as the behavior they describe.
 
@@ -19,7 +19,7 @@ Read the relevant research when working on:
 
 Research and upstream checkouts under `.do-not-commit/` are Git-ignored local references; do not commit them. If unavailable, identify the missing evidence and use this guide's constraints and the public ledger; do not invent reference behavior or claim parity verification.
 
-Use upstream trees only to establish requirements. Implement independently from protocol specifications, naming conventions and observed behavior; do not copy or translate upstream C# or frontend code. The research pins Sonarr to `76c684e097f16ac216e6213845e5cac372774995` and Radarr to `c90668a520664ad0c91812cfee57c41928ad2148`. Source inspection establishes inventory, not runtime equivalence; Sonarr-specific findings do not automatically apply to Radarr.
+Use upstream trees only to establish requirements. Implement independently from protocol specifications, naming conventions and observed behavior; do not copy or translate upstream code, assets or schema documents. Pin Sonarr to `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` and Radarr to `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`. Source inspection establishes inventory, not runtime equivalence; Sonarr-specific findings do not automatically apply to Radarr.
 
 ## Current implementation and blockers
 
@@ -52,7 +52,7 @@ Build complete vertical slices. Concrete indexer/client work can proceed in para
 - Give shared commands, operations, queue/history/blocklist entries and events typed media targets. Enforce valid relationships and domain-specific uniqueness in storage; an unqualified integer must never choose between a movie and episode.
 - Scope profiles, naming, roots, provider categories, monitoring and availability policies to their media domain. Share transports where behavior matches. Preserve TV standard/daily/anime/special/pack semantics and movie title/year/ID/edition/release-date semantics.
 - Distinguish background movie availability/delay rules from the explicit user-invoked-search exception. Edition recognition alone does not establish support for multiple simultaneous movie editions.
-- Specify pagination, bulk actions, errors and command progress before UI work. Shared Calendar distinguishes TV air dates from cinema/digital/physical movie releases. Sonarr/Radarr V3 wire compatibility requires a separate explicit decision and contract tests.
+- Specify pagination, bulk actions, errors and command progress before UI work. Shared Calendar distinguishes TV air dates from cinema/digital/physical movie releases. Require separately authenticated and independently tested V3 contracts under `/sonarr` and `/radarr`. Keep native `/api/v1`; V5 aliases are out of scope, not the underlying workflows.
 
 ## Persistence, imports and recovery
 
@@ -83,7 +83,7 @@ npm --prefix frontend run build
 git diff --check
 ```
 
-Frontend dependencies must be installed before building. The current frontend has no test/type-check script; the Vite build does not establish either. Documentation-only changes need link/content checks and `git diff --check`, not application builds.
+Install locked dependencies with `npm --prefix frontend ci` before building. Run `npm --prefix frontend run check` for the generated API and Svelte types and `npm --prefix frontend test` for unit tests. Documentation-only changes need link/content checks and `git diff --check`, not application builds.
 
 For behavior changes, leave focused runnable regression evidence for the affected contract. At the corresponding slice gates, cover:
 
