@@ -99,7 +99,8 @@
     if (heading) { heading.tabIndex=-1; heading.focus(); }
   }
   function transition(hash: string): boolean {
-    const next = parseHash(hash);
+    const parsed = parseHash(hash);
+    const next:Route = parsed.kind==='view' && parsed.view==='library' ? {kind:'collection',domain} : parsed;
     if (next.kind==='collection'||next.kind==='detail'||next.kind==='add') {
       const nextId = next.kind==='detail' ? next.id : null;
       const changesOwner = next.domain!==domain || nextId!==(selectionOwner?.id??null);
@@ -228,11 +229,21 @@
   const target: MediaTarget | null = $derived.by(() => selected ? domain === 'movies' ? selected.statistics.file_count === 0 ? {media_type:'movie',id:selected.id} : null : episodeId !== null && episodes.some(e => e.id === episodeId && !e.has_file) ? {media_type:'episode',id:episodeId} : null : null);
   const targetLabel = $derived.by(() => selected ? domain === 'movies' ? selected.title : `${selected.title}: ${episodes.find(e => e.id === episodeId)?.title ?? ''}` : '');
   function fields(item: LibraryItem) { profileId = item.settings.quality_profile_id; seriesType = item.settings.series_type ?? ''; seasonFolder = item.settings.season_folder === null ? '' : String(item.settings.season_folder); sceneNumbering = item.settings.use_scene_numbering === null ? '' : String(item.settings.use_scene_numbering); newItems = item.settings.monitor_new_items ?? ''; availability = item.settings.minimum_availability ?? ''; }
+  // Track only writes that land during the current reads. A fresh read starts
+  // with no overrides, so later changes from other clients remain observable.
+  let pendingListFlags = new Map<number,boolean>();
+  let pendingDetailFlag:boolean|undefined;
+  let bulkError=$state('');
   async function load(offset = 0) {
+    pendingListFlags.clear();
     const version = ++listVersion, scope = domain; loading = true; error = '';
     const result = await listLibrary(scope, offset, {q:filter,sort,descending});
     if (!alive || version !== listVersion) return;
-    loading = false; if (result.ok) page = result.data; else error = result.error;
+    loading = false;
+    if (result.ok) {
+      page={...result.data,items:result.data.items.map(item=>pendingListFlags.has(item.id)
+        ? {...item,monitored:pendingListFlags.get(item.id)!} : item)};
+    } else error=result.error;
   }
   async function loadProfiles(offset = 0) {
     const version = ++profileVersion, scope = domain; profilesLoading = true; profilesError = '';
@@ -244,16 +255,20 @@
   async function monitorTitles(ids:number[], monitored:boolean) {
     if (libraryLocked || !ids.length) return false;
     const scope=domain;
-    saving=true; error=''; notice='';
+    saving=true; error=''; notice=''; bulkError='';
     const result=await editLibrary(scope,{ids,patch:{monitored}});
     saving=false;
     if(!result.ok) {
-      error=result.error;
+      bulkError=result.error;
       if (result.status===undefined || result.status>=500) await load(page?.offset??0);
       return false;
     }
     if(scope!==domain)return false;
+    ++importReadEpoch;
     const updated=new Map(result.data.map(item=>[item.id,item]));
+    if(loading)for(const item of result.data)pendingListFlags.set(item.id,item.monitored);
+    if(detailLoading && selectionOwner && updated.has(selectionOwner.id))
+      pendingDetailFlag=updated.get(selectionOwner.id)!.monitored;
     if(page)page={...page,items:page.items.map(item=>updated.get(item.id)??item)};
     // The editor returns summaries for a bulk patch. Only monitoring changed.
     if(selected && updated.has(selected.id))selected={...selected,monitored:updated.get(selected.id)!.monitored};
@@ -268,6 +283,7 @@
   }
   async function select(id: number, offset = 0) {
     if(libraryLocked || !admitFileOwner(domain,id))return;selectionOwner={domain,id};searchTarget = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
+    pendingDetailFlag=undefined;
     const result = await getLibrary(scope, id);
     if (!alive || version !== detailVersion) return;
     if (!result.ok || result.data.id!==id || result.data.media_type!==scope) {
@@ -276,7 +292,7 @@
       return;
     }
     settingsDirty=false;
-    selected = result.data; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeOffset = offset;
+    selected = {...result.data,monitored:pendingDetailFlag??result.data.monitored}; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeOffset = offset;
     if (scope === 'tv') {
       const rows = await listEpisodes(id, offset);
       if (!alive || version !== detailVersion) return;
@@ -297,7 +313,7 @@
     fileRefresh = {domain: scope, id: current.id, version: fileRefresh.version + 1};
     const result = await getLibrary(scope, current.id);
     if (!alive || !selected || selected.id !== current.id || domain !== scope || !result.ok) return;
-    selected = result.data;
+    selected = {...result.data,monitored:selected.monitored};
     void load(page?.offset ?? 0);
   }
   async function search() {
@@ -332,7 +348,7 @@
         const requested=path;
         const match=await listLibrary(scope,0,{path:requested});
         if(alive && version===searchVersion && requested===path && scope===domain && match.ok)
-          conflictingItem=match.data.items.find(item=>item.media_type===scope && item.path===requested)??null;
+          conflictingItem=match.data.items.find(item=>item.media_type===scope && item.path===requested.replace(/\/{2,}/g,'/').replace(/\/$/,''))??null;
       }
     }
   }
@@ -458,6 +474,7 @@
   {#if !adding}<h1>{title}</h1>{/if}
   <div class="toolbar"><nav aria-label="Library type"><button disabled={libraryLocked} aria-pressed={domain === 'tv'} onclick={() => transition(libraryHash('tv'))}>TV</button><button disabled={libraryLocked} aria-pressed={domain === 'movies'} onclick={() => transition(libraryHash('movies'))}>Movies</button></nav><button class="primary" disabled={libraryLocked} onclick={() => transition(adding ? libraryHash(domain) : `#/add/${domain}`)}>{adding ? 'Close add form' : domain === 'tv' ? 'Add series' : 'Add movie'}</button></div>
   {#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}{#if saving}<p role="status">Saving library changes…</p>{/if}
+  {#if bulkError}<p class="error" role="alert">{bulkError}</p>{/if}
   {#if adding}
     <section class="add-section" aria-labelledby="add-heading"><h1 id="add-heading">{domain === 'tv' ? 'Add series' : 'Add movie'}</h1>
       <form onsubmit={(event) => {event.preventDefault(); void search();}}><label>Search catalogue<input bind:value={term} required maxlength="256" placeholder={domain === 'tv' ? 'Title or tvdb:123' : 'Title, tmdb:123 or imdb:tt1234567'} /></label><button disabled={searching||libraryLocked}>Search</button></form>
@@ -532,7 +549,7 @@
   <div hidden={view!=='library'}>
     {#if importRefreshError}<p role="alert">Import completed, but library refresh failed: {importRefreshError}</p><button disabled={libraryLocked || importRefreshing} onclick={()=>importRefreshError=''}>Retry library refresh</button>{/if}
     <details bind:open={manualOpen}><summary>Manual import</summary>
-    <ImportPanel {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
+    <ImportPanel onrestore={()=>manualOpen=true} {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
     </details>
     <details bind:open={scanOpen}><summary>Downloaded scan</summary>
     <DownloadedScanPanel {domain} active={view==='library'&&scanOpen} request={scanRequest} relatedWrite={scanRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;scanWrite=state;}} oncomplete={refreshAfterScan} />

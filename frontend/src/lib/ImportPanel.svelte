@@ -12,9 +12,10 @@
   } from './manual-import-state';
   import type { ManualImportEntry, ManualImportOwner } from './manual-import-state';
 
-  let { target, label, owner = null, active = true, relatedWrite = 'idle', onwrite, ondirty, oncomplete }: {
+  let { target, label, owner = null, active = true, relatedWrite = 'idle', onwrite, ondirty, onrestore, oncomplete }: {
     target: MediaTarget | null; label: string; owner?: ManualImportOwner | null; active?: boolean;
     relatedWrite?: SettingsWriteState; onwrite?: (state: SettingsWriteState) => void; ondirty?: (dirty: boolean) => void;
+    onrestore?: ()=>void;
     oncomplete: (event: {operationId:string;target:MediaTarget;owner:ManualImportOwner|null}) => void;
   } = $props();
   type RecoveryOperation = Operation & {path_failure_code?:string|null;recovery_required?:boolean};
@@ -341,6 +342,7 @@
       if(lastStored!==null){const decoded=decodeManualImportReceipt(lastStored);if(decoded.ok)entries=[...decoded.data.entries];else{storageBlocked=true;storageError=`${decoded.error} Keep the saved data and recover its identities before new authorization.`;}}
       else legacyLoad();
     }catch{storageBlocked=true;storageError='Browser receipts could not be read. Recover saved import identities before authorizing new work.';}
+    if(entries.length || storageBlocked)onrestore?.();
     ready=true;
     const visibility=()=>{if(document.hidden){clearTimeout(timer);invalidate(entries.map(e=>e.operationId));}else schedule(0);};
     const storage=(event:StorageEvent)=>{
