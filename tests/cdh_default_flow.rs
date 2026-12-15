@@ -493,6 +493,70 @@ fn default_cdh_rss_and_search_both_domains_without_policy_or_schedule_writes() {
         std::panic::resume_unwind(panic);
     }
 }
+async fn library_files(base: &str, roots: &[PathBuf], sources: &[PathBuf]) -> [Value; 2] {
+    for (i, name) in [
+        "Harbor.S01E01.1080p.WEB-DL.mkv",
+        "Harbor.2020.1080p.WEB-DL.mkv",
+    ]
+    .iter()
+    .enumerate()
+    {
+        // Comparing source to destination alone would miss both being overwritten.
+        for path in [roots[i].join(name), sources[i].join(name)] {
+            let bytes = std::fs::read(path).unwrap();
+            assert_eq!(bytes.len(), 1048576);
+            assert!(bytes.iter().all(|byte| *byte == i as u8 + 1), "{name}");
+        }
+    }
+    let (code, episode) = request(base, "GET", "/api/v1/episodes/1", Value::Null).await;
+    assert_eq!(code, 200, "{episode}");
+    assert_eq!(episode["series_id"], 1);
+    assert_eq!(episode["has_file"], true);
+    assert_eq!(
+        episode["file_path"],
+        roots[0]
+            .join("Harbor.S01E01.1080p.WEB-DL.mkv")
+            .to_str()
+            .unwrap()
+    );
+    let (code, tvfile) = request(
+        base,
+        "GET",
+        &format!(
+            "/api/v1/tv/files/{}",
+            episode["episode_file_id"].as_i64().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{tvfile}");
+    assert_eq!(tvfile["series_id"], 1);
+    assert_eq!(tvfile["path"], episode["file_path"]);
+    let (code, movies) =
+        request(base, "GET", "/api/v1/movies/files?movie_ids=1", Value::Null).await;
+    assert_eq!(code, 200, "{movies}");
+    assert_eq!(movies["total"], 1);
+    assert_eq!(movies["items"][0]["movie_id"], 1);
+    assert_eq!(
+        movies["items"][0]["path"],
+        roots[1]
+            .join("Harbor.2020.1080p.WEB-DL.mkv")
+            .to_str()
+            .unwrap()
+    );
+    [tvfile, movies["items"][0].clone()]
+}
+
+fn assert_single_submission_per_domain(state: &Remote) {
+    let mut adds = state.adds.lock().unwrap().clone();
+    adds.sort_unstable();
+    assert_eq!(
+        adds,
+        [TV, MOVIE],
+        "one submission per shared-client category"
+    );
+}
+
 async fn default_flow(search: bool) {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-cdh-flow-{}", uuid::Uuid::new_v4())));
@@ -673,63 +737,10 @@ async fn default_flow(search: bool) {
     )
     .await;
     phase("post_import_assertions");
-    for (i, name) in [
-        "Harbor.S01E01.1080p.WEB-DL.mkv",
-        "Harbor.2020.1080p.WEB-DL.mkv",
-    ]
-    .iter()
-    .enumerate()
-    {
-        assert_eq!(
-            std::fs::read(roots[i].join(name)).unwrap(),
-            std::fs::read(sources[i].join(name)).unwrap(),
-            "copy default retains original bytes"
-        );
-    }
-    let (code, episode) = request(&base, "GET", "/api/v1/episodes/1", Value::Null).await;
-    assert_eq!(code, 200, "{episode}");
-    assert_eq!(episode["series_id"], 1);
-    assert_eq!(episode["has_file"], true);
-    assert_eq!(
-        episode["file_path"],
-        roots[0]
-            .join("Harbor.S01E01.1080p.WEB-DL.mkv")
-            .to_str()
-            .unwrap()
-    );
-    let (code, tvfile) = request(
-        &base,
-        "GET",
-        &format!(
-            "/api/v1/tv/files/{}",
-            episode["episode_file_id"].as_i64().unwrap()
-        ),
-        Value::Null,
-    )
-    .await;
-    assert_eq!(code, 200, "{tvfile}");
-    assert_eq!(tvfile["series_id"], 1);
-    assert_eq!(tvfile["path"], episode["file_path"]);
-    let (code, movies) = request(
-        &base,
-        "GET",
-        "/api/v1/movies/files?movie_ids=1",
-        Value::Null,
-    )
-    .await;
-    assert_eq!(code, 200, "{movies}");
-    assert_eq!(movies["total"], 1);
-    assert_eq!(movies["items"][0]["movie_id"], 1);
-    assert_eq!(
-        movies["items"][0]["path"],
-        roots[1]
-            .join("Harbor.2020.1080p.WEB-DL.mkv")
-            .to_str()
-            .unwrap()
-    );
+    let files = library_files(&base, &roots, &sources).await;
     let (_, before_imports) =
         request(&base, "GET", "/api/v1/download-processing", Value::Null).await;
-    assert_eq!(state.adds.lock().unwrap().len(), 2);
+    assert_single_submission_per_domain(&state);
     assert_eq!(c.query("SELECT count(*) FROM download_processing_policies WHERE enabled=1 AND enabled_override IS NULL",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap(),2);
     assert_eq!(c.query("SELECT count(*) FROM download_refresh_schedules WHERE intent='inherited' AND interval_seconds=60 AND last_run_at IS NOT NULL",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap(),2);
     phase("first_worker_shutdown");
@@ -794,7 +805,22 @@ async fn default_flow(search: bool) {
     phase("post_restart_assertions");
     let (_, after_imports) =
         request(&base, "GET", "/api/v1/download-processing", Value::Null).await;
-    for old in before_imports["items"].as_array().unwrap() {
+    let current = library_files(&base, &roots, &sources).await;
+    let (code, history) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    assert_eq!(code, 200, "{history}");
+    assert_eq!(history["total"], 2);
+    // A count of two would also pass for two TV imports. Link each scoped receipt to
+    // its original command, operation, typed history event and current file.
+    for (i, (media, target, hash)) in [("tv", "episode", TV), ("movies", "movie", MOVIE)]
+        .into_iter()
+        .enumerate()
+    {
+        let old = before_imports["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["target"]["media_type"] == media)
+            .unwrap();
         let new = after_imports["items"]
             .as_array()
             .unwrap()
@@ -803,12 +829,54 @@ async fn default_flow(search: bool) {
             .unwrap();
         assert_eq!(new["operation_id"], old["operation_id"]);
         assert_eq!(new["status"], "imported");
+        assert_eq!(new["provider_id"], download["id"]);
+        assert_eq!(new["remote_id"], hash);
+        assert_eq!(new["target"], old["target"]);
+        let receipt = format!(
+            "/api/v1/rss/candidates/{}",
+            new["receipt_id"].as_str().unwrap()
+        );
+        let (code, candidate) = request(&base, "GET", &receipt, Value::Null).await;
+        assert_eq!(code, 200, "{candidate}");
+        assert_eq!(candidate["target"], new["target"]);
+        assert_eq!(candidate["status"], "observed");
+        if search {
+            assert_eq!(candidate["origin"]["command_id"], commands_pending[i]["id"]);
+            // Automatic selections remain readable, with no interactive grab request.
+            let command = commands_pending[i]["id"].as_str().unwrap();
+            let (code, offers) = request(
+                &base,
+                "GET",
+                &format!("/api/v1/search/commands/{command}/results"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(code, 200, "{offers}");
+            let selected = offers["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|offer| offer["id"] == candidate["origin"]["result_id"])
+                .unwrap();
+            assert_eq!(selected["selected_candidate_id"], new["receipt_id"]);
+        } else {
+            assert_eq!(candidate["command_id"], commands_pending[i]["id"]);
+        }
+        let event = history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == new["operation_id"])
+            .unwrap();
+        assert_eq!(event["target"], json!({"media_type":target,"id":1}));
+        assert_eq!(
+            event["file"],
+            json!({"media_type":media,"id":files[i]["id"]})
+        );
+        assert_eq!(current[i]["id"], files[i]["id"]);
+        assert_eq!(event["destination"], current[i]["path"]);
     }
-    assert_eq!(
-        state.adds.lock().unwrap().len(),
-        2,
-        "restart observations must not resubmit downloads"
-    );
+    assert_single_submission_per_domain(&state);
     assert_eq!(
         c.query("SELECT count(*) FROM import_history", ())
             .await

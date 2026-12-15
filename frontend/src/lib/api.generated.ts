@@ -187,7 +187,9 @@ export type ColonReplacement = "delete" | "dash" | "space_dash" | "space_dash_sp
 
 export type Command = { id: string, name: CommandName, target: RefreshTarget, provider_revision: number, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, items_observed: number, origin: CommandOrigin, manual_bypass: boolean, suppression_reason: string | null, suppression_until: number | null, };
 
-export type CommandInput = { name: CommandName, target: RefreshTarget, provider_revision: number, priority: CommandPriority, };
+export type CommandInput = { name: CommandInputName, target: RefreshTarget, provider_revision: number, priority: CommandPriority, };
+
+export type CommandInputName = "refresh_downloads" | "check_for_finished_download";
 
 export type CommandName = "refresh_downloads";
 

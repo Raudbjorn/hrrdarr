@@ -286,6 +286,75 @@ async fn stop(task: JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn deprecated_refresh_coalesces_with_one_canonical_read_per_domain() {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let peer = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(peer.clone()),
+    )
+    .await;
+    let (app, client) = providers::router_with_refresh(db.clone(), None);
+    let (base, server) = serve(app.merge(commands::router(db.clone()))).await;
+    let scope = |category| json!({"category":category,"imported_category":null,"recent_priority":0,"older_priority":1});
+    let (code, provider) = request(
+        &base,
+        "POST",
+        "/api/v1/providers",
+        json!({
+            "name":"shared","enabled":true,"priority":1,
+            "settings":{"implementation":"qbittorrent","endpoint":endpoint,
+                        "tv":scope("tv"),"movies":scope("movies")},"credentials":null
+        }),
+    )
+    .await;
+    assert_eq!(code, 201, "{provider}");
+    suppress_observation(&base, &provider).await;
+    let driver = commands::start_driven(db, client).await.unwrap();
+    let baseline = peer.refresh_reads();
+    for (i, media) in ["tv", "movies"].into_iter().enumerate() {
+        // High priority ensures this single turn is the explicit read, ahead of normal health work.
+        let mut alias = input(&provider, media);
+        alias["name"] = json!("check_for_finished_download");
+        alias["priority"] = json!("high");
+        let mut stale = alias.clone();
+        stale["provider_revision"] = json!(provider["revision"].as_i64().unwrap() + 1);
+        assert_eq!(
+            request(&base, "POST", "/api/v1/commands", stale).await.0,
+            409
+        );
+        let (code, command) = request(&base, "POST", "/api/v1/commands", alias).await;
+        assert_eq!(code, 202, "{command}");
+        assert_eq!(command["name"], "refresh_downloads");
+        assert_eq!(command["target"], input(&provider, media)["target"]);
+        assert_eq!(
+            submit_high(&base, &provider, media).await["id"],
+            command["id"]
+        );
+        assert!(Box::pin(driver.step()).await.unwrap());
+        let done = until(&base, command["id"].as_str().unwrap(), "succeeded").await;
+        assert_eq!(done["name"], "refresh_downloads");
+        assert_eq!(done["attempts"], 1);
+        assert_eq!(peer.refresh_reads(), baseline + i + 1);
+        let queue = format!(
+            "/api/v1/queue?provider_id={}&media_type={media}",
+            provider["id"].as_str().unwrap()
+        );
+        let (code, snapshot) = request(&base, "GET", &queue, Value::Null).await;
+        assert_eq!(code, 200, "{snapshot}");
+        assert_eq!(snapshot["command_id"], command["id"]);
+        assert_eq!(snapshot["items"][0]["download"]["domain"], media);
+    }
+    let (code, history) = request(&base, "GET", "/api/v1/commands", Value::Null).await;
+    assert_eq!(code, 200, "{history}");
+    assert_eq!(history["total"], 2);
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[tokio::test]
 async fn durable_refresh_preserves_domains_retries_cancellation_schedules_and_restart() {
     let scratch = Scratch::new();
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());

@@ -816,6 +816,9 @@ async fn interrupted_processing_pages_commit_across_restarts_without_spending_qu
     assert!(case.remote.adds.lock().unwrap().is_empty());
 }
 
+#[path = "support/receipt_retention.rs"]
+mod receipt_retention;
+
 async fn restart_with_processing_backlog(case: CapacityCase) {
     let c = &case.c;
     c.execute_batch(
@@ -874,6 +877,16 @@ async fn restart_with_processing_backlog(case: CapacityCase) {
     );
     let (base, _server, client) = app(db.clone()).await;
     let c = db.connect().await.unwrap();
+    // Settled RSS parents are disposable. Their receipt and hash claims must
+    // outlive both this real reopen and the removal of those parent rows.
+    let pruned = receipt_retention::prune(&db).await;
+    for media in ["tv", "movies"] {
+        assert!(pruned.deleted_from("rss_commands", media) > 0, "{pruned:?}");
+    }
+    let retained = "SELECT count(*) FROM rss_candidates r
+        JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id AND h.hash=r.observed_hash
+        WHERE r.status='observed' AND r.private_payload IS NULL AND r.command_id IS NULL";
+    assert_eq!(scalar(&c, retained).await, 1027);
     let driver = commands::start_driven(db, client).await.unwrap();
     // Acquisition recovers only the interrupted check. Queued receipts have
     // no attempt to unwind and must not make startup traverse 1,025 rows.
@@ -918,6 +931,7 @@ async fn restart_with_processing_backlog(case: CapacityCase) {
     assert_eq!(scalar(&c, "SELECT count(*) FROM download_processing d JOIN downloaded_scan_commands s
         ON s.candidate_id=d.candidate_id WHERE d.status='queued' AND d.updated_at=100 AND d.total_preflight_attempts=0
         AND s.status='running' AND s.coverage_state='pending'").await, 1);
+    assert_eq!(scalar(&c, retained).await, 1027);
     assert_eq!(case.remote.adds.lock().unwrap().as_slice(), [TV, MOVIE]);
 }
 

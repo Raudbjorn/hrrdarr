@@ -2284,6 +2284,9 @@ async fn observe_seeded_selections(db: &Database) {
     tx.commit().await.unwrap();
 }
 
+#[path = "support/receipt_retention.rs"]
+mod receipt_retention;
+
 #[tokio::test]
 async fn retained_selections_and_observed_hashes_leave_search_and_grab_capacity() {
     for count in [1023, 1024] {
@@ -2302,6 +2305,11 @@ async fn retained_selections_and_observed_hashes_leave_search_and_grab_capacity(
         assert_eq!(capacity_value(&db, retained).await, count);
         assert_eq!(ciphertext_bytes(&db).await, 0);
 
+        // A real unselected command is the deletion control. Selected offers
+        // must retain their command and replay identity past the same horizon.
+        let unused = drive_search(&driver, &base, &indexer, &download, false, "interactive").await;
+        assert_eq!(unused["status"], "succeeded", "{unused}");
+        assert!(!offers(&base, &unused["id"]).await.is_empty());
         let direct = drive_search(&driver, &base, &indexer, &download, true, "interactive").await;
         let path = grab_path(&base, &direct).await;
         let (code, selected) = request(&base, "POST", &path, json!({})).await;
@@ -2329,6 +2337,18 @@ async fn retained_selections_and_observed_hashes_leave_search_and_grab_capacity(
         let done = command_row(&base, &auto["id"]).await;
         assert_eq!(done["selected_candidate_id"], auto["selected_candidate_id"]);
         assert_eq!(done["selected_candidate_status"], "observed", "{done}");
+        let pruned = receipt_retention::prune(&db).await;
+        assert_eq!(pruned.deleted_from("search_commands", "movies"), 1);
+        assert_eq!(pruned.deleted_from("search_commands", "tv"), 0);
+        let (code, replay) = request(&base, "POST", &path, json!({})).await;
+        assert_eq!(code, 202, "{replay}");
+        assert_eq!(replay["id"], selected["id"]);
+        assert_eq!(replay["status"], "observed");
+        let retained_auto = command_row(&base, &auto["id"]).await;
+        assert_eq!(
+            retained_auto["selected_candidate_id"],
+            auto["selected_candidate_id"]
+        );
         assert_eq!(capacity_value(&db, retained).await, count);
         let (code, old) = request(
             &base,
