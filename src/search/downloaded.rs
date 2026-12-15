@@ -144,18 +144,20 @@ async fn evaluate_bound(
                         // This path owns one episode. A shared scene number needs a multi-file scan.
                         if let [number] = episodes.as_slice() {
                             let mut hits = c.query("SELECT id,unverified_scene_numbering FROM episodes WHERE series_id=? AND scene_season_number=? AND scene_episode_number=? LIMIT 2",params![series_id,*season,*number]).await?;
-                            match hits.next().await? {
-                                None => Some("numbering_unsupported"),
-                                Some(_) if hits.next().await?.is_some() => {
-                                    Some("ambiguous_scene_number")
-                                }
-                                Some(row) if row.get::<i64>(0)? != *id => {
-                                    Some("filename_target_mismatch")
-                                }
-                                Some(row) if row.get::<Option<i64>>(1)? == Some(1) => {
-                                    Some("scene_mapping_unverified")
-                                }
-                                Some(_) => None,
+                            // libSQL row values are valid only until the next step.
+                            let Some(row) = hits.next().await? else {
+                                return Ok(rejected("numbering_unsupported"));
+                            };
+                            let matched_id = row.get::<i64>(0)?;
+                            let unverified = row.get::<Option<i64>>(1)?;
+                            if hits.next().await?.is_some() {
+                                Some("ambiguous_scene_number")
+                            } else if matched_id != *id {
+                                Some("filename_target_mismatch")
+                            } else if unverified == Some(1) {
+                                Some("scene_mapping_unverified")
+                            } else {
+                                None
                             }
                         } else {
                             Some("filename_target_mismatch")
