@@ -235,7 +235,7 @@ async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
         let result = enqueue_origin(
             c,
             CommandInput {
-                name: CommandName::RefreshDownloads,
+                name: CommandInputName::RefreshDownloads,
                 target: schedule.target,
                 provider_revision: schedule.provider_revision,
                 priority: CommandPriority::Normal,
@@ -623,7 +623,7 @@ mod tests {
         let cmd = enqueue_origin(
             c,
             CommandInput {
-                name: CommandName::RefreshDownloads,
+                name: CommandInputName::RefreshDownloads,
                 target: RefreshTarget {
                     provider_id: provider,
                     media_type: media,
@@ -731,7 +731,7 @@ mod tests {
     async fn enqueue_persists_origin_and_manual_coalesce_promotes_automatic_once() {
         let (_scratch, _db, c, provider) = health_refresh_fixture().await;
         let input = |media_type| CommandInput {
-            name: CommandName::RefreshDownloads,
+            name: CommandInputName::RefreshDownloads,
             target: RefreshTarget {
                 provider_id: provider,
                 media_type,
@@ -917,7 +917,7 @@ mod tests {
         let command = enqueue_origin(
             &c,
             CommandInput {
-                name: CommandName::RefreshDownloads,
+                name: CommandInputName::RefreshDownloads,
                 target: RefreshTarget {
                     provider_id: Uuid::parse_str(provider["id"].as_str().unwrap()).unwrap(),
                     media_type: MediaDomain::Tv,
@@ -1300,7 +1300,7 @@ mod tests {
     }
     fn refresh_input(provider: Uuid, media: MediaDomain) -> CommandInput {
         CommandInput {
-            name: CommandName::RefreshDownloads,
+            name: CommandInputName::RefreshDownloads,
             target: RefreshTarget {
                 provider_id: provider,
                 media_type: media,

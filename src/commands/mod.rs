@@ -130,6 +130,14 @@ fn bounded<T: Serialize>(value: T) -> Result<Json<T>> {
 pub enum CommandName {
     RefreshDownloads,
 }
+// A deprecated spelling is valid only on input. Receipts and stored command names
+// continue to expose the one operation the worker can execute.
+#[derive(Clone, Copy, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandInputName {
+    RefreshDownloads,
+    CheckForFinishedDownload,
+}
 #[derive(Clone, Copy, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandPriority {
@@ -163,7 +171,7 @@ pub struct RefreshTarget {
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct CommandInput {
-    pub name: CommandName,
+    pub name: CommandInputName,
     pub target: RefreshTarget,
     pub provider_revision: i64,
     pub priority: CommandPriority,
@@ -483,8 +491,20 @@ async fn create(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    let requested = input.name;
     let result = async { bounded(enqueue(&tx, input, now()?).await?) }.await;
-    Ok((StatusCode::ACCEPTED, finish(tx, result).await?))
+    let command = finish(tx, result).await?;
+    if matches!(requested, CommandInputName::CheckForFinishedDownload) {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "level": "WARN", "event": "deprecated_command",
+                "command_id": command.id, "media_type": command.target.media_type,
+                "requested": "check_for_finished_download", "replacement": command.name,
+            })
+        );
+    }
+    Ok((StatusCode::ACCEPTED, command))
 }
 async fn list(
     State(db): State<Arc<Database>>,
