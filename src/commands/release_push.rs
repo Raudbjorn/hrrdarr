@@ -3,26 +3,28 @@
 use super::*;
 use crate::providers::Protocol;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
-struct PushInput {
+pub(crate) struct ReleasePushInput {
     request_id: Uuid,
     source: RssTargetInput,
     target: ReleaseTarget,
     release: PushRelease,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
-struct PushRelease {
+pub(crate) struct PushRelease {
     guid: String,
     title: String,
     published_at: String,
     size_bytes: u64,
     category: u32,
     download_url: String,
+    #[ts(optional)]
     seeders: Option<u32>,
     #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
     languages: Vec<String>,
 }
 
@@ -145,10 +147,10 @@ impl PushRelease {
 async fn push(
     State((db, client)): State<(Arc<Database>, RefreshClient)>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
-    input: std::result::Result<Json<PushInput>, JsonRejection>,
+    input: std::result::Result<Json<ReleasePushInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RssCandidate>)> {
     q.map_err(|_| bad())?;
-    let PushInput {
+    let ReleasePushInput {
         request_id,
         source,
         target,
@@ -176,30 +178,99 @@ async fn push(
     let hash = digest(&bytes);
     bytes.fill(0);
     let c = connection(&db).await?;
+    if let Some(receipt) = replay(&c, request_id, &hash).await? {
+        return Ok((StatusCode::OK, bounded(receipt)?));
+    }
+
+    // Prepare potentially expensive matching evidence before taking the writer.
+    // The writer rechecks the source revision, ownership and current policy.
+    let config = c
+        .query(
+            "SELECT p.endpoint FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+         WHERE p.id=? AND p.revision=? AND s.media_type=? AND (
+             EXISTS(SELECT 1 FROM json_each(s.categories) WHERE value=?) OR
+             EXISTS(SELECT 1 FROM json_each(s.anime_categories) WHERE value=?))",
+            params![
+                source.indexer_id.to_string(),
+                source.indexer_revision,
+                domain(source.media_type),
+                i64::from(release.category),
+                i64::from(release.category)
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::CONFLICT, "release_category_mismatch"))?;
+    let protocol = indexer_protocol(&c, source.indexer_id)
+        .await?
+        .ok_or_else(bad)?;
+    let fingerprint = digest(release.guid.as_bytes());
+    let title = release.title.clone();
+    let release = release.into_release(source.media_type, protocol, &config.get::<String>(0)?)?;
+    let mut operation = crate::search::operation_evidence()
+        .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
+    crate::search::evaluate_with_evidence(
+        &c,
+        source.media_type,
+        source.indexer_id,
+        &release,
+        SearchContext::Rss,
+        now()?,
+        &mut operation,
+    )
+    .await
+    .map_err(|e| Error(StatusCode::INTERNAL_SERVER_ERROR, e.0))?;
+
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome=async {
-        if let Some(r)=tx.query("SELECT request_digest,candidate_id FROM release_push_receipts WHERE request_id=?",[request_id.to_string()]).await?.next().await?{
-            if r.get::<String>(0)?!=hash {return Err(Error(StatusCode::CONFLICT,"release_push_conflict"));}
-            let id=Uuid::parse_str(&r.get::<String>(1)?).map_err(|_|bad())?;
-            return Ok((StatusCode::OK,bounded(public_candidate(&tx,id).await?)?));
+    let outcome = async {
+        if let Some(receipt) = replay(&tx, request_id, &hash).await? {
+            return Ok((StatusCode::OK, bounded(receipt)?));
         }
-        if protocol_mismatch(&tx,source).await? {return Err(protocol_rejection());}
-        if !valid_target(&tx,source,IndexerOperation::Rss).await? {return Err(Error(StatusCode::CONFLICT,"provider_changed"));}
-        let config=tx.query("SELECT p.endpoint FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND s.media_type=? AND (EXISTS(SELECT 1 FROM json_each(s.categories) WHERE value=?) OR EXISTS(SELECT 1 FROM json_each(s.anime_categories) WHERE value=?))",params![source.indexer_id.to_string(),domain(source.media_type),i64::from(release.category),i64::from(release.category)]).await?.next().await?.ok_or(Error(StatusCode::CONFLICT,"release_category_mismatch"))?;
-        let protocol=indexer_protocol(&tx,source.indexer_id).await?.ok_or_else(bad)?;
-        let fingerprint=digest(release.guid.as_bytes());
-        let title=release.title.clone();
-        let release=release.into_release(source.media_type,protocol,&config.get::<String>(0)?)?;
-        let identity=super::super::search::identity(&tx,&selected_target(&target)?).await?;
-        let id=Uuid::new_v4();
-        if target_owned(&tx,id,&target).await? {return Err(Error(StatusCode::CONFLICT,"target_conflict"));}
-        let mut operation=crate::search::operation_evidence().map_err(|e|Error(StatusCode::SERVICE_UNAVAILABLE,e.0))?;
+        if protocol_mismatch(&tx, source).await? {
+            return Err(protocol_rejection());
+        }
+        if !valid_target(&tx, source, IndexerOperation::Rss).await? {
+            return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+        }
+        let identity = super::super::search::identity(&tx, &selected_target(&target)?).await?;
+        let id = Uuid::new_v4();
+        if target_owned(&tx, id, &target).await? {
+            return Err(Error(StatusCode::CONFLICT, "target_conflict"));
+        }
         super::super::search::expire_payloads(&tx).await?;
-        insert_captured(&tx,&client,CaptureSource::Push(source,&target),CapturedRelease{id,fingerprint,title,release},now()?,&mut operation).await?;
-        tx.execute("INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,captured_target_json) VALUES(?,?,?,?)",params![request_id.to_string(),hash,id.to_string(),identity]).await?;
-        Ok((StatusCode::ACCEPTED,bounded(public_candidate(&tx,id).await?)?))
+        insert_captured(
+            &tx, &client, CaptureSource::Push(source, &target),
+            CapturedRelease {id, fingerprint, title, release},
+            now()?, &mut operation
+        ).await?;
+        tx.execute(
+            "INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,captured_target_json)
+             VALUES(?,?,?,?)",
+            params![request_id.to_string(),hash,id.to_string(),identity]
+        ).await?;
+        Ok((StatusCode::ACCEPTED, bounded(public_candidate(&tx,id).await?)?))
     }.await;
     finish(tx, outcome).await
+}
+
+async fn replay(c: &Connection, request_id: Uuid, hash: &str) -> Result<Option<RssCandidate>> {
+    let Some(row) = c
+        .query(
+            "SELECT request_digest,candidate_id FROM release_push_receipts WHERE request_id=?",
+            [request_id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(None);
+    };
+    if row.get::<String>(0)? != hash {
+        return Err(Error(StatusCode::CONFLICT, "release_push_conflict"));
+    }
+    let id = Uuid::parse_str(&row.get::<String>(1)?).map_err(|_| bad())?;
+    Ok(Some(public_candidate(c, id).await?))
 }

@@ -4,7 +4,22 @@ Native targeted search supports one episode or movie and one chosen indexer with
 
 Client selection uses the [shared RSS selection contract](rss.md): `client_selection:{kind:"default"}` resolves against the matched library owner's scoped tags, indexer preference, priority and backoff; `{kind:"explicit",provider_id,provider_revision}` overrides those default preferences while preserving scope/protocol/revision validation. Legacy `client_id`/`client_revision` inputs retain their binding constraint. Default command responses have null client fields, while selected receipts expose their active or winning client and bounded attempt history. Already-started submissions retain their original client for reconciliation. Exact request/selection replay returns the retained receipt without fresh selection.
 
-Identity, requested target, media category, current quality/profile, size, cutoff, blocklist and client capability checks still apply. This accepted-result selection is not a forced override. Upstream release controllers additionally expose target/quality/language overrides and release push; those remain required future work. Episode/season/series/missing/cutoff command fanout, full ranking/custom-format breadth, packs and other clients also remain incomplete. These native routes do not claim V3 wire compatibility or upstream runtime equivalence.
+Identity, requested target, media category, current quality/profile, size, cutoff, blocklist and client capability checks still apply. This accepted-result selection is not a forced override. Forced target, quality and language overrides remain future work. Episode/season/series/missing/cutoff command fanout, full ranking/custom-format breadth, packs and other clients also remain incomplete. These native routes do not claim V3 wire compatibility or upstream runtime equivalence.
+
+## External release push
+
+`POST /api/v1/release-push` admits one external release under background RSS policy. Successful admission can lead to a download. The caller must provide a fresh nonzero `request_id` UUID, the [RSS source](rss.md) under `source`, a matching domain-specific `target`, and a `release` object. The request limit is 8192 bytes.
+
+| Source media_type | Required target | Example category |
+| --- | --- | --- |
+| tv | `{"media_type":"tv","series_id":1,"episode_ids":[1]}` | 5030 |
+| movies | `{"media_type":"movies","movie_id":1}` | 2030 |
+
+The expected target constrains the parser's independent title match. A movie and an episode may share numeric IDs. The configured indexer must allow RSS for that domain and include the submitted category. The indexer selects the protocol. Supply a public `title`, private `guid`, positive `size_bytes`, past or current RFC 3339 `published_at`, integer `category` and private `download_url`. Optional facts include `languages` and torrent `seeders`. Use an HTTP(S) locator on the configured indexer's origin or a torrent magnet containing only exact-topic parameters. Keep secrets out of titles.
+
+A 202 response contains the RSS candidate. Inspect its status and reasons, then follow `GET /api/v1/rss/candidates/{id}`. A pending candidate is eligible for the worker's current-policy checks. A rejected one cannot dispatch. The worker evaluates pushes alongside RSS candidates without fetching an indexer feed. Changed target identity, an incompatible source, and conflicting ownership block submission.
+
+Retry the same body with the same UUID after an uncertain response. Identical replay returns 200 with the retained candidate's current state. Reusing the UUID for changed facts returns 409. The receipt expires with the candidate, including removal of a terminal rejected or cancelled candidate. The native input supports one episode or movie and does not supply forced overrides, packs or V3 wire compatibility.
 
 ## API
 

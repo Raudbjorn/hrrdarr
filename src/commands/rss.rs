@@ -6,7 +6,7 @@ mod push;
 use super::*;
 use crate::providers::{IndexerOperation, RefreshClient, indexer, qbittorrent};
 use crate::search::{Disposition, ReleaseTarget, SearchContext};
-pub(crate) use push::router as push_router;
+pub(crate) use push::{ReleasePushInput, router as push_router};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]

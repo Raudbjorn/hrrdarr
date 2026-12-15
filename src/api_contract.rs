@@ -130,6 +130,7 @@ pub fn render() -> String {
         crate::api::ApiPage<crate::commands::processing::DownloadProcessing>,
         crate::commands::rss::RssTarget,
         crate::commands::rss::RssInput,
+        crate::commands::rss::ReleasePushInput,
         crate::api::ApiPage<crate::commands::rss::RssCommand>,
         crate::api::ApiPage<crate::commands::rss::RssCandidate>,
         crate::commands::rss::RssScheduleInput,
