@@ -945,6 +945,15 @@ async fn integrity(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub struct PendingImportUpgrade(&'static str);
+impl std::fmt::Display for PendingImportUpgrade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for PendingImportUpgrade {}
+
 // Pre-0100 journals can lack historical evidence. Never invent that evidence
 // from the files present during upgrade, even when both paths still exist.
 async fn check_import_upgrade(
@@ -971,7 +980,7 @@ async fn check_import_upgrade(
         .await?
             != 0
     {
-        return Err("Finish pending move cleanup with the previous version before upgrading. The quarantine generation is missing. See docs/manual-import.md.".into());
+        return Err(PendingImportUpgrade("Finish pending move cleanup with the previous version before upgrading. The quarantine generation is missing. See docs/manual-import.md.").into());
     }
     // An episode outside the selection retains a different-path original.
     // Same-path exchanges always require a digest, including before commit.
@@ -992,7 +1001,7 @@ async fn check_import_upgrade(
                 SELECT 1 FROM episodes e WHERE o.media_type='episode'
                 AND e.episode_file_id=r.old_episode_file_id AND {outside_selection})))");
         if scalar(conn,&sql).await? != 0 {
-            return Err("Finish pending replacements with the previous version before upgrading. An original digest or retirement directory generation is missing. Preserve both files. See docs/manual-import.md.".into());
+            return Err(PendingImportUpgrade("Finish pending replacements with the previous version before upgrading. An original digest or retirement directory generation is missing. Preserve both files. See docs/manual-import.md.").into());
         }
     }
     Ok(())
@@ -1355,8 +1364,9 @@ pub(crate) mod tests {
         .await?;
         let error = migrate(conn.clone(), Some(Path::new("unused")))
             .await
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
+        assert!(error.is::<PendingImportUpgrade>());
+        let error = error.to_string();
         assert!(error.contains("quarantine generation"), "{error}");
         assert!(!error.contains("/private"));
         assert_eq!(version(&conn).await?, 8);
