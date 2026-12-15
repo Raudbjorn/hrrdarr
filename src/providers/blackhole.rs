@@ -367,10 +367,15 @@ impl OpenFolders {
         if exists(dir, &claim)? || exists(dir, &dest)? || exists(&self.watch, id)? {
             return Err(Error::ScopeConflict);
         }
+        // The consumer can pick up a payload immediately. Check the receipt
+        // again after reserving this name, before publishing any bytes.
         // The durable claim prevents a second publication even if the daemon
         // consumes the final file and a crash precedes receipt finalization.
         let encoded = serde_json::to_vec(&prepared.identity).map_err(io)?;
         create(dir, &claim, &encoded)?;
+        if exists(dir, &receipt)? {
+            return Err(Error::ScopeConflict);
+        }
         dir.sync_all().map_err(io)?;
         let temporary = format!(".hrrdarr-{}.partial", Uuid::new_v4());
         let staged = create(dir, &temporary, &prepared.payload)?;
@@ -454,11 +459,10 @@ fn entries(dir: &File, remaining: &mut usize) -> Result<Vec<String>> {
 impl OpenFolders {
     // Only a directory with the exact receipt stem may supply completed data.
     // Unsupported trees and links never turn into partial "complete" listings.
-    fn inspect(&self, id: &str, remaining: &mut usize) -> Result<DownloadDetails> {
+    fn inspect(&self, id: &str, remaining: &mut usize, now: i64) -> Result<DownloadDetails> {
         let mut files = Vec::new();
         let mut size = 0u64;
         let mut settled = false;
-        let now = chrono::Utc::now().timestamp();
         let cutoff = now - i64::from(GRACE_SECONDS);
         let target = format!("{}/{}", self.paths.watch, id);
         if exists(&self.watch, id)? {
@@ -562,7 +566,7 @@ pub(super) async fn details(
             return Err(Error::ScopeConflict);
         }
         let mut remaining = MAX_ENTRIES;
-        dirs.inspect(&id, &mut remaining)
+        dirs.inspect(&id, &mut remaining, chrono::Utc::now().timestamp())
     })
     .await
 }
@@ -592,7 +596,10 @@ pub(super) async fn refresh(
                 return Err(Error::Unstable);
             }
             dirs.receipt(id)?;
-            items.push(dirs.inspect(id, &mut remaining)?.item);
+            items.push(
+                dirs.inspect(id, &mut remaining, chrono::Utc::now().timestamp())?
+                    .item,
+            );
         }
         Ok(items)
     })
@@ -621,4 +628,114 @@ pub async fn query(
             .take(input.limit as usize)
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn torrent_pickup_before_ack_and_read_only_stability() {
+        let root =
+            Scratch(std::env::temp_dir().join(format!("hrrdarr-torrent-{}", Uuid::new_v4())));
+        for parent in ["in", "out"] {
+            let path = root.0.join(parent).join("tv");
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let settings:ProviderSettings=serde_json::from_value(serde_json::json!({
+            "implementation":"torrentblackhole","handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),
+            "tv":{"category":"tv"},"movies":null,"save_magnet_files":false
+        })).unwrap();
+        let provider = Uuid::new_v4();
+        let client = super::super::http::HttpClient::new().unwrap();
+        let operation = client.operation(provider).unwrap();
+        let metainfo=b"d4:infod6:lengthi1e4:name5:x.mkv12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let source = || ReleaseSource::Torrent {
+            source: AddSource::Torrent {
+                filename: "ignored.torrent".into(),
+                bytes: metainfo.to_vec(),
+            },
+            options: Default::default(),
+        };
+        let target = || MediaTarget::Episode(1);
+        let prepared = prepare_source(provider, &operation, &settings, target(), source())
+            .await
+            .unwrap();
+        let id = token(&prepared.identity).unwrap().to_owned();
+        let journal = serde_json::to_vec(&prepared.identity).unwrap();
+        // Drop the reply as though submission timed out immediately after publication.
+        let _ = submit(provider, &settings, prepared).await.unwrap();
+        let handoff = root.0.join("in/tv").join(format!("{id}.torrent"));
+        assert_eq!(std::fs::read(&handoff).unwrap(), metainfo);
+        std::fs::remove_file(&handoff).unwrap();
+        let identity = serde_json::from_slice(&journal).unwrap();
+        assert_eq!(
+            reconcile(provider, &settings, &identity).await.unwrap(),
+            Reconciliation::Observed { hash: id.clone() }
+        );
+        let retry = prepare_source(provider, &operation, &settings, target(), source())
+            .await
+            .unwrap();
+        assert_eq!(
+            submit(provider, &settings, retry).await.unwrap(),
+            AddOutcome::AlreadyPresent { hash: id.clone() }
+        );
+        assert!(!handoff.exists());
+        assert!(
+            details(provider, &settings, &MediaTarget::Episode(2), &id)
+                .await
+                .is_err()
+        );
+        assert!(
+            reconcile(Uuid::new_v4(), &settings, &identity)
+                .await
+                .is_err()
+        );
+
+        let output = root.0.join("out/tv").join(&id);
+        std::fs::create_dir(&output).unwrap();
+        std::fs::write(output.join("x.mkv"), b"x").unwrap();
+        let dirs = folder(&settings, MediaDomain::Tv)
+            .unwrap()
+            .open(provider)
+            .unwrap();
+        let mut budget = MAX_ENTRIES;
+        let now = output.metadata().unwrap().ctime();
+        let settled = now + i64::from(GRACE_SECONDS) + 1;
+        assert!(!dirs.inspect(&id, &mut budget, now).unwrap().item.completed);
+        let ready = dirs.inspect(&id, &mut budget, settled).unwrap();
+        assert!(ready.item.completed);
+        assert_eq!(ready.files[0].name, "x.mkv");
+        std::fs::write(output.join("active.part"), b"unfinished").unwrap();
+        assert!(
+            !dirs
+                .inspect(&id, &mut budget, settled)
+                .unwrap()
+                .item
+                .completed
+        );
+        std::fs::rename(root.0.join("out/tv"), root.0.join("out/original")).unwrap();
+        std::fs::create_dir(root.0.join("out/tv")).unwrap();
+        assert!(reconcile(provider, &settings, &identity).await.is_err());
+    }
+
+    #[test]
+    fn nzb_requires_actual_segment_data() {
+        for bad in [
+            "",
+            "<html>login</html>",
+            "<nzb/>",
+            "<nzb><file><segments><segment/></segments></file></nzb>",
+        ] {
+            assert!(nzb(bad.as_bytes()).is_err());
+        }
+    }
 }
