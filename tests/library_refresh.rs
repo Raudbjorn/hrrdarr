@@ -73,6 +73,7 @@ fn series() -> SeriesDetails {
 }
 fn movie() -> MovieDetails {
     MovieDetails {
+        certification: None,
         studio: None,
         genres: None,
         keywords: None,

@@ -162,7 +162,7 @@ pub(crate) async fn movie_facts(
     replace: bool,
 ) -> Result<bool> {
     let detail = detail.clone().validated().map_err(|_| Error::Conflict)?;
-    const FIELDS: &str = "runtime,status,in_cinemas,digital_release,physical_release,secondary_year,original_language,studio,genres_json,keywords_json";
+    const FIELDS: &str = "runtime,status,in_cinemas,digital_release,physical_release,secondary_year,original_language,studio,certification,genres_json,keywords_json";
     let supplied: Vec<Value> = vec![
         detail.runtime.into(),
         detail.status.clone().into(),
@@ -172,6 +172,7 @@ pub(crate) async fn movie_facts(
         detail.secondary_year.into(),
         detail.original_language.into(),
         detail.studio.clone().into(),
+        detail.certification.clone().into(),
         set_json(&detail.genres)?,
         set_json(&detail.keywords)?,
     ];
@@ -185,10 +186,11 @@ pub(crate) async fn movie_facts(
         .await?
         .ok_or(Error::TargetChanged)?;
     let mut changed = false;
-    let mut values = Vec::with_capacity(8);
+    let mut values = Vec::with_capacity(supplied.len() + 1);
+    let first_set = supplied.len() - 2; // Only genres and keywords are JSON sets.
     for (i, incoming) in supplied.into_iter().enumerate() {
         let prior = row.get_value(i as i32)?;
-        let value = if incoming == Value::Null || (i >= 8 && same_set(&incoming, &prior)?) {
+        let value = if incoming == Value::Null || (i >= first_set && same_set(&incoming, &prior)?) {
             prior.clone()
         } else {
             incoming
@@ -228,7 +230,7 @@ pub(crate) async fn movie_facts(
     };
     if changed {
         values.push(id.into());
-        c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
+        c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,certification=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
     }
     if aliases_changed {
         c.execute(

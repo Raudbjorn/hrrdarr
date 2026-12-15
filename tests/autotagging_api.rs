@@ -222,8 +222,9 @@ async fn crud_validation_schema_and_tag_protection() -> Result<(), Error> {
     let network = json!({"name":"N","remove_tags_automatically":false,"tag_ids":[movie_tag],"specifications":[
         {"name":"n","negate":false,"required":true,"condition":{"implementation":"network","values":["HBO"]}}]});
     assert_eq!(h.rule("movies", network).await.0, 400);
+    // Certification is now a movie condition. Keep the unsupported-discriminator check.
     let unknown = json!({"name":"U","remove_tags_automatically":false,"tag_ids":[movie_tag],"specifications":[
-        {"name":"n","negate":false,"required":true,"condition":{"implementation":"certification","values":["R"]}}]});
+        {"name":"n","negate":false,"required":true,"condition":{"implementation":"unsupported","values":["R"]}}]});
     assert_eq!(h.rule("movies", unknown).await.0, 400);
     let mut extra = genre_rule("E", "x", &[movie_tag], false);
     extra["surprise"] = json!(1);
@@ -347,6 +348,86 @@ async fn rules_apply_on_add_refresh_and_update_per_domain() -> Result<(), Error>
         (s, &reapplied["tag_ids"]),
         (200, &json!([movie_tag, studio_tag]))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_reapply_is_scoped_bounded_and_rejects_changed_rules() -> Result<(), Error> {
+    let h = harness().await?;
+    h.upstream.lock().unwrap().1["certification"] = json!("PG-13");
+    h.add_movie().await;
+    h.add_series().await;
+    let movie_tag = h.tag("movies", "teen").await;
+    let tv_tag = h.tag("tv", "series").await;
+    let mut rating = genre_rule("Rating", "pg-13", &[movie_tag], true);
+    rating["specifications"][0]["condition"]["implementation"] = json!("certification");
+    assert_eq!(h.rule("movies", rating.clone()).await.0, 201);
+    rating["tag_ids"] = json!([tv_tag]);
+    assert_eq!(h.rule("tv", rating).await.0, 400);
+    let movies = "/api/v1/movies/autotagging/reapply";
+    let tv = "/api/v1/tv/autotagging/reapply";
+    let (code, preview) = h.call("GET", movies, None).await;
+    assert_eq!(code, 200);
+    assert_eq!(preview["total"], 1);
+    assert_eq!(preview["rules"][0]["name"], "Rating");
+    let request =
+        json!({"revision":preview["revision"],"through_id":preview["through_id"],"after_id":0});
+    // Equal numeric owners never make a movie confirmation valid for TV.
+    assert_eq!(h.call("POST", tv, Some(request.clone())).await.0, 409);
+    for changed in [1, 0] {
+        assert_eq!(
+            h.call("POST", movies, Some(request.clone())).await,
+            (
+                200,
+                json!({"examined":1,"changed":changed,"next_after_id":null})
+            )
+        );
+    }
+    assert_eq!(
+        h.call("GET", "/api/v1/movies/1", None).await.1["tag_ids"],
+        json!([movie_tag])
+    );
+    h.upstream.lock().unwrap().1["certification"] = json!("G");
+    h.refresh_movie().await;
+    assert_eq!(
+        h.call("GET", "/api/v1/movies/1", None).await.1["tag_ids"],
+        json!([])
+    );
+
+    let c = h.db.connect().await?;
+    c.execute("WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<26)
+        INSERT INTO series(id,title,path,genres_json) SELECT i,'Show '||i,'/library/show-'||i,'[\"Drama\"]' FROM n",()).await?;
+    assert_eq!(
+        h.rule("tv", genre_rule("Drama", "drama", &[tv_tag], true))
+            .await
+            .0,
+        201
+    );
+    let (_, preview) = h.call("GET", tv, None).await;
+    assert_eq!(preview["total"], 26);
+    let mut request =
+        json!({"revision":preview["revision"],"through_id":preview["through_id"],"after_id":0});
+    // Later additions stay outside the preview's high water mark.
+    c.execute("INSERT INTO series(id,title,path,genres_json) VALUES(27,'New','/library/new','[\"Drama\"]')",()).await?;
+    let (status, first) = h.call("POST", tv, Some(request.clone())).await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(
+        first,
+        json!({"examined":25,"changed":25,"next_after_id":25})
+    );
+    request["after_id"] = first["next_after_id"].clone();
+    let last = h.call("POST", tv, Some(request.clone())).await;
+    assert_eq!(
+        last,
+        (200, json!({"examined":1,"changed":1,"next_after_id":null}))
+    );
+    assert_eq!(
+        h.rule("tv", genre_rule("Extra", "other", &[tv_tag], false))
+            .await
+            .0,
+        201
+    );
+    assert_eq!(h.call("POST", tv, Some(request)).await.0, 409);
     Ok(())
 }
 

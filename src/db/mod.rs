@@ -436,6 +436,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "blackhole",
         include_str!("../../migrations/0112_blackhole.sql"),
     ),
+    (
+        "movie_certification",
+        include_str!("../../migrations/0113_movie_certification.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

@@ -442,4 +442,5 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "blackhole",
         include_str!("../../migrations/0112_blackhole.sql"),
     ),
+    ("movie_certification", include_str!("../../migrations/0113_movie_certification.sql")),
 ];

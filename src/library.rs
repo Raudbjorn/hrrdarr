@@ -65,7 +65,7 @@ impl Domain {
     fn name(self) -> &'static str {
         if self == Self::Tv { "tv" } else { "movies" }
     }
-    fn table(self) -> &'static str {
+    pub(crate) fn table(self) -> &'static str {
         if self == Self::Tv { "series" } else { "movies" }
     }
     fn target(self) -> &'static str {
