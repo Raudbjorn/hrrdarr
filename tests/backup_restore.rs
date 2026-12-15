@@ -1876,7 +1876,42 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         // now adds the SQL that removes its own objects here.
         let previous_bounds;
         let previous_ownership;
+        let previous_placement;
         let undo = match name.as_str() {
+            "vuze" => {
+                // 0103 expands the scope guards and rebuilds the Transmission directory table.
+                let guards = include_str!("../migrations/0090_indexer_breadth.sql")
+                    .split_once("DROP TRIGGER provider_scope_shape_insert;")
+                    .unwrap()
+                    .1;
+                let (placement, triggers) = include_str!("../migrations/0062_transmission.sql")
+                    .split_once("CREATE UNIQUE INDEX provider_torrent_labels")
+                    .unwrap()
+                    .1
+                    .split_once("CREATE TRIGGER provider_scope_directory_insert")
+                    .unwrap();
+                let retained = include_str!("../migrations/0059_download_client_registry.sql")
+                    .lines()
+                    .find(|line| {
+                        line.starts_with("CREATE TRIGGER provider_implementation_retained ")
+                    })
+                    .unwrap();
+                previous_placement = format!(
+                    "DROP TRIGGER provider_scope_shape_insert;
+                    {guards}
+                    DROP INDEX provider_torrent_labels;
+                    DROP TRIGGER provider_scope_directory_category;
+                    ALTER TABLE provider_scope_directories RENAME TO previous_scope_directories;
+                    CREATE UNIQUE INDEX provider_torrent_labels{placement}
+                    INSERT INTO provider_scope_directories SELECT * FROM previous_scope_directories;
+                    DROP TABLE previous_scope_directories;
+                    CREATE TRIGGER provider_scope_directory_insert{triggers}
+                    DROP TRIGGER provider_implementation_retained;
+                    DELETE FROM provider_implementations WHERE implementation='vuze';
+                    {retained}"
+                );
+                &previous_placement
+            }
             "download_failures" => {
                 // 0102 replaces the ownership guards. Reuse their exact predecessor definitions.
                 let guards = include_str!("../migrations/0054_downloaded_scan.sql")

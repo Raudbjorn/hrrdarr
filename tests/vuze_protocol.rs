@@ -50,7 +50,12 @@ async fn vuze_uses_directory_ownership_for_files_and_explicit_removal() {
                                 .unwrap()
                                 .contains(&json!("labels"))
                         );
-                        json!({"torrents":[state.1]})
+                        // The client verifies absence after removal before reporting success.
+                        if state.2.is_empty() {
+                            json!({"torrents":[state.1]})
+                        } else {
+                            json!({"torrents":[]})
+                        }
                     }
                     "torrent-remove" => {
                         state.2.push(body["arguments"].clone());
