@@ -266,7 +266,7 @@ async fn fresh_database_accepts_the_feed_implementation_and_keeps_native_guards(
     let c = db.connect().await?;
     assert_eq!(
         count(&c, "SELECT max(version) FROM schema_migrations").await?,
-        90 // Reasoning: 0097 (recovery fairness) is the latest migration; fresh history is 90.
+        90 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093), Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
     ); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
     assert_eq!(
         text(&c, "SELECT name FROM schema_migrations WHERE version=68").await?,
@@ -335,7 +335,7 @@ async fn upgrade_from_67_preserves_populated_rows_children_and_foreign_keys() ->
         let c = db.connect().await?;
         assert_eq!(
             count(&c, "SELECT max(version) FROM schema_migrations").await?,
-            90 // Reasoning: 0097 (recovery fairness) is the latest migration; fresh history is 90.
+            90 // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093), Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
         ); // Reasoning: preserved histories append download-client capacity (0092), import-list admission (0094), collection search-on-add (0093) Trakt authorization (0096) then recovery fairness (0097); fresh history is 90.
         assert_eq!(rows(&c, "providers").await?, before[0]);
         // Only the appended nullable minimum_seeders column differs; every old value stays exact.
