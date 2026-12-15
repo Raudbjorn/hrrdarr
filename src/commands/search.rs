@@ -577,7 +577,7 @@ pub(crate) async fn admit_import_list(
     finish(tx, outcome).await
 }
 /// Currently monitored targets of one addition with `after < id <= upto`, in ID order. TV targets
-/// are episodes of monitored seasons of the monitored series; a movie is its own single target.
+/// are individually monitored episodes of a monitored series, including season overrides.
 async fn list_targets(
     c: &Connection,
     media: MediaDomain,
@@ -588,7 +588,7 @@ async fn list_targets(
 ) -> Result<Vec<MediaTarget>> {
     let sql = match media {
         MediaDomain::Tv => {
-            "SELECT e.id FROM episodes e JOIN series s ON s.id=e.series_id JOIN seasons se ON se.series_id=e.series_id AND se.number=e.season WHERE s.id=? AND s.monitored=1 AND se.monitored=1 AND e.monitored=1 AND e.id>? AND e.id<=? ORDER BY e.id LIMIT ?"
+            "SELECT e.id FROM episodes e JOIN series s ON s.id=e.series_id WHERE s.id=? AND s.monitored=1 AND e.monitored=1 AND e.id>? AND e.id<=? ORDER BY e.id LIMIT ?"
         }
         MediaDomain::Movies => {
             "SELECT id FROM movies WHERE id=? AND monitored=1 AND id>? AND id<=? LIMIT ?"
@@ -609,7 +609,7 @@ async fn list_targets(
 async fn list_capture(c: &Connection, media: MediaDomain, owner: i64) -> Result<(i64, i64)> {
     let sql = match media {
         MediaDomain::Tv => {
-            "SELECT count(*),coalesce(max(e.id),0) FROM episodes e JOIN series s ON s.id=e.series_id JOIN seasons se ON se.series_id=e.series_id AND se.number=e.season WHERE s.id=? AND s.monitored=1 AND se.monitored=1 AND e.monitored=1"
+            "SELECT count(*),coalesce(max(e.id),0) FROM episodes e JOIN series s ON s.id=e.series_id WHERE s.id=? AND s.monitored=1 AND e.monitored=1"
         }
         MediaDomain::Movies => {
             "SELECT count(*),coalesce(max(id),0) FROM movies WHERE id=? AND monitored=1"

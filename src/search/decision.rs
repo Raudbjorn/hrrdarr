@@ -148,7 +148,7 @@ pub(crate) async fn evaluate_with_pending(
             if resolved.as_ref().is_some_and(|ids| ids.len() != 1) {
                 continue;
             }
-            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,s.monitored,e.air_date_utc FROM episodes e JOIN seasons s ON s.series_id=e.series_id AND s.number=e.season WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
+            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
             let mut ids = Vec::new();
             let mut matched_numbers = std::collections::BTreeSet::new();
             let mut air_dates = Vec::new();
@@ -190,12 +190,13 @@ pub(crate) async fn evaluate_with_pending(
                         matched_numbers.insert(n);
                     }
                     air_dates.push(
-                        e.get::<Option<String>>(12)?
+                        e.get::<Option<String>>(11)?
                             .as_deref()
                             .and_then(super::restrictions::stored_instant),
                     );
                     files.push(e.get(7)?);
-                    monitored &= e.get::<i64>(5)? == 1 && e.get::<i64>(11)? == 1;
+                    // Season settings seed new episodes. An individual choice can override them.
+                    monitored &= e.get::<i64>(5)? == 1;
                     runtime = runtime
                         .zip(e.get::<Option<i64>>(6)?)
                         .and_then(|(a, b)| a.checked_add(b));

@@ -21,8 +21,9 @@ A shared episode file contributes one file and one size, not one per episode.
 
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular
-season and enables that season for acquisition. Other current episodes stay
-off. New episodes discovered later inherit their season's setting. Future includes undated episodes and
+season. RSS and search on add can acquire that episode if the series is monitored.
+The season stays off, so refresh leaves newly discovered siblings off too.
+Future includes undated episodes and
 keeps the last regular season open for continuing or upcoming shows. Recent
 includes the past 90 days. Specials controls leave regular episode choices alone.
 A preset does not change the series switch or the policy for newly added seasons.

@@ -970,8 +970,8 @@ try {
     await collection.getByLabel('Select Fixture series',{exact:true}).check();
     await collection.getByLabel('Episode monitoring').selectOption(preset);
     await collection.getByRole('button',{name:'Apply episode monitoring'}).click();
-    // Both choices must pass the season gate. Only All selects the second episode.
-    await page.getByRole('button',{name:'Season 1: monitored',exact:true}).waitFor();
+    // Pilot must remain a per-episode choice when metadata adds new siblings.
+    await page.getByRole('button',{name:preset==='pilot'?'Season 1: unmonitored':'Season 1: monitored',exact:true}).waitFor();
     await page.getByRole('button',{name:'Unmonitor Pilot',exact:true}).waitFor();
     await page.getByRole('button',{name:preset==='pilot'?'Monitor Second episode':'Unmonitor Second episode',exact:true}).waitFor();
   }
