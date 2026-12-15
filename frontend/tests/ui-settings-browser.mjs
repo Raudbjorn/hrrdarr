@@ -33,4 +33,41 @@ try {
   await page.goto(origin+'/#/tv/series');
   await page.getByRole('button',{name:'Table',pressed:true}).waitFor();
   assert.equal(await page.getByLabel('Saved title filter').count(),0);
+  // Navigate away and back with an unsaved draft before another operator
+  // commits a real revision. Neither navigation nor a stale PUT may overwrite it.
+  await page.setViewportSize({width:1280,height:900});
+  await page.goto(origin+'/#/settings/ui');
+  const tv=page.getByRole('group',{name:'TV series',exact:true});
+  const draft=tv.getByLabel('Title contains');
+  await draft.fill('Local draft');
+  await page.goto(origin+'/#/tv/series');
+  await page.getByRole('button',{name:'Table',pressed:true}).waitFor();
+  await page.goto(origin+'/#/settings/ui');
+  await draft.waitFor();
+  assert.equal(await draft.inputValue(),'Local draft');
+  await draft.press('Enter');
+  const endpoint=origin+'/api/v1/config/ui';
+  const current=await (await page.request.get(endpoint)).json();
+  assert.deepEqual(current.library.tv.filters,[]);
+  current.library.tv.filters=['Concurrent edit'];
+  const updated=await page.request.put(endpoint,{data:current});
+  assert.equal(updated.status(),200,await updated.text());
+  const save=page.getByRole('button',{name:'Save UI settings'});
+  const stale=page.waitForResponse(r=>r.url()===endpoint&&r.request().method()==='PUT');
+  await save.click();
+  assert.equal((await stale).status(),409);
+  await page.getByText('Library preferences changed. Reload UI settings before saving again.').waitFor();
+  assert.ok(await save.isDisabled());
+  const reload=page.getByRole('button',{name:'Reload UI settings'});
+  const local=tv.getByRole('button',{name:'Remove filter Local draft'});
+  page.once('dialog',dialog=>dialog.dismiss());
+  await reload.click();
+  assert.ok(await local.isVisible());
+  page.once('dialog',dialog=>dialog.accept());
+  await reload.click();
+  await page.getByText('Library preferences reloaded.').waitFor();
+  assert.equal(await local.count(),0);
+  await tv.getByRole('button',{name:'Remove filter Concurrent edit'}).waitFor();
+  await movies.getByRole('button',{name:'Remove filter Harbor'}).waitFor();
+  assert.deepEqual(await (await page.request.get(endpoint)).json(),await updated.json());
 } finally {await browser.close();}
