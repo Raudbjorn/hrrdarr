@@ -14,6 +14,7 @@ The TV collection is `/api/v1/tv/series`; the movie collection is `/api/v1/movie
 | GET collection | `{items,total,limit,offset}`, ordered by native ID |
 | POST collection | Add a manual library record; HTTP 201 with resource |
 | GET collection`/{id}` | Detail; TV includes existing seasons and their statistics |
+| GET collection`/{id}/artwork/{filename}` | Existing local artwork for a series or movie, scoped by the title ID and its configured root |
 | PUT collection`/{id}` | Atomic settings/monitoring patch; HTTP 200 with resource |
 | PUT collection`/bulk` | `{items:[{id,patch:{...}}]}`, atomic independent patches |
 | PUT collection`/editor` | `{ids:[...],patch:{...}}`, atomic common patch |
@@ -55,6 +56,28 @@ are normalized; `/` is rejected. Textual path equality/ancestor/descendant confl
 against both domains are rejected, ignoring stored trailing slashes. This does
 not resolve symlinks, case aliases, mounts or permissions. No directory is created,
 scanned, moved or removed; later physical operations must validate ownership again.
+
+## Local artwork
+
+Use `/api/v1/tv/series/{id}/artwork/{filename}` for a series and
+`/api/v1/movies/{id}/artwork/{filename}` for a movie. The ID identifies a
+library title. A catalog entry alone cannot supply artwork. The file must sit
+directly in the title directory under a configured root for that media domain.
+Choose `poster`, `fanart`, `banner`, `logo`, `clearlogo` or `landscape` with
+a lower-case `.jpg`, `.png` or `.gif` extension. No query parameters are accepted.
+
+Reads require local database ownership and a regular file with one link. The
+server rejects symlinks throughout the directory walk and at the file. It checks
+format markers and returns the original bytes, including any embedded metadata.
+Only place images suitable for library viewers in these locations. Requests
+never download, resize or update files. Responses use `private, no-store` so
+the next read checks the current file and library membership again.
+
+Missing or disallowed files return 404. The 8 MiB limit returns 413 for larger
+files. Detected file changes during a read return 409. Local storage or worker
+unavailability returns 503. The filesystem observation shares the bounded
+five-second root-folder worker budget. This is a local companion reader and
+does not manage a provider cache or implement V3 image variants.
 
 ## Settings and monitoring
 
