@@ -106,6 +106,10 @@ another recovery request. These rows were never counted as failed, so both actio
 * `POST /api/v1/rename/legacy-recovery` with `{"dry_run": bool, "item_ids": [1..25 distinct]}`
   assesses the selected rows and, only when `dry_run` is `false` (required, no default), applies the
   admitted ones. An unknown item ID is 404 `rename_item_not_found` before anything is written.
+  A five-second HTTP timeout or disconnect can leave an accepted selection running. The server
+  keeps file ownership while it verifies the bytes and records the result. Verification progress
+  renews a 45-second idle deadline. Check inventory and command details before trying again.
+  A process restart interrupts unfinished admission. Already committed decisions survive.
 
 Each assessed item reports its typed owner (`media_type` + `owner_id`; a series and a movie with
 the same number stay distinct), the original and new path, the media identity (device/inode),

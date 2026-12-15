@@ -514,19 +514,49 @@ pub(super) async fn recover(
         drop(row);
         items.push(assess(&c, record).await?);
     }
-    let mut report = vec![];
-    for (mut item, admission) in items {
-        if let (false, Some(action), Some((journal, original))) =
-            (input.dry_run, item.action, admission)
-        {
-            apply(&db, &guard, &mut item, journal, action, original).await?;
-        }
-        report.push(item);
+    drop(c);
+    if input.dry_run {
+        return bounded(LegacyRecoveryReport {
+            dry_run: true,
+            items: items.into_iter().map(|(item, _)| item).collect(),
+        });
     }
-    bounded(LegacyRecoveryReport {
-        dry_run: input.dry_run,
-        items: report,
+    finish_admission(async move {
+        let mut report = Vec::with_capacity(items.len());
+        for (mut item, admission) in items {
+            if let (Some(action), Some((journal, original))) = (item.action, admission) {
+                apply(&db, &guard, &mut item, journal, action, original).await?;
+            }
+            report.push(item);
+        }
+        bounded(LegacyRecoveryReport {
+            dry_run: false,
+            items: report,
+        })
     })
+    .await
+}
+
+async fn finish_admission<T: Send + 'static>(
+    work: impl std::future::Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    // A five-second HTTP wait cannot own the proof. The accepted selection owns
+    // the only file permit through verification and its conditional transaction.
+    tokio::spawn(async move {
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let result = super::super::worker::with_hash_progress(
+            rx,
+            std::time::Duration::from_secs(45),
+            crate::import::WORKER_HASH.scope(tx, work),
+        )
+        .await;
+        if let Err(error) = &result {
+            eprintln!("event=rename_legacy_admission_error code={}", error.1);
+        }
+        result
+    })
+    .await
+    .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?
 }
 
 #[cfg(test)]
@@ -534,6 +564,40 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[tokio::test]
+    async fn admitted_work_keeps_its_permit_and_finishes_after_the_http_waiter_expires() {
+        let path = std::env::temp_dir().join(format!("hrrdarr-proof-{}", Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
+        let guard = crate::import::acquire_deletion_guard(&db, "legacy-recovery").unwrap();
+        let (started, check_started) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let (settled, committed) = tokio::sync::oneshot::channel();
+        let apply = finish_admission(async move {
+            let _guard = guard;
+            started.send(()).unwrap();
+            wait.await.unwrap();
+            settled.send(()).unwrap();
+            Ok(())
+        });
+        tokio::time::pause();
+        let deadline = tokio::time::timeout(Duration::from_secs(5), apply);
+        tokio::pin!(check_started);
+        // Simulate the middleware dropping the waiting future while admission holds the guard.
+        let (started, result) = tokio::join!(&mut check_started, deadline);
+        started.unwrap();
+        assert!(result.is_err());
+        tokio::time::resume();
+        assert!(crate::import::acquire_deletion_guard(&db, "other").is_err());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), committed)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(crate::import::acquire_deletion_guard(&db, "next").unwrap());
+        drop(db);
+        std::fs::remove_dir_all(path).unwrap();
+    }
     #[tokio::test]
     async fn cancelled_assessments_keep_their_slots_until_blocking_work_exits() {
         let mut releases = vec![];

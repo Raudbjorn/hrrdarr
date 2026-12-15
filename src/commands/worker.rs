@@ -374,7 +374,7 @@ async fn step(
 
 // The worker's storage deadline is an idle deadline during file verification.
 // Each file still has the independent byte and elapsed limits in import::fs::stream.
-async fn with_hash_progress<T>(
+pub(super) async fn with_hash_progress<T>(
     mut rx: tokio::sync::watch::Receiver<()>,
     idle: Duration,
     work: impl Future<Output = Result<T>>,
