@@ -43,7 +43,7 @@ async fn preview(c: &Connection, domain: &str) -> Result<String, Error> {
     Ok(id)
 }
 fn old_file(op: &str, domain: &str) -> String {
-    serde_json::json!({"version":1,"file_id":1,"path":format!("/{domain}/old.mkv"),"metadata":null,"parent":{"dev":1,"ino":2,"size":0,"mtime":0,"mtime_ns":0,"ctime":0,"ctime_ns":0},"file":{"dev":1,"ino":3,"size":1,"mtime":0,"mtime_ns":0,"ctime":0,"ctime_ns":0},"quarantine_name":format!(".hrrdarr-replaced-{op}")}).to_string()
+    serde_json::json!({"version":1,"file_id":1,"path":format!("/{domain}/old.mkv"),"sha256":"d".repeat(64),"metadata":null,"parent":{"dev":1,"ino":2,"size":0,"mtime":0,"mtime_ns":0,"ctime":0,"ctime_ns":0},"file":{"dev":1,"ino":3,"size":1,"mtime":0,"mtime_ns":0,"ctime":0,"ctime_ns":0},"quarantine_name":format!(".hrrdarr-replaced-{op}")}).to_string()
 }
 pub(super) async fn link(
     c: &Connection,

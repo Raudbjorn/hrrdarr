@@ -74,7 +74,9 @@ async fn same_path_schema27_upgrade_rollback_exchange_and_commit_guards() -> Res
     for op in &operations {
         let r = c
             .query(
-                "SELECT version,phase FROM import_journal WHERE operation_id=?",
+                "SELECT j.version,j.phase,json_extract(i.old_file_json,'$.sha256')
+                 FROM import_journal j JOIN rss_candidate_imports i USING(operation_id)
+                 WHERE operation_id=?",
                 [op.clone()],
             )
             .await?
@@ -83,6 +85,8 @@ async fn same_path_schema27_upgrade_rollback_exchange_and_commit_guards() -> Res
             .unwrap();
         assert_eq!(r.get::<i64>(0)?, 1);
         assert_eq!(r.get::<String>(1)?, "staged");
+        // Migration 0100 requires the original digest even before a same-path exchange.
+        assert_eq!(r.get::<String>(2)?, "d".repeat(64));
     }
     assert!(
         c.execute(
