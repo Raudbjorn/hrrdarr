@@ -317,7 +317,7 @@ pub struct Editor {
     ids: Vec<i64>,
     patch: Patch,
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 enum LibrarySort {
     Title,
@@ -425,6 +425,7 @@ pub struct LegacySeries {
 
 pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
+        .route("/api/v1/config/ui", get(ui_settings).put(save_ui_settings))
         .route("/api/v1/tv/statistics", get(statistics))
         .route("/api/v1/tv/series", get(list).post(create))
         .route("/api/v1/tv/series/bulk", put(bulk))
@@ -450,6 +451,134 @@ pub fn router(db: Arc<Database>) -> Router {
             domain: Domain::Movies,
         });
     tv.merge(movies).layer(DefaultBodyLimit::max(256 * 1024))
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+enum LibraryLayout {
+    Table,
+    Posters,
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+struct LibraryView {
+    layout: LibraryLayout,
+    limit: u16,
+    sort: LibrarySort,
+    descending: bool,
+    filters: Vec<String>,
+}
+impl Default for LibraryView {
+    fn default() -> Self {
+        Self {
+            layout: LibraryLayout::Table,
+            limit: 25,
+            sort: LibrarySort::Title,
+            descending: false,
+            filters: Vec::new(),
+        }
+    }
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+struct LibraryPreferences {
+    default_domain: Domain,
+    tv: LibraryView,
+    movies: LibraryView,
+}
+impl LibraryPreferences {
+    fn validate(&self) -> Result<()> {
+        for view in [&self.tv, &self.movies] {
+            if !matches!(view.limit, 10 | 25 | 50 | 100) {
+                return Err(bad("Choose 10, 25, 50 or 100 titles per page"));
+            }
+            let mut seen = BTreeSet::new();
+            if view.filters.len() > 32
+                || view.filters.iter().any(|q| {
+                    q.is_empty()
+                        || q.trim() != q
+                        || q.chars().any(char::is_control)
+                        || q.encode_utf16().count() > 120
+                        || !seen.insert(q.to_ascii_lowercase())
+                })
+            {
+                return Err(bad(
+                    "Use at most 32 distinct title filters of 1 to 120 characters per library",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct UiSettings {
+    revision: i64,
+    library: LibraryPreferences,
+}
+async fn ui_settings(query: RawQuery, State(ctx): State<Context>) -> Result<Json<UiSettings>> {
+    no_query(query)?;
+    let c = ctx.db.connect().await?;
+    let Some(row) = c
+        .query(
+            "SELECT revision,settings FROM library_preferences WHERE id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(Json(UiSettings {
+            revision: 0,
+            library: LibraryPreferences {
+                default_domain: Domain::Tv,
+                tv: LibraryView::default(),
+                movies: LibraryView::default(),
+            },
+        }));
+    };
+    let invalid = || {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ui_settings_invalid",
+            "Stored library preferences are invalid",
+        )
+    };
+    let library: LibraryPreferences =
+        serde_json::from_str(&row.get::<String>(1)?).map_err(|_| invalid())?;
+    library.validate().map_err(|_| invalid())?;
+    Ok(Json(UiSettings {
+        revision: row.get(0)?,
+        library,
+    }))
+}
+async fn save_ui_settings(
+    query: RawQuery,
+    State(ctx): State<Context>,
+    b: std::result::Result<Json<UiSettings>, JsonRejection>,
+) -> Result<Json<UiSettings>> {
+    no_query(query)?;
+    let mut settings = body(b)?;
+    settings.library.validate()?;
+    if !(0..9_007_199_254_740_991).contains(&settings.revision) {
+        return Err(bad("Invalid settings revision"));
+    }
+    let json =
+        serde_json::to_string(&settings.library).map_err(|_| bad("Invalid library preferences"))?;
+    let c = ctx.db.connect().await?;
+    let changed = if settings.revision == 0 {
+        c.execute("INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?) ON CONFLICT(id) DO NOTHING",[json]).await?
+    } else {
+        c.execute("UPDATE library_preferences SET revision=revision+1,settings=? WHERE id=1 AND revision=?",params![json,settings.revision]).await?
+    };
+    if changed != 1 {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "ui_settings_conflict",
+            "Library preferences changed. Reload before saving.",
+        ));
+    }
+    settings.revision += 1;
+    Ok(Json(settings))
 }
 fn no_query(query: RawQuery) -> Result<()> {
     if query.0.is_some_and(|q| !q.is_empty()) {
@@ -518,6 +647,18 @@ pub struct LibraryTotals {
     episodes: Option<i64>,
     files: i64,
     bytes: Option<i64>,
+    profiles: Vec<LibraryBreakdown>,
+    qualities: Vec<LibraryBreakdown>,
+    tags: Vec<LibraryBreakdown>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct LibraryBreakdown {
+    id: Option<i64>,
+    name: Option<String>,
+    titles: i64,
+    files: i64,
+    bytes: Option<i64>,
 }
 
 #[derive(Deserialize, ts_rs::TS)]
@@ -561,33 +702,84 @@ async fn statistics(
             "movie_file_id",
         ),
     };
+    // Aggregate files before joining tags. A shared file counts once per tag and once overall.
+    const MAX_GROUPS: usize = 4096;
     let sql = format!(
         "WITH owners AS (
-        SELECT r.id,r.monitored FROM {} r {join} WHERE ?1 IS NULL OR {}
-    ) SELECT (SELECT count(*) FROM owners),(SELECT count(*) FROM owners WHERE monitored=1),
-        {episodes},count(*),CASE WHEN count(*)=count(meta.size) THEN coalesce(sum(meta.size),0) END
-        FROM {files} f JOIN owners ON owners.id=f.{}
-        LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2 WHERE {}",
-        d.table(),
-        title_filter(d, 1),
-        d.target(),
-        crate::media_files::active_file_sql(d.name())
+            SELECT r.id,r.monitored,s.quality_profile_id FROM {table} r {join}
+            LEFT JOIN library_settings s ON s.{owner}=r.id AND s.media_type=?2
+            WHERE ?1 IS NULL OR {filter}
+        ), active AS (
+            SELECT f.{owner} AS owner,meta.quality_id,meta.size FROM {files} f
+            JOIN owners ON owners.id=f.{owner}
+            LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2
+            WHERE {active}
+        ), per_title AS (
+            SELECT o.id,o.monitored,o.quality_profile_id,count(a.owner) AS files,
+                   CASE WHEN count(a.owner)=count(a.size) THEN coalesce(sum(a.size),0) END AS bytes
+            FROM owners o LEFT JOIN active a ON a.owner=o.id GROUP BY o.id
+        )
+        SELECT 'all' AS kind,NULL AS id,NULL AS name,count(*) AS titles,
+               coalesce(sum(files),0),CASE WHEN count(*)=count(bytes) THEN coalesce(sum(bytes),0) END,
+               coalesce(sum(monitored),0),{episodes} FROM per_title
+        UNION ALL
+        SELECT 'profile',p.id,p.name,count(*),sum(t.files),{size},NULL,NULL FROM per_title t
+            LEFT JOIN quality_profiles p ON p.id=t.quality_profile_id AND p.media_type=?2 GROUP BY p.id
+        UNION ALL
+        SELECT 'quality',q.quality_id,q.title,count(DISTINCT a.owner),count(*),
+               CASE WHEN count(*)=count(a.size) THEN sum(a.size) END,NULL,NULL FROM active a
+            LEFT JOIN quality_definitions q ON q.quality_id=a.quality_id AND q.media_type=?2 GROUP BY q.quality_id
+        UNION ALL
+        SELECT 'tag',g.id,g.label,count(*),sum(t.files),{size},NULL,NULL FROM per_title t
+            LEFT JOIN {tags} x ON x.{owner}=t.id
+            LEFT JOIN tags g ON g.id=x.tag_id AND g.media_type=?2 GROUP BY g.id
+        ORDER BY kind,name,id LIMIT {limit}",
+        table=d.table(),
+        owner=d.target(),
+        filter=title_filter(d, 1),
+        active=crate::media_files::active_file_sql(d.name()),
+        tags=if d == Domain::Tv { "series_tags" } else { "movie_tags" },
+        size="CASE WHEN count(*)=count(t.bytes) THEN sum(t.bytes) END",
+        limit=MAX_GROUPS+2,
     );
     let c = ctx.db.connect().await?;
-    let row = c
-        .query(&sql, params![term, d.name()])
-        .await?
-        .next()
-        .await?
-        .ok_or_else(missing)?;
-    Ok(Json(LibraryTotals {
+    let mut rows = c.query(&sql, params![term, d.name()]).await?;
+    let row = rows.next().await?.ok_or_else(missing)?;
+    let mut result = LibraryTotals {
         media_type: d,
-        titles: row.get(0)?,
-        monitored: row.get(1)?,
-        episodes: row.get(2)?,
-        files: row.get(3)?,
-        bytes: row.get(4)?,
-    }))
+        titles: row.get(3)?,
+        monitored: row.get(6)?,
+        episodes: row.get(7)?,
+        files: row.get(4)?,
+        bytes: row.get(5)?,
+        profiles: Vec::new(),
+        qualities: Vec::new(),
+        tags: Vec::new(),
+    };
+    while let Some(row) = rows.next().await? {
+        if result.profiles.len() + result.qualities.len() + result.tags.len() >= MAX_GROUPS {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "statistics_group_limit",
+                "Too many groups. Narrow the title filter.",
+            ));
+        }
+        let groups = match row.get::<String>(0)?.as_str() {
+            "profile" => &mut result.profiles,
+            "quality" => &mut result.qualities,
+            "tag" => &mut result.tags,
+            _ => return Err(bad("Invalid statistics group")),
+        };
+        groups.push(LibraryBreakdown {
+            id: row.get(1)?,
+            name: row.get(2)?,
+            titles: row.get(3)?,
+            files: row.get(4)?,
+            bytes: row.get(5)?,
+        });
+    }
+    budget(&result)?;
+    Ok(Json(result))
 }
 
 async fn list(

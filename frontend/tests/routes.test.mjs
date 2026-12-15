@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {parseHash,hashFor,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
 
-// System status is a directly addressable view, separate from health diagnostics.
-const EXPECTED_VIEWS=['library','statistics','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','import-lists'];
+// Both import lists and System Backup are implemented after merging the feature branches.
+// System status is a separate view from health diagnostics.
+const EXPECTED_VIEWS=['library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','import-lists'];
 
 test('table covers exactly the existing views',()=>{
   assert.deepEqual([...VIEW_IDS].sort(),[...EXPECTED_VIEWS].sort());
@@ -112,10 +113,10 @@ test('settings index lists only implemented views and no unavailable section',()
     assert.equal(seen.has(s.view),false);seen.add(s.view);
   }
   // Backup has a system route; import lists has its own settings route.
-  assert.deepEqual(UNAVAILABLE_SECTIONS,['Metadata','UI settings','Updates','Logs']);
+  assert.deepEqual(UNAVAILABLE_SECTIONS,['Metadata','Updates','Logs']);
   const labels=SETTINGS_SECTIONS.map(s=>s.label.toLowerCase());
   for(const name of UNAVAILABLE_SECTIONS) assert.equal(labels.includes(name.toLowerCase()),false,name);
-  for(const bad of ['importlists','metadata','ui','backup','updates','logs']) assert.equal(parseHash(`#/settings/${bad}`).kind,'not-found',bad);
+  for(const bad of ['importlists','metadata','backup','updates','logs']) assert.equal(parseHash(`#/settings/${bad}`).kind,'not-found',bad);
 });
 
 test('components render path as text and link real anchors',()=>{

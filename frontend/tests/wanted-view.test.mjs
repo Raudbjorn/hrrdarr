@@ -78,3 +78,14 @@ test('last search labels distinguish never, native and imported facts in UTC',()
   assert.equal(formatDateTime(null),null);
   assert.equal(new URLSearchParams(wantedQuery('movies','cutoff',{...defaultOptions('movies'),sort:'last_search',direction:'desc'})).get('sort'),'last_search');
 });
+
+test('saved Wanted filters retain only valid options for this list and restart on page one', async () => {
+  const {savedWantedOptions, defaultOptions} = await import('../src/lib/wanted-view.ts');
+  const options = {...defaultOptions('movies'), availability:'available', direction:'desc'};
+  const raw = JSON.stringify({...options, offset:100, selection:[1,2], request_id:'previous'});
+  assert.deepEqual(savedWantedOptions(raw,'movies','missing'),options);
+  assert.equal(savedWantedOptions(raw,'tv','missing'),null);
+  assert.equal(savedWantedOptions(raw,'movies','cutoff'),null);
+  for(const invalid of ['{', '[]', 'null', JSON.stringify({...options,limit:1}), JSON.stringify({...options,sort:'quality'})])
+    assert.equal(savedWantedOptions(invalid,'movies','missing'),null);
+});

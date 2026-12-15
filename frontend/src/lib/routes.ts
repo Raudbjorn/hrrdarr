@@ -1,7 +1,7 @@
 // Pure hash-route table. No DOM access: callers pass in `location.hash`.
 import type { MediaDomain } from './api.generated';
 export type ViewId =
-  | 'statistics' | 'status'
+  | 'statistics' | 'ui' | 'status'
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
   | 'wanted-missing' | 'wanted-cutoff' | 'calendar' | 'collections' | 'autotagging' | 'notifications' | 'import-lists' | 'backup';
@@ -23,6 +23,7 @@ export const SETTINGS_INDEX_PATH = '/settings';
 export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   library: '/',
   statistics: '/statistics',
+  ui: '/settings/ui',
   status: '/system/status',
   health: '/system/health',
   backup: '/system/backup',
@@ -64,12 +65,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { view: 'autotagging', label: 'Auto tagging', description: 'Rules that apply tags from catalog facts' },
   { view: 'notifications', label: 'Connect', description: 'Notifications and media server updates' },
   { view: 'import-lists', label: 'Import lists', description: 'Lists that add series and movies automatically, and exclusions' },
+  { view: 'ui', label: 'UI settings', description: 'Library views and saved title filters' },
   { view: 'general', label: 'General', description: 'Host and general settings' },
 ];
 
 /** Listed as text only, never as links. */
 export const UNAVAILABLE_SECTIONS: readonly string[] = [
-  'Metadata', 'UI settings', 'Updates', 'Logs',
+  'Metadata', 'Updates', 'Logs',
 ];
 
 const PATH_TO_VIEW = new Map<string, ViewId>(VIEW_IDS.map((v) => [VIEW_PATHS[v], v]));

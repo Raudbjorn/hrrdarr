@@ -3,7 +3,7 @@
   import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
 
-  type Scope = { key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
+  type Scope = { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
   let { providerVersion }: { providerVersion: number } = $props();
   let scopes = $state<Scope[]>([]), error = $state(''), busy = $state(false);
   let offset = $state(0), total = $state(0), limit = $state(0), refresh = $state(0);
@@ -35,6 +35,9 @@
       refresh++;
     } finally { marking = false; }
   }
+  let media = $state<MediaDomain | ''>(''), search = $state('');
+  const visible = $derived(scopes.filter(scope => !media || scope.domain === media));
+  const term = $derived(search.trim().toLocaleLowerCase());
   const positions = new Map<string, number>();
   const domains: MediaDomain[] = ['tv', 'movies'];
   function page(next: number) { positions.clear(); scopes = []; offset = next; }
@@ -61,7 +64,7 @@
           .filter(domain => client.settings[domain])
           .map(async (domain): Promise<Scope> => {
             const key = `${client.id}:${client.revision}:${domain}`;
-            const scope = { key, name: client.name, media: domain === 'tv' ? 'TV' : 'Movies' };
+            const scope = { domain, key, name: client.name, media: domain === 'tv' ? 'TV' : 'Movies' };
             const response = await getQueueSnapshot({ provider_id: client.id, media_type: domain }, positions.get(key));
             if (!response.ok) return response.code === 'queue_snapshot_unavailable' ? scope : { ...scope, error: response.error };
             const snapshot = response.data;
@@ -91,22 +94,29 @@
   {#if marking}<p role="status">Checking failure request...</p>{/if}
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
+  <div role="search" aria-label="Queue filters">
+    <label>Queue media<select bind:value={media}><option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option></select></label>
+    <label>Search this queue page<input type="search" maxlength="120" bind:value={search} /></label>
+    <button onclick={()=>{media='';search='';}}>Clear queue filters</button>
+  </div>
   {#if error}<p role="alert">Cannot read enabled clients: {error}</p>
   {:else if !scopes.length}
     {#if busy}<p role="status">Reading client downloads…</p>
     {:else}<p>No enabled download clients. <a href={hashFor('providers')}>Configure a client</a></p>{/if}
   {:else}
-    {#each scopes as scope (scope.key)}
+    {#if !visible.length}<p role="status">No matching clients on this page.</p>{/if}
+    {#each visible as scope (scope.key)}
       {@const snapshot = scope.snapshot}
       {@const label = `${scope.name} · ${scope.media}`}
       {#if scope.error}<p role="alert">{label} unavailable: {scope.error}</p>
       {:else if !snapshot}<p>{label}: no successful observation yet.</p>
       {:else}
         <h3>{label} <small>Observed {new Date(snapshot.observed_at * 1000).toLocaleString()}</small></h3>
-        {#if snapshot.items.length}
+        {@const matches = snapshot.items.filter(item => !term || [scope.name,item.download.name,item.download.status,item.download.category].some(value => value?.toLocaleLowerCase().includes(term)))}
+        {#if matches.length}
           <table aria-label={label}>
             <thead><tr><th>Download</th><th>Client status</th><th>Library</th></tr></thead>
-            <tbody>{#each snapshot.items as item}
+            <tbody>{#each matches as item}
               <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
@@ -118,6 +128,7 @@
               </tr>
             {/each}</tbody>
           </table>
+        {:else if snapshot.items.length}<p>No matching downloads on this page.</p>
         {:else}<p>{snapshot.total ? 'Queue changed. Returning to the first page…' : 'No downloads observed.'}</p>{/if}
         {#if snapshot.total > snapshot.limit || snapshot.offset}
           <div role="group" aria-label={label}>
@@ -139,6 +150,7 @@
   section{background:white;border:1px solid #cbd5de;padding:clamp(.8rem,2vw,1.25rem);margin:1rem 0;overflow-wrap:anywhere}
   header,footer,div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem}footer,div{margin-top:1rem}
   h2{margin:0}h3{margin:1.25rem 0 .35rem;font-size:1rem}small{display:block;color:#485f72;font-weight:400}
+  label{min-width:0;max-width:100%}input,select{min-width:0;width:100%}
   table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:42%}
   a{color:#194a8e;text-underline-offset:.15em}[role=alert]{color:#86232e}
   @media(max-width:560px){table{font-size:.9rem}th:first-child{width:36%}th,td{padding:.55rem .2rem}}

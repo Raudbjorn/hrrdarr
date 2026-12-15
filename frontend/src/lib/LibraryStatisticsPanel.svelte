@@ -3,6 +3,11 @@
   import type { LibraryTotals, MediaDomain } from './api.generated';
   import { formatBytes } from './backup-view';
   import { libraryHash } from './routes';
+  const breakdowns = [
+    ['profiles','Quality profiles','No profile'],
+    ['qualities','File qualities','Unknown quality'],
+    ['tags','Tags','Untagged'],
+  ] as const;
   const domains: MediaDomain[] = ['tv', 'movies'];
   let filter = $state(''), query = $state(''), revision = $state(0);
   let results = $state<Partial<Record<MediaDomain, Result<LibraryTotals>>>>({});
@@ -41,9 +46,34 @@
         <div><dt>Files</dt><dd>{data.files}</dd></div>
         <div><dt>Recorded size</dt><dd>{data.bytes===null?'Unknown':formatBytes(data.bytes)}</dd></div>
       </dl>
+      {#each breakdowns as [key,label,fallback]}
+        <details>
+          <summary>{label}</summary>
+          {#if !data[key].length}
+            <p>No files recorded.</p>
+          {:else}
+            {#if key==='tags'}<p>Titles with multiple tags count once under each tag.</p>
+            {:else if key==='qualities'}<p>A title can have files of different qualities.</p>{/if}
+            <table aria-label={label}>
+              <thead><tr><th scope="col">Name</th><th scope="col">Titles</th><th scope="col">Files</th><th scope="col">Size</th></tr></thead>
+              <tbody>
+                {#each data[key] as group (group.id)}
+                  <tr><th scope="row">{group.name ?? fallback}</th><td>{group.titles}</td><td>{group.files}</td><td>{group.bytes===null?'Unknown':formatBytes(group.bytes)}</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+        </details>
+      {/each}
     {/if}
   </section>
 {/each}
 <style>
+  details{margin-top:.8rem;border-top:1px solid #d7e0e7}
+  summary{cursor:pointer;padding:.6rem 0;font-weight:600}
+  table{width:100%;border-collapse:collapse;overflow-wrap:anywhere}
+  td,th{text-align:end;padding:.35rem;border-bottom:1px solid #d7e0e7;font-variant-numeric:tabular-nums}
+  th:first-child{text-align:start}
+
   form,dl{display:flex;gap:1rem;flex-wrap:wrap;align-items:end}label{min-width:0}section{background:white;border:1px solid #cbd5de;margin-block:1rem;padding:1rem}h2{font-size:1.2rem;margin:0}a{color:#164f95}dl{margin-bottom:0}dl div{flex:1 1 8rem}dt{color:#485f72}dd{margin:0;font-weight:650;font-size:1.35rem;font-variant-numeric:tabular-nums}
 </style>

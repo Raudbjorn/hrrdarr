@@ -18,6 +18,16 @@ Open **Statistics** (`#/statistics`) for title, monitoring, episode, active
 file and recorded size totals across all matching pages. TV and movies load
 independently. If any file has no recorded size, its library total is unknown.
 A shared episode file contributes one file and one size, not one per episode.
+Expand Quality profiles, File qualities or Tags to see the distinct titles,
+active files and recorded size in each group. A title with multiple tags or
+file qualities appears in each applicable group. Unassigned profiles and
+untagged titles are included even when no files are present. An unknown file
+size affects only groups containing that file. Narrow the title filter if
+the result exceeds 4,096 groups across the three breakdowns.
+
+The poster view and wide table show the selected profile and recorded file
+size. Poster tiles use a local API image when supplied and show title initials
+when absent or unreadable. The movie catalog currently has no poster field.
 
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular
@@ -210,3 +220,26 @@ external Playwright installation (1.63.0), not a project-pinned browser toolchai
 No live services, production media, upstream runtime equivalence, full accessibility
 audit, multi-tab recovery or production deployment was tested. The browser scenario
 uses same-device copy; deeper transfer and recovery evidence remains in Rust tests.
+
+Under **Settings > UI settings** choose a starting library, then choose
+table or poster layout, sort order and page size separately for TV and
+movies. Add up to 32 title filters to each library and select **Save UI
+settings**. In Library, choose a saved filter or clear it to show all titles.
+Explicit links take precedence over the starting library.
+
+Preferences are shared server-wide. GET and PUT `/api/v1/config/ui` read
+and replace the current preferences. The initial revision is zero. A stale
+revision returns 409. Reload before saving after a conflict or an uncertain
+response. These changes require no restart.
+
+If preferences are slow, **Continue with defaults** opens the current link
+immediately. After 2.5 seconds the app falls back automatically. A late
+response cannot replace a page in use. Choose **Reload UI settings** in
+Settings to recover the saved values.
+
+Select titles on one library page and choose **Refresh selected metadata**
+to request catalogue updates for that selection, in page order. Each request
+targets one series or movie. **Stop after current title** leaves already
+requested commands in place. An error stops the batch. Check the affected
+title's **Metadata refresh** panel before retrying, since a lost response
+can hide a successful submission. Confirmation counts submissions only.

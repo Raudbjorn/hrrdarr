@@ -24,6 +24,8 @@ import {
 	moveDate,
 	parseLocalDate,
 	defaultOptions,
+	readCalendarDefaults,
+	episodeMarker,
 	localDateOf,
 	inRange,
 	focusInRange,
@@ -393,4 +395,30 @@ test("a view switch keeps the focused day inside the newly rendered range", () =
 			);
 		}
 	}
+});
+
+test("tag selections stay scoped in both the visible range and feed", () => {
+  const options = { ...defaultOptions(), tags: { tv: [7, 9], movies: [7, 8] } };
+  const range = { first: "2026-10-01", end: "2026-10-08" };
+  for (const [domain, query, ids] of [["tv", tvQuery(range, options), "7,9"], ["movies", movieQuery(range, options), "7,8"]]) {
+    assert.equal(new URLSearchParams(query).get("tags"), ids);
+    assert.equal(new URL(feedPath(domain, options), "http://localhost").searchParams.get("tags"), ids);
+  }
+});
+
+test("remembered choices ignore queries and tag IDs, reject unknown filters and preserve an empty selection", () => {
+  const view = {mode:"week",scope:"both",unmonitored:true,specials:false,releaseTypes:[]};
+  assert.deepEqual(readCalendarDefaults(JSON.stringify({...view,tags:{tv:[12]},search:"not retained"})),view);
+  for(const patch of [{mode:"daily"},{scope:"all"},{unmonitored:0},{specials:null},{releaseTypes:["invalid"]},{releaseTypes:["digital","digital"]}])
+    assert.equal(readCalendarDefaults(JSON.stringify({...view,...patch})),null);
+  for(const raw of ["{","null","[]","a".repeat(513)])assert.equal(readCalendarDefaults(raw),null);
+});
+
+test("episode numbering markers, explicit finales and library destinations stay distinct", () => {
+  assert.equal(episodeMarker({season:0,number:1,finale_type:null}),null);
+  assert.equal(episodeMarker({season:2,number:1,finale_type:"season"}),"Season opener by number · Season finale");
+  assert.equal(episodeMarker({season:1,number:2,finale_type:"unknown"}),null);
+  const tv = tvItem({...episode,series_id:42,target:{media_type:"episode",id:7}},0);
+  const film = movieItem({...movie,target:{media_type:"movie",id:7}},"2026-11-01");
+  assert.deepEqual([tv.libraryId,tv.targetId,film.libraryId],[42,7,7]);
 });

@@ -695,6 +695,8 @@ export type LegacySeries = { id: number, title: string, year: number | null, pat
 
 export type LegacySidecar = { old_path: string, new_path: string, device: number, inode: number, };
 
+export type LibraryBreakdown = { id: number | null, name: string | null, titles: number, files: number, bytes: number | null, };
+
 export type LibraryBulk = { items: Array<LibraryUpdate>, };
 
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
@@ -703,9 +705,13 @@ export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
 export type LibraryItem = { runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, is_available: boolean | null, };
 
+export type LibraryLayout = "table" | "posters";
+
 export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: number, offset: number, };
 
 export type LibraryPatch = { episode_monitor?: EpisodeMonitoringPreset | null, tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
+
+export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
 
 export type LibraryQuery = { limit?: number, offset?: number, ids?: string, tvdb_id?: number, tmdb_id?: number, q?: string, path?: string, sort?: LibrarySort, descending?: boolean, };
 
@@ -719,11 +725,13 @@ export type LibrarySort = "title" | "year" | "added";
 
 export type LibraryStatistics = { total_episode_count: number | null, episode_count: number | null, episode_file_count: number | null, file_count: number, known_size_file_count: number, size_on_disk: number | null, season_count: number | null, };
 
-export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, files: number, bytes: number | null, };
+export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, files: number, bytes: number | null, profiles: Array<LibraryBreakdown>, qualities: Array<LibraryBreakdown>, tags: Array<LibraryBreakdown>, };
 
 export type LibraryTotalsQuery = { q?: string, };
 
 export type LibraryUpdate = { id: number, patch: LibraryPatch, };
+
+export type LibraryView = { layout: LibraryLayout, limit: number, sort: LibrarySort, descending: boolean, filters: Array<string>, };
 
 export type LookupResult = { media_type: MediaDomain, external_id: number, title: string, year: number | null, imdb_id: string | null, };
 
@@ -1376,6 +1384,8 @@ export type TvRenamePreviewItem = { series_id: number, episode_file_id: number, 
 export type TvSearchMode = "default" | "ids" | "titles" | "both";
 
 export type TvWantedItem = { target: MediaTarget, series_id: number, series_title: string, series_monitored: boolean, series_type: SeriesType | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, scene_season_number: number | null, scene_episode_number: number | null, scene_absolute_episode_number: number | null, title: string, monitored: boolean, effective_monitored: boolean, air_date: string | null, air_date_utc: string | null, aired_end_at: number | null, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null, };
+
+export type UiSettings = { revision: number, library: LibraryPreferences, };
 
 export type UnmappedFolder = { name: string, path: string, relative_path: string, };
 

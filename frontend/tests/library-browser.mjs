@@ -149,6 +149,7 @@ async function add(domain, title, path, setup, query = 'Fixture', create = false
     const tile = panel.getByRole('button',{name:new RegExp('^'+title)});
     if (tv) await tile.locator('img[hidden]').waitFor({state:'attached'});
     await tile.getByText(title.slice(0,2).toUpperCase(),{exact:true}).waitFor();
+    await tile.getByText(profile.name,{exact:true}).waitFor();
     assert.ok(await select.isChecked());
     await panel.getByRole('button',{name:'Table'}).click();
     await table.waitFor();

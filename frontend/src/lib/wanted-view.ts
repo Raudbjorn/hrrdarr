@@ -118,3 +118,17 @@ export function sameWantedWork(a: WantedSearchInput, b: WantedSearchInput): bool
     && JSON.stringify(a.client_selection) === JSON.stringify(b.client_selection)
     && JSON.stringify(a.selection) === JSON.stringify(b.selection);
 }
+
+/** Restore display settings only. A saved view never restores IDs, commands or a page offset. */
+export function savedWantedOptions(raw: string, domain: MediaDomain, kind: WantedKind): WantedOptions | null {
+  if (raw.length > 512) return null;
+  let view: Partial<WantedOptions> | null;
+  try { view = JSON.parse(raw); } catch { return null; }
+  if (!view || !WANTED_PAGE_SIZES.some(size => size === view.limit) ||
+      !sortChoices(domain, kind).some(choice => choice.value === view.sort) ||
+      !['monitored','unmonitored','all'].includes(view.monitored ?? '') ||
+      !['asc','desc'].includes(view.direction ?? '') ||
+      !(domain === 'movies' && kind === 'missing' ? ['available','unavailable','all'] : ['all']).includes(view.availability ?? '')) return null;
+  const {limit, monitored, sort, direction, availability} = view as WantedOptions;
+  return {limit, monitored, sort, direction, availability, offset:0};
+}

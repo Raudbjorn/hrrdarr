@@ -12,6 +12,9 @@
   import TagsPanel from './lib/TagsPanel.svelte';
   import LibraryTagsPanel from './lib/LibraryTagsPanel.svelte';
   import CreateTags from './lib/CreateTags.svelte';
+  import type { UiSettings, LibraryLayout, MetadataRefreshTarget } from './lib/api.generated';
+  import { createMetadataCommand, type Result as UiResult } from './lib/api';
+  import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
   import EpisodePreset from './lib/EpisodePreset.svelte';
@@ -51,6 +54,9 @@
   import CalendarPanel from './lib/CalendarPanel.svelte';
   import CollectionsPanel from './lib/CollectionsPanel.svelte';
   import AutoTaggingPanel from './lib/AutoTaggingPanel.svelte';
+  const { initialSettings }: { initialSettings: UiResult<UiSettings> } = $props();
+  let preferences = $state(untrack(() => initialSettings.ok ? initialSettings.data.library : null));
+  let uiVisited = $state(false);
   let healthVisited=$state(false),healthSettingsRequest=$state<{domain:MediaDomain;nonce:number}|null>(null),healthSettingsNonce=0,healthNavigation=$state('');
   // A receipt's scan link opens that scan in the library view; it never starts or retries anything.
   let scanRequest=$state<{domain:MediaDomain;id:string;nonce:number}|null>(null),scanNonce=0;
@@ -81,7 +87,7 @@
     return domain==='movies'?'Movies':'TV series';
   });
   function showView(next: ViewId | 'settings-index' | 'not-found') {
-    if (next === 'providers') providersVisited = true; else if (next === 'activity') activityVisited = true;
+    if (next === 'ui') uiVisited = true; else if (next === 'providers') providersVisited = true; else if (next === 'activity') activityVisited = true;
     else if (next === 'health') healthVisited = true; else if (next === 'tags') tagsVisited = true;
     else if (next === 'custom-formats') customFormatsVisited = true; else if (next === 'qualities') qualitiesVisited = true;
     else if (next === 'profiles') profilesVisited = true; else if (next === 'media-management') revisionVisited = true;
@@ -177,8 +183,23 @@
   async function reconcileCreation(){if(!choice||saving)return;++importReadEpoch;saving=true;const result=await findLibraryByExternalId(domain,choice.external_id);saving=false;if(!result.ok){error=result.error;return;}creationUncertain=false;if(result.data.items.length){adding=false;choice=null;await load();transition(libraryHash(domain,result.data.items[0].id));notice='Existing library item loaded. Review its tags before changing them.';}else notice='No matching library item found. Review the retained creation draft before retrying.';}
   let qualityCatalogVersions = $state({tv:0,movies:0});
   let profileWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), qualityWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
-  let domain: MediaDomain = $state('tv'), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
+  let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
+  let layout=$state<LibraryLayout>('table');
   let filter=$state(''), sort=$state<'title'|'year'|'added'>('title'), descending=$state(false);
+  function resetView() {
+    const defaults = preferences?.[domain];
+    layout = defaults?.layout ?? 'table';
+    sort = defaults?.sort ?? 'title';
+    descending = defaults?.descending ?? false;
+  }
+  function applyPreferences(saved: UiSettings) {
+    preferences = saved.library;
+    resetView();
+    void load();
+  }
+  function libraryQuery() {
+    return {q:filter, sort, descending, limit:preferences?.[domain].limit ?? 25};
+  }
   let rootId=$state<number|null>(null), newProfileId=$state<number|null>(null), rootLocked=$state(false);
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
   let newPreset=$state<EpisodeMonitoringPreset | ''>('');
@@ -245,7 +266,7 @@
   async function load(offset = 0) {
     pendingListFlags.clear();
     const version = ++listVersion, scope = domain; loading = true; error = '';
-    const result = await listLibrary(scope, offset, {q:filter,sort,descending});
+    const result = await listLibrary(scope, offset, libraryQuery());
     if (!alive || version !== listVersion) return;
     loading = false;
     if (result.ok) {
@@ -259,6 +280,36 @@
     if (!alive || version !== profileVersion || scope !== domain) return;
     profilesLoading = false;
     if (result.ok) profiles = result.data; else profilesError = result.error;
+  }
+  let refreshingTitles = $state(false), stopRefresh = $state(false);
+  let refreshProgress = $state(''), refreshError = $state('');
+  async function refreshTitles(ids: number[]) {
+    if (libraryLocked || refreshingTitles || !ids.length) return;
+    const scope = domain;
+    const titles = page?.items.filter(item => ids.includes(item.id)) ?? [];
+    if (!titles.length) return;
+    refreshingTitles = true;
+    stopRefresh = false;
+    refreshError = '';
+    let accepted = 0;
+    for (const item of titles) {
+      if (!alive || stopRefresh) break;
+      refreshProgress = `Requesting ${scope === 'tv' ? 'TV' : 'movie'} metadata for ${item.title} (${accepted + 1} of ${titles.length})…`;
+      const target: MetadataRefreshTarget = scope === 'tv'
+        ? {media_type:scope, series_id:item.id}
+        : {media_type:scope, movie_id:item.id};
+      const result = await createMetadataCommand({target,priority:'normal'});
+      const received = result.ok ? result.data?.target : null;
+      if (!received || received.media_type !== scope ||
+          (received.media_type === 'tv' ? received.series_id : received.movie_id) !== item.id) {
+        const detail = result.ok ? 'Unexpected metadata command target.' : result.error;
+        refreshError = `Stopped at ${item.title}. ${detail} Check that title’s metadata status before retrying. No automatic retry.`;
+        break;
+      }
+      accepted++;
+    }
+    refreshProgress = `${accepted} of ${titles.length} ${scope === 'tv' ? 'TV' : 'movie'} metadata refresh requests confirmed. Open a title to check command status.`;
+    refreshingTitles = false;
   }
   async function monitorTitles(ids:number[], patch:LibraryPatch) {
     if (libraryLocked || !ids.length) return false;
@@ -286,8 +337,8 @@
     return true;
   }
   function changeDomain(next: MediaDomain) {
-    filter='';sort='title';descending=false;searchAddedId=null;
-    domain=next; ++profileVersion; profiles=null; profilesError=''; profilesLoading=false;
+    filter='';searchAddedId=null;
+    domain=next; resetView(); ++profileVersion; profiles=null; profilesError=''; profilesLoading=false;
     ++searchVersion; page=null; adding=false; results=[]; choice=null;
     searching=false; searched=false; resetDestination(); void load();
   }
@@ -415,7 +466,7 @@
     const owner=importDetailOwner?.domain===scope && selected?.id===importDetailOwner.id?selected.id:null;
     const offset=episodeOffset; importRefreshing=true; importRefreshError='';
     const [collection,item,rows]=await Promise.all([
-      listLibrary(scope,page?.offset??0,{q:filter,sort,descending}), owner===null?null:getLibrary(scope,owner),
+      listLibrary(scope,page?.offset??0,libraryQuery()), owner===null?null:getLibrary(scope,owner),
       owner===null || scope!=='tv'?null:listEpisodes(owner,offset),
     ]);
     if(!alive)return;
@@ -434,6 +485,7 @@
   }
   onMount(() => {
     alive=true;
+    resetView();
     applyHash();
     if (!loading) void load();
     window.addEventListener('hashchange',applyHash);
@@ -461,6 +513,7 @@
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
   {#if view === 'rss'}<RssPanel />{/if}
   {#if view === 'calendar'}<CalendarPanel />{/if}
+  {#if uiVisited}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
   {#if view === 'collections'}<CollectionsPanel />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel />{/if}
@@ -485,6 +538,10 @@
   {#if tagsVisited}<div hidden={view!=='tags'}><TagsPanel relatedWrites={tagRelatedWithProviders} usageVersions={profileUsageVersion} ondelay={openDelay} onrelease={openRelease} onwrite={(scope,state)=>tagWrites={...tagWrites,[scope]:state}} onchange={scope=>tagVersions={...tagVersions,[scope]:tagVersions[scope]+1}} onowner={(scope,id)=>transition(libraryHash(scope,id))} /></div>{/if}
   <div hidden={view !== 'library'}>
   {#if !adding}<h1>{title}</h1>{/if}
+  {#if refreshProgress}<p role="status">{refreshProgress}</p>{/if}
+  {#if refreshError}<p role="alert">{refreshError}</p>{/if}
+  {#if refreshingTitles}<button disabled={stopRefresh} onclick={()=>stopRefresh=true}>Stop after current title</button>{/if}
+  {#if !preferences}<p role="note">Library preferences unavailable. Using defaults. <a href={hashFor('ui')}>Reload UI settings</a></p>{/if}
   {#if route.kind==='detail'}<a class="back-to-list" href={libraryHash(domain)}>Back to {domain==='tv'?'series':'movies'} list</a>{/if}
   <div class="toolbar"><nav aria-label="Library type"><button disabled={libraryLocked} aria-pressed={domain === 'tv'} onclick={() => transition(libraryHash('tv'))}>TV</button><button disabled={libraryLocked} aria-pressed={domain === 'movies'} onclick={() => transition(libraryHash('movies'))}>Movies</button></nav><button class="primary" disabled={libraryLocked} onclick={() => transition(adding ? libraryHash(domain) : `#/add/${domain}`)}>{adding ? 'Close add form' : domain === 'tv' ? 'Add series' : 'Add movie'}</button></div>
   {#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}{#if saving}<p role="status">Saving library changes…</p>{/if}
@@ -558,7 +615,7 @@
     </article>
     {#key domain}
       <LibraryList {domain} {page} {loading} locked={libraryLocked} presetLocked={settingsDirty||detailLoading} selected={selected?.id}
-        bind:query={filter} bind:sort bind:descending onload={load} onmonitor={monitorTitles}
+        bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
         onselect={id=>transition(libraryHash(domain,id))} />
     {/key}
   </div>

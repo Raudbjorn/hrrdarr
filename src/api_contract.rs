@@ -288,6 +288,7 @@ pub fn render() -> String {
         crate::library::LibraryPage,
         crate::library::LibraryTotals,
         crate::library::LibraryTotalsQuery,
+        crate::library::UiSettings,
         crate::library::LegacySeries,
         crate::episodes::Includes,
         crate::episodes::ListQuery,

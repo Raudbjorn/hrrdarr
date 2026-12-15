@@ -3,15 +3,43 @@
   // Nothing here writes or searches. Responses for a superseded range or filter are ignored,
   // and polling never overlaps a running read.
   import { onMount, tick } from 'svelte';
-  import type { CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
-  import { listCalendar } from './api';
+  import type { Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
+  import { listCalendar, listTags } from './api';
+  import { libraryHash } from './routes';
   import {
-    POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, feedPath, focusInRange,
+    POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, readCalendarDefaults, feedPath, focusInRange,
     groupByDate, inRange, localDateOf, moveDate, movieItem, movieQuery, rangeFor, rangeTitle, step, tvItem, tvQuery, webcalUrl, weeksOf,
     type CalendarItem, type CalendarOptions, type CalendarScope, type CalendarStatus, type CalendarView, type LocalDate,
   } from './calendar-view';
 
   const MONTH_CELL_ENTRIES = 4;
+  const preferenceKey = 'hrrdarr.calendar.v1';
+  let preferenceError = $state(''), preferenceNotice = $state('');
+  function restoreDefaults() {
+    try {
+      const raw = localStorage.getItem(preferenceKey);
+      if (raw === null) return;
+      const saved = readCalendarDefaults(raw);
+      if (!saved) {
+        preferenceError = 'Saved calendar options are invalid. Save new options or remove the saved ones.';
+        return;
+      }
+      mode = saved.mode;
+      scope = saved.scope;
+      options = {...defaultOptions(),unmonitored:saved.unmonitored,specials:saved.specials,releaseTypes:saved.releaseTypes};
+    } catch {preferenceError = 'Browser storage unavailable. Calendar defaults are in use.';}
+  }
+  function saveDefaults(remove=false) {
+    preferenceNotice = preferenceError = '';
+    try {
+      if (remove) localStorage.removeItem(preferenceKey);
+      else {
+        const {specials,unmonitored,releaseTypes} = options;
+        localStorage.setItem(preferenceKey,JSON.stringify({mode,scope,specials,unmonitored,releaseTypes}));
+      }
+      preferenceNotice = remove ? 'Saved options removed. Defaults apply on your next visit.' : 'Calendar options saved in this browser.';
+    } catch {preferenceError = 'Could not update calendar options in this browser.';}
+  }
   const DOMAIN_NAMES: Record<MediaDomain, string> = { tv: 'TV', movies: 'Movies' };
 
   let scope = $state<CalendarScope>('both');
@@ -33,10 +61,31 @@
   const unit = $derived(mode === 'week' ? 'week' : 'month');
   const showsTv = $derived(scope !== 'movies'), showsMovies = $derived(scope !== 'tv');
   const noReleaseTypes = $derived(showsMovies && options.releaseTypes.length === 0);
+  const domains: MediaDomain[] = ['tv','movies'];
+  let search = $state('');
+  const term = $derived(search.trim().toLocaleLowerCase());
+  let choices = $state<Record<MediaDomain, Tag[] | null>>({tv:null,movies:null});
+  let tagErrors = $state({tv:'',movies:''}), readingTags = $state({tv:false,movies:false});
+  async function readTags(domain:MediaDomain) {
+    if (readingTags[domain]) return;
+    readingTags[domain] = true;
+    tagErrors[domain] = '';
+    const result = await listTags(domain);
+    if (!alive) return;
+    readingTags[domain] = false;
+    if (!result.ok) tagErrors[domain] = result.error;
+    else if (!Array.isArray(result.data) || !result.data.every(tag => tag?.media_type === domain && Number.isSafeInteger(tag.id) && tag.id > 0))
+      tagErrors[domain] = 'Unexpected tag response.';
+    else choices[domain] = result.data;
+  }
+  function toggleTag(domain:MediaDomain, id:number, checked:boolean) {
+    const tags = options.tags[domain];
+    setOption({tags:{...options.tags,[domain]:checked ? [...tags,id] : tags.filter(tag => tag !== id)}});
+  }
   const items = $derived<CalendarItem[]>([
     ...(showsTv && tvPage ? tvPage.items.map((entry) => tvItem(entry, clockMs)) : []),
     ...(showsMovies && moviePage ? moviePage.items.map((entry) => movieItem(entry, today)) : []),
-  ]);
+  ].filter(item => !term || (item.title + ' ' + item.detail).toLocaleLowerCase().includes(term)));
   const groups = $derived(groupByDate(items, range));
   const weeks = $derived(mode === 'agenda' ? [] : weeksOf(range));
   const visibleCount = $derived([...groups.values()].reduce((total, day) => total + day.length, 0));
@@ -130,17 +179,17 @@
   const statusMark: Record<CalendarStatus, string> = { downloaded: '✓', missing: '!', airing: '●', unaired: '○', upcoming: '○', unmonitored: '–' };
 
   onMount(() => {
-    alive = true; void load();
+    alive = true; restoreDefaults(); void load();
     const timer = setInterval(() => { if (!loading && document.visibilityState === 'visible') void load(); }, POLL_INTERVAL_MS);
     return () => { alive = false; ++readVersion; clearInterval(timer); };
   });
 </script>
 
-{#snippet entry(item: CalendarItem, compact: boolean)}
+{#snippet entry(item: CalendarItem, compact: boolean, link=false)}
   <li class={`entry ${item.domain} ${item.releaseType ? `type-${item.releaseType}` : ''} status-${item.status}`}>
     <span class="when">{item.time ?? 'All day'}</span>
-    <span class="name">{item.title}</span>
-    <span class="detail">{item.detail}</span>
+    <span class="name">{#if link}<a href={libraryHash(item.domain,item.libraryId)}>{item.title}</a>{:else}{item.title}{/if}</span>
+    <span class="detail">{item.detail}{#if item.marker} · <strong>{item.marker}</strong>{/if}</span>
     <span class="status"><span aria-hidden="true">{statusMark[item.status]}</span> <span class:sr-only={compact}>{item.statusLabel}</span></span>
   </li>
 {/snippet}
@@ -159,6 +208,7 @@
   </div>
 
   <form class="filters" aria-label="Calendar filters" onsubmit={(event) => event.preventDefault()}>
+    <label class="calendar-search">Search visible titles<input type="search" maxlength="120" bind:value={search} /></label>
     <label class="check"><input type="checkbox" checked={options.unmonitored} onchange={(e) => setOption({ unmonitored: e.currentTarget.checked })} /> Include unmonitored</label>
     {#if showsTv}<label class="check"><input type="checkbox" checked={options.specials} onchange={(e) => setOption({ specials: e.currentTarget.checked })} /> Include specials</label>{/if}
     {#if showsMovies}
@@ -166,8 +216,34 @@
         {#each RELEASE_TYPES as type (type)}<label class="check"><input type="checkbox" checked={options.releaseTypes.includes(type)} onchange={(e) => toggleRelease(type, e.currentTarget.checked)} /> <span class={`swatch type-${type}`} aria-hidden="true"></span>{RELEASE_LABELS[type]}</label>{/each}
       </fieldset>
     {/if}
+    {#each domains as domain}
+      {#if scope === 'both' || scope === domain}
+        <details ontoggle={e=>{if(e.currentTarget.open && !choices[domain])void readTags(domain);}}>
+          <summary>{DOMAIN_NAMES[domain]} tags ({options.tags[domain].length || 'all'})</summary>
+          {#if readingTags[domain]}<p role="status">Loading tags…</p>
+          {:else if tagErrors[domain]}<p role="alert">{tagErrors[domain]}</p><button type="button" onclick={()=>readTags(domain)}>Retry tags</button>
+          {:else if choices[domain]?.length}
+            <fieldset><legend>Match any {DOMAIN_NAMES[domain]} tag (up to 64)</legend>
+            {#each choices[domain] ?? [] as tag (tag.id)}
+              {@const checked = options.tags[domain].includes(tag.id)}
+              <label class="check"><input type="checkbox" {checked} disabled={!checked && options.tags[domain].length>=64} onchange={e=>toggleTag(domain,tag.id,e.currentTarget.checked)} />{tag.label}</label>
+            {/each}
+            </fieldset>
+          {:else}<p>No tags configured.</p>{/if}
+        </details>
+      {/if}
+    {/each}
     <button type="button" disabled={loading} onclick={() => load()}>Refresh calendar</button>
   </form>
+
+  <details class="preferences">
+    <summary>Calendar preferences</summary>
+    <p>Remember this view, media, monitoring, specials and release types in this browser. Dates, title searches and tags reset on the next visit.</p>
+    <div class="actions"><button onclick={()=>saveDefaults()}>Save calendar options</button>
+      <button onclick={()=>saveDefaults(true)}>Remove saved options</button></div>
+    {#if preferenceNotice}<p role="status">{preferenceNotice}</p>{/if}
+  </details>
+  {#if preferenceError}<p role="alert">{preferenceError}</p>{/if}
 
   <section class="legend" aria-labelledby="calendar-legend-heading">
     <h2 id="calendar-legend-heading">Legend</h2>
@@ -190,7 +266,7 @@
       {#each [...groups.entries()] as [date, dayItems] (date)}
         <section aria-labelledby={`agenda-${date}`}>
           <h3 id={`agenda-${date}`}>{dateLabel(date)}{date === today ? ' (today)' : ''}</h3>
-          <ul aria-label={`Entries for ${dateLabel(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false)}{/each}</ul>
+          <ul aria-label={`Entries for ${dateLabel(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
         </section>
       {/each}
     </section>
@@ -207,7 +283,7 @@
                 <td role="gridcell" aria-selected={selectedDate === date} class:outside={mode === 'month' && date.slice(0, 7) !== anchor.slice(0, 7)} class:today={date === today}>
                   <button class="day" type="button" data-date={date} tabindex={date === focusDate ? 0 : -1} aria-current={date === today ? 'date' : undefined}
                     aria-label={`${dateLabel(date)}${date === today ? ' (today)' : ''}: ${countLabel(dayItems.length)}`}
-                    onclick={() => selectDay(date)} onkeydown={(event) => dayKey(event, date)} onfocus={() => { focusDate = date; }}>{Number(date.slice(8))}</button>
+                    onclick={() => selectDay(date)} onkeydown={(event) => dayKey(event, date)} onfocus={() => { focusDate = date; }}>{Number(date.slice(8))}{#if dayItems.length}<span class="day-count" aria-hidden="true">{dayItems.length}</span>{/if}</button>
                   {#if dayItems.length}
                     <ul>{#each (mode === 'month' ? dayItems.slice(0, MONTH_CELL_ENTRIES) : dayItems) as item (item.key)}{@render entry(item, mode === 'month')}{/each}</ul>
                     {#if mode === 'month' && dayItems.length > MONTH_CELL_ENTRIES}<p class="more">+{dayItems.length - MONTH_CELL_ENTRIES} more</p>{/if}
@@ -226,7 +302,7 @@
     {@const dayItems = groups.get(selectedDate) ?? []}
     <section class="details" aria-labelledby="calendar-day-heading">
       <h2 id="calendar-day-heading">{dateLabel(selectedDate)}</h2>
-      {#if dayItems.length}<ul aria-label={`Entries for ${dateLabel(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false)}{/each}</ul>
+      {#if dayItems.length}<ul aria-label={`Entries for ${dateLabel(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
       {:else}<p>Nothing scheduled on this day.</p>{/if}
       <button type="button" onclick={() => { const date = selectedDate; selectedDate = null; if (date) focusDay(date); }}>Close day details</button>
     </section>
@@ -234,7 +310,7 @@
 
   <section class="feeds" aria-labelledby="calendar-feeds-heading">
     <h2 id="calendar-feeds-heading">iCalendar feeds</h2>
-    <p class="muted">Subscriptions use the current filters, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
+    <p class="muted">Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
     {#each feeds as feed (feed.domain)}
       <div class="feed">
         {#if feed.url}
@@ -254,6 +330,8 @@
   .toolbar nav,.toolbar [role="group"]{display:flex;flex-wrap:wrap;gap:.5rem}
   .toolbar h2{margin:0;font-size:1.25rem}
   .filters{display:flex;flex-wrap:wrap;gap:.8rem;align-items:end;max-width:none;margin:1rem 0}
+  .calendar-search,.filters details{grid-column:1 / -1;min-width:0;max-width:100%;overflow-wrap:anywhere}
+  .filters summary{cursor:pointer;padding-block:.6rem}
   .filters fieldset{display:flex;flex-wrap:wrap;gap:0 .8rem;min-width:0;margin:0;border:1px solid #dce3e9;padding:0 .7rem}
   .check{display:inline-flex;align-items:center;gap:.35rem;min-height:2.75rem;font-weight:600;cursor:pointer}
   .check input{flex:none;width:1.15rem;height:1.15rem;margin:0;padding:0}
@@ -265,7 +343,10 @@
   .swatch.type-digital{border-color:#1f7a6a;background:#e6f5f2}
   .swatch.type-physical{border-color:#a35a00;background:#fbefe0}
   .mark{display:inline-block;min-width:1rem;text-align:center;font-weight:700}
-  .grid-scroll{position:relative;overflow-x:auto}
+  .preferences summary{padding:.6rem 0;cursor:pointer}
+  .entry a{color:#164f95}
+  .day-count{display:none}
+  .grid-scroll{position:relative;overflow-x:auto;container-type:inline-size}
   table{border-collapse:collapse;width:100%;table-layout:fixed;min-width:640px}
   th{font-size:.85rem;padding:.3rem;border-bottom:1px solid #cbd5de}
   td{vertical-align:top;border:1px solid #dce3e9;padding:.25rem;height:6.5rem}
@@ -301,5 +382,13 @@
     .day{min-width:2.75rem}
     .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
     .filters fieldset,.filters button{grid-column:1 / -1;justify-self:stretch}
+  }
+  @container(max-width:640px){
+    table{min-width:0}
+    td,th{height:auto;padding:.08rem;text-align:center}
+    th{font-size:.8rem}
+    td ul,td .more{display:none}
+    .day{width:100%;min-width:0;min-height:2.75rem;padding:.1rem}
+    .day-count{display:block;color:#174e85;font-size:.78rem;background:#d9eafb;border-radius:.25rem}
   }
 </style>

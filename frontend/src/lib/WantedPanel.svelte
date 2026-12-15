@@ -6,7 +6,7 @@
   import type { ApiPage, ClientSelection, MediaDomain, MovieWantedItem, Provider, SearchCommand, TvWantedItem, WantedKind, WantedPage, WantedSearchInput, WantedSearchReceipt } from './api.generated';
   import { createWantedSearch, getSearchCommand, listProviders, listWanted, monitorEpisodes, monitorMovies } from './api';
   import { eligibleDownloadClient, indexerScope, isIndexer, mergeProviderPages } from './provider-draft';
-  import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, wantedQuery, type WantedOptions } from './wanted-view';
+  import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, savedWantedOptions, wantedQuery, type WantedOptions } from './wanted-view';
   type Item = TvWantedItem | MovieWantedItem;
   let { kind, onkind }: { kind: WantedKind; onkind: (kind: WantedKind) => void } = $props();
 
@@ -78,8 +78,32 @@
     if (busy) return;
     options = { ...options, ...patch, ...(keepOffset ? {} : { offset: 0 }) };
     if (!keepOffset) selection = new Set();
+    confirmAll = false;
     void load();
   }
+  let presetNotice = $state(''), presetError = $state('');
+  const presetKey = $derived(`hrrdarr.wanted.v1.${domain}.${kind}`);
+  function preset(action:'save'|'apply'|'forget') {
+    if (busy || pending || uncertain) return;
+    presetNotice = presetError = '';
+    try {
+      if (action === 'save') {
+        localStorage.setItem(presetKey, JSON.stringify({...options,offset:0}));
+        presetNotice = 'Filters saved in this browser.';
+      } else if (action === 'forget') {
+        localStorage.removeItem(presetKey);
+        presetNotice = 'Saved filters removed.';
+      } else {
+        const raw = localStorage.getItem(presetKey);
+        if (!raw) {presetNotice = 'No saved filters for this list.';return;}
+        const saved = savedWantedOptions(raw,domain,kind);
+        if (!saved) {presetError = 'Saved filters are invalid. Save a new set or remove them.';return;}
+        update(saved);
+        presetNotice = 'Saved filters applied.';
+      }
+    } catch {presetError = 'Browser storage unavailable. You can still filter this list.';}
+  }
+  $effect(() => { presetKey; presetNotice = presetError = ''; });
   function toggle(id: number) {
     const next = new Set(selection);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -179,6 +203,18 @@
     <button type="button" disabled={busy} onclick={() => load()}>Reload list</button>
   </form>
 
+  <details class="saved">
+    <summary>Saved Wanted filters</summary>
+    <p>Save one set per library and list in this browser. Saving replaces the previous set.</p>
+    <div class="actions">
+      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('save')}>Save filters</button>
+      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('apply')}>Apply saved filters</button>
+      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('forget')}>Remove saved filters</button>
+      <button disabled={busy || uncertain || !!pending} onclick={()=>update(defaultOptions(domain))}>Reset filters</button>
+    </div>
+    {#if presetNotice}<p role="status">{presetNotice}</p>{/if}
+    {#if presetError}<p role="alert">{presetError}</p>{/if}
+  </details>
   {#if loading}<p role="status">Loading {listName.toLowerCase()}…</p>{/if}
   {#if loadError}<p role="alert" class="error">{loadError}</p><button disabled={busy} onclick={() => load()}>Retry loading list</button>{/if}
   {#if diagnostics.length}<p role="note">Not listed because a required fact is unknown: {diagnostics.map(([count, label]) => `${count} with ${label}`).join('; ')}.</p>{/if}
@@ -188,7 +224,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll across columns.) -->
     <div class="table-scroll" role="region" aria-label={`${listName} results`} tabindex="0"><table aria-label={listName} aria-busy={loading}>
       <thead><tr>
-        <th scope="col"><label><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} indeterminate={selection.size > 0 && !allVisibleSelected} disabled={busy || !visibleIds.length} onchange={toggleAll} /></label></th>
+        <th scope="col"><label><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} indeterminate={selection.size > 0 && !allVisibleSelected} disabled={busy || !visibleIds.length} onchange={toggleAll} /><span class="narrow">Select all on this page</span></label></th>
         {#if domain === 'tv'}<th scope="col">Series</th><th scope="col">Episode</th><th scope="col">Title</th><th scope="col">Air date</th>
         {:else}<th scope="col">Title</th><th scope="col">Year</th><th scope="col">Releases</th>{#if kind === 'missing'}<th scope="col">Availability</th>{/if}{/if}
         <th scope="col">Last searched</th><th scope="col">Monitoring</th>{#if kind === 'cutoff'}<th scope="col">Current quality</th>{/if}
@@ -196,14 +232,14 @@
       <tbody>
         {#each page.items as item (`${item.target.media_type}:${item.target.id}`)}
           <tr>
-            <td><label><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy} onchange={() => toggle(item.target.id)} /></label></td>
+            <td><label><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy} onchange={() => toggle(item.target.id)} /><span class="narrow">Select</span></label></td>
             {#if tv(item)}
-              <td>{item.series_title}</td><td>{episodeLabel(item)}</td><td>{item.title}</td><td>{formatDate(item.air_date_utc)}</td>
+              <td data-label="Series">{item.series_title}</td><td data-label="Episode">{episodeLabel(item)}</td><td data-label="Title">{item.title}</td><td data-label="Air date">{formatDate(item.air_date_utc)}</td>
             {:else if movie(item)}
-              <td>{item.title}</td><td>{item.year ?? 'Unknown'}</td><td><small>Cinemas {formatDate(item.in_cinemas)} · Digital {formatDate(item.digital_release)} · Physical {formatDate(item.physical_release)}</small></td>{#if kind === 'missing'}<td>{availabilityLabel(item)}</td>{/if}
+              <td data-label="Title">{item.title}</td><td data-label="Year">{item.year ?? 'Unknown'}</td><td data-label="Releases"><small>Cinemas {formatDate(item.in_cinemas)} · Digital {formatDate(item.digital_release)} · Physical {formatDate(item.physical_release)}</small></td>{#if kind === 'missing'}<td data-label="Availability">{availabilityLabel(item)}</td>{/if}
             {/if}
-            <td>{#if item.last_search_time}<time datetime={item.last_search_time}>{lastSearchLabel(item)}</time>{:else}{lastSearchLabel(item)}{/if}</td>
-            <td>{monitoredLabel(item)}</td>{#if kind === 'cutoff'}<td>{cutoffLabel(item)}{#if item.file}<small class="path">File {item.file.id}</small>{/if}</td>{/if}
+            <td data-label="Last searched">{#if item.last_search_time}<time datetime={item.last_search_time}>{lastSearchLabel(item)}</time>{:else}{lastSearchLabel(item)}{/if}</td>
+            <td data-label="Monitoring">{monitoredLabel(item)}</td>{#if kind === 'cutoff'}<td data-label="Current quality">{cutoffLabel(item)}{#if item.file}<small class="path">File {item.file.id}</small>{/if}</td>{/if}
           </tr>
         {:else}
           <tr><td colspan={domain === 'tv' && kind === 'cutoff' ? 8 : 7}>{loading ? 'Loading…' : `Nothing ${kind === 'missing' ? 'missing' : 'below cutoff'} here.`}</td></tr>
@@ -273,7 +309,9 @@
   .filters button{justify-self:stretch;min-height:2.75rem}
   .filters label,.search label{min-width:0;grid-template-columns:minmax(0,1fr)}
   select{min-width:0}
-  .table-scroll{overflow-x:auto}
+  .saved summary{cursor:pointer;padding-block:.7rem}
+  .narrow{display:none}
+  .table-scroll{overflow-x:auto;container-type:inline-size}
   table{border-collapse:collapse;width:100%;min-width:44rem;text-align:left}
   table label{display:grid;place-items:center;min-width:2.75rem;min-height:2.75rem}
   table input[type="checkbox"]{width:1.15rem;height:1.15rem;margin:0;padding:0}
@@ -295,5 +333,18 @@
     .bar nav{width:100%}
     button{min-height:2.75rem}
     .bar button,.actions button,.pagination button{flex:1 1 auto}
+  }
+  @container(max-width:44rem){
+    table,thead,tbody,tr,td,th{display:block;min-width:0;width:100%}
+    table{min-width:0}
+    th:not(:first-child){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
+    th:first-child,td:first-child:not([colspan]){width:100%}
+    .narrow{display:inline}
+    table label{display:flex;align-items:center;gap:.5rem;padding-inline:.5rem}
+    tbody tr{margin-bottom:.75rem;border:1px solid #cbd5de}
+    td:first-child:not([colspan]){background:#edf4fc}
+    td[data-label]{display:grid;grid-template-columns:minmax(0,35%) minmax(0,1fr);gap:.25rem;padding:.35rem .5rem;overflow-wrap:anywhere}
+    td[data-label]::before{content:attr(data-label);font-weight:600}
+    td small.path{grid-column:2}
   }
 </style>
