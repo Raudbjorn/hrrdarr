@@ -1878,6 +1878,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            // 0110 owns the scope markers and their table-local authority triggers.
+            "wanted_tv_scopes" => "DROP TABLE wanted_tv_scopes;",
             "rqbit" | "nzbvortex" | "hadouken" => {
                 // Restore exactly the six scope guards replaced by the latest client.
                 let (objects, predecessor) = if name == "hadouken" {

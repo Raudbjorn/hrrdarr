@@ -430,4 +430,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "hadouken",
         include_str!("../../migrations/0109_hadouken.sql"),
     ),
+    (
+        "wanted_tv_scopes",
+        include_str!("../../migrations/0110_wanted_tv_scopes.sql"),
+    ),
 ];
