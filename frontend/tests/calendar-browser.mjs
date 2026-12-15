@@ -178,6 +178,9 @@ try{
  const agenda=cal.getByRole('region',{name:'Agenda',exact:true});
  const dayList=agenda.getByRole('list',{name:`Entries for ${dateLabel(today)}`,exact:true});
  await until(async()=>(await dayList.count())?(await dayList.getByRole('listitem').allInnerTexts()):[],rows=>rows.length===3,'Agenda day');
+ // Episode and movie IDs collide here. TV links must use the owning series ID.
+ assert.deepEqual(await dayList.getByRole('link').evaluateAll(links=>links.map(link=>link.getAttribute('href'))),
+   [`#/movies/${movies.triple}`,`#/movies/${movies.triple}`,`#/tv/series/${tvApi.items[0].series_id}`]);
  const agendaRows=await dayList.getByRole('listitem').allInnerTexts();
  assert.ok(agendaRows[0].includes('All day')&&agendaRows[0].includes('In cinemas'),agendaRows[0]);
  assert.ok(agendaRows[1].includes('Digital release'),agendaRows[1]);
@@ -221,7 +224,17 @@ try{
  await tabbable.press('ArrowRight');
  await until(()=>page.evaluate(()=>document.activeElement?.getAttribute('data-date')),d=>d===nextDay,'Mobile grid arrow navigation');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Month scrolling must stay inside the grid');
+ // A compact grid should fit internally as well as leave the outer viewport intact.
+ assert.ok(await scrollRegion.evaluate(node=>node.scrollWidth<=node.clientWidth));
  if(artifacts)await page.screenshot({path:join(artifacts,'calendar-month-mobile.png'),fullPage:true});
+ await cal.getByText('Calendar preferences',{exact:true}).press('Enter');
+ await cal.getByRole('button',{name:'Save calendar options'}).click();
+ await page.reload();
+ await views.getByRole('button',{name:'Month',pressed:true}).waitFor();
+ await cal.getByText('Calendar preferences',{exact:true}).press('Enter');
+ await cal.getByRole('button',{name:'Remove saved options'}).click();
+ await page.reload();
+ await agenda.waitFor();
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({calendar_browser:'passed',zone:ZONE,tv_events:uids(tvFeed),movie_events:movieApi.items.map(i=>i.event_id)}));
 }finally{await browser.close();}

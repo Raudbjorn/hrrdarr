@@ -5,13 +5,41 @@
   import { onMount, tick } from 'svelte';
   import type { Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
   import { listCalendar, listTags } from './api';
+  import { libraryHash } from './routes';
   import {
-    POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, feedPath, focusInRange,
+    POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, readCalendarDefaults, feedPath, focusInRange,
     groupByDate, inRange, localDateOf, moveDate, movieItem, movieQuery, rangeFor, rangeTitle, step, tvItem, tvQuery, webcalUrl, weeksOf,
     type CalendarItem, type CalendarOptions, type CalendarScope, type CalendarStatus, type CalendarView, type LocalDate,
   } from './calendar-view';
 
   const MONTH_CELL_ENTRIES = 4;
+  const preferenceKey = 'hrrdarr.calendar.v1';
+  let preferenceError = $state(''), preferenceNotice = $state('');
+  function restoreDefaults() {
+    try {
+      const raw = localStorage.getItem(preferenceKey);
+      if (raw === null) return;
+      const saved = readCalendarDefaults(raw);
+      if (!saved) {
+        preferenceError = 'Saved calendar options are invalid. Save new options or remove the saved ones.';
+        return;
+      }
+      mode = saved.mode;
+      scope = saved.scope;
+      options = {...defaultOptions(),unmonitored:saved.unmonitored,specials:saved.specials,releaseTypes:saved.releaseTypes};
+    } catch {preferenceError = 'Browser storage unavailable. Calendar defaults are in use.';}
+  }
+  function saveDefaults(remove=false) {
+    preferenceNotice = preferenceError = '';
+    try {
+      if (remove) localStorage.removeItem(preferenceKey);
+      else {
+        const {specials,unmonitored,releaseTypes} = options;
+        localStorage.setItem(preferenceKey,JSON.stringify({mode,scope,specials,unmonitored,releaseTypes}));
+      }
+      preferenceNotice = remove ? 'Saved options removed. Defaults apply on your next visit.' : 'Calendar options saved in this browser.';
+    } catch {preferenceError = 'Could not update calendar options in this browser.';}
+  }
   const DOMAIN_NAMES: Record<MediaDomain, string> = { tv: 'TV', movies: 'Movies' };
 
   let scope = $state<CalendarScope>('both');
@@ -151,17 +179,17 @@
   const statusMark: Record<CalendarStatus, string> = { downloaded: '✓', missing: '!', airing: '●', unaired: '○', upcoming: '○', unmonitored: '–' };
 
   onMount(() => {
-    alive = true; void load();
+    alive = true; restoreDefaults(); void load();
     const timer = setInterval(() => { if (!loading && document.visibilityState === 'visible') void load(); }, POLL_INTERVAL_MS);
     return () => { alive = false; ++readVersion; clearInterval(timer); };
   });
 </script>
 
-{#snippet entry(item: CalendarItem, compact: boolean)}
+{#snippet entry(item: CalendarItem, compact: boolean, link=false)}
   <li class={`entry ${item.domain} ${item.releaseType ? `type-${item.releaseType}` : ''} status-${item.status}`}>
     <span class="when">{item.time ?? 'All day'}</span>
-    <span class="name">{item.title}</span>
-    <span class="detail">{item.detail}</span>
+    <span class="name">{#if link}<a href={libraryHash(item.domain,item.libraryId)}>{item.title}</a>{:else}{item.title}{/if}</span>
+    <span class="detail">{item.detail}{#if item.marker} · <strong>{item.marker}</strong>{/if}</span>
     <span class="status"><span aria-hidden="true">{statusMark[item.status]}</span> <span class:sr-only={compact}>{item.statusLabel}</span></span>
   </li>
 {/snippet}
@@ -208,6 +236,15 @@
     <button type="button" disabled={loading} onclick={() => load()}>Refresh calendar</button>
   </form>
 
+  <details class="preferences">
+    <summary>Calendar preferences</summary>
+    <p>Remember this view, media, monitoring, specials and release types in this browser. Dates, title searches and tags reset on the next visit.</p>
+    <div class="actions"><button onclick={()=>saveDefaults()}>Save calendar options</button>
+      <button onclick={()=>saveDefaults(true)}>Remove saved options</button></div>
+    {#if preferenceNotice}<p role="status">{preferenceNotice}</p>{/if}
+  </details>
+  {#if preferenceError}<p role="alert">{preferenceError}</p>{/if}
+
   <section class="legend" aria-labelledby="calendar-legend-heading">
     <h2 id="calendar-legend-heading">Legend</h2>
     <ul>
@@ -229,7 +266,7 @@
       {#each [...groups.entries()] as [date, dayItems] (date)}
         <section aria-labelledby={`agenda-${date}`}>
           <h3 id={`agenda-${date}`}>{dateLabel(date)}{date === today ? ' (today)' : ''}</h3>
-          <ul aria-label={`Entries for ${dateLabel(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false)}{/each}</ul>
+          <ul aria-label={`Entries for ${dateLabel(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
         </section>
       {/each}
     </section>
@@ -246,7 +283,7 @@
                 <td role="gridcell" aria-selected={selectedDate === date} class:outside={mode === 'month' && date.slice(0, 7) !== anchor.slice(0, 7)} class:today={date === today}>
                   <button class="day" type="button" data-date={date} tabindex={date === focusDate ? 0 : -1} aria-current={date === today ? 'date' : undefined}
                     aria-label={`${dateLabel(date)}${date === today ? ' (today)' : ''}: ${countLabel(dayItems.length)}`}
-                    onclick={() => selectDay(date)} onkeydown={(event) => dayKey(event, date)} onfocus={() => { focusDate = date; }}>{Number(date.slice(8))}</button>
+                    onclick={() => selectDay(date)} onkeydown={(event) => dayKey(event, date)} onfocus={() => { focusDate = date; }}>{Number(date.slice(8))}{#if dayItems.length}<span class="day-count" aria-hidden="true">{dayItems.length}</span>{/if}</button>
                   {#if dayItems.length}
                     <ul>{#each (mode === 'month' ? dayItems.slice(0, MONTH_CELL_ENTRIES) : dayItems) as item (item.key)}{@render entry(item, mode === 'month')}{/each}</ul>
                     {#if mode === 'month' && dayItems.length > MONTH_CELL_ENTRIES}<p class="more">+{dayItems.length - MONTH_CELL_ENTRIES} more</p>{/if}
@@ -265,7 +302,7 @@
     {@const dayItems = groups.get(selectedDate) ?? []}
     <section class="details" aria-labelledby="calendar-day-heading">
       <h2 id="calendar-day-heading">{dateLabel(selectedDate)}</h2>
-      {#if dayItems.length}<ul aria-label={`Entries for ${dateLabel(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false)}{/each}</ul>
+      {#if dayItems.length}<ul aria-label={`Entries for ${dateLabel(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
       {:else}<p>Nothing scheduled on this day.</p>{/if}
       <button type="button" onclick={() => { const date = selectedDate; selectedDate = null; if (date) focusDay(date); }}>Close day details</button>
     </section>
@@ -306,7 +343,10 @@
   .swatch.type-digital{border-color:#1f7a6a;background:#e6f5f2}
   .swatch.type-physical{border-color:#a35a00;background:#fbefe0}
   .mark{display:inline-block;min-width:1rem;text-align:center;font-weight:700}
-  .grid-scroll{position:relative;overflow-x:auto}
+  .preferences summary{padding:.6rem 0;cursor:pointer}
+  .entry a{color:#164f95}
+  .day-count{display:none}
+  .grid-scroll{position:relative;overflow-x:auto;container-type:inline-size}
   table{border-collapse:collapse;width:100%;table-layout:fixed;min-width:640px}
   th{font-size:.85rem;padding:.3rem;border-bottom:1px solid #cbd5de}
   td{vertical-align:top;border:1px solid #dce3e9;padding:.25rem;height:6.5rem}
@@ -342,5 +382,13 @@
     .day{min-width:2.75rem}
     .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
     .filters fieldset,.filters button{grid-column:1 / -1;justify-self:stretch}
+  }
+  @container(max-width:640px){
+    table{min-width:0}
+    td,th{height:auto;padding:.08rem;text-align:center}
+    th{font-size:.8rem}
+    td ul,td .more{display:none}
+    .day{width:100%;min-width:0;min-height:2.75rem;padding:.1rem}
+    .day-count{display:block;color:#174e85;font-size:.78rem;background:#d9eafb;border-radius:.25rem}
   }
 </style>

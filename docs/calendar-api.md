@@ -80,6 +80,19 @@ The feed has no separate credential, token or API key and no anonymous bypass. I
 
 `#/calendar` (workspace nav "Calendar"): TV / Movies / Both scope; Month (Sunday-first grid including adjacent days), Week and Agenda (month list) views; previous / today / next navigation; include-unmonitored, include-specials (TV) and per-release-type (movies) filters sent to the server; legend with text for every color and status (`Downloaded`, `Missing`/`Released, no file`, `On air`, `Not aired yet`, `Not released yet`, `Unmonitored`); loading (`role=status`), per-domain error alerts with retry, empty and diagnostics notes; day details panel; feed links (copy and `webcal:`) for the current filters. TV requests send local-midnight instants with the viewer's offset for each bound (DST-aware), so air times land on the viewer's local day; movie requests send plain dates. Keyboard: roving focus over day buttons — arrows (±1 day / ±1 week), Home/End (week), Page Up/Down (month), Enter/Space opens day details; moving outside the visible range loads the new range. Responses for a superseded range/filter are ignored; the view re-reads every 60 s while visible and idle. The Vite dev server proxies `/feed` as well as `/api`.
 
+On narrow screens Month and Week show a count on days with events. Select
+a day to see its entries. Agenda and day detail titles link to the owning
+series or movie. Episode 1 in a numbered season is marked as the opener by
+number. Recorded season, series and midseason finales have separate labels.
+These labels do not assert actual premiere dates or infer a finale when
+metadata is absent.
+
+Under **Calendar preferences**, **Save calendar options** stores the selected
+view, media, monitoring, specials and release types in this browser. Remove
+saved options to restore the responsive defaults on the next visit. Dates,
+title searches and tag IDs stay transient. The visible title search never
+changes subscription URLs.
+
 ## Evidence
 
 - `cargo test --locked --test calendar_api` (real owned HTTP, scratch DBs, colliding episode/movie IDs): TV start-inclusive/end-exclusive boundaries (exact, one second before, fractional `.999`), RFC 3339/naive/offset-stored encodings, local-offset windows, date-only episode diagnostics, impossible (`02-30`) and garbage dates counted invalid, unmonitored episode vs unmonitored series, specials filter, OR tags and a cross-domain tag ID matching nothing, series vs episode runtime source; movie release types as separate entries (three on one day, three on different days), strict event window at both edges, catalog-only exclusion, unmonitored movies, release-type subset and its diagnostics, offset-stored release UTC date, all-day selection under `+05:00` bounds and partial-day windows; domain isolation after deleting an equal-numbered movie; 400 query cases; the 366-date maximum; 2000/2001 TV entries and 667×3 movie entries → 413; GET leaves `PRAGMA data_version` unchanged; feeds: empty calendar, CRLF/no bare LF, every physical line ≤ 75 octets, required properties, escaping of `,`/`;`/`\`/newline in summary/category/description, multibyte folding round-trip, durations, daily summaries, exclusive all-day `DTEND`, `TENTATIVE`/`CONFIRMED`, release-type filter, UID stability across date changes, past/future bounds, fail-closed 500; the real `hrrdarr` binary with `HRRDARR_ALLOWED_HOSTS` serves both feeds and JSON routes for an allowed `Host` and 403s a disallowed one.
@@ -92,7 +105,7 @@ The feed has no separate credential, token or API key and no anonymous bypass. I
 
 - **Indexes and scale:** no date indexes were added (no migration); each request scans the filtered episodes/movies with `unixepoch()`. No query-plan or load evidence beyond 2001 episodes / 2001 movie entries.
 - **Timezones:** the server has no named-timezone engine. Feed windows and movie dates are UTC dates; the feed has no `asAllDay`/viewer-zone option, and TV events are timed UTC only. The UI relies on the browser's zone; DST correctness is exercised for New York only in the browser and via `TZ` in unit tests. A zone whose local midnight does not exist sends the first existing local time, which widens the movie overlap rule by one date at an `end` bound (TV/movie requests use different forms, so only TV is affected, and only for diagnostics).
-- **Date-only TV episodes** are reported, not rendered as all-day events. Premieres-only, season-premiere/finale icons, cutoff-unmet icons, collapsed multi-episode groups, persisted view/filter preferences, first-day-of-week setting, day and forecast views and saved custom filters are not implemented.
+- **Date-only TV episodes** are reported, not rendered as all-day events. Premieres-only, cutoff-unmet icons, collapsed multi-episode groups, server-synced calendar preferences, first-day-of-week setting, day and forecast views and saved custom filters are not implemented.
 - **Queue/download state and search:** calendar entries carry no queued/downloading status and offer no search action (the discovery notes Sonarr's pinned calendar search callback is empty; no inert button was added).
 - **Movie overview** is not persisted, so movie feed events have no description. Movie `status` is often unknown (live metadata leaves it `null`), so most movie events are `CONFIRMED`.
 - **Invalid-date detection** relies on SQLite `unixepoch()` plus a date-portion check and strict Rust re-validation of selected rows; out-of-window values SQLite reads but Rust would reject for other reasons (e.g. missing seconds) are not counted. A single invalid stored date blocks the whole feed of that domain until repaired.

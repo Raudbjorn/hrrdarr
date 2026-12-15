@@ -38,6 +38,8 @@ export type CalendarItem = {
 	status: CalendarStatus;
 	statusLabel: string;
 	targetId: number;
+	libraryId: number;
+	marker: string | null;
 };
 
 /** Sunday-first weeks, as in the reference default. */
@@ -98,6 +100,30 @@ export function defaultOptions(): CalendarOptions {
 		specials: true,
 		releaseTypes: [...RELEASE_TYPES],
 	};
+}
+
+export type CalendarDefaults = Pick<CalendarOptions, "unmonitored" | "specials" | "releaseTypes"> & {
+	mode: CalendarView;
+	scope: CalendarScope;
+};
+
+/** Restore display choices only. Dates, searches and server-specific tag IDs stay transient. */
+export function readCalendarDefaults(raw: string): CalendarDefaults | null {
+	if (raw.length > 512) return null;
+	let value: CalendarDefaults;
+	try {
+		value = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (!value || !["agenda","month","week"].includes(value.mode) ||
+		!["tv","movies","both"].includes(value.scope) ||
+		typeof value.unmonitored !== "boolean" || typeof value.specials !== "boolean" ||
+		!Array.isArray(value.releaseTypes) || value.releaseTypes.length > RELEASE_TYPES.length ||
+		new Set(value.releaseTypes).size !== value.releaseTypes.length ||
+		!value.releaseTypes.every(type => RELEASE_TYPES.includes(type))) return null;
+	const {mode, scope, unmonitored, specials, releaseTypes} = value;
+	return {mode, scope, unmonitored, specials, releaseTypes};
 }
 
 /** Strict `YYYY-MM-DD` (years 1–9999, real calendar day). */
@@ -314,12 +340,26 @@ export function movieStatus(
 	if (!entry.monitored) return "unmonitored";
 	return daysBetween(today, entry.date) > 0 ? "upcoming" : "missing";
 }
+/** Episode numbering is a hint only. Do not infer air order or a finale from the last known episode. */
+export function episodeMarker(entry: TvCalendarEntry): string | null {
+	const labels: string[] = [];
+	if (entry.season > 0 && entry.number === 1) labels.push("Season opener by number");
+	switch (entry.finale_type?.trim().toLowerCase()) {
+		case "season": labels.push("Season finale"); break;
+		case "series": labels.push("Series finale"); break;
+		case "midseason": labels.push("Midseason finale"); break;
+	}
+	return labels.join(" · ") || null;
+}
+
 export function tvItem(entry: TvCalendarEntry, now: number): CalendarItem {
 	const at = new Date(entry.starts_at),
 		status = tvStatus(entry, now);
 	return {
 		key: `tv:${entry.event_id}`,
 		domain: "tv",
+		libraryId: entry.series_id,
+		marker: episodeMarker(entry),
 		date: localDateOf(at),
 		time: `${pad(at.getHours())}:${pad(at.getMinutes())}`,
 		sort: at.getTime(),
@@ -339,6 +379,8 @@ export function movieItem(
 	return {
 		key: `movies:${entry.event_id}`,
 		domain: "movies",
+		libraryId: entry.target.id,
+		marker: null,
 		date: entry.date,
 		time: null,
 		// All-day releases sort before timed entries on the same day, in release-type order.
