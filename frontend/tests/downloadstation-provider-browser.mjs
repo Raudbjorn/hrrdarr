@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process Download Station web API mock on 127.0.0.1:0 only; never a live NAS.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import {assertLabelReads} from './label-client-observations.mjs';
 import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
@@ -23,7 +24,9 @@ function seed(){
  mock.tasks=[task(1,names.tv.active,'tv-ds',false),task(2,names.tv.done,'tv-ds',true),task(3,names.movies.active,'movies-ds',false),task(4,names.movies.done,'movies-ds',true),task(5,'Foreign.Job.2020','other-app',false),task(6,'Foreign.Done.2020','other-app',true)];
 }
 const SIZE=1048576;
-const view=t=>({id:t.id,title:t.name,size:SIZE,status:t.complete?'finished':'downloading',additional:{detail:{destination:t.destination,uri:''},transfer:{size_downloaded:t.complete?SIZE:SIZE/2,size_uploaded:0,speed_download:1024,speed_upload:0}}});
+const probes=new Map();
+let backgroundConnections=0;
+const view=(t,rate)=>({id:t.id,title:t.name,size:SIZE,status:t.complete?'finished':'downloading',additional:{detail:{destination:t.destination,uri:''},transfer:{size_downloaded:t.complete?SIZE:SIZE/2,size_uploaded:0,speed_download:rate,speed_upload:0}}});
 const server=createServer((request,response)=>{
  const url=new URL(request.url,'http://127.0.0.1');
  const chunks=[];
@@ -32,24 +35,30 @@ const server=createServer((request,response)=>{
   const form=new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
   const method=form.get('method'),api=form.get('api');
   // Record only classified credential evidence; the raw password and sid never enter observations.
-  const auth=method==='login'?(form.get('passwd')===mock.password?'current':[PASSWORD_ORIGINAL,PASSWORD_ROTATED].includes(form.get('passwd'))?'stale':'other'):form.get('_sid')===SID?'current':form.get('_sid')===null?'none':'other';
-  const row={method:request.method,path:url.pathname,rpc:method,auth,content_type:request.headers['content-type']};
+  const probe=method==='login'?mock.observations.length+1:probes.get(form.get('_sid'));
+  const rate=method==='list'?1025+mock.observations.length:undefined;
+  const auth=method==='login'?(form.get('passwd')===mock.password?'current':[PASSWORD_ORIGINAL,PASSWORD_ROTATED].includes(form.get('passwd'))?'stale':'other'):probe?'current':form.get('_sid')===null?'none':'other';
+  const row={probe,rate,method:request.method,path:url.pathname,rpc:method,auth,content_type:request.headers['content-type']};
   const reply=(payload)=>{row.status=200;if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify(payload));};
   const ok=data=>reply({success:true,data}),fail=code=>reply({success:false,error:{code}});
   if(request.method!=='POST'||url.search||!READ_ONLY.has(method)||!api?.startsWith('SYNO.')){mock.unexpected.push(row);return fail(102);}
-  if(method==='login')return auth==='current'&&form.get('account')===USER?ok({sid:SID}):fail(400);
-  if(method==='logout')return ok(null);
+  if(method==='login'){
+   if(auth!=='current'||form.get('account')!==USER)return fail(400);
+   const sid=`${SID}-${probe}`;
+   if(probe<=MAX_OBSERVATIONS)probes.set(sid,probe);
+   return ok({sid});
+  }
   if(auth!=='current')return fail(119);
+  if(method==='logout'){probes.delete(form.get('_sid'));return ok(null);}
   if(method==='getinfo')return ok({version:3825,version_string:'3.8.16-3825',is_manager:true});
   if(method==='getconfig')return mock.destination?ok({default_destination:mock.destination}):ok({});
-  return ok({total:mock.tasks.length,offset:0,tasks:mock.tasks.map(view)});
+  return ok({total:mock.tasks.length,offset:0,tasks:mock.tasks.map(task=>view(task,rate))});
  });
 });
 await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
 const apiPort=server.address().port,endpoint=`http://127.0.0.1:${apiPort}`;
 assert.ok(![5000,5001,3000,6800,8080,9091,8989,7878,8787,8686,9696,8096,32400,8083,5076,9117,10000].includes(apiPort),'Mock must not occupy a live-service port');
 const since=mark=>mock.observations.slice(mark);
-const rpcCalls=rows=>rows.filter(row=>row.status===200).map(row=>row.rpc);
 function assertReadOnly(){assert.deepEqual(mock.unexpected,[],'Mock received a mutation or unexpected request');assert.ok(mock.observations.every(row=>READ_ONLY.has(row.rpc)),'Only read actions may be sent');assert.ok(mock.observations.length<MAX_OBSERVATIONS,'Mock observations truncated');}
 
 const browser=await launchChromium();
@@ -57,7 +66,7 @@ const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDef
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 // Secrets typed into the UI must never appear in an API response body.
-const secrets=[PASSWORD_ORIGINAL,PASSWORD_ROTATED];
+const secrets=[PASSWORD_ORIGINAL,PASSWORD_ROTATED,SID];
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(s=>body.includes(s)))leaks.push(new URL(response.url()).pathname);}catch{}});
 const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
 async function screenshot(name){const path=join(screenshotDirectory,`ds-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
@@ -153,7 +162,8 @@ try{
  seed();
  let tested=await testSaved(created,200);
  assert.deepEqual(tested.body.result,{client_version:'3.8.16-3825',domains:['tv','movies'],warnings:[]});assert.equal(tested.body.revision,created.revision);
- assert.deepEqual(rpcCalls(tested.calls),['login','getinfo','getconfig','list','list','list','logout']);
+ // The saved test lists once to connect and once per configured scope.
+ backgroundConnections+=assertLabelReads('downloadstation',tested.calls,['tv-ds','movies-ds']);
  assertAuth(tested.calls,'current');
  const result=page.getByRole('status').filter({hasText:'Connection test result'});
  await result.getByText(`Tested revision ${created.revision}: tv, movies.`,{exact:true}).waitFor();
@@ -207,9 +217,11 @@ try{
   assert.equal(command.name,'refresh_downloads');assert.deepEqual(command.target,{provider_id:created.id,media_type:domain});assert.equal(command.provider_revision,stored.revision);
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
-  const calls=since(mark).filter(c=>c.status===200);assertAuth(calls,'current');
-  assert.deepEqual(rpcCalls(calls),['login','getinfo','getconfig','list','list','logout'],`Refresh ${domain} connects then lists downloads`);
+  const calls=since(mark);assertAuth(calls,'current');
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
+  // Concurrent root and communication probes can straddle the click. Check
+  // the exact login and scoped list whose synthetic rate this command stored.
+  backgroundConnections+=assertLabelReads('downloadstation',calls,[category],snapshot.items);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);
@@ -222,7 +234,7 @@ try{
  }
  assert.equal(await activity.locator('p.error').count(),0,'Activity must render without errors');
  assertReadOnly();assert.deepEqual(leaks,[],'Secret leaked into an API response');assert.deepEqual(errors,[]);
- console.log(JSON.stringify({screenshots,mock_requests:mock.observations.length,provider_busy_retries:busyRetries,methods:[...new Set(mock.observations.map(o=>o.rpc))].sort()}));
+ console.log(JSON.stringify({screenshots,backgroundConnections,mock_requests:mock.observations.length,provider_busy_retries:busyRetries,methods:[...new Set(mock.observations.map(o=>o.rpc))].sort()}));
  console.log('PASS Download Station ProviderPanel: UI create with per-domain destination folders and add-paused (invalid and shared labels rejected client-side without contacting the client), password credential, server readback and reload round trip, saved Test success / no default destination / authentication failure with credential replacement, movie-only edit preserving TV and credentials, draft Test without persistence, and Activity refresh listing only each domain label. Owned 127.0.0.1 mock only; no live Download Station.');
 }catch(error){console.error('PAGESTATE',(await page.locator('body').innerText().catch(()=>'')).slice(0,8000));console.error('MOCK',JSON.stringify(mock.observations.slice(-40)));throw error;}
 finally{try{await browser.close();}finally{const closed=new Promise(done=>server.close(()=>done()));server.closeAllConnections();await closed;}}
