@@ -2,6 +2,7 @@
 // stopped before any search is admitted, so Wanted searches stay queued and never reach a
 // provider; assertions read the durable commands back through the production API.
 import assert from 'node:assert/strict';
+import { workspaceLink } from './workspace.mjs';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
@@ -74,7 +75,7 @@ try{
 
  await page.goto(`${origin}/#/wanted/missing`);
  await wanted.getByRole('heading',{name:'Wanted',exact:true}).waitFor();
- assert.equal(await page.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Wanted',exact:true}).getAttribute('aria-pressed'),'true');
+ assert.equal(await workspaceLink(page, 'Missing').getAttribute('aria-current'),'page');
  let rows=await rowsOf('Missing episodes');
  assert.equal(rows.length,3,rows.join('\n'));
  assert.ok(rows[1].includes('Wanted pilot')&&rows[1].includes('S01E01')&&rows[1].includes('2020-01-01'),rows[1]);
@@ -129,6 +130,7 @@ try{
  // Cutoff unmet TV via the route switch.
  await wanted.getByRole('navigation',{name:'Wanted lists'}).getByRole('button',{name:'Cutoff unmet',exact:true}).click();
  await until(()=>page.evaluate(()=>location.hash),hash=>hash==='#/wanted/cutoffunmet','Cutoff route');
+ assert.equal(await workspaceLink(page, 'Cutoff').getAttribute('aria-current'),'page');
  rows=await rowsOf('Cutoff unmet episodes');
  assert.equal(rows.length,2,rows.join('\n'));
  assert.ok(rows[1].includes('Wanted low quality')&&rows[1].includes('HDTV-720p'),rows[1]);
@@ -155,6 +157,7 @@ try{
  // Movies missing: unavailable movies stay listed; the availability filter uses the policy.
  await wanted.getByRole('navigation',{name:'Wanted lists'}).getByRole('button',{name:'Missing',exact:true}).click();
  rows=await rowsOf('Missing movies');
+ assert.equal(await workspaceLink(page, 'Missing').getAttribute('aria-current'),'page');
  assert.equal(rows.length,3,rows.join('\n'));
  assert.ok(rows[1].includes('Wanted Alpha')&&rows[1].includes('Available'));
  assert.ok(rows[2].includes('Wanted Bravo')&&rows[2].includes('Not yet available (released)'));

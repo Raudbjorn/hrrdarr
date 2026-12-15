@@ -363,6 +363,8 @@ async fn durable_refresh_preserves_domains_retries_cancellation_schedules_and_re
         assert_eq!(code, 200);
         assert_eq!(snapshot["total"], 1);
         assert!(snapshot["items"][0]["association"].is_null());
+        assert_eq!(snapshot["items"][0].get("receipt_id"), Some(&Value::Null));
+        assert_eq!(snapshot["items"][0].get("processing"), Some(&Value::Null));
         assert_eq!(snapshot["items"][0]["download"]["domain"], media);
     }
     runtime.shutdown().await;

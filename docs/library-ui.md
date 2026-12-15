@@ -7,6 +7,23 @@ facts remain unknown. Changing series monitoring preserves episode flags; changi
 a season updates its episodes. A selected unassociated episode or movie is an
 explicitly typed manual-import target.
 
+Use **Workspace → TV** or **Movies** to filter and sort titles, switch between
+table and posters, or monitor the selected titles. The detail links
+`#/tv/series/{id}` and `#/movies/{id}` address different libraries. A missing
+record never falls back to a same-number title in the other library.
+
+**Add** opens `#/add/tv` or `#/add/movies`. Choose a catalog match and either
+save the path without checking it (catalog only), or select a library root to
+validate the destination for import. **Create folder if missing** creates only
+the last directory under an existing parent. Choose monitoring and a quality
+profile. Opening release search after adding does not submit a download.
+If the save response is lost, check for the item by its catalog ID before retrying.
+
+Use **Settings → Providers** to test the draft, then **Save disabled** or
+**Save and enable**. A successful probe alone never enables a provider.
+**Find releases** is for review only. To submit one choice or the best match,
+use **Search and download** and follow the receipt in [Queue](activity-ui.md).
+
 Import preview shows the target, source, destination and transfer mode before the
 user authorizes execution. Library and destination directories must already exist.
 This is an initial import, not replacement or automatic discovery. Copy, move and
@@ -37,8 +54,8 @@ focus and responsive layouts support keyboard and narrow-screen use.
 The Vite server proxies `/api` only when `HRRDARR_API_ORIGIN` explicitly supplies
 an HTTP(S) origin without credentials, paths, queries or fragments. It binds to
 loopback. No local service port is assumed and no broad CORS configuration is added.
-For production, serve the bundle and API under the same origin using the intended
-host deployment; production static serving is not implemented by this change.
+For an installed loopback service, place the built bundle under `web/` beside
+the executable as described in the [installation instructions](../README.md).
 
 ## Runnable isolated browser verification
 

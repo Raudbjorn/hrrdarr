@@ -1566,6 +1566,9 @@ pub struct ProviderSearchResult {
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderQuery {
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub enabled_clients: bool,
     #[serde(default = "default_limit")]
     #[ts(as = "Option<u16>", optional)]
     pub limit: u16,
@@ -3662,8 +3665,32 @@ async fn list(
     });
     let conn = context.db.connect().await?;
     let tx = conn.transaction().await?;
-    let total=tx.query("SELECT count(*) FROM providers p WHERE ? IS NULL OR EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?)",params![domain,domain]).await?.next().await?.ok_or_else(corrupt)?.get(0)?;
-    let mut rows=tx.query("SELECT p.id FROM providers p WHERE ? IS NULL OR EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?) ORDER BY p.priority,p.name,p.id LIMIT ? OFFSET ?",params![domain,domain,i64::from(query.limit),i64::from(query.offset)]).await?;
+    let filter = "FROM providers p WHERE
+        (?1 IS NULL OR EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?1))
+        AND (?2=0 OR (p.enabled=1 AND p.implementation IN
+            (SELECT implementation FROM provider_implementations WHERE kind='download_client')))";
+    let clients = i64::from(query.enabled_clients);
+    let total = tx
+        .query(
+            &format!("SELECT count(*) {filter}"),
+            params![domain, clients],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(corrupt)?
+        .get(0)?;
+    let mut rows = tx
+        .query(
+            &format!("SELECT p.id {filter} ORDER BY p.priority,p.name,p.id LIMIT ? OFFSET ?"),
+            params![
+                domain,
+                clients,
+                i64::from(query.limit),
+                i64::from(query.offset)
+            ],
+        )
+        .await?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().await? {
         items.push(read(&tx, &row.get::<String>(0)?).await?.0);

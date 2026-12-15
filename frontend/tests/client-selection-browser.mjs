@@ -1,5 +1,6 @@
 // Owned library_ui_fixture only: real HTTP, two independent mock clients, no fabricated receipts.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {realpath,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
 const { launchChromium } = await import('./playwright.mjs');
@@ -13,7 +14,7 @@ const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
-const nav=page.getByRole('navigation',{name:'Workspace'}),editor=page.getByRole('article',{name:'Provider editor'});
+const editor=page.getByRole('article',{name:'Provider editor'});
 const search=page.getByRole('region',{name:'Search and download',exact:true}),rss=page.getByRole('region',{name:'RSS automation',exact:true});
 async function request(base,method,path,data,status=200){
  const response=await page.request[method](base+path,{...(data===undefined?{}:{data}),timeout:10000});
@@ -30,20 +31,20 @@ async function observations(base){const rows=await request(base,'get','/fixture-
 const addCount=rows=>rows.filter(row=>row.path==='/api/v2/torrents/add').length;
 const libraryPath=domain=>domain==='tv'?'/api/v1/tv/series':'/api/v1/movies';
 async function edit(provider){
- await nav.getByRole('button',{name:'Providers',exact:true}).click();
+ await navigate(page, 'Providers');
  const list=page.getByRole('complementary',{name:'Saved providers'});
  await list.getByRole('button',{name:'Refresh providers',exact:true}).click();
  await list.getByRole('button',{name:new RegExp(`^${provider.name} `)}).click();
  await editor.getByRole('heading',{name:provider.name,exact:true}).waitFor();await ready(editor.getByLabel('Name',{exact:true}));
 }
 async function saveProvider(){
- await ready(editor.getByRole('button',{name:'Save provider',exact:true}));
+ await ready(editor.getByRole('button',{name:'Save and enable',exact:true}));
  const saved=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname.startsWith('/api/v1/providers/'));
- await editor.getByRole('button',{name:'Save provider',exact:true}).click();assert.equal((await saved).status(),200);
+ await editor.getByRole('button',{name:'Save and enable',exact:true}).click();assert.equal((await saved).status(),200);
  await ready(editor.getByLabel('Name',{exact:true}));
 }
 async function addLibrary(domain,external=202){
- await nav.getByRole('button',{name:'Library',exact:true}).click();
+ await navigate(page, 'Library');
  await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
  await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();
  await page.getByLabel('Search catalogue',{exact:true}).fill(`Search ${external}`);await page.getByRole('button',{name:'Search',exact:true}).click();
@@ -57,7 +58,7 @@ async function addLibrary(domain,external=202){
  await api('put',`${libraryPath(domain)}/${item.id}`,{quality_profile_id:profile.id,...(domain==='tv'?{series_type:'standard',use_scene_numbering:false}:{minimum_availability:'released'})});
 }
 async function openSearch(domain,indexer,clientId='',external=202){
- await nav.getByRole('button',{name:'Library',exact:true}).click();
+ await navigate(page, 'Library');
  await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
  await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^Search ${domain==='tv'?'series':'movie'} ${external}`)}).click();
  await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
@@ -104,7 +105,7 @@ try{
   assert.deepEqual(stored.settings[domain].tags,[tags[domain].id]);
   assert.deepEqual(await editor.getByLabel(new RegExp(`^${prefix} client eligibility tags`)).evaluate(el=>Array.from(el.selectedOptions,option=>Number(option.value))),[tags[domain].id]);
   const detail=(await api('get',`/api/v1/${domain}/tags/detail`)).find(row=>row.tag.id===tags[domain].id);assert.deepEqual(detail.download_client_ids,[primary.id]);
-  await nav.getByRole('button',{name:'Tags',exact:true}).click();const panel=page.getByRole('region',{name:'Tags settings',exact:true});
+  await navigate(page, 'Tags');const panel=page.getByRole('region',{name:'Tags settings',exact:true});
   await ready(panel.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}));await panel.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
   await ready(panel.getByRole('button',{name:'Reload tags',exact:true}));await panel.getByRole('button',{name:'Reload tags',exact:true}).click();
   await panel.getByRole('button',{name:`Usage of ${tags[domain].label}`,exact:true}).click();await panel.getByRole('region',{name:'Tag usage'}).getByText(`Download client ${primary.id}`,{exact:true}).waitFor();
@@ -120,7 +121,7 @@ try{
  }
  // Schedules persist default intent without choosing a client before a release exists.
  for(const domain of ['tv','movies']){
-  await nav.getByRole('button',{name:'RSS',exact:true}).click();await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption(domain);
+  await navigate(page, 'RSS');await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption(domain);
   await ready(rss.getByLabel(/^RSS indexer/));await rss.getByLabel(/^RSS indexer/).selectOption(indexer.id);await rss.getByLabel(/^RSS download client/).selectOption('');
   const saved=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/rss/schedules');
   await rss.getByRole('button',{name:'Save RSS schedule',exact:true}).click();const response=await saved;assert.equal(response.status(),200);
@@ -160,7 +161,7 @@ try{
  const pending=await automaticSearch('tv',indexer,'',203,value=>value.selected_candidate_status==='pending'&&value.selected_candidate_error_code==='download_client_unavailable');
  assert.equal(pending.selected_client_id,null);assert.deepEqual(pending.selected_client_attempts,[]);
  await search.getByRole('button',{name:'Check search status',exact:true}).click();await search.getByRole('alert').filter({hasText:'download_client_unavailable'}).waitFor();
- await nav.getByRole('button',{name:'RSS',exact:true}).click();await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption('tv');
+ await navigate(page, 'RSS');await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption('tv');
  await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();
  const receipt=rss.getByRole('listitem').filter({hasText:pending.selected_candidate_id});
  await receipt.getByText('Awaiting an eligible download client',{exact:true}).waitFor();await receipt.getByText(/^Next check /).waitFor();
@@ -190,7 +191,7 @@ try{
  await search.getByRole('alert').filter({hasText:'submission_unknown'}).waitFor();
  assert.equal(addCount(await observations(primaryOrigin)),unknownPrimary+1);assert.equal(addCount(await observations(alternateOrigin)),unknownAlternate);
  const acceptedUnknown=await request(primaryOrigin,'get','/fixture-completed');assert.equal(acceptedUnknown.length,1);assert.equal(acceptedUnknown[0].category,'movies');
- await nav.getByRole('button',{name:'RSS',exact:true}).click();await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption('movies');
+ await navigate(page, 'RSS');await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption('movies');
  await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();
  const uncertainReceipt=rss.getByRole('listitem').filter({hasText:unknown.selected_candidate_id});
  await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Outcome uncertain`)).waitFor();await uncertainReceipt.getByText(/^Next check /).waitFor();

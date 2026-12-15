@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process SABnzbd API mock on 127.0.0.1:0 only; never a live SABnzbd.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -58,7 +59,7 @@ const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 // Secrets typed into the UI must never appear in an API response body.
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(body.includes(KEY_ORIGINAL)||body.includes(KEY_ROTATED))leaks.push(new URL(response.url()).pathname);}catch{}});
-const nav=page.getByRole('navigation',{name:'Workspace'}),editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
+const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
 async function screenshot(name){const path=join(screenshotDirectory,`sabnzbd-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!text.includes(KEY_ORIGINAL)&&!text.includes(KEY_ROTATED),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
@@ -68,14 +69,14 @@ const idle=region=>until(()=>region.getAttribute('aria-busy'),v=>v==='false','Pa
 const SELECTS=new Set(['Provider type','Credential action','TV recent priority','TV older priority','Movie recent priority','Movie older priority']);
 const field=label=>SELECTS.has(label)?editor.getByLabel(new RegExp(`^${label}`)):editor.getByLabel(label,{exact:true});
 async function openProvider(provider){
- await nav.getByRole('button',{name:'Providers',exact:true}).click();
+ await navigate(page, 'Providers');
  const list=page.getByRole('complementary',{name:'Saved providers'});
  await ready(list.getByRole('button',{name:'Refresh providers',exact:true}));await list.getByRole('button',{name:'Refresh providers',exact:true}).click();
  await list.getByRole('button',{name:new RegExp(`^${provider.name} `)}).click();
  await editor.getByRole('heading',{name:provider.name,exact:true}).waitFor();await ready(field('Name'));
 }
 async function save(method){
- const button=editor.getByRole('button',{name:'Save provider',exact:true});await ready(button);
+ const button=editor.getByRole('button',{name:'Save and enable',exact:true});await ready(button);
  const saved=page.waitForResponse(r=>r.request().method()===method&&new URL(r.url()).pathname.startsWith('/api/v1/providers'));
  await button.click();const response=await saved;assert.equal(response.status(),method==='POST'?201:200,await response.text());
  await ready(field('Name'));return response.json();
@@ -112,12 +113,12 @@ try{
  await page.goto(origin);
  const before=(await api('get','/api/v1/providers')).total;
  // 1. Create both scopes through the real editor.
- await nav.getByRole('button',{name:'Providers',exact:true}).click();
+ await navigate(page, 'Providers');
  await ready(page.getByRole('button',{name:'New provider',exact:true}));await page.getByRole('button',{name:'New provider',exact:true}).click();
  await field('Provider type').selectOption('sabnzbd');
  await editor.getByText('Include any URL base (for example /sabnzbd); the API path is added automatically.').waitFor();
  // The SABnzbd template starts disabled; enabling is an explicit choice.
- assert.equal(await field('Enabled').isChecked(),false);await field('Enabled').check();
+ await editor.getByText('New provider: disabled until saved and enabled.',{exact:true}).waitFor();
  await field('Name').fill('SABnzbd browser client');await field('Endpoint').fill(endpoint);
  await field('Movie scope').check();
  await field('TV download category').fill('tv-sab');await field('Movie download category').fill('movies-sab');
@@ -125,7 +126,7 @@ try{
  await field('Movie recent priority').selectOption('force');await field('Movie older priority').selectOption('paused');
  // The UI rejects a shared category before sending anything.
  await field('Movie download category').fill('TV-SAB');await field('Credential action').selectOption('replace');await field('API key').fill(KEY_ORIGINAL);
- await ready(editor.getByRole('button',{name:'Save provider',exact:true}));await editor.getByRole('button',{name:'Save provider',exact:true}).click();
+ await ready(editor.getByRole('button',{name:'Save and enable',exact:true}));await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
  await page.getByRole('alert').filter({hasText:'TV and movie categories must differ so each domain only sees its own downloads.'}).waitFor();
  assert.equal((await api('get','/api/v1/providers')).total,before,'Rejected draft must not be saved');
  await field('Movie download category').fill('movies-sab');
@@ -199,7 +200,7 @@ try{
  await disableSchedules(stored);
  const ambient=mock.observations.filter(o=>o.limit==='500').length;
  seedJobs('tv','tv-sab');seedJobs('movies','movies-sab-new');
- await nav.getByRole('button',{name:'Activity',exact:true}).click();await idle(activity);
+ await navigate(page, 'Queue');await idle(activity);
  const clientSelect=activity.getByLabel(/^Download client/);await ready(clientSelect);
  assert.equal(await clientSelect.getByRole('option',{name:'SABnzbd browser client',exact:true}).count(),1,'SABnzbd client must be selectable in Activity');
  await clientSelect.selectOption(created.id);await idle(activity);
@@ -219,7 +220,8 @@ try{
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,cat,names[domain].history,'completed',null],[domain,cat,names[domain].queue,'downloading',null]].sort());
   assert.ok(snapshot.items.every(i=>i.download.category!==other),'Snapshot must stay within its domain category');
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);
-  const table=activity.getByRole('table');
+  // The overview also renders these jobs; check the explicitly selected scope here.
+  const table=activity.getByRole('region',{name:'Download refresh',exact:true}).getByRole('table');
   for(const name of [names[domain].queue,names[domain].history]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(`${domain} / ${cat}`,{exact:true}).waitFor();}
   await activity.getByText(new RegExp(`Command ${command.id}`)).waitFor();
   await screenshot(`activity-${domain}`);

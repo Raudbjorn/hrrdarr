@@ -18,7 +18,9 @@ Only regular files are included when requested. Symlinks, sockets and other spec
 
 ## Entity classification
 
-`GET /api/v1/filesystem/type?path=/absolute/path` returns `{ "type": "file" }` for a regular file, otherwise `{ "type": "folder" }`. A trailing slash expresses directory intent and returns the folder hint. Missing paths and symlink/special leaf entries are also classified as folder.
+Add sends `require_directory=true` to check that the directory can be opened without following links. Failure leaves the folder unconfirmed. This does not guarantee writability or membership in the selected root.
+
+Without that option, `GET /api/v1/filesystem/type?path=/absolute/path` returns `{ "type": "file" }` for a regular file, otherwise `{ "type": "folder" }`. A trailing slash expresses directory intent and returns the folder hint. Missing paths and symlink/special leaf entries are also classified as folder.
 
 **This is a UI hint, not an existence or accessibility assertion.** Invalid input still returns 400, and a failed parent observation can return 503. Symlink ancestors are never traversed. The endpoint does not read file contents.
 

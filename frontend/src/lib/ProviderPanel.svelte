@@ -2,16 +2,23 @@
   import { onMount } from 'svelte';
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
-  import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentLabelScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {eligibleDownloadClient,indexerOptions,isClientImplementation,isTrackerImplementation,matchesPendingProvider,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentLabelScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
+  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,protocolOf,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
-  import {listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider } from './api';
+  import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider, testProviderDraft} from './api';
+  import {hashFor} from './routes';
   let {relatedWrite='idle',tagVersions={tv:0,movies:0},onwrite=()=>{},onchange=()=>{}}:{relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;onwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
   $effect(()=>onwrite(busy?'busy':uncertain?'uncertain':'idle'));
   function discard(){return !busy&&relatedWrite==='idle'&&(!dirty||window.confirm('Discard unsaved provider changes?'));}
   let pendingCreation=$state<PendingProvider|null>(null);
   let page: ApiPage<Provider> | null = $state(null), templates: ProviderTemplate[] = $state([]), selected: Provider | null = $state(null);
-  let editing = $state(false), implementation = $state<ProviderImplementation>('torznab'), name = $state(''), endpoint = $state(''), enabled = $state(true), priority = $state(1);
+  let editing = $state(false), implementation = $state<ProviderImplementation>('torznab'), name = $state(''), endpoint = $state(''), priority = $state(1);
+  const domains=['tv','movies'] as const;
+  const labels={torznab:'Torznab',newznab:'Newznab',torrentrss:FEED_INFO.label,qbittorrent:'qBittorrent',sabnzbd:'SABnzbd',nzbget:'NZBGet',transmission:'Transmission',deluge:'Deluge',rtorrent:'rTorrent',utorrent:'uTorrent',aria2:'Aria2',flood:'Flood',downloadstation:'Download Station'};
+  const template = $derived(templates.find(item => item.implementation === implementation));
+  let schemaError=$state(''),schemaLoading=$state(false),listError=$state(''),requestedOffset=$state(0);
+  let clients=$state<Provider[]>([]),bindingError=$state('');
+  let backoff=$state<string[]>([]),checkingBackoff=$state(false);
   let tv = $state(true), movies = $state(false), tvCategories = $state(''), animeCategories = $state(''), movieCategories = $state(''), tvCategory = $state(''), movieCategory = $state('');
   let tvOptions=$state(indexerOptions(null)), movieOptions=$state(indexerOptions(null));
   const usenetPriorities:{value:UsenetPriority;label:string}[]=[{value:'default',label:'Client default'},{value:'paused',label:'Paused'},{value:'low',label:'Low'},{value:'normal',label:'Normal'},{value:'high',label:'High'},{value:'force',label:'Force'}];
@@ -22,12 +29,12 @@
   const isNzbget=$derived(implementation==='nzbget');
   // Trackers (indexer breadth): per-domain RSS/search policy, minimum seeders and tracker-native category ids, plus a
   // write-only credential shape that depends on the tracker (feed bundle, API key or account pair).
-  const isTracker=$derived(isTrackerImplementation(implementation));
-  const tracker=$derived(isTrackerImplementation(implementation)?TRACKERS[implementation]:null);
+  const tracker=$derived(implementation==='torrentrss'?FEED_INFO:isTrackerImplementation(implementation)?TRACKERS[implementation]:null);
   let trk=$state<Record<MediaDomain,TrackerDraft>>({tv:{rss:true,automatic:true,interactive:true,minimum:'',categories:''},movies:{rss:true,automatic:true,interactive:true,minimum:'',categories:''}});
   let trkSecrets=$state<TrackerSecrets>({apiKey:'',username:'',password:'',cookie:'',tvParameters:'',movieParameters:''});
-  function fillTracker(scopes:{tv:TrackerScope|null;movies:TrackerScope|null}|null,kind:TrackerImplementation){
-    const info=TRACKERS[kind],defaults=template?.defaults.kind==='tracker'?template.defaults:null;
+  function fillTracker(scopes:{tv:TrackerScope|null;movies:TrackerScope|null}|null,kind:TrackerImplementation|'torrentrss'){
+    const info=kind==='torrentrss'?FEED_INFO:TRACKERS[kind];
+    const defaults=template?.defaults.kind==='tracker'||template?.defaults.kind==='feed'?template.defaults:null;
     trk={tv:trackerDraft(scopes?.tv,info,defaults?.tv),movies:trackerDraft(scopes?.movies,info,defaults?.movies)};
   }
   // Deluge (label-isolated torrent client): a lowercase label, queue placement and add-paused per domain.
@@ -59,22 +66,22 @@
   }
   let credentialAction = $state('preserve'), credentialKind = $state<'api_key' | 'username_password'>('api_key'), apiKey = $state(''), username = $state(''), password = $state('');
   let loading = $state(false), busy = $state(false), dirty = $state(false), confirmingDelete = $state(false), conflict = $state(false), uncertain = $state(false);
-  let error = $state(''), notice = $state(''), testResult: ProviderTestResult | null = $state(null);
+  let error = $state(''), notice = $state(''), testResult: ProviderTestResult | ProviderDraftResult | null = $state(null);
   const locked=$derived(busy||uncertain||relatedWrite!=='idle');
+  const cannotSubmit=$derived(locked||loading||conflict||!template||(isClient&&(!tagLoaded||tagLoading||tagsStale||!!tagError)));
   let alive = true, selectionVersion = 0, listVersion = 0;
-  const template = $derived(templates.find(item => item.implementation === implementation));
   function clearSecrets() { apiKey = ''; username = ''; password = ''; trkSecrets={apiKey:'',username:'',password:'',cookie:'',tvParameters:'',movieParameters:''}; }
   function fill(item: Provider | null) {
     pendingCreation=null;selected = item; editing = true; confirmingDelete = false; conflict = false; uncertain = false; error = ''; notice = ''; testResult = null; clearSecrets(); credentialAction = 'preserve';
+    bindingError='';backoff=[];checkingBackoff=false;
     if (item) {
-      implementation = item.settings.implementation; name = item.name; endpoint = item.settings.endpoint; enabled = item.enabled; priority = item.priority; tv = !!item.settings.tv; movies = !!item.settings.movies;
+      implementation = item.settings.implementation; name = item.name; endpoint = item.settings.endpoint; priority = item.priority; tv = !!item.settings.tv; movies = !!item.settings.movies;
       if (item.settings.implementation === 'transmission') {const address=parseTransmissionEndpoint(item.settings.endpoint);txHost=address?.host??'';txPort=address?.port??TRANSMISSION_DEFAULT_PORT;txSsl=address?.useSsl??false;txUrlBase=address?.urlBase??'';tvTags=[...(item.settings.tv?.tags??[])];movieTags=[...(item.settings.movies?.tags??[])];fillTransmission(item.settings.tv,'tv');fillTransmission(item.settings.movies,'movies');tvCategories = ''; animeCategories = ''; movieCategories = '';}
       else if (item.settings.implementation === 'deluge' || item.settings.implementation === 'rtorrent' || item.settings.implementation === 'utorrent' || item.settings.implementation === 'aria2' || item.settings.implementation === 'flood' || item.settings.implementation === 'downloadstation') {const tvScope=item.settings.tv, movieScope=item.settings.movies;tvTags=[...(tvScope?.tags??[])];movieTags=[...(movieScope?.tags??[])];tvCategory = tvScope?.category ?? ''; movieCategory = movieScope?.category ?? ''; torrentPriority={tv:{recent:tvScope?.recent_priority??'last',older:tvScope?.older_priority??'last'},movies:{recent:movieScope?.recent_priority??'last',older:movieScope?.older_priority??'last'}}; addPaused={tv:tvScope?.add_paused??false,movies:movieScope?.add_paused??false}; tvCategories = ''; animeCategories = ''; movieCategories = '';}
       else if (item.settings.implementation === 'nzbget') {const tvScope=item.settings.tv, movieScope=item.settings.movies;tvTags=[...(tvScope?.tags??[])];movieTags=[...(movieScope?.tags??[])];tvCategory = tvScope?.category ?? ''; movieCategory = movieScope?.category ?? ''; nzbgetPriority={tv:{recent:tvScope?.recent_priority??'normal',older:tvScope?.older_priority??'normal'},movies:{recent:movieScope?.recent_priority??'normal',older:movieScope?.older_priority??'normal'}}; addPaused={tv:tvScope?.add_paused??false,movies:movieScope?.add_paused??false}; tvCategories = ''; animeCategories = ''; movieCategories = '';}
       else if (item.settings.implementation === 'sabnzbd') {const tvScope=item.settings.tv, movieScope=item.settings.movies;tvTags=[...(tvScope?.tags??[])];movieTags=[...(movieScope?.tags??[])];tvCategory = tvScope?.category ?? ''; movieCategory = movieScope?.category ?? ''; usenetPriority={tv:{recent:tvScope?.recent_priority??'default',older:tvScope?.older_priority??'default'},movies:{recent:movieScope?.recent_priority??'default',older:movieScope?.older_priority??'default'}}; tvCategories = ''; animeCategories = ''; movieCategories = '';}
       else if (item.settings.implementation === 'qbittorrent') {tvTags=[...(item.settings.tv?.tags??[])];movieTags=[...(item.settings.movies?.tags??[])];tvCategory = item.settings.tv?.category ?? ''; movieCategory = item.settings.movies?.category ?? ''; tvCategories = ''; animeCategories = ''; movieCategories = '';}
-      else if (isTrackerImplementation(item.settings.implementation)) {fillTracker(item.settings as {tv:TrackerScope|null;movies:TrackerScope|null},item.settings.implementation);tvCategories = ''; animeCategories = ''; movieCategories = ''; tvCategory = ''; movieCategory = '';}
-      else if (item.settings.implementation === 'torrentrss') {tvCategories = ''; animeCategories = ''; movieCategories = ''; tvCategory = ''; movieCategory = '';}
+      else if (isTrackerImplementation(item.settings.implementation)||item.settings.implementation==='torrentrss') {fillTracker(item.settings as {tv:TrackerScope|null;movies:TrackerScope|null},item.settings.implementation);tvCategories = ''; animeCategories = ''; movieCategories = ''; tvCategory = ''; movieCategory = '';}
       else if (item.settings.implementation === 'torznab' || item.settings.implementation === 'newznab') {tvOptions=indexerOptions(item.settings.tv);movieOptions=indexerOptions(item.settings.movies);tvCategories = item.settings.tv?.categories.join(', ') ?? ''; animeCategories = item.settings.tv?.anime_categories.join(', ') ?? ''; movieCategories = item.settings.movies?.categories.join(', ') ?? ''; tvCategory = ''; movieCategory = '';}
     } else {name = ''; endpoint = ''; tv = true; movies = false; tvCategory = ''; movieCategory = ''; tvDirectory=''; movieDirectory=''; defaults();}
     credentialKind = implementation === 'qbittorrent' || implementation === 'transmission' || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || implementation === 'downloadstation' ? 'username_password' : 'api_key';
@@ -93,18 +100,88 @@
     txHost='';txPort=TRANSMISSION_DEFAULT_PORT;txSsl=false;txUrlBase=TRANSMISSION_DEFAULT_URL_BASE;
     tvOptions=indexerOptions(current?.defaults.kind==='indexer'?current.defaults.tv:null);
     movieOptions=indexerOptions(current?.defaults.kind==='indexer'?current.defaults.movies:null);
-    enabled = current?.enabled ?? true; priority = current?.priority ?? 1;
-    if(isTrackerImplementation(implementation)){const info=TRACKERS[implementation];fillTracker(null,implementation);tv=info.tv;movies=!info.tv&&info.movies;if(!endpoint)endpoint='';}
+    priority = current?.priority ?? 1;bindingError='';
+    if(isTrackerImplementation(implementation)||implementation==='torrentrss'){const info=implementation==='torrentrss'?FEED_INFO:TRACKERS[implementation];fillTracker(null,implementation);tv=info.tv;movies=!info.tv&&info.movies;}
     tvCategories = current?.defaults.kind === 'indexer' ? current.defaults.tv.categories.join(', ') : '';
     animeCategories = current?.defaults.kind === 'indexer' ? current.defaults.tv.anime_categories.join(', ') : '';
     movieCategories = current?.defaults.kind === 'indexer' ? current.defaults.movies.categories.join(', ') : '';
   }
   function changeImplementation() {clearSecrets(); credentialKind = implementation === 'qbittorrent' || implementation === 'transmission' || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || implementation === 'downloadstation' ? 'username_password' : 'api_key'; credentialAction = 'preserve'; defaults(); dirty = true;}
-  async function load(offset = 0) {
-    const version = ++listVersion; loading = true;
-    const result = await listProviders(offset);
-    if (!alive || version !== listVersion) return;
-    loading = false; if (result.ok) page = result.data; else error = result.error;
+  async function loadSchema(){
+    schemaLoading=true;schemaError='';
+    const results=await Promise.all([getProviderSchema('tv','indexer'),getProviderSchema('tv','download_client')]);
+    if(!alive)return;
+    schemaLoading=false;
+    templates=results.flatMap(result=>result.ok?result.data.templates:[]).filter(t=>t.implementation!=='torrentrss'||t.defaults.kind==='feed');
+    const failed=results.find(result=>!result.ok);
+    if(failed&&!failed.ok)schemaError=failed.error;
+  }
+  // Keep choices across pages, but refresh both selected IDs even when they are off-page.
+  async function refreshClients(items:Provider[],reset=false){
+    const bindingEditor=editing&&!uncertain&&(implementation==='torznab'||implementation==='newznab');
+    const ids=new Set<string>();
+    if(bindingEditor){
+      if(tv&&tvOptions.download_client_id)ids.add(tvOptions.download_client_id);
+      if(movies&&movieOptions.download_client_id)ids.add(movieOptions.download_client_id);
+    }
+    for(const item of items)ids.delete(item.id);
+    const reads=ids.size?await Promise.all(Array.from(ids,id=>getProvider(id))):[];
+    if(!alive)return false;
+    const failed=reads.find(r=>!r.ok&&r.status!==404);
+    if(failed&&!failed.ok){bindingError=`Could not verify the client binding: ${failed.error} Refresh providers to retry.`;return false;}
+    const fetched=reads.flatMap(r=>r.ok?[r.data]:[]);
+    clients=mergeProviderPages(reset?[]:clients.filter(c=>!ids.has(c.id)),[...items,...fetched].filter(isDownloadClient));
+    bindingError='';
+    if(!bindingEditor)return true;
+    for(const domain of domains){
+      const options=domain==='tv'?tvOptions:movieOptions;
+      if(!(domain==='tv'?tv:movies))continue;
+      const saved=indexerScope(selected,domain)?.download_client_id??null;
+      const valid=clientBinding(options.download_client_id,saved,clients,domain,implementation);
+      if(valid!==options.download_client_id){
+        options.download_client_id=valid;
+        bindingError+=`${domain==='tv'?'TV':'Movie'} client is no longer eligible. ${valid?'The saved binding was restored.':'The selection was cleared.'} Review before saving. `;
+        testResult=null;notice='';
+      }
+    }
+    return !bindingError;
+  }
+  async function load(offset=0,refresh=false):Promise<void> {
+    const version=++listVersion;
+    loading=true;listError='';requestedOffset=offset;
+    const result=await listProviders(offset);
+    if(!alive||version!==listVersion)return;
+    if(!result.ok){listError=result.error;loading=false;return;}
+    const next=result.data;
+    if(next.offset>0&&next.offset>=next.total){
+      return load(Math.max(0,Math.ceil(next.total/next.limit)-1)*next.limit,refresh);
+    }
+    page=next;
+    if(selected&&!uncertain){
+      const row=next.items.find(item=>item.id===selected?.id);
+      const current=row?{ok:true as const,data:row}:refresh?await getProvider(selected.id):null;
+      if(!alive||version!==listVersion)return;
+      if(current&&!current.ok&&current.status!==404)listError=`Could not check the saved revision: ${current.error}`;
+      else if(current&&(!current.ok||current.data.revision!==selected.revision)){
+        testResult=null;notice='';backoff=[];
+        if(dirty){conflict=true;error='Provider changed or was removed. Reload the saved provider before editing or testing again.';}
+        else if(current.ok){fill(current.data);notice='Loaded the newer saved revision.';onchange();}
+        else{selected=null;editing=false;clearSecrets();notice='Provider is no longer present.';onchange();}
+      }
+    }
+    await refreshClients(next.items,refresh);
+    if(alive&&version===listVersion)loading=false;
+  }
+  async function checkBackoff(){
+    const item=selected;
+    if(!item||checkingBackoff)return;
+    checkingBackoff=true;backoff=[];
+    const summaries=await Promise.all(domains.filter(domain=>item.settings[domain]).map(async domain=>{
+      const result=await getHealth(domain);
+      return `${domain==='tv'?'TV':'Movies'}: ${result.ok?backoffSummary(result.data,domain,isDownloadClient(item)):`Health unavailable. ${result.error}`}`;
+    }));
+    if(!alive||selected!==item)return;
+    checkingBackoff=false;backoff=summaries;
   }
   async function select(id: string) {
     if(uncertain&&selected&&id!==selected.id){error='Reload the provider with the unresolved write before selecting another provider.';return;}
@@ -112,9 +189,17 @@
     const version=++selectionVersion;busy=true;error='';
     const result=await readDownloadHandling(id);
     if(!alive||version!==selectionVersion)return;
-    busy=false;
-    if(result.ok){if(uncertain&&!selected&&pendingCreation){if(!result.data.provider||!matchesPendingProvider(result.data.provider,pendingCreation)){error='This saved provider does not match the pending creation. Review matching records; another creation will not be sent.';return;}if(!window.confirm(`Adopt saved provider ${id} to resolve the unknown creation? Matching configuration does not prove this request created it. Review any duplicate records separately.`))return;}if(result.data.provider)fill(result.data.provider);else{selected=null;editing=false;dirty=false;uncertain=false;conflict=false;clearSecrets();notice='Provider is no longer present; related settings checked.';}onchange();}
-    else error=result.error;
+    if(!result.ok){busy=false;error=result.error;return;}
+    const item=result.data.provider;
+    if(uncertain&&!selected&&pendingCreation){
+      if(!item||!matchesPendingProvider(item,pendingCreation)){busy=false;error='This saved provider does not match the pending creation. Review matching records; another creation will not be sent.';return;}
+      if(!window.confirm(`Adopt saved provider ${id} to resolve the unknown creation? Matching configuration does not prove this request created it. Review any duplicate records separately.`)){busy=false;return;}
+    }
+    if(item){
+      fill(item);
+      if(implementation==='torznab'||implementation==='newznab')await refreshClients(page?.items??[]);
+    }else{selected=null;editing=false;dirty=false;uncertain=false;conflict=false;clearSecrets();notice='Provider is no longer present; related settings checked.';}
+    busy=false;onchange();
   }
   function categories(value: string): number[] | null {
     if (!value.trim()) return [];
@@ -136,20 +221,23 @@
     const {kind: _, ...defaults} = template.defaults;
     return {...defaults, category, tags, recent_priority:recent, older_priority:older};
   }
-  function input(): ProviderInput | null {
-    // Feeds are summarised, tested and deleted here; their editor is not part of this panel, so a
-    // save can never rewrite (or erase) a feed's scopes or sealed credentials.
-    if (implementation === 'torrentrss') {error = 'Torrent RSS feeds are managed through the API.'; return null;}
+  function input(enabled:boolean): ProviderInput | null {
     if (!tv && !movies) {error = 'Enable at least one media scope.'; return null;}
     let settings: ProviderSettings;
     let trackerCreds:ProviderInput['credentials']|undefined;
-    if (isTrackerImplementation(implementation)) {
-      const info=TRACKERS[implementation];
+    if (isTrackerImplementation(implementation)||implementation==='torrentrss') {
+      const info=implementation==='torrentrss'?FEED_INFO:TRACKERS[implementation];
       if ((tv&&!info.tv)||(movies&&!info.movies)) {error = `${info.label} does not serve that media scope.`; return null;}
-      const tvScope=tv?trackerScope(trk.tv,info):null, movieScope=movies?trackerScope(trk.movies,info):null;
+      const build=(draft:TrackerDraft)=>implementation==='torrentrss'?feedScope(draft):trackerScope(draft,info);
+      const tvScope=tv?build(trk.tv):null, movieScope=movies?build(trk.movies):null;
       for (const result of [tvScope,movieScope]) if (result && 'problem' in result) {error = result.problem; return null;}
       settings = {implementation, endpoint, tv:tvScope&&'scope' in tvScope?tvScope.scope:null, movies:movieScope&&'scope' in movieScope?movieScope.scope:null} as ProviderSettings;
-      if (credentialAction === 'replace') {const result = trackerCredentials(info, trkSecrets); if ('problem' in result) {error = result.problem; return null;} trackerCreds = result.credentials;}
+      if(credentialAction==='replace'){
+        const result=trackerCredentials(info,trkSecrets,{tv,movies});
+        if('problem' in result){error=result.problem;return null;}
+        if(!result.credentials&&selected?.has_credentials){error='Enter replacement credentials or choose Clear entire credential bundle.';return null;}
+        trackerCreds=result.credentials;
+      }
     } else if (implementation === 'transmission') {
       if(!tagLoaded||tagLoading||tagsStale||tagError){error='Reload the client tag choices before saving.';return null;}
       if(!txEndpoint){error='Enter a host name or address, a port between 1 and 65535 and a URL base such as /transmission.';return null;}
@@ -189,115 +277,265 @@
     } else {
       const tvIds = categories(tvCategories), animeIds = categories(animeCategories), movieIds = categories(movieCategories);
       if ((tv && (!tvIds || !animeIds)) || (movies && !movieIds)) {error = 'Categories must be distinct positive numeric IDs separated by commas (maximum 64 per field).'; return null;}
+      if(tv&&!tvIds?.length&&!animeIds?.length){error='Enter at least one TV or anime category advertised by this indexer.';return null;}
+      if(movies&&!movieIds?.length){error='Enter at least one movie category advertised by this indexer.';return null;}
       const saved = selected && (selected.settings.implementation === 'torznab' || selected.settings.implementation === 'newznab') ? selected.settings : null;
       const defaults = template?.defaults.kind === 'indexer' ? template.defaults : null;
       if ((!saved?.tv && tv || !saved?.movies && movies) && !defaults) {error = 'Provider defaults are unavailable. Reload provider settings.'; return null;}
       settings = {implementation, endpoint, tv:tv ? {...(saved?.tv ?? defaults!.tv), ...tvOptions, categories:tvIds!, anime_categories:animeIds!} : null, movies:movies ? {...(saved?.movies ?? defaults!.movies), ...movieOptions, categories:movieIds!} : null};
     }
-    if (selected?.has_credentials && endpoint !== selected.settings.endpoint && credentialAction === 'preserve') {error = 'The endpoint changed. Explicitly replace or clear credentials before saving to another destination.'; return null;}
+    if (selected?.has_credentials && endpoint !== selected.settings.endpoint && credentialAction === 'preserve') {error = 'The endpoint changed. Explicitly replace or clear credentials before testing or saving to another destination.'; return null;}
     return {name, enabled, priority, settings, ...(credentialAction === 'clear' ? {credentials:null} : credentialAction === 'replace' ? {credentials:trackerCreds !== undefined ? trackerCreds : (implementation === 'qbittorrent' && credentialKind === 'username_password') || implementation === 'transmission' || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || implementation === 'downloadstation' ? {kind:'username_password' as const,username,password} : {kind:'api_key' as const,api_key:apiKey}} : {})};
   }
-  async function save() {
-    if (locked || conflict) return;
-    error = ''; notice = ''; const body = input(); if (!body) return;
-    const version = selectionVersion; busy = true;
+  function changed(){
+    dirty=true;confirmingDelete=false;testResult=null;notice='';
+  }
+  async function submit(event:SubmitEvent) {
+    event.preventDefault();
+    if(cannotSubmit||!(event.submitter instanceof HTMLButtonElement))return;
+    const action=event.submitter.value;
+    const enabled=action==='draft'?selected?.enabled??false:action==='enable';
+    if(action!=='draft'&&!dirty&&enabled===selected?.enabled)return;
+    error='';notice='';testResult=null;confirmingDelete=false;
+    const body=input(enabled);if(!body)return;
+    const version=selectionVersion;busy=true;
+    const indexer=implementation==='torznab'||implementation==='newznab';
+    if(indexer&&((tv&&tvOptions.download_client_id)||(movies&&movieOptions.download_client_id))&&!await refreshClients([])){busy=false;return;}
+    if(action==='draft'){
+      const source=selected?{id:selected.id,revision:selected.revision}:null;
+      const result=await testProviderDraft({source,config:body});
+      if(!alive||version!==selectionVersion)return;
+      busy=false;
+      if(!result.ok){
+        conflict=!!source&&(result.code==='provider_revision_conflict'||result.status===404);
+        error=`${result.error} ${conflict?'Reload the saved provider before testing again.':'No settings were saved.'}`;
+        if(indexer&&result.code==='unsupported')error+=' Check that the indexer advertises the selected categories and supports these scopes.';
+      }else if(source?result.data.source?.id!==source.id||result.data.source.revision!==source.revision:result.data.source!==null){
+        error='Draft test did not match the selected provider revision.';
+      }else{testResult=result.data;notice='Draft test passed. No settings were saved or enabled.';}
+      return;
+    }
     if(!selected){const {credentials:_,...publicConfig}=body;pendingCreation=publicConfig;}
     const result = selected ? await updateProvider(selected.id, {...body, revision:selected.revision}) : await createProvider(body);
-    clearSecrets();
     if (!alive || version !== selectionVersion) return;
     busy = false;
-    if (result.ok) {fill(result.data);notice='Provider saved. Test it to check the saved connection.';busy=true;const checked=await readDownloadHandling(result.data.id);busy=false;if(!checked.ok){uncertain=true;error='Provider saved, but related settings readback failed. Reload saved provider.';}onchange();void load(page?.offset??0);}
-    else {error = result.error; conflict = result.status === 409; uncertain = result.status===undefined||result.status>=500; if (uncertain) error += ' The response was lost or unreadable. Refresh the list and reload the saved provider before another save; the change may have committed.';}
+    if(result.ok){
+      fill(result.data);notice='Provider saved. Test it to check the saved connection.';busy=true;
+      const checked=await readDownloadHandling(result.data.id);
+      if(!alive||version!==selectionVersion)return;
+      busy=false;
+      if(!checked.ok){uncertain=true;error='Provider saved, but related settings readback failed. Reload saved provider.';}
+      else if(checked.data.provider?.revision!==result.data.revision){conflict=true;notice='';error='Provider changed after saving. Reload the saved provider.';}
+      onchange();void load(page?.offset??0,true);
+    }else{
+      error=result.error;conflict=result.code==='provider_revision_conflict';uncertain=result.status===undefined||result.status>=500;
+      if(uncertain||conflict)clearSecrets();
+      if(uncertain)error+=' The response was lost or unreadable. Refresh the list and reload the saved provider before another save; the change may have committed.';
+    }
   }
   async function test() {
-    if (!selected || locked || dirty || conflict) return;
-    const id = selected.id, revision = selected.revision, version = selectionVersion; busy = true; error = ''; notice = ''; testResult = null;
+    if (!selected || locked || loading || dirty || conflict) return;
+    const id = selected.id, revision = selected.revision, version = selectionVersion; busy = true; error = ''; notice = ''; testResult = null;backoff=[];checkingBackoff=false;
     const result = await testProvider(id);
     if (!alive || version !== selectionVersion) return;
     // Read back even failed/uncertain tests: a response timeout does not erase an observation.
     const current = await getProvider(id);
     if (!alive || version !== selectionVersion) return;
     busy = false;
-    if (current.ok) {
-      selected = current.data;
-      if (current.data.revision !== revision) {conflict = true; error = 'Provider changed during testing. Reload the saved provider before editing or testing again.'; return;}
+    if (!current.ok) {
+      conflict=true;
+      error=`${result.ok?'':`${result.error} `}Could not refresh the saved observation. Reload the saved provider to check it.`;
+      return;
     }
+    if (current.data.revision !== revision) {conflict = true; error = 'Provider changed during testing. Reload the saved provider before editing or testing again.'; return;}
+    selected=current.data;backoff=[];
     if (result.ok && result.data.provider_id === id && result.data.revision === revision) {testResult = result.data; notice = 'Saved connection test completed.';}
     else error = result.ok ? 'Test result did not match the selected provider revision.' : `${/[.!?]$/.test(result.error.trim()) ? result.error.trim() : `${result.error.trim()}.`} The saved observation below may describe an earlier test; no successful result is assumed.`;
-    if (!current.ok) error += `${error ? ' ' : ''}Could not refresh the saved observation. Reload the saved provider to check it.`;
+    if(!result.ok&&result.code==='unsupported'&&(implementation==='torznab'||implementation==='newznab'))error+=' Check that the indexer advertises the selected categories and supports these scopes.';
     void load(page?.offset ?? 0);
   }
   async function remove() {
-    if (!selected || locked || !confirmingDelete || conflict) return;
+    if (!selected || locked || loading || !confirmingDelete || conflict) return;
     const id = selected.id, revision = selected.revision, version = selectionVersion; busy = true; error = ''; clearSecrets();
     const result = await deleteProvider(id, revision);
     if (!alive || version !== selectionVersion) return;
     busy = false; confirmingDelete = false;
-    if(result.ok){busy=true;const checked=await readDownloadHandling(id);busy=false;if(checked.ok){selected=null;editing=false;dirty=false;notice='Provider configuration deleted. Media and remote downloads were not deleted.';}else{uncertain=true;error='Delete accepted; related settings readback failed. Reload saved provider.';}onchange();void load();}
+    if(result.ok){busy=true;const checked=await readDownloadHandling(id);busy=false;if(checked.ok&&!checked.data.provider){selected=null;editing=false;dirty=false;notice='Provider configuration deleted. Media and remote downloads were not deleted.';}else{uncertain=true;error='Delete accepted; related settings readback failed. Reload saved provider.';}onchange();void load(0,true);}
     else {error = result.error; conflict = result.status === 409; uncertain = result.status===undefined||result.status>=500; if (uncertain) error += ' Deletion may have completed. Refresh the list before retrying.';}
   }
+  // Mounting during a related settings write must not permanently skip the first
+  // read. A failed read or a stale draft still requires explicit operator review.
+  $effect(() => {
+    if (isClient && !locked && !tagLoaded && !tagLoading && !tagError) void loadClientTags();
+  });
   onMount(() => {
-    alive = true; void load(); void loadClientTags();
-    void Promise.all([getProviderSchema('tv','indexer'),getProviderSchema('tv','download_client')]).then(results => {
-      if (!alive) return;
-      templates = results.flatMap(result => result.ok ? result.data.templates : []);
-      const failed = results.find(result => !result.ok); if (failed && !failed.ok) error = failed.error;
-    });
+    alive = true; void load(); void loadSchema();
     return () => {alive = false; ++selectionVersion; ++listVersion; ++tagEpoch; clearSecrets();};
   });
 </script>
 <svelte:window onbeforeunload={event=>{if(dirty||busy||uncertain){event.preventDefault();event.returnValue='';}}} />
 
+{#snippet binding(domain:MediaDomain,options:ReturnType<typeof indexerOptions>)}
+  {@const label=domain==='tv'?'TV':'Movie'}
+  {@const eligible=clients.filter(client=>eligibleDownloadClient(client,domain,implementation))}
+  {@const bound=clients.find(client=>client.id===options.download_client_id)}
+  {@const protocol=protocolOf(implementation)}
+  <label>{label} bound download client
+    <select bind:value={options.download_client_id} onchange={()=>bindingError=''}>
+      <option value={null}>Any enabled {label} client</option>
+      {#if options.download_client_id&&!eligible.some(client=>client.id===options.download_client_id)}
+        <option value={options.download_client_id}>Saved client {bound?.name??options.download_client_id} ({!bound?'unavailable':!bound.enabled?'disabled':!bound.settings[domain]?'wrong scope':'protocol mismatch'})</option>
+      {/if}
+      {#each eligible as client(client.id)}<option value={client.id}>{client.name} · revision {client.revision}</option>{/each}
+    </select>
+  </label>
+  {#if bound&&eligible.some(client=>client.id===bound.id)}
+    <p>{scopeSummary(bound,domain)}</p>
+  {:else if options.download_client_id}
+    <p>Default downloads need this saved client. Choose a compatible {protocol} client or clear the binding.</p>
+  {:else if !eligible.length&&!loading&&!listError}
+    <p>{#if !clients.length}No download clients in the loaded providers.{:else if !clients.some(client=>client.settings[domain])}No client has a {label} scope.{:else if !clients.some(client=>client.settings[domain]&&client.enabled)}All {label} clients are disabled.{:else}No enabled {label} client matches the {protocol} protocol.{/if}{#if page&&page.total>page.limit} Browse other provider pages for more choices.{/if}</p>
+  {/if}
+{/snippet}
+
 <section aria-labelledby="providers-heading">
   {#if uncertain&&pendingCreation}<p role="alert">Creation outcome unknown. Browse saved providers and explicitly adopt a matching configuration. Matching records are shown separately by ID; none is assumed to be this request’s result. A new creation will not be sent while unresolved.</p>{/if}
   {#if relatedWrite!=='idle'}<p role="alert">Related download settings or tags have a pending or unknown write. Resolve it before changing providers.</p>{/if}
-  <div class="heading"><div><h1 id="providers-heading">Providers</h1><p>Configure indexers and download clients for TV, movies or both.</p></div><button class="primary" disabled={locked || !templates.length} onclick={() => {if(!discard())return;++selectionVersion; implementation = 'torznab'; fill(null);}}>New provider</button></div>
+  <div class="heading"><div><h1 id="providers-heading">Providers</h1><p>Configure indexers and download clients for TV, movies or both.</p></div><button class="primary" disabled={locked || loading || !templates.length} onclick={() => {if(!discard())return;++selectionVersion; implementation = templates.find(t=>t.implementation==='torznab')?.implementation??templates[0].implementation; fill(null);}}>New provider</button></div>
+  {#if schemaError}<p class="error" role="alert">Provider types unavailable: {schemaError}</p><button disabled={schemaLoading||busy} onclick={loadSchema}>Retry provider types</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
   <div class="providers-workspace">
-    <aside aria-label="Saved providers"><button disabled={loading} onclick={() => load(page?.offset ?? 0)}>Refresh providers</button>{#if loading}<p role="status">Loading providers…</p>{/if}
-      {#if page}<p>{page.total} configured</p><ul>{#each page.items as provider (provider.id)}<li><button disabled={busy || relatedWrite!=='idle'} aria-current={selected?.id === provider.id ? 'true' : undefined} onclick={() => select(provider.id)}><strong>{provider.name}</strong>{#if uncertain&&pendingCreation}<small>ID {provider.id}{matchesPendingProvider(provider,pendingCreation)?' — matches pending configuration':''}</small>{/if}<span>{provider.settings.implementation} / {provider.settings.tv ? 'TV' : ''}{provider.settings.tv && provider.settings.movies ? ' + ' : ''}{provider.settings.movies ? 'Movies' : ''}</span><span>{provider.enabled ? 'Enabled' : 'Disabled'} · {provider.test_status.replaceAll('_',' ')}</span></button></li>{:else}<li>No providers yet. Add an indexer or download client to begin.</li>{/each}</ul><div class="pagination"><button disabled={loading || page.offset === 0} onclick={() => load(Math.max(0,page!.offset - 25))}>Previous providers</button><button disabled={loading || page.offset + page.limit >= page.total} onclick={() => load(page!.offset + page!.limit)}>Next providers</button></div>{/if}
+    <aside aria-label="Saved providers">
+      <button disabled={loading||busy} onclick={() => load(page?.offset??0,true)}>Refresh providers</button>
+      {#if loading}<p role="status">Loading providers…</p>{/if}
+      {#if listError}<p role="alert" class="error">{listError}</p><button disabled={loading||busy} onclick={()=>load(requestedOffset,true)}>Retry providers</button>{/if}
+      {#if page}
+        <p>{page.total} configured</p>
+        <ul>
+          {#each page.items as provider (provider.id)}
+            <li><button disabled={loading||busy||relatedWrite!=='idle'} aria-current={selected?.id === provider.id ? 'true' : undefined} onclick={() => select(provider.id)}>
+              <strong>{provider.name}</strong>
+              {#if uncertain&&pendingCreation}<small>ID {provider.id}{matchesPendingProvider(provider,pendingCreation)?' — matches pending configuration':''}</small>{/if}
+              <span>{provider.settings.implementation} / {provider.settings.tv ? 'TV' : ''}{provider.settings.tv && provider.settings.movies ? ' + ' : ''}{provider.settings.movies ? 'Movies' : ''}</span>
+              <span>{provider.enabled ? 'Enabled' : 'Disabled'} · {provider.test_status.replaceAll('_',' ')} · revision {provider.revision}</span>
+            </button></li>
+          {:else}<li>No providers yet. Add an indexer or download client to begin.</li>{/each}
+        </ul>
+        {#if page.total>page.limit}
+          <div class="pagination">
+            <button disabled={busy||loading||page.offset===0} onclick={()=>load(Math.max(0,page!.offset-page!.limit))}>Previous providers</button>
+            <button disabled={busy||loading||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit)}>Next providers</button>
+          </div>
+        {/if}
+      {/if}
     </aside>
     <article aria-label="Provider editor">
       {#if busy}<p role="status">Working on provider…</p>{/if}
       {#if editing}
         <h2>{selected ? selected.name : 'New provider'}</h2>
-        {#if selected}<p>Saved revision {selected.revision}. Credentials: {selected.has_credentials ? 'stored (write-only)' : 'none stored'}.</p><p>Saved test: {selected.test_status.replaceAll('_',' ')}{selected.last_test ? ` at ${new Date(selected.last_test.tested_at * 1000).toLocaleString()} (revision ${selected.last_test.revision})` : ''}{selected.last_test?.error_code ? `: ${selected.last_test.error_code}` : ''}.</p><button disabled={busy || relatedWrite!=='idle'} onclick={() => select(selected!.id)}>Reload saved provider</button>{/if}
-        {#if selected?.settings.implementation === 'torrentrss'}
-          <section aria-label="Torrent RSS feed summary"><h3>Torrent RSS feed</h3><p>Feed URL: {selected.settings.endpoint}</p><p>TV: {selected.settings.tv ? `RSS ${selected.settings.tv.enable_rss ? 'on' : 'off'}${selected.settings.tv.minimum_seeders != null ? `, minimum seeders ${selected.settings.tv.minimum_seeders}` : ''}` : 'not configured'}. Movies: {selected.settings.movies ? `RSS ${selected.settings.movies.enable_rss ? 'on' : 'off'}${selected.settings.movies.minimum_seeders != null ? `, minimum seeders ${selected.settings.movies.minimum_seeders}` : ''}` : 'not configured'}.</p><p>Feeds only support RSS sync; they have no search. Edit this provider through the API: saving from this panel is disabled so stored scopes and credentials are never rewritten.</p></section>
+        {#if selected}
+          <p>Saved status: {selected.enabled?'Enabled':'Disabled'}.</p>
+          <p>Saved revision {selected.revision}. Credentials: {selected.has_credentials ? 'stored (write-only)' : 'none stored'}.</p>
+          <p>Saved test: {selected.test_status.replaceAll('_',' ')}{selected.last_test ? ` at ${new Date(selected.last_test.tested_at * 1000).toLocaleString()} (revision ${selected.last_test.revision})` : ''}{selected.last_test?.error_code ? `: ${selected.last_test.error_code}` : ''}.</p>
+          <dl aria-label="Saved eligibility">
+            <dt>TV</dt><dd>{scopeSummary(selected,'tv')}</dd>
+            <dt>Movies</dt><dd>{scopeSummary(selected,'movies')}</dd>
+          </dl>
+          <div class="actions">
+            <button disabled={loading||busy||relatedWrite!=='idle'} onclick={()=>select(selected!.id)}>Reload saved provider</button>
+            {#if selected.enabled&&implementation!=='torrentrss'}
+              <button disabled={checkingBackoff||busy||conflict} onclick={checkBackoff}>Check domain backoff</button>
+            {/if}
+          </div>
+          {#if checkingBackoff}<p role="status">Reading health checks…</p>{/if}
+          {#if backoff.length}
+            <div role="status"><p>Last <a href={hashFor('health')}>Health</a> checks for all {isClient?'clients':'indexers'} in each domain:</p>
+              {#each backoff as summary(summary)}<p>{summary}</p>{/each}
+            </div>
+          {/if}
+        {:else}<p>New provider: disabled until saved and enabled.</p>{/if}
+        {#if selected&&!template}
+          <p>{schemaLoading?'Loading provider type…':'No editor available for this saved type.'}</p>
         {:else}
-        <!-- Clear stale panels while editing, before blur can move Save between pointerdown and click. -->
-        <form onsubmit={(event) => {event.preventDefault(); void save();}} oninput={() => {dirty = true; confirmingDelete = false; testResult = null;}} onchange={() => {dirty = true; confirmingDelete = false; testResult = null;}}>
-          <fieldset disabled={locked || conflict}><legend>Connection</legend>
-            <label>Provider type<select bind:value={implementation} disabled={!!selected} onchange={changeImplementation}><option value="torznab">Torznab</option><option value="newznab">Newznab</option><option value="qbittorrent">qBittorrent</option><option value="sabnzbd">SABnzbd</option><option value="nzbget">NZBGet</option><option value="transmission">Transmission</option><option value="deluge">Deluge</option><option value="rtorrent">rTorrent</option><option value="utorrent">uTorrent</option><option value="aria2">Aria2</option><option value="flood">Flood</option><option value="downloadstation">Download Station</option>{#each Object.entries(TRACKERS) as [key,info](key)}<option value={key}>{info.label}</option>{/each}</select></label>
+        <!-- Clear stale observations on input, before blur can move Save between pointerdown and click. -->
+        <form onsubmit={submit} oninput={changed} onchange={changed}>
+          <fieldset disabled={locked || loading || conflict}><legend>Connection</legend>
+            <label>Provider type<select value={implementation} disabled={!!selected} onchange={event=>{implementation=event.currentTarget.value as ProviderImplementation;changeImplementation();}}>
+              {#each templates as item(item.implementation)}
+                <option value={item.implementation}>{isTrackerImplementation(item.implementation)?TRACKERS[item.implementation].label:labels[item.implementation]}</option>
+              {/each}
+            </select></label>
             <label>Name<input bind:value={name} required maxlength="128" /></label>{#if isTransmission}<label>Host<input bind:value={txHost} required maxlength="253" autocomplete="off" placeholder="transmission.example" /></label><label>Port<input type="number" bind:value={txPort} required min="1" max="65535" step="1" /></label><label class="check"><input type="checkbox" bind:checked={txSsl} />Use SSL</label><label>URL base<input bind:value={txUrlBase} maxlength="512" placeholder="/transmission" /></label><p>{txEndpoint ? `RPC URL: ${transmissionRpcUrl(txEndpoint)}` : 'Enter a host, port and URL base to form the RPC URL.'}</p>{:else}<label>Endpoint<input type="url" bind:value={endpoint} required maxlength="2048" placeholder={tracker ? tracker.hint : implementation === 'sabnzbd' ? 'http://sabnzbd.example:8080/sabnzbd' : implementation === 'nzbget' ? 'http://nzbget.example:6789' : implementation === 'deluge' ? 'http://deluge.example:8112' : implementation === 'rtorrent' ? 'http://rtorrent.example/RPC2' : implementation === 'utorrent' ? 'http://utorrent.example:8080/gui' : implementation === 'aria2' ? 'http://aria2.example:6800/jsonrpc' : implementation === 'flood' ? 'http://flood.example:3000' : implementation === 'downloadstation' ? 'https://nas.example:5001' : implementation === 'qbittorrent' ? 'http://qbittorrent.example:8080' : 'https://indexer.example/api'} /></label>{/if}
             {#if implementation === 'sabnzbd'}<p>Include any URL base (for example /sabnzbd); the API path is added automatically.</p>{/if}{#if isNzbget}<p>Include any URL base; the JSON-RPC path /jsonrpc is added automatically.</p>{/if}{#if implementation === 'deluge'}<p>Use the Deluge Web UI address; the JSON-RPC path /json is added automatically. The Label plugin must be enabled.</p>{/if}{#if implementation === 'rtorrent'}<p>Use the full XML-RPC URL of the web server in front of rTorrent (for example /RPC2); nothing is appended.</p>{/if}{#if implementation === 'downloadstation'}<p>Use the DSM address (for example https://nas.example:5001); the /webapi paths are added automatically. Each torrent downloads into the folder default/label/info-hash of Download Station's default destination.</p>{/if}{#if implementation === 'flood'}<p>Use the Flood base address (and URL base, if any); the /api paths are added automatically. Flood must be connected to its torrent client.</p>{/if}{#if implementation === 'aria2'}<p>Use the full aria2 JSON-RPC URL (for example /jsonrpc); nothing is appended. Each label becomes a subfolder of aria2's download directory.</p>{/if}{#if implementation === 'utorrent'}<p>Use the uTorrent Web UI address including /gui; the token and session cookie are handled automatically.</p>{/if}{#if tracker}<p>{tracker.note}</p>{/if}<p>Use an endpoint without credentials. Saving does not contact it; Test saved provider contacts every configured scope.</p>
-            <label class="check"><input type="checkbox" bind:checked={enabled} />Enabled</label><label>Priority<input type="number" bind:value={priority} min="1" max="100" step="1" required /></label>
+            <label>Priority<input type="number" bind:value={priority} min="1" max="100" step="1" required /></label>
           </fieldset>
-          <fieldset disabled={locked || conflict}><legend>Media scopes</legend>
+          <fieldset disabled={locked || loading || conflict}><legend>Media scopes</legend>
+            {#if bindingError}<p class="error" role="alert">{bindingError}</p>{/if}
             <label class="check"><input type="checkbox" bind:checked={tv} disabled={!!tracker&&!tracker.tv} />TV scope</label>
             {#if tv}{#if tracker}<TrackerScopeFields label="TV" info={tracker} bind:draft={trk.tv} />{:else if isClient}{#if isTransmission}<label>TV placement<select bind:value={placement.tv}><option value="category">Category subfolder and label</option><option value="directory">Download directory</option></select></label>{#if placement.tv==='category'}<label>TV download category<input bind:value={tvCategory} required maxlength="64" /></label>{:else}<label>TV download directory<input bind:value={tvDirectory} required maxlength="1024" placeholder="/downloads/tv" /></label>{/if}<label>TV recent priority<select bind:value={torrentPriority.tv.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={torrentPriority.tv.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.tv} />TV add paused</label>{:else}<label>TV download category<input bind:value={tvCategory} required maxlength="64" /></label>{/if}{#if isLabel}<label>TV recent priority<select bind:value={torrentPriority.tv.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={torrentPriority.tv.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.tv} />TV add paused</label>{/if}{#if isNzbget}<label>TV recent priority<select bind:value={nzbgetPriority.tv.recent}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={nzbgetPriority.tv.older}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.tv} />TV add paused</label>{/if}{#if implementation === 'sabnzbd'}<label>TV recent priority<select bind:value={usenetPriority.tv.recent}>{#each usenetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={usenetPriority.tv.older}>{#each usenetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>{/if}<label>TV client eligibility tags<select multiple bind:value={tvTags} disabled={tagLoading||tagsStale||!tagLoaded}>{#each clientTags.tv as tag(tag.id)}<option value={tag.id}>{tag.label}</option>{/each}{#each tvTags.filter(id=>!clientTags.tv.some(tag=>tag.id===id)) as id(id)}<option value={id}>Unavailable tag {id}</option>{/each}</select></label>{:else}<label>TV categories<input bind:value={tvCategories} placeholder="5000" /></label><label>Anime categories<input bind:value={animeCategories} placeholder="5070" /></label><label class="check"><input type="checkbox" bind:checked={tvOptions.enable_rss} />TV RSS</label><label class="check"><input type="checkbox" bind:checked={tvOptions.enable_automatic_search} />TV automatic search</label><label class="check"><input type="checkbox" bind:checked={tvOptions.enable_interactive_search} />TV interactive search</label>
-              <label>TV bound download client<select bind:value={tvOptions.download_client_id}><option value={null}>Any enabled TV client</option>{#if tvOptions.download_client_id&&!page?.items.some(p=>p.id===tvOptions.download_client_id&&eligibleDownloadClient(p,'tv',implementation))}<option value={tvOptions.download_client_id}>Saved client {tvOptions.download_client_id} (unavailable on this page)</option>{/if}{#each page?.items.filter(p=>eligibleDownloadClient(p,'tv',implementation))??[] as client(client.id)}<option value={client.id}>{client.name}</option>{/each}</select></label>{/if}{/if}
+              {@render binding('tv',tvOptions)}{/if}{/if}
             <label class="check"><input type="checkbox" bind:checked={movies} disabled={!!tracker&&!tracker.movies} />Movie scope</label>
             {#if movies}{#if tracker}<TrackerScopeFields label="Movie" info={tracker} bind:draft={trk.movies} />{:else if isClient}{#if isTransmission}<label>Movie placement<select bind:value={placement.movies}><option value="category">Category subfolder and label</option><option value="directory">Download directory</option></select></label>{#if placement.movies==='category'}<label>Movie download category<input bind:value={movieCategory} required maxlength="64" /></label>{:else}<label>Movie download directory<input bind:value={movieDirectory} required maxlength="1024" placeholder="/downloads/movies" /></label>{/if}<label>Movie recent priority<select bind:value={torrentPriority.movies.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={torrentPriority.movies.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.movies} />Movie add paused</label>{:else}<label>Movie download category<input bind:value={movieCategory} required maxlength="64" /></label>{/if}{#if isLabel}<label>Movie recent priority<select bind:value={torrentPriority.movies.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={torrentPriority.movies.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.movies} />Movie add paused</label>{/if}{#if isNzbget}<label>Movie recent priority<select bind:value={nzbgetPriority.movies.recent}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={nzbgetPriority.movies.older}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.movies} />Movie add paused</label>{/if}{#if implementation === 'sabnzbd'}<label>Movie recent priority<select bind:value={usenetPriority.movies.recent}>{#each usenetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={usenetPriority.movies.older}>{#each usenetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>{/if}<label>Movie client eligibility tags<select multiple bind:value={movieTags} disabled={tagLoading||tagsStale||!tagLoaded}>{#each clientTags.movies as tag(tag.id)}<option value={tag.id}>{tag.label}</option>{/each}{#each movieTags.filter(id=>!clientTags.movies.some(tag=>tag.id===id)) as id(id)}<option value={id}>Unavailable tag {id}</option>{/each}</select></label>{:else}<label>Movie categories<input bind:value={movieCategories} required placeholder="2000" /></label><label class="check"><input type="checkbox" bind:checked={movieOptions.enable_rss} />Movie RSS</label><label class="check"><input type="checkbox" bind:checked={movieOptions.enable_automatic_search} />Movie automatic search</label><label class="check"><input type="checkbox" bind:checked={movieOptions.enable_interactive_search} />Movie interactive search</label>
-              <label>Movie bound download client<select bind:value={movieOptions.download_client_id}><option value={null}>Any enabled Movie client</option>{#if movieOptions.download_client_id&&!page?.items.some(p=>p.id===movieOptions.download_client_id&&eligibleDownloadClient(p,'movies',implementation))}<option value={movieOptions.download_client_id}>Saved client {movieOptions.download_client_id} (unavailable on this page)</option>{/if}{#each page?.items.filter(p=>eligibleDownloadClient(p,'movies',implementation))??[] as client(client.id)}<option value={client.id}>{client.name}</option>{/each}</select></label>{/if}{/if}
+              {@render binding('movies',movieOptions)}{/if}{/if}
             {#if isClient}<button type="button" disabled={locked||tagLoading} onclick={loadClientTags}>Reload client tag choices</button>{#if tagLoading}<p role="status">Loading client tags…</p>{/if}{#if tagError}<p role="alert">{tagError}</p>{/if}{#if tagsStale&&tagLoaded}<p role="alert">Tag choices changed. Reload and review client tags.</p>{/if}<p>Default selection prefers clients whose eligibility tags match the series or movie. Untagged clients are used when no tagged client matches. These tags do not add labels to remote downloads.</p>{/if}
             <p>{tracker ? 'Each media scope keeps its own RSS and search policy. Search flags default on only for trackers that have a search API.' : isLabel ? 'Use distinct labels for TV and movies (lowercase letters, digits, dots, underscores and hyphens). A label is created in Deluge on the first grab if it does not exist yet; rTorrent stores it in d.custom1 as ruTorrent does, uTorrent in its own label list, Aria2 downloads each label into a subfolder of its download directory, Flood uses a tag, and Download Station a destination folder (queue placement is applied by neither Flood nor Download Station). First moves new torrents to the top of the queue; recent priority applies to recently aired episodes and recently released movies.' : implementation === 'transmission' ? 'Give TV and movies distinct categories (a subfolder of the Transmission download directory, also applied as a label on Transmission 4.0 and later) or distinct, non-nested absolute download directories on the Transmission host. First moves new torrents to the top of the queue; recent priority applies to recently aired episodes and recently released movies.' : implementation === 'nzbget' ? 'Use distinct NZBGet categories for TV and movies; each must already exist in NZBGet. Jobs are added by URL with the category and priority above; recent priority applies to episodes and movies released recently, older priority otherwise. Jobs added paused must be resumed in NZBGet.' : implementation === 'sabnzbd' ? 'Use distinct SABnzbd categories for TV and movies; each must already exist in SABnzbd with job folders enabled and sorting disabled. Recent priority applies to episodes and movies released recently; older priority applies otherwise.' : implementation === 'qbittorrent'  ? 'Use distinct, non-overlapping categories for TV and movies. Existing imported categories, priorities and download options are preserved.' : 'Enter the numeric category IDs advertised by your indexer, separated by commas. Use provider-list pages to browse client choices. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.'} Disabling a scope removes its saved settings.</p>
           </fieldset>
-          <fieldset disabled={locked || conflict}><legend>Credentials</legend>
+          <fieldset disabled={locked || loading || conflict}><legend>Credentials</legend>
             <label>Credential action<select bind:value={credentialAction} onchange={clearSecrets}><option value="preserve">{selected ? 'Preserve stored credentials' : 'No credentials'}</option><option value="replace">Replace entire credential bundle</option><option value="clear">Clear entire credential bundle</option></select></label>
             {#if credentialAction !== 'preserve'}<p class="credential-warning">{credentialAction === 'clear' ? 'Clearing removes' : 'Replacing discards'} the entire saved credential bundle, including any private TV/movie parameters not shown here.</p>{/if}
             {#if credentialAction === 'replace' && tracker}<TrackerSecretFields info={tracker} bind:secrets={trkSecrets} {tv} {movies} />{/if}{#if credentialAction === 'replace' && !tracker}{#if implementation === 'transmission'}<p>Transmission uses its RPC username and password (HTTP basic authentication).</p>{/if}{#if implementation === 'deluge'}<p>Deluge uses the Web UI password; there is no username.</p>{/if}{#if implementation === 'rtorrent'}<p>rTorrent itself has no authentication; use the HTTP basic username and password of the web server in front of it, or no credentials if it requires none.</p>{/if}{#if implementation === 'downloadstation'}<p>Download Station uses a DSM account with permission for the Download Station application; accounts that require a second factor cannot be used. Both values are required.</p>{/if}{#if implementation === 'flood'}<p>Flood uses its user name and password; leave credentials unset only if Flood runs with authentication disabled.</p>{/if}{#if implementation === 'aria2'}<p>Aria2 uses its RPC secret (--rpc-secret) as an API key; leave credentials unset if no secret is configured.</p>{/if}{#if implementation === 'utorrent'}<p>uTorrent uses its Web UI user name and password (HTTP basic authentication); both are required.</p>{/if}{#if isNzbget}<p>NZBGet uses its ControlUsername and ControlPassword (HTTP basic authentication). Leave credentials unset only if NZBGet requires none.</p>{/if}{#if implementation === 'qbittorrent'}<label>Credential type<select bind:value={credentialKind} onchange={clearSecrets}><option value="username_password">Username and password</option><option value="api_key">API key</option></select></label>{/if}{#if (implementation === 'qbittorrent' && credentialKind === 'username_password') || implementation === 'transmission' || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || implementation === 'downloadstation'}<label>Username<input bind:value={username} autocomplete="off" required maxlength="4096" /></label><label>Password<input type="password" bind:value={password} autocomplete="new-password" required maxlength="4096" /></label>{:else}<label>API key<input type="password" bind:value={apiKey} autocomplete="new-password" required maxlength="4096" /></label>{/if}{/if}
           </fieldset>
-          <button class="primary" disabled={locked || conflict || !dirty || (!selected && !template) || (isClient&&(!tagLoaded||tagLoading||tagsStale||!!tagError))}>Save provider</button>
+          <p>Test draft checks the connection for each selected scope. It does not save settings or change the saved test result.</p>
+          <div class="actions">
+            <button value="draft" disabled={cannotSubmit||selected?.test_supported===false}>Test draft</button>
+            <button value="disable" class:primary={!selected?.enabled} disabled={cannotSubmit||(!dirty&&!selected?.enabled)}>Save disabled</button>
+            <button value="enable" class:primary={selected?.enabled} disabled={cannotSubmit||(!dirty&&selected?.enabled)}>Save and enable</button>
+          </div>
         </form>
         {/if}
-        {#if selected}<div class="actions"><button disabled={locked || dirty || conflict || !selected.test_supported} onclick={test}>Test saved provider</button><button disabled={locked || conflict} onclick={() => confirmingDelete = !confirmingDelete}>Delete provider</button></div>{#if dirty}<p>Save or reload changes before testing. Tests always use the saved configuration.</p>{/if}{/if}
-        {#if confirmingDelete}<div class="delete-confirm"><p>Delete configuration for {selected?.name}? This removes both saved scopes and credentials. It does not delete media or remote downloads.</p><button disabled={busy} onclick={remove}>Confirm delete configuration</button><button disabled={busy} onclick={() => confirmingDelete = false}>Cancel delete</button></div>{/if}
-        {#if testResult}<div role="status"><h3>Connection test result</h3><p>Tested revision {testResult.revision}: {testResult.result.domains.map(domain => typeof domain === 'string' ? domain : `${domain.media_type} (${domain.parsed} items, ${domain.rejected} rejected${domain.below_minimum_seeders ? `, ${domain.below_minimum_seeders} below minimum seeders` : ''})`).join(', ')}.</p>{#if 'sabnzbd_version' in testResult.result}<p>SABnzbd {testResult.result.sabnzbd_version}. Configured categories exist with job folders and no sorting.</p>{#each testResult.result.warnings as warning(warning)}<p role="alert">{warning === 'develop_version' ? 'This is a development build of SABnzbd; its version cannot be compared.' : 'SABnzbd removes completed downloads from history; completed jobs may disappear before import.'}</p>{/each}{:else if 'nzbget_version' in testResult.result}<p>NZBGet {testResult.result.nzbget_version}. Configured categories exist and job lists are readable.</p>{#each testResult.result.warnings as warning(warning)}<p role="alert">{warning === 'testing_version' ? 'This is a testing build of NZBGet; its version cannot be compared.' : 'NZBGet keeps history for under two days; completed jobs may disappear before import.'}</p>{/each}{:else if 'transmission_version' in testResult.result}<p>Transmission {testResult.result.transmission_version}; RPC {testResult.result.rpc_version}. {testResult.result.labels_supported ? 'Labels identify each domain’s category torrents.' : 'This version has no labels; category torrents are recognised by their download folder.'}</p>{#each testResult.result.warnings as warning(warning)}<p role="alert">{warning === 'labels_unsupported' ? 'Transmission is older than 4.0: category scopes are isolated by subfolder only.' : 'A scope moves new torrents to the top of the queue, but the Transmission download queue is disabled.'}</p>{/each}{:else if 'client_version' in testResult.result}<p>{implementation==='rtorrent'?'rTorrent':implementation==='utorrent'?'uTorrent':implementation==='aria2'?'Aria2':implementation==='flood'?'Flood':implementation==='downloadstation'?'Download Station':'Deluge'} {testResult.result.client_version}. {implementation==='rtorrent'||implementation==='utorrent'||implementation==='aria2'||implementation==='flood'||implementation==='downloadstation'?'Torrent lists are readable for each configured label.':'The Label plugin is enabled and torrent lists are readable for each configured label.'}</p>{:else if 'missing_categories' in testResult.result}<p>qBittorrent {testResult.result.application_version}; API {testResult.result.api_version}. Queueing {testResult.result.queueing_enabled ? 'enabled' : 'disabled'}.</p><p>{testResult.result.missing_categories.length ? `Missing categories: ${testResult.result.missing_categories.join(', ')}. These were not created by this test.` : 'Configured categories exist.'}</p>{:else if testResult.result.domains.some(domain => typeof domain !== 'string')}<p>Feed fetched and parsed for every configured scope.</p>{:else}<p>Indexer capabilities and scoped feed probes passed.</p>{/if}<p>This is a connection observation, not proof that downloads or imports work.</p></div>{/if}
-      {:else}<h2>Select a provider</h2><p>Review saved settings or add Torznab, Newznab, qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, rTorrent, uTorrent, Aria2, Flood, Download Station or a torrent RSS feed.</p>{/if}
+        {#if selected}
+          <div class="actions">
+            <button disabled={locked || loading || dirty || conflict || !selected.test_supported} onclick={test}>Test saved provider</button>
+            <button disabled={locked || loading || conflict} onclick={() => confirmingDelete = !confirmingDelete}>Delete provider</button>
+          </div>
+          {#if dirty}<p>Save or reload changes to test the saved revision.</p>{/if}
+        {/if}
+        {#if confirmingDelete}<div class="delete-confirm"><p>Delete configuration for {selected?.name}? This removes both saved scopes and credentials. It does not delete media or remote downloads.</p><button disabled={locked||loading||conflict} onclick={remove}>Confirm delete configuration</button><button disabled={busy} onclick={() => confirmingDelete = false}>Cancel delete</button></div>{/if}
+        {#if testResult}
+          {@const result=testResult.result}
+          <div role="status"><h3>Connection test result</h3>
+            <p>{'source' in testResult?(testResult.source?`Tested draft based on revision ${testResult.source.revision}`:'Tested new draft'):`Tested revision ${testResult.revision}`}: {result.domains.map(domain => typeof domain === 'string' ? domain : `${domain.media_type} (${domain.parsed} items, ${domain.rejected} rejected${domain.below_minimum_seeders ? `, ${domain.below_minimum_seeders} below minimum seeders` : ''})`).join(', ')}.</p>
+            {#if 'sabnzbd_version' in result}
+              <p>SABnzbd {result.sabnzbd_version}. Configured categories exist with job folders and no sorting.</p>
+              {#each result.warnings as warning(warning)}<p role="alert">{warning === 'develop_version' ? 'This is a development build of SABnzbd; its version cannot be compared.' : 'SABnzbd removes completed downloads from history; completed jobs may disappear before import.'}</p>{/each}
+            {:else if 'nzbget_version' in result}
+              <p>NZBGet {result.nzbget_version}. Configured categories exist and job lists are readable.</p>
+              {#each result.warnings as warning(warning)}<p role="alert">{warning === 'testing_version' ? 'This is a testing build of NZBGet; its version cannot be compared.' : 'NZBGet keeps history for under two days; completed jobs may disappear before import.'}</p>{/each}
+            {:else if 'transmission_version' in result}
+              <p>Transmission {result.transmission_version}; RPC {result.rpc_version}. {result.labels_supported ? 'Labels identify each domain’s category torrents.' : 'This version has no labels; category torrents are recognised by their download folder.'}</p>
+              {#each result.warnings as warning(warning)}<p role="alert">{warning === 'labels_unsupported' ? 'Transmission is older than 4.0: category scopes are isolated by subfolder only.' : 'A scope moves new torrents to the top of the queue, but the Transmission download queue is disabled.'}</p>{/each}
+            {:else if 'client_version' in result}
+              <p>{implementation==='rtorrent'?'rTorrent':implementation==='utorrent'?'uTorrent':implementation==='aria2'?'Aria2':implementation==='flood'?'Flood':implementation==='downloadstation'?'Download Station':'Deluge'} {result.client_version}. {implementation==='deluge'?'The Label plugin is enabled and torrent lists are readable for each configured label.':'Torrent lists are readable for each configured label.'}</p>
+            {:else if 'missing_categories' in result}
+              <p>qBittorrent {result.application_version}; API {result.api_version}. Queueing {result.queueing_enabled ? 'enabled' : 'disabled'}.</p>
+              <p>{result.missing_categories.length ? `Missing categories: ${result.missing_categories.join(', ')}. These were not created by this test.` : 'Configured categories exist.'}</p>
+            {:else if 'capabilities' in result}
+              <p>Indexer capabilities and scoped feed probes passed.</p>
+              <p>Advertised categories: {result.capabilities.categories.map(category=>category.id).join(', ')||'none'}.</p>
+            {:else}<p>Feed fetched and parsed for every configured scope.</p>{/if}
+            <p>This is a connection observation, not proof that downloads or imports work.</p>
+          </div>
+        {/if}
+      {:else}<h2>Select a provider</h2><p>Choose a saved configuration to review its scopes and test results, or add a new provider.</p>{/if}
     </article>
   </div>
 </section>
 <style>
+  .providers-workspace{overflow-wrap:anywhere}
+  .providers-workspace aside,.providers-workspace form,.providers-workspace label,.providers-workspace select,.providers-workspace input{min-width:0}
+  .providers-workspace form,fieldset{grid-template-columns:minmax(0,1fr)}
+  .providers-workspace :global(textarea){max-width:100%}
+  .pagination{flex-wrap:wrap}
+  dl{grid-template-columns:auto minmax(0,1fr)}
   .heading{display:flex;justify-content:space-between;align-items:start;gap:1rem}.providers-workspace{display:grid;grid-template-columns:minmax(240px,320px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}aside{padding:1.25rem;border-right:1px solid #cbd5de}article{padding:1.5rem;min-width:0}ul{list-style:none;padding:0}li{border-bottom:1px solid #dce3e9}li button{width:100%;text-align:left;border:0;border-radius:0;padding:.8rem .4rem}li span{display:block;font-size:.85rem;color:#596b7b}fieldset{display:grid;gap:.8rem;border:1px solid #cbd5de;padding:1rem;margin:0;min-width:0}legend{font-weight:700}.check{display:flex;align-items:center;gap:.6rem}.check input{width:auto}fieldset p{margin:0;font-size:.9rem}.pagination{display:flex;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.credential-warning,.delete-confirm{border-left:3px solid #a12637;padding:.8rem;background:#fff0f2}.delete-confirm{margin-top:1rem}.delete-confirm button{margin-right:.5rem}@media(max-width:800px){.providers-workspace{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid #cbd5de}article{padding:1rem}.heading{flex-wrap:wrap}}
 </style>

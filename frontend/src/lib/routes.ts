@@ -1,4 +1,5 @@
 // Pure hash-route table. No DOM access: callers pass in `location.hash`.
+import type { MediaDomain } from './api.generated';
 export type ViewId =
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
@@ -6,6 +7,10 @@ export type ViewId =
 
 export type Route =
   | { kind: 'view'; view: ViewId }
+  | { kind: 'collection'; domain: MediaDomain }
+  | { kind: 'detail'; domain: MediaDomain; id: number }
+  | { kind: 'add'; domain: MediaDomain }
+  | { kind: 'receipt'; id: string }
   | { kind: 'settings-index' }
   | { kind: 'not-found'; path: string };
 
@@ -106,11 +111,30 @@ export function parseHash(hash: string): Route {
   if (decoded === null) return notFound(path);
   if (decoded === SETTINGS_INDEX_PATH) return { kind: 'settings-index' };
   const view = PATH_TO_VIEW.get(decoded);
-  return view ? { kind: 'view', view } : notFound(decoded);
+  if (view) return { kind: 'view', view };
+  if (decoded === '/add/tv' || decoded === '/add/movies') {
+    return { kind: 'add', domain: decoded === '/add/tv' ? 'tv' : 'movies' };
+  }
+  const library = /^\/(tv\/series|movies)(?:\/([1-9]\d*))?$/.exec(decoded);
+  if (library) {
+    const domain = library[1] === 'movies' ? 'movies' : 'tv';
+    if (!library[2]) return { kind: 'collection', domain };
+    const id = Number(library[2]);
+    if (Number.isSafeInteger(id)) return { kind: 'detail', domain, id };
+  }
+  const receipt = /^\/activity\/queue\/receipts\/([\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12})$/.exec(decoded);
+  if (receipt) return { kind: 'receipt', id: receipt[1].toLowerCase() };
+  return notFound(decoded);
 }
 
 export function hashFor(view: ViewId): string {
   return `#${VIEW_PATHS[view]}`;
 }
+
+export function libraryHash(domain: MediaDomain, id?: number): string {
+  return `#/${domain === 'tv' ? 'tv/series' : 'movies'}${id === undefined ? '' : `/${id}`}`;
+}
+
+export const receiptHash = (id: string) => `#/activity/queue/receipts/${id}`;
 
 export const SETTINGS_INDEX_HASH = `#${SETTINGS_INDEX_PATH}`;

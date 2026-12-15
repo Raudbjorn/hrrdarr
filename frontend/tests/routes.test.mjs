@@ -51,6 +51,22 @@ test('normalization: trailing slash, query, case sensitivity',()=>{
   assert.deepEqual(parseHash('#/settings/%74ags'),{kind:'view',view:'tags'});
 });
 
+test('deep links retain the domain, safe ID or receipt identity without segment injection',()=>{
+  for(const [domain,path] of [['tv','tv/series'],['movies','movies']]) {
+    assert.deepEqual(parseHash(`#/${path}`),{kind:'collection',domain});
+    assert.deepEqual(parseHash(`#/${path}/%31`),{kind:'detail',domain,id:1});
+    assert.deepEqual(parseHash(`#/add/${domain}`),{kind:'add',domain});
+    for(const invalid of ['0','01','-1','1.0','1e2','9007199254740992','1%2F2','1%00','1/2']) {
+      assert.equal(parseHash(`#/${path}/${invalid}`).kind,'not-found',invalid);
+    }
+  }
+  const id='2c4c6bd4-f9e4-4cf9-836c-4af99fe19da7';
+  assert.deepEqual(parseHash(`#/activity/queue/receipts/${id}`),{kind:'receipt',id});
+  for(const invalid of ['1',id+'a',id.replace('-',''),id+'%2Fmore','not-a-receipt']) {
+    assert.equal(parseHash(`#/activity/queue/receipts/${invalid}`).kind,'not-found');
+  }
+});
+
 test('unknown paths are not-found with a display path',()=>{
   assert.deepEqual(parseHash('#/nope'),{kind:'not-found',path:'/nope'});
   assert.deepEqual(parseHash('#/settings/nope/deeper'),{kind:'not-found',path:'/settings/nope/deeper'});

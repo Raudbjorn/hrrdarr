@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process fake HDBits and Nyaa servers on 127.0.0.1:0 only; never a live tracker.
 // Drives the real ProviderPanel against real provider endpoints for the tracker indexers.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -39,7 +40,7 @@ const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 const secrets=[PASSKEY,COOKIE];
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const text=await response.text();if(secrets.some(s=>text.includes(s)))leaks.push(new URL(response.url()).pathname);}catch{}});
-const nav=page.getByRole('navigation',{name:'Workspace'}),editor=page.getByRole('article',{name:'Provider editor'});
+const editor=page.getByRole('article',{name:'Provider editor'});
 async function screenshot(name){const path=join(screenshotDirectory,`tracker-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!secrets.some(s=>text.includes(s)),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
@@ -47,12 +48,12 @@ async function ready(locator){await locator.waitFor();await until(()=>locator.is
 const SELECTS=new Set(['Provider type','Credential action']);
 const field=label=>SELECTS.has(label)?editor.getByLabel(new RegExp(`^${label}`)):editor.getByLabel(label,{exact:true});
 async function newProvider(type,name,endpoint){
- await nav.getByRole('button',{name:'Providers',exact:true}).click();
+ await navigate(page, 'Providers');
  await ready(page.getByRole('button',{name:'New provider',exact:true}));await page.getByRole('button',{name:'New provider',exact:true}).click();
  await field('Provider type').selectOption(type);await field('Name').fill(name);await field('Endpoint').fill(endpoint);
 }
 async function save(){
- const button=editor.getByRole('button',{name:'Save provider',exact:true});await ready(button);
+ const button=editor.getByRole('button',{name:'Save disabled',exact:true});await ready(button);
  const saved=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/providers');
  await button.click();const response=await saved;assert.equal(response.status(),201,await response.text());
  await ready(field('Name'));return response.json();
@@ -78,7 +79,7 @@ try{
  await field('Credential action').selectOption('replace');await field('Username').fill(USER);await field('Passkey').fill(PASSKEY);
  await screenshot('hdbits-draft');
  const hd=await save();
- assert.equal(hd.settings.implementation,'hdbits');assert.equal(hd.has_credentials,true);
+ assert.equal(hd.enabled,false);assert.equal(hd.settings.implementation,'hdbits');assert.equal(hd.has_credentials,true);
  const stored=await api('get',`/api/v1/providers/${hd.id}`);
  assert.equal(stored.settings.movies.minimum_seeders,5);assert.deepEqual(stored.settings.movies.categories,[1]);assert.equal(stored.settings.tv.minimum_seeders??null,null);
  assert.equal(await editor.getByLabel('Passkey',{exact:true}).count(),0,'Passkey must not be prefilled after save');

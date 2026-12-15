@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {eligibleInteractiveIndexer,parseParameters,trackerCredentials,trackerDraft,trackerScope,TRACKERS,isTrackerImplementation,clientAttemptLabel,eligibleDownloadClient,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,matchesPendingProvider,mergeProviderPages,normalizeUrlBase,parseTransmissionEndpoint,protocolOf,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,validTransmissionCategory,validTransmissionDirectory} from '../src/lib/provider-draft.ts';
+import {eligibleInteractiveIndexer,parseParameters,trackerCredentials,trackerDraft,trackerScope,TRACKERS,isTrackerImplementation,clientAttemptLabel,eligibleDownloadClient,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,matchesPendingProvider,mergeProviderPages,normalizeUrlBase,parseTransmissionEndpoint,protocolOf,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,validTransmissionCategory,validTransmissionDirectory,FEED_INFO,feedScope,scopeSummary,clientBinding,backoffSummary} from '../src/lib/provider-draft.ts';
 test('provider selections survive loading another page',()=>{
  const first={id:'indexer',revision:1,name:'Indexer',enabled:true,priority:1,has_credentials:true,settings:{implementation:'torznab',endpoint:'http://x',tv:{enable_automatic_search:true},movies:null}};
  const second={id:'client',revision:1,name:'Client',enabled:true,priority:1,has_credentials:true,settings:{implementation:'qbittorrent',endpoint:'http://x',tv:{category:'tv'},movies:null}};
@@ -8,6 +8,38 @@ test('provider selections survive loading another page',()=>{
  const after=mergeProviderPages(known, [second]);
  assert.deepEqual(after.map(provider=>provider.id),['indexer','client']);
  assert.equal(after.find(provider=>provider.id==='indexer'),first);
+});
+test('a re-read drops stale draft bindings but never silently clears a saved preference',()=>{
+ const chosen={id:'chosen',revision:1,enabled:true,settings:{implementation:'qbittorrent',tv:{category:'shows'},movies:null}};
+ const next=mergeProviderPages([chosen],[{...chosen,id:'other'}]);
+ assert.equal(clientBinding('chosen',null,next,'tv','torznab'),'chosen');
+ for(const clients of [[],mergeProviderPages(next,[{...chosen,enabled:false,revision:2}]),[{...chosen,settings:{...chosen.settings,tv:null}}],[{...chosen,settings:{...chosen.settings,implementation:'sabnzbd'}}]]){
+  assert.equal(clientBinding('chosen',null,clients,'tv','torznab'),null);
+  assert.equal(clientBinding('chosen','original',clients,'tv','torznab'),'original');
+  assert.equal(clientBinding('chosen','chosen',clients,'tv','torznab'),'chosen');
+  assert.equal(clientBinding(null,'chosen',clients,'tv','torznab'),null);
+ }
+});
+test('eligibility describes saved policy, not test success or the other domain',()=>{
+ const indexer={enabled:true,test_status:'success',settings:{implementation:'torznab',tv:{enable_rss:false,enable_automatic_search:true,enable_interactive_search:false,categories:[5030],anime_categories:[5070],download_client_id:'tv-id'},movies:null}};
+ const tv=scopeSummary(indexer,'tv');
+ assert.match(tv,/automatic search/i);assert.doesNotMatch(tv,/interactive search|RSS/i);
+ assert.match(tv,/5030/);assert.match(tv,/5070/);assert.match(tv,/tv-id/);
+ assert.match(scopeSummary(indexer,'movies'),/not configured/i);
+ assert.match(scopeSummary({...indexer,enabled:false},'tv'),/disabled/i);
+ assert.match(scopeSummary({...indexer,settings:{...indexer.settings,tv:{...indexer.settings.tv,enable_automatic_search:false}}},'tv'),/no operations/i);
+ const client={enabled:true,settings:{implementation:'transmission',tv:{placement:{strategy:'category',category:'shows'}},movies:{placement:{strategy:'directory',directory:'/downloads/films'}}}};
+ assert.match(scopeSummary(client,'tv'),/shows/);assert.doesNotMatch(scopeSummary(client,'tv'),/films/);
+ assert.match(scopeSummary(client,'movies'),/\/downloads\/films/);
+});
+test('domain backoff summaries never attribute a stale or unrelated health issue to a provider',()=>{
+ const check=(scope,check_key,evaluation='current')=>({identity:{scope,check_key},evaluation});
+ const client=check('tv','download_client_backoff'),movies=check('movies','download_client_backoff'),indexer=check('tv','indexer_status');
+ const snapshot={checks:[client,movies,indexer],issues:[{identity:client.identity,message:'One of two clients delayed.'},{identity:movies.identity,message:'Movie issue'},{identity:indexer.identity,message:'Indexer issue'}]};
+ assert.equal(backoffSummary(snapshot,'tv',true),'One of two clients delayed.');
+ assert.match(backoffSummary({...snapshot,checks:[{...client,evaluation:'stale'}]},'tv',true),/not current/i);
+ assert.match(backoffSummary({...snapshot,issues:[]},'tv',true),/no .*reported/i);
+ assert.match(backoffSummary(snapshot,'tv',false),/not current/i);
 });
 test('unknown creation adoption compares all submitted public settings without equating unrelated records',()=>{
  const pending={name:'shared',enabled:true,priority:3,settings:{implementation:'qbittorrent',endpoint:'http://127.0.0.1:1234',tv:{category:'tv'},movies:{category:'movies'}}};
@@ -211,11 +243,21 @@ test('tracker scopes resolve the operation policy for the shared RSS and search 
  assert.equal(eligibleDownloadClient(client('qbittorrent'),'tv','nyaa'),true);
 });
 
+test('generic RSS sends only feed scope keys, never tracker search, category or binding fields',()=>{
+ const draft=trackerDraft({enable_rss:false,minimum_seeders:0},FEED_INFO);
+ assert.equal(draft.interactive,false);assert.equal(draft.automatic,false);
+ assert.deepEqual(feedScope({...draft,automatic:true,interactive:true,categories:'2'}),{scope:{enable_rss:false,minimum_seeders:0}});
+ assert.deepEqual(feedScope({...draft,rss:true,minimum:''}),{scope:{enable_rss:true,minimum_seeders:null}});
+ assert.deepEqual(feedScope({...draft,minimum:'1000000'}),{scope:{enable_rss:false,minimum_seeders:1000000}});
+ for(const minimum of ['-1','1000001','1.5'])assert.ok('problem' in feedScope({...draft,minimum}));
+ assert.deepEqual(trackerCredentials(FEED_INFO,{cookie:'uid=7',tvParameters:'kind=tv',movieParameters:'kind=films'}),{credentials:{kind:'feed',cookie:'uid=7',tv_parameters:[{name:'kind',value:'tv'}],movie_parameters:[{name:'kind',value:'films'}]}});
+ assert.equal(eligibleInteractiveIndexer({enabled:true,settings:{implementation:'torrentrss',tv:{enable_rss:true},movies:null}},'tv'),false);
+});
 test('tracker drafts validate scopes before anything is sent',()=>{
  const hdbits=TRACKERS.hdbits,nyaa=TRACKERS.nyaa,ipt=TRACKERS.iptorrents;
  const draft=(over={})=>({rss:true,automatic:true,interactive:true,minimum:'',categories:'',...over});
  assert.deepEqual(trackerScope(draft({minimum:'5',categories:'2, 7'}),hdbits),{scope:{enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,minimum_seeders:5,categories:[2,7]}});
- for(const bad of [{minimum:'-1'},{minimum:'1000001'},{minimum:'x'},{categories:'0'},{categories:'2,2'},{categories:'a'}])assert.ok('problem' in trackerScope(draft(bad),hdbits),JSON.stringify(bad));
+ for(const bad of [{minimum:'-1'},{minimum:'1000001'},{minimum:'x'},{categories:'0'},{categories:'1000001'},{categories:'1,1'},{categories:'a'}])assert.ok('problem' in trackerScope(draft(bad),hdbits),JSON.stringify(bad));
  assert.ok('problem' in trackerScope(draft({categories:'1'}),nyaa),'categories only where the tracker has them');
  // An RSS-only tracker can never send a search flag, whatever the draft says.
  assert.deepEqual(trackerScope(draft(),ipt),{scope:{enable_rss:true,enable_automatic_search:false,enable_interactive_search:false,minimum_seeders:null,categories:[]}});
@@ -265,4 +307,19 @@ test('feed parameters require equals except for IPTorrents numeric category flag
  for(const text of ['token','48abc'])assert.equal(parseParameters(text,true),null);
  const secrets={apiKey:'',username:'',password:'',cookie:'',tvParameters:'token',movieParameters:''};
  for(const kind of ['nyaa','fanzub','iptorrents'])assert.ok('problem' in trackerCredentials(TRACKERS[kind],secrets));
+});
+
+test('replacement credentials skip disabled feed drafts without clearing them',()=>{
+ const retained={apiKey:'',username:'',password:'',cookie:'',tvParameters:'token',movieParameters:'key=x'};
+ for(const tv of [false,true]){
+  const draft=tv?{...retained,tvParameters:'key=x',movieParameters:'token'}:retained;
+  const enabled={tv,movies:!tv};
+  const active=[{name:'key',value:'x'}];
+  // Hidden invalid lines do not block replacement. Hidden valid lines cannot leak into it either.
+  for(const hidden of ['token','other=secret']){
+   const input={...draft,[tv?'movieParameters':'tvParameters']:hidden};
+   assert.deepEqual(trackerCredentials(FEED_INFO,input,enabled),{credentials:{kind:'feed',tv_parameters:tv?active:[],movie_parameters:tv?[]:active}});
+  }
+  assert.ok('problem' in trackerCredentials(FEED_INFO,draft,{tv:true,movies:true}));
+ }
 });

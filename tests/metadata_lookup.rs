@@ -247,6 +247,368 @@ async fn count(c: &libsql::Connection, table: &str) -> i64 {
 }
 
 #[tokio::test]
+async fn selected_add_validates_the_scoped_folder_before_creation_without_changing_declarations() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let scratch = Scratch::new();
+    let tv = scratch.0.join("tv");
+    let movies = scratch.0.join("movies");
+    let outside = scratch.0.join("tv-other");
+    for root in [&tv, &movies, &outside] {
+        std::fs::create_dir(root).unwrap();
+    }
+    std::fs::create_dir(tv.join("existing")).unwrap();
+    std::fs::create_dir(tv.join("denied")).unwrap();
+    std::fs::create_dir(movies.join("nested")).unwrap();
+    std::fs::write(tv.join("file"), b"keep").unwrap();
+    symlink(&outside, tv.join("link")).unwrap();
+    symlink(&tv, scratch.0.join("alias")).unwrap();
+    let db = Arc::new(
+        Database::open_local(scratch.0.join("library.db"))
+            .await
+            .unwrap(),
+    );
+    let c = db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES (1,'tv',?),(2,'movies',?),(3,'tv',?)",
+        [
+            tv.to_str().unwrap(),
+            movies.to_str().unwrap(),
+            scratch.0.join("alias").to_str().unwrap(),
+        ],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'tv','TV'),(2,'movies','Films')",
+        (),
+    )
+    .await
+    .unwrap();
+    let mock = Arc::new(Mock::default());
+    let (origin, upstream) = serve(
+        Router::new()
+            .route("/shows/en/{id}", get(tv_detail))
+            .route("/movie/{id}", get(movie_detail))
+            .with_state(mock.clone()),
+    )
+    .await;
+    let metadata = Arc::new(
+        hrrdarr::metadata::MetadataClient::with_origins(
+            &format!("{origin}/"),
+            &format!("{origin}/"),
+        )
+        .unwrap(),
+    );
+    let (base, server) =
+        serve(library::router(db.clone()).merge(library::metadata_router(db, metadata))).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let series = "/api/v1/tv/series/lookup";
+    let film = "/api/v1/movies/lookup";
+    let add = |root, path: PathBuf, create| {
+        json!({
+            "tvdb_id":101, "path":path, "root_folder_id":root, "create_folder":create
+        })
+    };
+    std::fs::set_permissions(tv.join("denied"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Some privileged test runners can still open a mode-000 directory. Do not
+    // submit a valid addition in that case, since it would consume the fixture.
+    match std::fs::read_dir(tv.join("denied")) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let (status, error) = request(
+                &client,
+                &base,
+                "POST",
+                series,
+                Some(add(1, tv.join("denied"), false)),
+            )
+            .await;
+            assert_eq!(status, 422);
+            assert_eq!(error["error"]["code"], "library_folder_unavailable");
+            assert!(!error.to_string().contains(scratch.0.to_str().unwrap()));
+        }
+        Err(e) => panic!("permission probe failed: {e}"),
+        Ok(_) => eprintln!("permission denial unavailable for this process"),
+    }
+    for (route, body, status, code) in [
+        (
+            series,
+            add(1, tv.join("missing"), false),
+            422,
+            "library_folder_missing",
+        ),
+        (
+            series,
+            add(1, tv.join("unknown/child"), true),
+            422,
+            "library_folder_unavailable",
+        ),
+        (
+            series,
+            add(1, tv.join("file"), true),
+            422,
+            "library_folder_unavailable",
+        ),
+        (
+            series,
+            add(1, tv.join("link"), true),
+            422,
+            "library_folder_unavailable",
+        ),
+        (
+            series,
+            add(1, tv.join("link/escape"), true),
+            422,
+            "library_folder_unavailable",
+        ),
+        (
+            series,
+            add(3, scratch.0.join("alias/escape"), true),
+            422,
+            "library_folder_unavailable",
+        ),
+        (series, add(1, tv.clone(), true), 400, "invalid_request"),
+        (
+            series,
+            add(1, outside.join("prefix"), true),
+            400,
+            "invalid_request",
+        ),
+        (
+            series,
+            add(1, tv.join("../escape"), true),
+            400,
+            "invalid_request",
+        ),
+        (
+            series,
+            add(2, movies.join("wrong"), true),
+            404,
+            "root_not_found",
+        ),
+        (
+            series,
+            add(99, tv.join("unknown"), true),
+            404,
+            "root_not_found",
+        ),
+        (
+            series,
+            add(0, tv.join("unknown"), true),
+            400,
+            "invalid_request",
+        ),
+        (
+            series,
+            json!({"tvdb_id":101,"path":tv.join("missing"),"create_folder":true}),
+            400,
+            "invalid_request",
+        ),
+        (
+            series,
+            json!({"tvdb_id":101,"path":tv.join("missing"),"root_folder_id":null}),
+            400,
+            "invalid_request",
+        ),
+        (
+            film,
+            json!({"tmdb_id":101,"path":tv.join("wrong"),"root_folder_id":1,"create_folder":true}),
+            404,
+            "root_not_found",
+        ),
+    ] {
+        let (actual, error) = request(&client, &base, "POST", route, Some(body.clone())).await;
+        assert_eq!(actual, status, "{body}: {error}");
+        assert_eq!(error["error"]["code"], code, "{body}: {error}");
+        assert!(!error.to_string().contains(scratch.0.to_str().unwrap()));
+    }
+    std::fs::set_permissions(tv.join("denied"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(mock.requests.lock().unwrap().is_empty());
+    assert_eq!(count(&c, "series").await, 0);
+    assert_eq!(count(&c, "movies").await, 0);
+    for path in [
+        tv.join("missing"),
+        tv.join("unknown"),
+        tv.join("escape"),
+        outside.join("escape"),
+        outside.join("prefix"),
+        movies.join("wrong"),
+        tv.join("wrong"),
+        scratch.0.join("escape"),
+    ] {
+        assert!(!path.exists(), "{path:?}");
+    }
+    assert_eq!(std::fs::read(tv.join("file")).unwrap(), b"keep");
+
+    // A conflicting movie declaration owns its (not yet created) path across both domains.
+    let (status, _) = request(
+        &client,
+        &base,
+        "POST",
+        "/api/v1/movies",
+        Some(json!({
+            "title":"Other","tmdb_id":777,"path":tv.join("occupied")
+        })),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, error) = request(
+        &client,
+        &base,
+        "POST",
+        series,
+        Some(add(1, tv.join("occupied"), true)),
+    )
+    .await;
+    assert_eq!(status, 409, "{error}");
+    assert_eq!(error["error"]["code"], "library_conflict");
+    assert!(!tv.join("occupied").exists());
+    let mut invalid = add(1, tv.join("bad-profile"), true);
+    invalid["settings"] = json!({"quality_profile_id":2});
+    assert_eq!(
+        request(&client, &base, "POST", series, Some(invalid))
+            .await
+            .0,
+        400
+    );
+    assert!(!tv.join("bad-profile").exists());
+    let mut existing = add(1, tv.join("existing"), false);
+    existing["settings"] = json!({"quality_profile_id":1,"monitored":false});
+    let (status, item) = request(&client, &base, "POST", series, Some(existing)).await;
+    assert_eq!(status, 201, "{item}");
+    assert_eq!(item["settings"]["quality_profile_id"], 1);
+    assert_eq!(item["monitored"], false);
+    for id in [101, 202] {
+        // 101 duplicates the owner, 202 duplicates external episodes on a different owner.
+        let mut duplicate = add(1, tv.join("duplicate"), true);
+        duplicate["tvdb_id"] = json!(id);
+        assert_eq!(
+            request(&client, &base, "POST", series, Some(duplicate))
+                .await
+                .0,
+            409
+        );
+        assert!(!tv.join("duplicate").exists());
+    }
+    let leaf = movies.join("nested/Movie");
+    let payload = json!({"tmdb_id":101,"root_folder_id":2,"create_folder":true,
+        "path":format!("{}//nested/Movie/",movies.display()),"settings":{"quality_profile_id":2}});
+    let (status, item) = request(&client, &base, "POST", film, Some(payload)).await;
+    assert_eq!(status, 201, "{item}");
+    assert_eq!(item["path"], leaf.to_str().unwrap());
+    assert_eq!(item["settings"]["quality_profile_id"], 2);
+    assert!(leaf.is_dir());
+    let declared = tv.join("declaration-only");
+    let (status, item) = request(
+        &client,
+        &base,
+        "POST",
+        series,
+        Some(json!({"tvdb_id":303,"path":declared})),
+    )
+    .await;
+    assert_eq!(status, 201, "{item}");
+    assert!(!declared.exists());
+    assert_eq!(count(&c, "series").await, 2);
+    assert_eq!(count(&c, "movies").await, 2);
+    server.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn lookup_does_not_create_under_a_reassigned_or_replaced_root() {
+    let scratch = Scratch::new();
+    let root = scratch.0.join("root");
+    std::fs::create_dir(&root).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES (1,'tv',?)",
+        [root.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    let replace = root.clone();
+    let parent = scratch.0.clone();
+    let writer = c.clone();
+    let (origin, upstream) = serve(
+        Router::new()
+            .route(
+                "/shows/en/101",
+                get(move || {
+                    let writer = writer.clone();
+                    let parent = parent.clone();
+                    async move {
+                        // The target is still under this path. Checking containment alone is not a fence.
+                        writer
+                            .execute(
+                                "UPDATE root_folders SET path=? WHERE id=1",
+                                [parent.to_str().unwrap()],
+                            )
+                            .await
+                            .unwrap();
+                        Json(show())
+                    }
+                }),
+            )
+            .route(
+                "/shows/en/202",
+                get(move || {
+                    let replace = replace.clone();
+                    async move {
+                        std::fs::rename(&replace, replace.with_file_name("retired")).unwrap();
+                        std::fs::create_dir(&replace).unwrap();
+                        let mut body = show();
+                        body["tvdbId"] = json!(202);
+                        Json(body)
+                    }
+                }),
+            ),
+    )
+    .await;
+    let metadata = Arc::new(
+        hrrdarr::metadata::MetadataClient::with_origins(
+            &format!("{origin}/"),
+            &format!("{origin}/"),
+        )
+        .unwrap(),
+    );
+    let (base, server) = serve(library::metadata_router(db, metadata)).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    for id in [101, 202] {
+        c.execute(
+            "UPDATE root_folders SET path=? WHERE id=1",
+            [root.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        let (status, error) = request(
+            &client,
+            &base,
+            "POST",
+            "/api/v1/tv/series/lookup",
+            Some(json!({
+                "tvdb_id":id,"path":root.join("leaf"),"root_folder_id":1,"create_folder":true
+            })),
+        )
+        .await;
+        assert_eq!(status, 409, "{error}");
+        assert!(!root.join("leaf").exists());
+        assert!(!scratch.0.join("retired/leaf").exists());
+        assert_eq!(count(&c, "series").await, 0);
+    }
+    server.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
 async fn lookup_selected_add_and_safe_import_create_both_domain_targets() {
     let scratch = Scratch::new();
     let mock = Arc::new(Mock::default());

@@ -144,6 +144,22 @@ async fn native_lookup_classification_and_both_media_inventories_use_only_scratc
         assert_eq!(code, 200);
         assert_eq!(body["type"], expected);
     }
+    // Add requires a real directory even where the generic picker infers folder intent.
+    for (path, expected) in [
+        ("root/A", 200),
+        ("root/absent/", 503),
+        ("root/Movie.MKV", 503),
+        ("root/link.mkv", 503),
+    ] {
+        let (code, _) = get(
+            &client,
+            &base,
+            "/type",
+            &[("path", &s.path(path)), ("require_directory", "true")],
+        )
+        .await;
+        assert_eq!(code, expected, "{path}");
+    }
     for (domain, count) in [("tv", 3), ("movies", 4)] {
         let (code, body) = get(
             &client,

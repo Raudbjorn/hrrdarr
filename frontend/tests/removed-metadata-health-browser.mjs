@@ -1,5 +1,6 @@
 // Real owned metadata404 -> persisted lifecycle -> Health API/UI -> restoration. No overlays.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 // Reasoning: 0080 registers root_folder and mount_read_only per domain plus movies collection_root_folder, so scoped registries differ (tv 14, movies 15).
 const scopedChecks=domain=>domain==='tv'?14:15;
@@ -20,7 +21,7 @@ const collection=domain=>domain==='tv'?'/api/v1/tv/series':'/api/v1/movies';
 const removed=s=>s.issues.find(i=>i.identity.check_key==='removed_metadata');
 async function add(domain){
  const title=domain==='tv'?'Fixture series':'Fixture movie';
- await page.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
+ await page.getByRole('navigation',{name:'Library type',exact:true}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
  await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();
  await page.getByLabel('Search catalogue').fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
  await page.getByRole('button',{name:new RegExp(title+' .*')}).click();
@@ -52,7 +53,7 @@ try{
  await mode(0);await page.goto(origin);const owners={tv:await add('tv'),movies:await add('movies')};
  // Valid response establishes a harmless literal markup title before actual provider disappearance.
  await mode(5);for(const domain of ['tv','movies'])await metadataRefresh(domain,owners[domain].id,'succeeded');
- await page.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Health',exact:true}).click();await idle();
+ await navigate(page, 'Health');await idle();
  for(const domain of ['tv','movies'])assert.equal(removed(await run(domain)),undefined);
  await mode(4);for(const domain of ['tv','movies'])await metadataRefresh(domain,owners[domain].id,'failed');
  for(const domain of ['tv','movies']){

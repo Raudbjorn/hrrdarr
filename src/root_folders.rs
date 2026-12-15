@@ -59,6 +59,8 @@ pub struct RootInput {
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct RootQuery {
+    #[ts(optional)]
+    pub path: Option<String>,
     #[serde(default = "default_limit")]
     #[ts(as = "Option<u16>", optional)]
     pub limit: u16,
@@ -353,6 +355,11 @@ async fn list(
     query: std::result::Result<Query<RootQuery>, QueryRejection>,
 ) -> Result<Json<ApiPage<RootFolder>>> {
     let q = query.map_err(|_| bad())?.0;
+    let path = q
+        .path
+        .as_deref()
+        .map(|p| crate::library::normalized_path(p).ok_or_else(bad))
+        .transpose()?;
     if !(1..=100).contains(&q.limit) {
         return Err(bad());
     }
@@ -363,8 +370,8 @@ async fn list(
     let tx = c.transaction().await?;
     let total = tx
         .query(
-            "SELECT count(*) FROM root_folders WHERE media_type=?",
-            [domain_name(media)],
+            "SELECT count(*) FROM root_folders WHERE media_type=?1 AND (?2 IS NULL OR path=?2)",
+            params![domain_name(media), path.clone()],
         )
         .await?
         .next()
@@ -373,8 +380,8 @@ async fn list(
         .get(0)?;
     let mut rows = tx
         .query(
-            "SELECT id,path FROM root_folders WHERE media_type=? ORDER BY id LIMIT ? OFFSET ?",
-            params![domain_name(media), i64::from(q.limit), i64::from(q.offset)],
+            "SELECT id,path FROM root_folders WHERE media_type=?1 AND (?2 IS NULL OR path=?2) ORDER BY id LIMIT ?3 OFFSET ?4",
+            params![domain_name(media),path,i64::from(q.limit), i64::from(q.offset)],
         )
         .await?;
     let mut roots = Vec::new();

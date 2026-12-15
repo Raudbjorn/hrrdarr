@@ -150,6 +150,26 @@ async fn scoped_root_http_observations_and_config_only_deletion() -> Result<(), 
         assert_eq!(status, 200);
         assert_eq!(page["total"], 1);
         assert_eq!(page["items"][0]["id"], id);
+        // Recover by the exact normalized key in a single snapshot. The sibling domain
+        // can have the same path, and a prefix is never a match.
+        for (suffix, expected) in [("//", 1), ("/not-a-root", 0)] {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("path", &format!("{}{suffix}", root.display()))
+                .finish();
+            let (status, page) = request(
+                &client,
+                &base,
+                "GET",
+                &format!("/{domain}/root-folders?{query}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(page["total"], expected);
+            if expected == 1 {
+                assert_eq!(page["items"][0]["id"], id);
+            }
+        }
     }
     assert_ne!(ids[0], ids[1]);
     assert_eq!(
@@ -166,6 +186,7 @@ async fn scoped_root_http_observations_and_config_only_deletion() -> Result<(), 
     );
     for path in [
         "/tv/root-folders?unknown=1",
+        "/tv/root-folders?path=/bad/../path",
         "/tv/root-folders?limit=0",
         "/tv/root-folders/0",
         "/tv/root-folders/abc",

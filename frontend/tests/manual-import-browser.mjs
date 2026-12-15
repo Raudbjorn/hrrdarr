@@ -5,6 +5,7 @@
 // exercise history pruning, or hold unchanged real GET responses to expose read races.
 // File failures/recovery and every admitted command are real.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {constants} from 'node:fs';
 import {copyFile, mkdir, readFile, realpath, rename, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
@@ -37,7 +38,6 @@ await page.route('**/*',route=>{
 });
 const COMMANDS='/api/v1/manual-import/commands', RECONCILE=`${COMMANDS}/reconcile`;
 const KEY='hrrdarr.import.collection.v2';
-const workspace=page.getByRole('navigation',{name:'Workspace'});
 const domains=page.getByRole('navigation',{name:'Library type'});
 const manual=page.getByRole('region',{name:'Manual import',exact:true});
 const files=page.getByRole('region',{name:'File metadata',exact:true});
@@ -67,16 +67,16 @@ async function until(read,predicate,label,timeout=30000){
 }
 async function ready(control){await control.waitFor();await until(()=>control.isEnabled(),Boolean,'Control did not become enabled');}
 async function check(){const button=manual.getByRole('button',{name:'Check status',exact:true});await ready(button);await button.click();await ready(button);}
-async function reload(){allowUnload=true;try{await page.reload();await manual.waitFor();}finally{allowUnload=false;}}
+async function reload(){allowUnload=true;try{await page.reload();await page.locator('details > summary').filter({hasText:/^Manual import$/}).click();await manual.waitFor();}finally{allowUnload=false;}}
 async function choose(domain,title,episodeTitle=null){
-  await workspace.getByRole('button',{name:'Library',exact:true}).click();
+  await navigate(page, 'Library');
   await domains.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
   await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^${title}`)}).click();
   await detail.getByRole('heading',{name:title,exact:true}).waitFor();
   if(episodeTitle)await detail.getByRole('button',{name:`Import ${episodeTitle}`,exact:true}).click();
 }
 async function add(domain,title,directory,query='Fixture'){
-  await workspace.getByRole('button',{name:'Library',exact:true}).click();
+  await navigate(page, 'Library');
   await domains.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
   await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();
   await page.getByLabel('Search catalogue',{exact:true}).fill(query);
@@ -196,7 +196,7 @@ async function resumeFailure(failure){
 }
 
 try{
-  await page.goto(origin);
+  await page.goto(origin);await page.locator('details > summary').filter({hasText:/^Manual import$/}).click();
   assert.equal(await page.evaluate(()=>localStorage.getItem('hrrdarr.import.receipt.v1')),null,'Use a fresh browser context');
   const tv=await add('tv','Fixture series',join(scratch,'tv'));
   const episodes=(await get(`/api/v1/episodes?series_id=${tv.id}`)).items;assert.equal(episodes.length,2,'Use fresh metadata mode0');
@@ -218,8 +218,8 @@ try{
   const originalTv=await readFile(tvSource),originalMovie=await readFile(movieEntry.request.source);
   await absent(tvDestination);await absent(movieEntry.request.destination);
   const beforeNav=writes().length;
-  await workspace.getByRole('button',{name:'Health',exact:true}).click();
-  await workspace.getByRole('button',{name:'Library',exact:true}).click();
+  await navigate(page, 'Health');
+  await navigate(page, 'Library');
   assert.equal((await receipt()).entries.length,2);assert.equal(writes().length,beforeNav,'Workspace navigation never authorizes imports');
 
   const batch=await queuedSelection([tvEntry.operationId,movieEntry.operationId],'high');
@@ -270,10 +270,10 @@ try{
     assert.equal(started.status(),204,'Fixture must provide the opt-in start-command-worker endpoint');
     assert.equal((await page.request.post(origin+'/api/fixture/start-command-worker')).status(),409,'Worker starts only once');
     const beforeHidden=writes().length;
-    await workspace.getByRole('button',{name:'Health',exact:true}).click();
+    await navigate(page, 'Health');
     await waitComplete(tvEntry.operationId);await waitComplete(movieEntry.operationId);
     assert.equal(writes().length,beforeHidden,'Hidden completion does not cause browser authorization');
-    await workspace.getByRole('button',{name:'Library',exact:true}).click();await check();
+    await navigate(page, 'Library');await check();
     selectionGate.release();
     await detail.getByRole('heading',{name:'Fixture series',exact:true}).waitFor();
     await detail.getByText(/^1 associated files · /).waitFor();

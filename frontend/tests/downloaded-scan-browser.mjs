@@ -4,6 +4,7 @@
 // produced by the real backend. One disclosed seed: the fixture hook stores an observed tracked
 // receipt (no download client is contacted), then the tracked scan, handback and successor are real.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const { launchChromium } = await import('./playwright.mjs');
@@ -21,13 +22,13 @@ page.on('request',request=>{
  else if(request.method()==='POST'&&url.pathname.endsWith('/resume'))resumeBodies.push(request.postDataJSON());
  else if(request.method()==='GET')scanReads.push(url.pathname);
 });
-const nav=page.getByRole('navigation',{name:'Workspace'}),panel=page.getByRole('region',{name:'Scan downloaded files',exact:true});
+const panel=page.getByRole('region',{name:'Scan downloaded files',exact:true});
 const detail=panel.getByRole('article',{name:'Scan detail',exact:true}),pathInput=panel.getByLabel('Downloaded file or folder',{exact:true});
 const scanButton=panel.getByRole('button',{name:'Scan and import',exact:true}),libraryDetail=page.getByRole('article',{name:'Library detail'});
 async function api(method,path,data,status=200){const response=await page.request[method](`${origin}${path}`,data===undefined?{}:{data});assert.equal(response.status(),status,`${method} ${path}: ${await response.text()}`);return status===204?null:response.json();}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(150);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
 const libraryPath=domain=>domain==='tv'?'/api/v1/tv/series':'/api/v1/movies';
-async function libraryType(domain){await nav.getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();}
+async function libraryType(domain){await navigate(page, 'Library');await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();}
 async function addLibrary(domain){
  await libraryType(domain);await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();
  await page.getByLabel('Search catalogue',{exact:true}).fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
@@ -47,10 +48,10 @@ const entry=name=>detail.getByRole('article',{name:`Entry ${name}`,exact:true});
 const escape=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const pendingStored=()=>page.evaluate(key=>localStorage.getItem(key),KEY);
 try {
- await page.goto(origin);
+ await page.goto(origin);await page.locator('details > summary').filter({hasText:/^Downloaded scan$/}).click();
  // Loading and navigating never authorizes a scan.
  await panel.getByText('No TV scans yet.',{exact:true}).waitFor();
- await nav.getByRole('button',{name:'Activity',exact:true}).click();await nav.getByRole('button',{name:'Library',exact:true}).click();
+ await navigate(page, 'Queue');await navigate(page, 'Library');
  assert.equal(scanPosts.length,0);
  const movie=await addLibrary('movies');const series=await addLibrary('tv');
 
@@ -100,6 +101,8 @@ try {
  const postsBeforeReload=scanPosts.length;assert.equal(postsBeforeReload,2);
  await page.reload();
  await until(pendingStored,value=>value===null,'Reload did not reconcile the retained identity');
+ // Readback is automatic; inspecting the reconciled scan is an explicit Library action.
+ await page.locator('details > summary').filter({hasText:/^Downloaded scan$/}).click();
  await panel.getByText('A retained scan request was found on the server.',{exact:true}).waitFor();
  assert.ok(scanReads.includes(`/api/v1/movies/downloaded-scan-commands/${lostBody.id}`),'Readback used the same ID');
  assert.equal(scanPosts.length,postsBeforeReload,'Reconciliation never re-sends the POST');
@@ -110,7 +113,8 @@ try {
  await entry(movieFile).getByText(`${join(movieRoot,movieFile)} (copy)`,{exact:true}).waitFor();
  assert.ok(existsSync(join(movieRoot,movieFile)));
  await until(async()=>(await api('get',`/api/v1/movies/${movie.id}`)).statistics.file_count,count=>count===1,'Movie file was not associated');
- await page.getByRole('complementary',{name:'Library collection'}).getByText('1 files',{exact:true}).waitFor();
+ // The count and monitoring status share a row. Require the imported movie, not an unrelated count.
+ await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:/^Fixture movie.*\b1 file\b/}).waitFor();
 
  // 4. Zero-import outcomes stay successful commands with visible reasons; keyboard submission.
  await libraryType('tv');await panel.getByRole('heading',{name:'New TV scan',exact:true}).waitFor();
@@ -190,7 +194,7 @@ try {
  const seeded=await api('post','/api/fixture/tracked-scan-receipt',{series_id:series.id});
  const trackedFolder=join(sources,'tracked','Fixture.series.S01E03.1080p.WEB-DL'),trackedFile='Fixture.series.S01E03.1080p.WEB-DL.flv';
  const trackedIdentity={provider_id:seeded.provider_id,remote_id:seeded.remote_id};
- await page.reload();await libraryType('tv');await panel.getByRole('heading',{name:'New TV scan',exact:true}).waitFor();
+ await page.reload();await page.locator('details > summary').filter({hasText:/^Downloaded scan$/}).click();await libraryType('tv');await panel.getByRole('heading',{name:'New TV scan',exact:true}).waitFor();
  await setForm(trackedFolder,'copy');
  await panel.getByLabel('Download ID',{exact:true}).isDisabled().then(disabled=>assert.ok(disabled,'Download ID needs a chosen client'));
  await panel.getByLabel('Scan tracked client',{exact:true}).selectOption({label:'Tracked client'});
@@ -205,7 +209,7 @@ try {
  await detail.getByText('Incomplete: 0 of 1 covered; the download stays blocked.',{exact:true}).waitFor();
  const remaining=detail.getByRole('button',{name:'Scan remaining files',exact:true});await remaining.waitFor();
  // Activity: the scan-reserved receipt offers no singleton retry and links back to its scan.
- await nav.getByRole('button',{name:'Activity',exact:true}).click();
+ await navigate(page, 'Queue');
  await page.getByRole('region',{name:'Activity',exact:true}).getByLabel('Download client').selectOption(seeded.provider_id);
  const processing=page.getByRole('region',{name:'Completed downloads',exact:true});
  await processing.getByText(`Episode ${seeded.episode_id}: blocked`,{exact:true}).waitFor();
@@ -233,8 +237,8 @@ try {
  assert.equal(await remaining.count(),0,'A continued scan offers no second successor');
 
  // 8. List rediscovery and mobile layout without storage: the parent list comes from the API.
- await page.evaluate(key=>localStorage.removeItem(key),KEY);await page.setViewportSize({width:390,height:844});await page.reload();
- await nav.getByRole('button',{name:'Library',exact:true}).click();
+ await page.evaluate(key=>localStorage.removeItem(key),KEY);await page.setViewportSize({width:390,height:844});await page.reload();await page.locator('details > summary').filter({hasText:/^Downloaded scan$/}).click();
+ await navigate(page, 'Library');
  await until(()=>panel.getByRole('listitem').filter({has:page.getByRole('button',{name:new RegExp(`^${escape(recoveryFolder)}`)})}).count(),n=>n===1,'Parent not rediscovered from the list');
  assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'Scan panel overflows on mobile');
  // Reasoning: step 7 adds exactly two explicit POSTs (the tracked scan and its reviewed successor).

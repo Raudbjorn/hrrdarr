@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).hostname,'127.0.0.1');
 const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(15000);
 let acceptDialogs=true;page.on('dialog',dialog=>acceptDialogs?dialog.accept():dialog.dismiss());
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
-const nav=page.getByRole('navigation',{name:'Workspace'}),panel=page.getByRole('region',{name:'Import policy',exact:true});
+const panel=page.getByRole('region',{name:'Import policy',exact:true});
 const save=panel.getByRole('button',{name:'Save import policy',exact:true}),reload=panel.getByRole('button',{name:'Reload import policy',exact:true});
 const minimum=panel.getByLabel('Minimum free space (MiB)',{exact:true}),folders=panel.getByLabel('Download-client working folder prefixes',{exact:true}),skip=panel.getByLabel('Skip free-space check when importing',{exact:true});
 async function read(domain){const response=await page.request.get(`${origin}/api/v1/${domain}/import-policy`);assert.equal(response.status(),200);return response.json();}
 async function ready(){await page.waitForFunction(()=>{const fieldset=document.querySelector('section[aria-label="Import policy"] fieldset');return fieldset&&!fieldset.disabled;});}
 try {
-  await page.goto(origin);await nav.getByRole('button',{name:'Media management',exact:true}).click();await ready();
+  await page.goto(origin);await navigate(page, 'Media management');await ready();
   await panel.getByText('Import workers do not use these settings yet',{exact:false}).waitFor();
   for(const domain of ['tv','movies']) {
     if(domain==='movies'){await panel.getByRole('button',{name:'Movies',exact:true}).click();await ready();}
@@ -21,7 +22,7 @@ try {
     assert.equal(await folders.inputValue(),'unsaved literal||prefix');
     assert.equal(await panel.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).getAttribute('aria-pressed'),'true');
     acceptDialogs=true;
-    await nav.getByRole('button',{name:'Library',exact:true}).click();await nav.getByRole('button',{name:'Media management',exact:true}).click();assert.equal(await folders.inputValue(),'unsaved literal||prefix');
+    await navigate(page, 'Library');await navigate(page, 'Media management');assert.equal(await folders.inputValue(),'unsaved literal||prefix');
     await minimum.fill('99');assert.equal(await minimum.evaluate(input=>input.checkValidity()),false);
     await minimum.fill('2147483648');assert.equal(await minimum.evaluate(input=>input.checkValidity()),false);
     const freeSpace=domain==='tv'?100:2147483647;
@@ -47,7 +48,7 @@ try {
     const held=new Promise(resolve=>captured=resolve);
     await page.route(pattern,route=>route.request().method()==='PUT'?captured(route):route.continue());
     await folders.fill('committed||literal ');await save.click();const route=await held;
-    await nav.getByRole('button',{name:'Library',exact:true}).click();await nav.getByRole('button',{name:'Media management',exact:true}).click();assert.equal(await save.isDisabled(),true);
+    await navigate(page, 'Library');await navigate(page, 'Media management');assert.equal(await save.isDisabled(),true);
     const committed=await route.fetch();assert.equal(committed.status(),200);await route.abort('failed');await panel.getByText('Write outcome unknown.',{exact:false}).waitFor();assert.equal(await folders.inputValue(),'committed||literal ');assert.equal(await save.isDisabled(),true);
     assert.equal(await panel.getByRole('button',{name:domain==='tv'?'Movies':'TV',exact:true}).isDisabled(),true);
     await page.unroute(pattern);

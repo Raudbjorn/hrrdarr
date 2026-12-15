@@ -6,6 +6,7 @@
 // fixture that library-browser.mjs already ran against -- it adds a series/movie whose path can
 // overlap these seeded subfolders and every create below would then hit a real path conflict.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL;
@@ -32,7 +33,7 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 
 await page.goto(origin);
-await page.getByRole('button', { name: 'Import existing', exact: true }).click();
+await navigate(page, 'Import existing');
 const panel = page.getByRole('region', { name: 'Import existing library' });
 await panel.getByRole('heading', { name: 'Import existing library' }).waitFor();
 
@@ -85,8 +86,8 @@ assert.ok(tvRoot.unmapped_folders.some(f => f.name === 'Second Fixture Show'), '
 assert.ok(!tvRoot.unmapped_folders.some(f => f.name === 'Fixture Import Show'), 'Succeeded folder must no longer be unmapped on disk');
 
 // --- Movies: single clean match, confirms the movie-domain path end to end ---
-await page.getByRole('button', { name: 'Library', exact: true }).click();
-await page.getByRole('button', { name: 'Import existing', exact: true }).click();
+await navigate(page, 'Library');
+await navigate(page, 'Import existing');
 await panel.getByRole('button', { name: 'Movies', exact: true }).click();
 await addAndSelectRoot(moviePath);
 await panel.getByRole('heading', { name: moviePath, exact: true }).waitFor();

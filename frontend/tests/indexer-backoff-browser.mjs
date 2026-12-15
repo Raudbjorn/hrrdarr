@@ -1,5 +1,6 @@
 // Owned loopback HTTP failure -> persisted backoff -> Health UI -> saved-Test recovery. No overlays.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 // Reasoning: 0080 registers root_folder and mount_read_only per domain plus movies collection_root_folder, so scoped registries differ (tv 14, movies 15).
 const scopedChecks=domain=>domain==='tv'?14:15;
@@ -9,13 +10,13 @@ const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
-const nav=page.getByRole('navigation',{name:'Workspace'}),editor=page.getByRole('article',{name:'Provider editor'}),health=page.getByRole('region',{name:'Health',exact:true});
+const editor=page.getByRole('article',{name:'Provider editor'}),health=page.getByRole('region',{name:'Health',exact:true});
 async function get(path){const response=await page.request.get(origin+path,{timeout:10000});assert.equal(response.status(),200,await response.text());return response.json();}
 async function until(read,accept,label){const end=Date.now()+25000;while(Date.now()<end){const value=await read();if(accept(value))return value;await page.waitForTimeout(100);}assert.fail(label);}
 async function mode(value){assert.equal((await page.request.post(`${remote}/fixture-indexer-mode?mode=${value}`,{timeout:10000})).status(),204);}
 async function idle(){await until(()=>health.getAttribute('aria-busy'),value=>value==='false','Health read did not finish');}
 async function edit(provider){
- await nav.getByRole('button',{name:'Providers',exact:true}).click();
+ await navigate(page, 'Providers');
  const list=page.getByRole('complementary',{name:'Saved providers'});
  await list.getByRole('button',{name:'Refresh providers',exact:true}).click();
  await list.getByRole('button',{name:new RegExp(`^${provider.name} `)}).click();
@@ -32,7 +33,7 @@ async function testSaved(provider,success){
  await until(()=>editor.getByRole('button',{name:'Test saved provider',exact:true}).isEnabled(),Boolean,'Saved Test readback incomplete');
 }
 async function runHealth(domain){
- await nav.getByRole('button',{name:'Health',exact:true}).click();await idle();
+ await navigate(page, 'Health');await idle();
  await health.getByLabel('Health scope').selectOption(domain);await idle();
  await until(()=>get('/api/v1/health'),s=>!s.active_command,'Prior health work did not settle');
  await health.getByRole('button',{name:'Refresh health',exact:true}).click();await idle();

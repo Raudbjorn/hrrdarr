@@ -51,6 +51,16 @@ try{
  await configure(true,'{Edition Tags}');assert.equal((await reload()).status(),200);
  await panel.getByText('This file cannot produce a safe name from the naming pattern.',{exact:true}).waitFor();await panel.getByText('1 files considered; 0 unchanged; 1 unavailable.',{exact:true}).waitFor();
  await configure(true,'{Movie Title}');await reload();await panel.getByText('Preview Film.mkv',{exact:true}).waitFor();
+ // A preview did not save the availability draft. Declining the owner change must
+ // retain both that draft and its original bookmark before we explicitly discard it.
+ const draftUrl=page.url();
+ const discard=[];
+ page.once('dialog',dialog=>{discard.push(dialog.message());return dialog.dismiss();});
+ await collection.getByRole('button',{name:/^Unchanged Preview/}).click();
+ assert.deepEqual(discard,['Discard unsaved library settings?']);
+ assert.equal(page.url(),draftUrl);
+ assert.equal(await detail.getByLabel('Minimum availability',{exact:true}).inputValue(),'announced');
+ page.once('dialog',dialog=>dialog.accept());
  // Natural unchanged results are separate from a movie with no file.
  await configure(true,'Exact');await choose('Unchanged Preview');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('No filename changes.',{exact:true}).waitFor();await panel.getByText('1 files considered; 1 unchanged; 0 unavailable.',{exact:true}).waitFor();
  await configure(true,'{Movie Title}');

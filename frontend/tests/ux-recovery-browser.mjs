@@ -7,6 +7,7 @@
 // at the browser network boundary against a mock; they exercise the real rendered components,
 // not real server commits or filesystem checks.
 import assert from 'node:assert/strict';
+import { navigate, workspaceLink } from './workspace.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -205,8 +206,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
   await page.route((u) => new URL(u).pathname.startsWith('/api/'), handle);
-  const nav = page.getByRole('navigation', { name: 'Workspace' });
-  const go = (label) => nav.getByRole('button', { name: label, exact: true }).click();
+  const go = (label) => navigate(page, label);
   const settle = () => page.waitForTimeout(REQUEST_SETTLE_MS);
   const focused = (control) => control.and(page.locator(':focus')).waitFor({ state: 'attached' });
 
@@ -330,6 +330,28 @@ try {
   const reloadNotif = notif.getByRole('button', { name: 'Reload notifications', exact: true });
   const notifSave = notif.getByRole('button', { name: 'Save', exact: true });
   await notif.getByText('grab (tv): delivered, 1 attempt').waitFor();
+
+  step('Workspace links and the settings index preserve focus, titles and browser history');
+  const mainHeading = page.getByRole('heading', { level: 1 });
+  const currentPage = async (label, hash) => {
+    await page.waitForURL(origin + '/' + hash);
+    await workspaceLink(page, label).and(page.locator('[aria-current="page"]')).waitFor();
+    await focused(mainHeading);
+    assert.equal(await mainHeading.count(), 1);
+    return page.title();
+  };
+  assert.equal(await workspaceLink(page, 'Connect').getAttribute('aria-current'), 'page');
+  const connectTitle = await page.title();
+  await go('Settings');
+  const settingsTitle = await currentPage('Settings', '#/settings');
+  assert.notEqual(settingsTitle, connectTitle);
+  await page.getByRole('navigation', { name: 'Settings sections', exact: true })
+    .getByRole('link', { name: 'Connect', exact: true }).press('Enter');
+  assert.equal(await currentPage('Connect', '#/settings/connect'), connectTitle);
+  await page.goBack();
+  assert.equal(await currentPage('Settings', '#/settings'), settingsTitle);
+  await page.goForward();
+  assert.equal(await currentPage('Connect', '#/settings/connect'), connectTitle);
 
   step('#53 a definite rejection stays recoverable without a lock');
   await notif.getByLabel('Add notification').selectOption('webhook');
@@ -849,6 +871,18 @@ try {
   await importer.getByRole('alert').filter({ hasText: 'invalid API response.' }).waitFor();
   await focused(retryRoots);
   assert.equal(tvReads() - beforeCorrection, 2, 'only one correction is allowed');
+
+  step('Phone Workspace starts collapsed and closes after following a link');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const closedWorkspace = page.locator('details:not([open]) > summary').filter({ hasText: /^\s*Workspace\s*$/ });
+  await closedWorkspace.waitFor();
+  assert.equal(await workspaceLink(page, 'Settings').isVisible(), false);
+  const beforeNavigation = writes.length;
+  await go('Settings');
+  await page.getByRole('navigation', { name: 'Settings sections', exact: true }).waitFor();
+  await closedWorkspace.waitFor();
+  await focused(mainHeading);
+  assert.equal(writes.length, beforeNavigation, 'Navigating must never submit a form');
 
   const unexpectedWrites = unknown.filter((u) => !u.startsWith('GET '));
   assert.deepEqual(unexpectedWrites, [], 'no unmocked writes');

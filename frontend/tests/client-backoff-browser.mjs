@@ -1,5 +1,6 @@
 // Real owned client failures/recovery. Clock aging and pending automatic commands are explicit fixture seeds; no UI overlays.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 // Reasoning: 0080 registers root_folder and mount_read_only per domain plus movies collection_root_folder, so scoped registries differ (tv 14, movies 15).
 const scopedChecks=domain=>domain==='tv'?14:15;
@@ -8,14 +9,14 @@ for(const value of [origin,remote])assert.equal(new URL(value).hostname,'127.0.0
 const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
-const nav=page.getByRole('navigation',{name:'Workspace'}),health=page.getByRole('region',{name:'Health',exact:true}),activity=page.getByRole('region',{name:'Activity',exact:true}),editor=page.getByRole('article',{name:'Provider editor'});
+const health=page.getByRole('region',{name:'Health',exact:true}),activity=page.getByRole('region',{name:'Activity',exact:true}),editor=page.getByRole('article',{name:'Provider editor'});
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});assert.equal(r.status(),status,await r.text());return status===204?null:r.json();}
 const get=path=>api('get',path);
 async function until(read,accept,label){const end=Date.now()+25000;while(Date.now()<end){const value=await read();if(accept(value))return value;await page.waitForTimeout(100);}assert.fail(label);}
 const idle=region=>until(()=>region.getAttribute('aria-busy'),v=>v==='false','Panel readback incomplete');
 const mode=async value=>assert.equal((await page.request.post(`${remote}/fixture-mode?mode=${value}`,{timeout:10000})).status(),204);
 async function testSaved(provider,success){
- await nav.getByRole('button',{name:'Providers',exact:true}).click();const list=page.getByRole('complementary',{name:'Saved providers'});
+ await navigate(page, 'Providers');const list=page.getByRole('complementary',{name:'Saved providers'});
  await list.getByRole('button',{name:'Refresh providers',exact:true}).click();await list.getByRole('button',{name:new RegExp(`^${provider.name} `)}).click();
  await editor.getByRole('heading',{name:provider.name,exact:true}).waitFor();
  const response=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/v1/providers/${provider.id}/test`&&r.request().method()==='POST');
@@ -23,7 +24,7 @@ async function testSaved(provider,success){
  await until(()=>editor.getByRole('button',{name:'Test saved provider',exact:true}).isEnabled(),Boolean,'Test readback incomplete');
 }
 async function healthFor(domain){
- await nav.getByRole('button',{name:'Health',exact:true}).click();await idle(health);await health.getByLabel('Health scope').selectOption(domain);await idle(health);
+ await navigate(page, 'Health');await idle(health);await health.getByLabel('Health scope').selectOption(domain);await idle(health);
  const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/health/commands'&&r.request().method()==='POST');
  await health.getByRole('button',{name:`Run ${domain} health checks`,exact:true}).click();const reply=await response;assert.equal(reply.status(),202);const admission=await reply.json();// Reasoning: migration 0053 added remote_path_mapping, so each domain registers 11 checks.
 assert.equal(admission.selection.length,scopedChecks(domain)); // Reasoning: 0080 adds root_folder and mount_read_only per domain and movies-only collection_root_folder (tv 12 -> 14, movies 12 -> 15).
@@ -59,7 +60,7 @@ try{
  const before={tv:await command(pending.tv),movies:await command(pending.movies),schedules:await get('/api/v1/download-refresh/schedules'),observations:await observations(),state:await state()};
  assert.ok(before.observations.length<256,'Fixture observation capacity must remain unsaturated');
  for(const domain of ['tv','movies']){assert.equal(before[domain].origin,'automatic');assert.equal(before[domain].manual_bypass,false);assert.equal(before[domain].attempts,0);assert.equal(before[domain].suppression_reason,'download_client_backoff');}
- await nav.getByRole('button',{name:'Activity',exact:true}).click();await idle(activity);
+ await navigate(page, 'Queue');await idle(activity);
  await activity.getByLabel(/^Download client/).selectOption(provider.id);await idle(activity);
  for(const domain of ['tv','movies']){
   await activity.getByLabel(/^Refresh media/).selectOption(domain);await idle(activity);

@@ -1,5 +1,6 @@
 // Opt-in real browser regression. Requires the owned library_ui_fixture and Vite proxy.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import { readFile, stat } from 'node:fs/promises';
 const { launchChromium } = await import('./playwright.mjs');
 const origin = process.env.UI_URL;
@@ -8,6 +9,7 @@ assert.ok(origin && scratch, 'Set UI_URL and UI_SCRATCH from your owned fixture'
 assert.equal(new URL(origin).hostname, '127.0.0.1');
 const browser = await launchChromium();
 const page = await browser.newPage();
+const libraryType = page.getByRole('navigation', {name:'Library type', exact:true});
 page.setDefaultTimeout(10000);
 page.on('dialog', dialog=>dialog.accept());
 const errors = [];
@@ -26,17 +28,118 @@ async function waitForCommand(route, id, status, recordsRemoved) {
   }
   assert.fail(`Command ${id} did not reach ${status}: ${JSON.stringify(last)}`);
 }
-async function add(domain, title, path, query = 'Fixture') {
-  await page.getByRole('button', {name: domain === 'tv' ? 'TV' : 'Movies', exact:true}).click();
-  await page.getByRole('button', {name: domain === 'tv' ? 'Add series' : 'Add movie', exact:true}).click();
+async function submit(button, pathname, status = 201) {
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === pathname),
+    button.click(),
+  ]);
+  assert.equal(response.status(), status, await response.text());
+  return response.json();
+}
+
+async function webProfile(domain, reviewOnly = false) {
+  await navigate(page, 'Profiles');
+  await page.getByRole('navigation',{name:'Profile sections'}).getByRole('button',{name:'Quality profiles'}).click();
+  const panel = page.getByRole('region',{name:'Quality profiles',exact:true});
+  await panel.getByRole('button',{name:domain === 'tv' ? 'TV' : 'Movies',exact:true}).click();
+  await panel.getByRole('button',{name:'New profile',exact:true}).click();
+  await panel.getByLabel('Profile name',{exact:true}).fill(`Browser ${domain} ${reviewOnly ? 'review' : 'WEB'}`);
+  for (const quality of reviewOnly ? ['WEBDL-1080p'] : ['WEBDL-720p','WEBDL-1080p']) {
+    await panel.getByLabel(`Allow ${quality}`,{exact:true}).check();
+    if (!reviewOnly) await panel.getByLabel(`${quality} minimum size`,{exact:true}).fill('0');
+  }
+  await panel.getByLabel('Quality cutoff',{exact:true}).selectOption({label:'WEB 1080p'});
+  await panel.getByLabel('Allow upgrades',{exact:true}).check();
+  if (domain === 'movies') await panel.getByLabel('Movie language').selectOption({label:'Original'});
+  const profile = await submit(panel.getByRole('button',{name:'Save profile',exact:true}), `/api/v1/${domain}/quality-profiles`);
+  await panel.getByText('Profile saved.',{exact:true}).waitFor();
+  return profile;
+}
+
+async function add(domain, title, path, setup, query = 'Fixture', create = false) {
+  const tv = domain === 'tv';
+  const collection = tv ? '/api/v1/tv/series' : '/api/v1/movies';
+  const lookup = `${collection}/lookup`;
+  const profile = setup?.profile ?? await webProfile(domain);
+  await navigate(page, 'Library');
+  await libraryType.getByRole('button',{name:tv ? 'TV' : 'Movies',exact:true}).click();
+  await page.getByRole('button', {name:tv ? 'Add series' : 'Add movie',exact:true}).click();
   await page.getByLabel('Search catalogue').fill(query);
   await page.getByRole('button', {name:'Search', exact:true}).click();
   await page.getByRole('button', {name:new RegExp(title+' .*')} ).click();
-  await page.getByLabel('Existing library directory').fill(path);
-  await page.getByRole('button', {name:'Add to library', exact:true}).click();
-  await page.getByRole('article').getByRole('heading', {name:title, exact:true}).waitFor();
+  const directory = page.getByLabel('Existing library directory',{exact:true});
+  const save = page.getByRole('button', {name:'Add to library',exact:true});
+  let root = setup?.root;
+  if (!root) {
+    await page.getByLabel('Library root path',{exact:true}).fill(scratch);
+    root = await submit(page.getByRole('button',{name:'Save library root',exact:true}), `/api/v1/${domain}/root-folders`);
+    assert.equal(root.media_type, domain);
+    assert.equal(root.path, scratch);
+  }
+  const roots = page.getByRole('combobox',{name:'Library root',exact:true});
+  if (await roots.inputValue() !== String(root.id)) await roots.selectOption(String(root.id));
+  await page.getByRole('combobox',{name:'Quality profile for new title',exact:true}).selectOption(String(profile.id));
+  await page.getByLabel('Monitor new title',{exact:true}).check();
+  const createFolder = page.getByLabel('Create folder if missing',{exact:true});
+  await createFolder.setChecked(create);
+  if (create) await assert.rejects(stat(path), {code:'ENOENT'});
+  if (!setup && tv) {
+    const missing = `${scratch}/missing-series`;
+    await directory.fill(missing);
+    const rejected = await submit(save,lookup,422);
+    assert.equal(rejected.error.code, 'library_folder_missing');
+    await page.getByRole('alert').filter({hasText:rejected.error.message}).waitFor();
+    await assert.rejects(stat(missing), {code:'ENOENT'});
+    assert.equal((await (await page.request.get(`${origin}${collection}`)).json()).total, 0);
+  }
+  await directory.fill(path);
+  if (!setup) {
+    // TV is offline before delivery. For movies only the successful response is lost.
+    let writes = 0;
+    await page.route(`**${lookup}`, async route => {
+      writes++;
+      if (!tv) assert.equal((await route.fetch()).status(), 201);
+      await route.abort('internetdisconnected');
+    });
+    await save.click();
+    await page.getByRole('alert').filter({hasText:'Add outcome unknown.'}).waitFor();
+    assert.equal(await save.isDisabled(), true);
+    await page.getByRole('button',{name:'Check creation outcome',exact:true}).click();
+    await page.getByRole('status').filter({hasText:tv ? 'No matching library item found.' : 'Existing library item loaded.'}).waitFor();
+    assert.equal(writes, 1, 'Checking an uncertain add must not replay it');
+    await page.unroute(`**${lookup}`);
+    if (tv) assert.equal(await directory.inputValue(), path, 'Offline reconciliation must retain the chosen directory');
+  }
+  if (setup || tv) await submit(save,lookup);
+  const detail = page.getByRole('article',{name:'Library detail'});
+  await detail.getByRole('heading',{name:title,exact:true}).waitFor();
+  const result = await page.request.get(`${origin}${collection}?${new URLSearchParams({path})}`);
+  assert.equal(result.status(), 200);
+  const records = await result.json();
+  assert.equal(records.total, 1);
+  const [item] = records.items;
+  assert.equal(item.media_type, domain);
+  assert.equal(item.title, title);
+  assert.equal(item.path, path);
+  assert.equal(item.settings.quality_profile_id, profile.id);
+  assert.equal(item.monitored, true);
+  assert.ok((await stat(path)).isDirectory());
+  const hash = `#/${tv ? 'tv/series' : 'movies'}/${item.id}`;
+  assert.equal(new URL(page.url()).hash, hash);
+  if (!setup) {
+    await page.reload();
+    await detail.getByRole('heading',{name:title,exact:true}).waitFor();
+    await detail.getByText(path,{exact:true}).waitFor();
+    assert.equal(new URL(page.url()).hash, hash);
+  }
+  return {item, profile, root};
 }
 const manual = page.getByRole('region', {name:'Manual import', exact:true});
+async function openManualImport() {
+  const closed = page.locator('details:not([open]) > summary').filter({hasText:/^Manual import$/});
+  await manual.or(closed).filter({visible:true}).waitFor();
+  if (await closed.isVisible()) await closed.click();
+}
 const manualRow = id => manual.getByRole('article').filter({has:page.getByText(id,{exact:true})});
 async function receipt(id) {
   await page.waitForFunction(id => {
@@ -57,6 +160,7 @@ async function actualOperation(entry) {
   return operation;
 }
 async function prepare(source, destination) {
+  await openManualImport();
   await manual.getByLabel('Source file', {exact:true}).fill(source);
   await manual.getByLabel('Destination file', {exact:true}).fill(destination);
   await manual.getByRole('button', {name:'Preview import', exact:true}).click();
@@ -64,29 +168,83 @@ async function prepare(source, destination) {
   await manualRow(entry.operationId).getByRole('button', {name:'Execute import', exact:true}).waitFor();
   return entry;
 }
+async function fillProvider(type, name, endpoint) {
+  await page.getByRole('button',{name:'New provider',exact:true}).click();
+  const editor = page.getByRole('article',{name:'Provider editor'});
+  await editor.getByLabel('Provider type').selectOption(type);
+  await editor.getByLabel('Name',{exact:true}).fill(name);
+  await editor.getByLabel('Endpoint',{exact:true}).fill(endpoint);
+  await editor.getByLabel('TV scope',{exact:true}).check();
+  await editor.getByLabel('Movie scope',{exact:true}).check();
+  if (type === 'qbittorrent') {
+    await editor.getByLabel('TV download category').fill('tv');
+    await editor.getByLabel('Movie download category').fill('movies');
+  } else {
+    await editor.getByLabel('TV categories',{exact:true}).fill('5030');
+    await editor.getByLabel('Anime categories',{exact:true}).fill('5070');
+    await editor.getByLabel('Movie categories',{exact:true}).fill('2000');
+  }
+  await editor.getByText('New provider: disabled until saved and enabled.',{exact:true}).waitFor();
+  return editor;
+}
+
+async function credentials(type, value) {
+  const editor = page.getByRole('article',{name:'Provider editor'});
+  await editor.getByLabel('Credential action').selectOption('replace');
+  if (type === 'qbittorrent') {
+    await editor.getByLabel('Username',{exact:true}).fill('fixture-user');
+    await editor.getByLabel('Password',{exact:true}).fill(value);
+  } else await editor.getByLabel('API key',{exact:true}).fill(value);
+}
+
 async function verifyProviders() {
   const providerOrigin=process.env.UI_PROVIDER_ORIGIN;
   assert.ok(providerOrigin,'Set UI_PROVIDER_ORIGIN from the owned fixture');
   assert.equal(new URL(providerOrigin).hostname,'127.0.0.1');
-  await page.getByRole('button',{name:'Providers',exact:true}).click();
+  await page.route('**/api/v1/providers?*', route => route.abort('internetdisconnected'));
+  await navigate(page, 'Providers');
+  const list=page.getByRole('complementary',{name:'Saved providers'});
+  await list.getByRole('alert').waitFor();
+  await page.unroute('**/api/v1/providers?*');
+  await list.getByRole('button',{name:'Retry providers',exact:true}).click();
+  await list.getByText(/No providers yet/).waitFor();
   const editor=page.getByRole('article',{name:'Provider editor'});
   const saved=async(name)=>{const response=await page.request.get(`${origin}/api/v1/providers`);assert.equal(response.status(),200);return (await response.json()).items.find(p=>p.name===name);};
-  const save=async()=>{await page.getByRole('button',{name:'Save provider',exact:true}).click();await page.getByRole('button',{name:'Test saved provider',exact:true}).waitFor();await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Test saved provider')?.disabled);};
-  const credentials=async(type,value)=>{await page.getByLabel('Credential action').selectOption('replace');if(type==='qbittorrent'){await page.getByLabel('Username',{exact:true}).fill('fixture-user');await page.getByLabel('Password',{exact:true}).fill(value);}else{await page.getByLabel('API key',{exact:true}).fill(value);}};
+  const save=async()=>{await page.getByRole('button',{name:'Save disabled',exact:true}).click();await page.getByRole('button',{name:'Test saved provider',exact:true}).waitFor();await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Test saved provider')?.disabled);};
   const tested=async(success)=>{await page.getByRole('button',{name:'Test saved provider',exact:true}).click();await editor.getByText(new RegExp('Saved test: '+(success?'success':'failure'))).waitFor();if(success)await editor.getByText(/Tested revision .*tv, movies/).waitFor();};
   for(const type of ['torznab','newznab','qbittorrent']) {
     const name=`Browser ${type}`;
-    await page.getByRole('button',{name:'New provider',exact:true}).click();
-    await page.getByLabel('Provider type').selectOption(type);
-    await page.getByLabel('Name',{exact:true}).fill(name);
-    await page.getByLabel('Endpoint',{exact:true}).fill(type==='qbittorrent'?providerOrigin:`${providerOrigin}/${type}`);
-    await page.getByLabel('TV scope',{exact:true}).check();await page.getByLabel('Movie scope',{exact:true}).check();
-    if(type==='qbittorrent'){await page.getByLabel('TV download category').fill('tv');await page.getByLabel('Movie download category').fill('movies');}
-    else{await page.getByLabel('TV categories',{exact:true}).fill('5030');await page.getByLabel('Anime categories',{exact:true}).fill('5070');await page.getByLabel('Movie categories',{exact:true}).fill('2000');}
+    await fillProvider(type,name,type==='qbittorrent'?providerOrigin:`${providerOrigin}/${type}`);
+    if (type === 'torznab') {
+      await credentials(type,'fixture-good');
+      const categories = editor.getByLabel('Movie categories',{exact:true});
+      await categories.fill('2999');
+      const rejected = await submit(editor.getByRole('button',{name:'Test draft',exact:true}), '/api/v1/providers/test-draft', 422);
+      assert.equal(rejected.error.code, 'unsupported');
+      await page.getByRole('alert').filter({hasText:/advertises the selected categories/}).waitFor();
+      assert.equal(await saved(name), undefined, 'A failed category probe must not save the draft');
+      await categories.fill('2000');
+    }
+    if (type === 'qbittorrent') {
+      await credentials(type,'fixture-good');
+      const draft = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/providers/test-draft');
+      await editor.getByRole('button',{name:'Test draft',exact:true}).click();
+      const probe = await draft;
+      assert.equal(probe.status(),200);
+      const {source,config} = probe.request().postDataJSON();
+      assert.equal(source,null);
+      assert.equal(config.enabled,false);
+      assert.equal(config.name,name);
+      await page.getByText('Draft test passed. No settings were saved or enabled.',{exact:true}).waitFor();
+      assert.equal(await saved(name),undefined,'A successful draft test must not create the client');
+      assert.ok(await editor.getByLabel('Password',{exact:true}).inputValue() === 'fixture-good','Draft test discarded the unsaved password');
+    }
     await credentials(type,'fixture-bad');await save();await tested(false);
     assert.equal(await editor.locator('input[type=password]').count(),0,'Saved secrets must be cleared');
     await credentials(type,'fixture-good');await save();await tested(true);
+    await editor.getByText('Saved status: Disabled.',{exact:true}).waitFor();
     const before=await saved(name);assert.equal(before.has_credentials,true);
+    assert.equal(before.enabled,false,'A successful saved test must not activate the provider');
     // Independent real API writer adds hidden settings/private bundle to this UI-created record.
     const update={revision:before.revision,name:before.name,enabled:before.enabled,priority:before.priority,settings:before.settings};
     if(type==='qbittorrent'){update.settings.tv.initial_state='forced';update.settings.movies.content_layout='subfolder';}
@@ -99,13 +257,13 @@ async function verifyProviders() {
     // Blurring Priority must not remove test results mid-click and move Save away from the pointer.
     const [staleReply] = await Promise.all([
       page.waitForResponse(reply => reply.request().method() === 'PUT' && new URL(reply.url()).pathname === `/api/v1/providers/${before.id}`),
-      page.getByRole('button',{name:'Save provider',exact:true}).click(),
+      page.getByRole('button',{name:'Save disabled',exact:true}).click(),
     ]);
     assert.equal(staleReply.request().postDataJSON().revision, before.revision);
     assert.equal(staleReply.status(), 409, 'The stale editor must receive a revision conflict');
     assert.equal((await staleReply.json()).error.code, 'provider_revision_conflict');
     await page.getByRole('alert').filter({hasText:/changed|revision|conflict/i}).waitFor();
-    assert.equal(await page.getByRole('button',{name:'Save provider',exact:true}).isDisabled(),true);
+    for (const name of ['Save disabled','Save and enable']) assert.equal(await editor.getByRole('button',{name,exact:true}).isDisabled(),true);
     await page.getByRole('button',{name:'Reload saved provider',exact:true}).click();
     await page.getByLabel('Priority',{exact:true}).fill('3');await save();await tested(true);
     const retained=await saved(name);assert.equal(retained.priority,3);assert.deepEqual(retained.settings,update.settings);assert.equal(retained.has_credentials,true);
@@ -119,7 +277,7 @@ async function verifyProviders() {
     assert.equal((await saved(name)).has_credentials,true);
     assert.doesNotMatch(await page.locator('body').innerText(),/fixture-(good|replacement|bad)|PRIVATE_FIXTURE/);
     assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/fixture-(good|replacement|bad)|private_tv|private_movie/);
-    await page.reload();await page.getByRole('button',{name:'Providers',exact:true}).click();
+    await page.reload();await navigate(page, 'Providers');
     await page.getByRole('button',{name:new RegExp(name+' ')}).click();
     await editor.getByText(/Saved test: success/).waitFor();
     assert.equal(await editor.locator('input[type=password]').count(),0);
@@ -127,17 +285,32 @@ async function verifyProviders() {
   }
 }
 
+async function activateProvider(name) {
+  const editor=page.getByRole('article',{name:'Provider editor'});
+  await editor.getByRole('heading',{name,exact:true}).waitFor();
+  await editor.getByText('Saved status: Disabled.',{exact:true}).waitFor();
+  const update=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname.startsWith('/api/v1/providers/'));
+  await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
+  assert.equal((await update).status(),200);
+  await editor.getByText('Saved status: Enabled.',{exact:true}).waitFor();
+  await editor.getByRole('button',{name:'Test saved provider',exact:true}).and(page.locator(':enabled')).waitFor();
+  const response=await page.request.get(`${origin}/api/v1/providers`);
+  assert.equal(response.status(),200);
+  const provider=(await response.json()).items.find(p=>p.name===name);
+  assert.equal(provider.enabled,true);
+  assert.equal(provider.has_credentials,true,'Activation must retain saved credentials');
+  return provider;
+}
+
 async function verifyReleaseSearch() {
-  const providers=(await (await page.request.get(`${origin}/api/v1/providers`)).json()).items;
-  let indexer=providers.find(p=>p.name==='Browser torznab');
-  const enabled=await page.request.put(`${origin}/api/v1/providers/${indexer.id}`,{data:{revision:indexer.revision,name:indexer.name,enabled:true,priority:indexer.priority,settings:indexer.settings}});
-  assert.equal(enabled.status(),200);indexer=await enabled.json();
+  await navigate(page, 'Providers');
+  await page.getByRole('complementary',{name:'Saved providers'}).getByRole('button',{name:/^Browser torznab /}).click();
+  const indexer=await activateProvider('Browser torznab');
   for(const domain of ['tv','movies']){
-    const profileResponse=await page.request.post(`${origin}/api/v1/${domain}/quality-profiles`,{data:{name:`Browser ${domain} WEB`,items:[{kind:'quality',quality_id:3,allowed:true}],policy:{upgrade_allowed:true,cutoff:{kind:'quality',quality_id:3},min_format_score:0,cutoff_format_score:0,min_upgrade_format_score:1,language_id:domain==='movies'?-2:null,format_items:[]}}});
-    assert.equal(profileResponse.status(),201,await profileResponse.text());const profile=await profileResponse.json();
-    await page.getByRole('button',{name:'Library',exact:true}).click();
-    await page.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
-    await page.getByRole('button',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'}.*1 files`)}).click();
+    const profile=await webProfile(domain,true);
+    await navigate(page, 'Library');
+    await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
+    await page.getByRole('button',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'}.*\\b1 file\\b`)}).click();
     await page.getByText('Library settings',{exact:true}).click();
     await page.getByLabel('Quality profile',{exact:true}).selectOption(String(profile.id));
     if(domain==='tv'){await page.getByLabel('Series type',{exact:true}).selectOption('standard');await page.getByLabel('Scene numbering',{exact:true}).selectOption('false');}
@@ -148,8 +321,8 @@ async function verifyReleaseSearch() {
     const collection=domain==='tv'?'/api/v1/tv/series':'/api/v1/movies';
     const item=(await (await page.request.get(`${origin}${collection}`)).json()).items.find(i=>i.title.startsWith('Fixture'));
     assert.equal(item.settings.quality_profile_id,profile.id,'Profile selection must persist through the real library writer');
-    await page.reload();await page.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
-    await page.getByRole('button',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'}.*1 files`)}).click();
+    await page.reload();await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
+    await page.getByRole('button',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'}.*\\b1 file\\b`)}).click();
     await page.getByText('Library settings',{exact:true}).click();assert.equal(await page.getByLabel('Quality profile',{exact:true}).inputValue(),String(profile.id));
     await page.getByRole('button',{name:domain==='tv'?'Search releases for Second episode':'Search movie releases',exact:true}).click();
     const panel=page.getByRole('region',{name:'Release search'});
@@ -162,7 +335,7 @@ async function verifyReleaseSearch() {
     await panel.getByRole('button',{name:'Open background delay settings',exact:true}).click();
     const delays=page.getByRole('region',{name:'Delay profiles',exact:true});if(await delays.locator('details').getAttribute('open')===null)await delays.getByText('Compatibility minutes and availability',{exact:true}).click();
     await delays.getByLabel('Torrent delay (minutes)').fill('60');await delays.getByLabel('Usenet delay (minutes)').fill('30');
-    await delays.getByRole('button',{name:'Save release delays',exact:true}).click();await delays.getByText('Release delay settings saved.',{exact:true}).waitFor();await page.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Library',exact:true}).click();
+    await delays.getByRole('button',{name:'Save release delays',exact:true}).click();await delays.getByText('Release delay settings saved.',{exact:true}).waitFor();await navigate(page, 'Library');
     assert.deepEqual(await (await page.request.get(`${origin}/api/v1/release-policies/${domain}`)).json(),{torrent_delay_minutes:60,usenet_delay_minutes:30,availability_delay_days:0});
   }
 }
@@ -170,7 +343,7 @@ async function verifyReleaseSearch() {
 async function verifyRss() {
   const providers=(await (await page.request.get(`${origin}/api/v1/providers`)).json()).items;
   const indexer=providers.find(p=>p.name==='Browser torznab'),client=providers.find(p=>p.name==='Browser qbittorrent');
-  await page.getByRole('button',{name:'RSS',exact:true}).click();
+  await navigate(page, 'RSS');
   const panel=page.getByRole('region',{name:'RSS automation'});
   for(const domain of ['tv','movies']){
     await panel.getByLabel('RSS media').selectOption(domain);
@@ -218,7 +391,7 @@ async function verifyDownloadProcessing() {
       const old=(await (await page.request.get(`${origin}/api/v1/movies/files?movie_ids=1`)).json()).items[0];
       await expectStatus(await page.request.put(`${origin}/api/v1/movies/files/${old.id}`,{data:{quality:{quality_id:1}}}),200);
     }
-    await page.getByRole('button',{name:'RSS',exact:true}).click();
+    await navigate(page, 'RSS');
     const rss=page.getByRole('region',{name:'RSS automation'});
     await rss.getByLabel('RSS media').selectOption(domain);await rss.getByLabel('RSS indexer').selectOption(indexer.id);await rss.getByLabel('RSS download client').selectOption(client.id);
     const accepted=page.waitForResponse(r=>r.url().endsWith('/api/v1/rss/commands')&&r.request().method()==='POST');
@@ -227,7 +400,7 @@ async function verifyDownloadProcessing() {
     const receipts=await poll(async(timeout)=>(await (await page.request.get(`${origin}/api/v1/rss/candidates?media_type=${domain}`,{timeout})).json()).items,items=>items.some(r=>r.status==='observed'&&r.source.client_id===client.id),`observed ${domain} receipt`);
     const receipt=receipts.find(r=>r.status==='observed'&&r.source.client_id===client.id);
     assert.equal(receipt.target.media_type,domain);
-    await page.getByRole('button',{name:'Activity',exact:true}).click();
+    await navigate(page, 'Queue');
     await page.getByLabel('Download client').selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
     const panel=page.getByRole('region',{name:'Completed downloads',exact:true});
     await panel.getByRole('button',{name:'Save import policy',exact:true}).waitFor();
@@ -247,7 +420,7 @@ async function verifyDownloadProcessing() {
     await panel.getByRole('button',{name:`Retry processing ${receipt.id}`,exact:true}).click();
     if(domain==='tv'){
       await panel.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();assert.equal(await panel.getByRole('button',{name:`Retry processing ${receipt.id}`,exact:true}).isDisabled(),true,'An old blocked row cannot retry after accepted write with failed status readback');
-      await page.getByRole('button',{name:'Providers',exact:true}).click();assert.equal(await page.getByRole('button',{name:'New provider',exact:true}).isDisabled(),true);await page.getByRole('button',{name:'Activity',exact:true}).click();
+      await navigate(page, 'Providers');assert.equal(await page.getByRole('button',{name:'New provider',exact:true}).isDisabled(),true);await navigate(page, 'Queue');
       await page.unroute('**/api/v1/download-processing?*');await page.unroute('**/api/v1/download-processing');await panel.getByRole('button',{name:'Check processing status',exact:true}).click();await panel.getByText('Saved policy and related settings checked. Review before another action.',{exact:true}).waitFor();assert.equal(retryWrites,1);
     }
     if(domain==='movies'){
@@ -281,25 +454,49 @@ async function verifyDownloadProcessing() {
   const added=await (await page.request.get(`${providerOrigin}/fixture-completed`)).json();assert.equal(added.length,2,'Retry/recovery must not add torrents again');assert.deepEqual(added.map(r=>r.category).sort(),['movies','tv']);
 }
 
-async function verifySearchGrab() {
+async function verifySearchGrab(setup) {
   const providerOrigin=process.env.UI_PROVIDER_ORIGIN;
+  // Keep the earlier client's explicit schedule suppression and the RSS upgrade fixture independent.
+  await navigate(page,'Providers');
+  const name='Browser search qbittorrent';
+  const editor=await fillProvider('qbittorrent',name,providerOrigin);
+  await editor.getByLabel('Priority',{exact:true}).fill('3');
+  await credentials('qbittorrent','fixture-good');
+  const disabled=await submit(editor.getByRole('button',{name:'Save disabled',exact:true}),'/api/v1/providers');
+  assert.equal(disabled.enabled,false);
+  await editor.getByRole('button',{name:'Test saved provider',exact:true}).click();
+  await editor.getByText(/Saved test: success/).waitFor();
+  const client=await activateProvider(name);
+  assert.equal(client.id,disabled.id);
   assert.equal((await page.request.post(`${providerOrigin}/fixture-search`)).status(),204);
   const providers=(await (await page.request.get(`${origin}/api/v1/providers`)).json()).items;
-  const indexer=providers.find(p=>p.name==='Browser torznab'),client=providers.find(p=>p.name==='Browser default qbittorrent');
+  const indexer=providers.find(p=>p.name==='Browser torznab');
+  // Disabled peers sort before Torznab but after the client. A first-page-only picker cannot dispatch.
+  for (let i = providers.length; i <= 25; i++) {
+    const padding = await page.request.post(`${origin}/api/v1/providers`,{data:{
+      name:`Browser staged indexer ${i}`, enabled:false, priority:indexer.priority, settings:indexer.settings,
+    }});
+    assert.equal(padding.status(),201,await padding.text());
+  }
+  const saved=page.getByRole('complementary',{name:'Saved providers'});
+  await saved.getByRole('button',{name:'Refresh providers',exact:true}).click();
+  await saved.getByRole('button',{name:'Next providers',exact:true}).click();
+  await saved.getByRole('button',{name:/^Browser torznab /}).click();
+  await page.getByRole('article',{name:'Provider editor'}).getByText('Saved status: Enabled.',{exact:true}).waitFor();
   let expectedAdds=2;
   for(const domain of ['tv','movies']) {
-    const created=await page.request.post(`${origin}/api/v1/${domain}/quality-profiles`,{data:{name:`Target search ${domain}`,items:[{kind:'quality',quality_id:5,allowed:true,min_size:0},{kind:'quality',quality_id:3,allowed:true,min_size:0}],policy:{upgrade_allowed:true,cutoff:{kind:'quality',quality_id:3},min_format_score:0,cutoff_format_score:0,min_upgrade_format_score:1,language_id:domain==='movies'?-2:null,format_items:[]}}});
-    assert.equal(created.status(),201,await created.text());const profile=await created.json();
     for(const [external,mode] of [[202,'interactive'],[203,'automatic']]) {
       const title=`Search ${domain==='tv'?'series':'movie'} ${external}`;
-      await page.getByRole('button',{name:'Library',exact:true}).click();
-      await add(domain,title,`${scratch}/search-${domain}-${external}`,`Search ${external}`);
-      const collection=domain==='tv'?'/api/v1/tv/series':'/api/v1/movies';
-      const item=(await (await page.request.get(`${origin}${collection}`)).json()).items.find(r=>r.title===title);assert.ok(item);
-      const updated=await page.request.put(`${origin}${collection}/${item.id}`,{data:{quality_profile_id:profile.id,...(domain==='tv'?{series_type:'standard',use_scene_numbering:false}:{minimum_availability:'released'})}});assert.equal(updated.status(),200,await updated.text());
+      const create = mode === 'automatic';
+      const path = `${scratch}/${create ? 'new' : 'search'}-${domain}-${external}`;
+      const {item} = await add(domain,title,path,setup[domain],`Search ${external}`,create);
       await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
       let panel=page.getByRole('region',{name:'Search and download',exact:true});
-      await panel.getByLabel('Download search indexer').selectOption(indexer.id);await panel.getByLabel('Search download client').selectOption(client.id);
+      await panel.getByRole('button',{name:'Next download search providers',exact:true}).click();
+      await panel.getByLabel('Download search indexer').selectOption(indexer.id);
+      await panel.getByRole('button',{name:'Previous download search providers',exact:true}).click();
+      await panel.getByLabel('Search download client').selectOption(client.id);
+      assert.equal(await panel.getByLabel('Download search indexer').inputValue(),indexer.id);
       let creates=0,command;
       if(mode==='interactive') await page.route('**/api/v1/search/commands',async route=>{if(route.request().method()!=='POST')return route.continue();creates++;const response=await route.fetch();assert.equal(response.status(),202);command=await response.json();await route.abort('failed');});
       const accepted=mode==='automatic'?page.waitForResponse(r=>r.url().endsWith('/api/v1/search/commands')&&r.request().method()==='POST'):null;
@@ -311,6 +508,7 @@ async function verifySearchGrab() {
       await waitForCommand('/api/v1/search/commands',command.id,'succeeded');
       await panel.getByRole('button',{name:'Check search status',exact:true}).click();
       await panel.getByText(/reject:.*wrong_media_category/).waitFor();
+      await panel.getByText(/The indexer category does not match this target/).waitFor();
       if(mode==='interactive') {
         assert.equal((await (await page.request.get(`${providerOrigin}/fixture-completed`)).json()).length,expectedAdds,'Listing retained offers must not submit');
         let grabs=0;
@@ -322,11 +520,25 @@ async function verifySearchGrab() {
       const deadline=Date.now()+15000;let last;
       while(Date.now()<deadline){const response=await page.request.get(`${origin}/api/v1/search/commands/${command.id}`,{timeout:Math.max(1,deadline-Date.now())});assert.equal(response.status(),200);last=await response.json();if(last.selected_candidate_status==='observed')break;await new Promise(r=>setTimeout(r,100));}
       assert.equal(last.selected_candidate_status,'observed',JSON.stringify(last));
+      assert.equal(last.source.indexer_id,indexer.id);
+      assert.equal(last.selected_client_id,client.id);
       const digit=domain==='tv'?(mode==='interactive'?'1':'6'):(mode==='interactive'?'3':'8');
       const added=await (await page.request.get(`${providerOrigin}/fixture-completed`)).json();expectedAdds++;assert.equal(added.length,expectedAdds);assert.equal(added.at(-1).hash,digit.repeat(40));assert.equal(added.at(-1).category,domain);
-      await page.reload();await page.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();await page.getByRole('button',{name:new RegExp(`${title}.*0 files`)}).click();await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
+      await page.reload();await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();await page.getByRole('button',{name:new RegExp(`${title}.*0 files`)}).click();await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
       panel=page.getByRole('region',{name:'Search and download',exact:true});await panel.getByText(new RegExp(`Download ${last.selected_candidate_id}: observed`)).waitFor();
       await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Search receipt and rejected offers must fit mobile');await page.setViewportSize({width:1280,height:720});
+      await panel.getByRole('link',{name:'View receipt',exact:true}).click();
+      const download=page.getByRole('region',{name:'Download receipt',exact:true});
+      const receiptHash=`#/activity/queue/receipts/${last.selected_candidate_id}`;
+      await download.getByText(last.selected_candidate_id,{exact:true}).waitFor();
+      assert.equal(new URL(page.url()).hash,receiptHash);
+      await page.reload();
+      await page.getByRole('heading',{level:1,name:'Download receipt',exact:true}).waitFor();
+      await download.getByText(last.selected_candidate_id,{exact:true}).waitFor();
+      await download.getByText(`${mode} · ${command.id}`,{exact:true}).waitFor();
+      await download.getByRole('status').filter({hasText:'Observed in the download client. No import confirmed.'}).waitFor();
+      assert.equal(new URL(page.url()).hash,receiptHash);
+      assert.equal((await (await page.request.get(`${providerOrigin}/fixture-completed`)).json()).length,expectedAdds,'Receipt reload must never replay a grab');
       // Complete only this mock's actual submitted torrent, then let the inherited worker observe it.
       assert.equal((await page.request.post(`${providerOrigin}/fixture-complete-search?hash=malformed`)).status(),400);
       assert.equal((await page.request.post(`${providerOrigin}/fixture-complete-search?hash=${'f'.repeat(40)}`)).status(),404);
@@ -334,13 +546,25 @@ async function verifySearchGrab() {
       const finish=Date.now()+90000;let imported;
       while(Date.now()<finish){const response=await page.request.get(`${origin}/api/v1/download-processing?receipt_id=${last.selected_candidate_id}`);assert.equal(response.status(),200);imported=(await response.json()).items.find(row=>row.status==='imported');if(imported)break;await page.waitForTimeout(250);}
       assert.ok(imported,`Default ${domain} ${mode} completion did not import`);
-      await page.getByRole('button',{name:'Activity',exact:true}).click();await page.getByLabel('Download client').selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
-      await page.getByRole('region',{name:'Completed downloads',exact:true}).getByText(`Import ${imported.operation_id}: ${imported.import_phase}`,{exact:true}).waitFor();
-      await page.getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
-      // Reload library through navigation/API, then inspect the real file association in the UI.
-      await page.reload();await page.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();await page.getByRole('button',{name:new RegExp(`${title}.*1 files`)}).click();
       const file=domain==='tv'?`Search.series.${external}.S01E01.${mode==='interactive'?'720p':'1080p'}.WEB-DL.mkv`:`Search.movie.${external}.2030.${mode==='interactive'?'720p':'1080p'}.WEB-DL.English.mkv`;
-      assert.equal((await readFile(`${scratch}/search-${domain}-${external}/${file}`)).length,1048576);assert.equal((await readFile(`${scratch}/incoming/${file}`)).length,1048576);
+      await download.getByRole('status').filter({hasText:'Imported.'}).waitFor();
+      await download.getByText(`${imported.operation_id}: ${imported.import_phase}`,{exact:true}).waitFor();
+      await download.getByText(domain==='tv'?/^Import history: Episode file /:/^Import history: Movie file /).filter({hasText:file}).waitFor();
+      await download.getByRole('link',{name:domain==='tv'?'View series files':'View movie files',exact:true}).click();
+      const files=page.getByRole('region',{name:'File metadata',exact:true});
+      await files.getByRole('row').filter({hasText:file}).filter({hasText:'1048576 stored bytes'}).waitFor();
+      assert.equal(new URL(page.url()).hash,`#/${domain==='tv'?'tv/series':'movies'}/${item.id}`);
+      await navigate(page, 'Queue');
+      const overview=page.getByRole('region',{name:'Client downloads',exact:true});
+      const owned=overview.locator(`a[href="${receiptHash}"]`);
+      await owned.waitFor();
+      assert.match(await owned.innerText(),/imported/i);
+      await page.getByLabel('Download client').selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
+      await page.getByRole('region',{name:'Completed downloads',exact:true}).getByText(`Import ${imported.operation_id}: ${imported.import_phase}`,{exact:true}).waitFor();
+      await navigate(page, 'Library');await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
+      // Reload library through navigation/API, then inspect the real file association in the UI.
+      await page.reload();await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();await page.getByRole('button',{name:new RegExp(`${title}.*\\b1 file\\b`)}).click();
+      assert.equal((await readFile(`${path}/${file}`)).length,1048576);assert.equal((await readFile(`${scratch}/incoming/${file}`)).length,1048576);
       assert.equal((await (await page.request.get(`${origin}/api/v1/download-processing/policies/${client.id}/${domain}`)).json()).enabled_override,null);
 
     }
@@ -350,13 +574,7 @@ async function verifySearchGrab() {
 async function verifyActivity() {
   const providerOrigin=process.env.UI_PROVIDER_ORIGIN;
   // Reuse the provider created through this browser, enabling its durable read worker.
-  await page.getByLabel('Enabled',{exact:true}).check();
-  await page.getByRole('button',{name:'Save provider',exact:true}).click();
-  await page.getByRole('button',{name:'Test saved provider',exact:true}).waitFor();
-  await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Test saved provider')?.disabled);
-  const providers=await (await page.request.get(`${origin}/api/v1/providers`)).json();
-  const provider=providers.items.find(p=>p.name==='Browser qbittorrent');
-  assert.equal(provider.enabled,true);
+  const provider=await activateProvider('Browser qbittorrent');
   const mode=async(value)=>assert.equal((await page.request.post(`${providerOrigin}/fixture-mode?mode=${value}`)).status(),204);
   const commands=async()=> (await (await page.request.get(`${origin}/api/v1/commands`)).json()).items;
   const waitCommand=async(id,status)=>{
@@ -377,7 +595,7 @@ async function verifyActivity() {
   // for the deterministic never-observed contract; the default import clients stay untouched.
   const unobservedResponse=await page.request.post(`${origin}/api/v1/providers`,{data:{name:'Browser never-observed qbittorrent',enabled:false,priority:provider.priority,settings:provider.settings}});
   assert.equal(unobservedResponse.status(),201,await unobservedResponse.text());const unobserved=await unobservedResponse.json();assert.equal(unobserved.enabled,false);
-  await page.getByRole('button',{name:'Activity',exact:true}).click();
+  await navigate(page, 'Queue');
   await page.getByLabel('Download client').selectOption(unobserved.id);
   for(const media of ['tv','movies']){
     await page.getByLabel('Refresh media').selectOption(media);
@@ -396,7 +614,20 @@ async function verifyActivity() {
     assert.equal(queue.items[0].download.category,media);
   }
   await page.getByRole('button',{name:'Reload activity',exact:true}).click();
-  await page.getByRole('cell',{name:/Fixture download/}).waitFor();
+  const snapshot = page.getByRole('region',{name:'Download refresh',exact:true}).getByRole('cell',{name:/Fixture download/});
+  await snapshot.waitFor();
+  const overview = page.getByRole('region',{name:'Client downloads',exact:true});
+  // One failed read must not discard an independent observation or invent ownership.
+  const failTv=`**/api/v1/queue?provider_id=${provider.id}&media_type=tv&*`;
+  await page.route(failTv,route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Client offline'}}}));
+  await overview.getByRole('button',{name:'Reload client downloads'}).click();
+  await overview.getByRole('alert').filter({hasText:/TV.*unavailable/i}).waitFor();
+  const unknown=overview.getByRole('row').filter({hasText:'Fixture download'}).filter({hasText:'Movies'});
+  await unknown.getByText('Unassociated',{exact:true}).waitFor();
+  assert.equal(await unknown.getByRole('link').count(),0);
+  await page.unroute(failTv);
+  await overview.getByRole('button',{name:'Reload client downloads'}).click();
+  await overview.getByRole('row').filter({hasText:'Fixture download'}).filter({hasText:'TV'}).waitFor();
   await mode(1);
   const failing=await trigger();
   await waitCommand(failing.id,'retry_wait');
@@ -406,7 +637,7 @@ async function verifyActivity() {
   await page.getByRole('button',{name:'Reload activity',exact:true}).click();
   await page.getByText(failed.error_code,{exact:false}).first().waitFor();
   assert.doesNotMatch(await page.locator('body').innerText(),/PRIVATE_FIXTURE/);
-  assert.ok(await page.getByRole('cell',{name:/Fixture download/}).isVisible(),'Failed read must retain dated successful observation');
+  assert.ok(await snapshot.isVisible(),'Failed read must retain dated successful observation');
   await mode(2);
   const cancelling=await trigger();await waitCommand(cancelling.id,'running');
   await page.getByRole('button',{name:'Cancel command',exact:true}).click();
@@ -442,7 +673,7 @@ async function verifyActivity() {
   assert.equal(movieSchedule.enabled,true);assert.equal(movieSchedule.interval_seconds,86400);
   const savedRevision=movieSchedule.revision;
   const before=await commands();
-  await page.reload();await page.getByRole('button',{name:'Activity',exact:true}).click();
+  await page.reload();await navigate(page, 'Queue');
   await page.getByLabel('Download client').selectOption(provider.id);
   await page.getByLabel('Refresh media').selectOption('movies');
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('input[type=number]')).some(input=>input.value==='86400'));
@@ -475,9 +706,9 @@ async function verifyMetadataRefresh() {
   const mode=async(value)=>assert.equal((await page.request.post(`${metadataOrigin}/fixture-metadata-mode?mode=${value}`)).status(),204);
   const history=async(domain)=>{const response=await page.request.get(`${origin}/api/v1/metadata-refresh/commands?media_type=${domain}&${domain==='tv'?'series_id':'movie_id'}=1`);assert.equal(response.status(),200);return (await response.json()).items;};
   const panel=page.getByRole('region',{name:'Metadata refresh',exact:true});
-  await page.getByRole('button',{name:'Library',exact:true}).click();
-  await page.getByRole('button',{name:'TV',exact:true}).click();
-  await page.getByRole('button',{name:/Fixture series.*1 files/}).click();
+  await navigate(page, 'Library');
+  await libraryType.getByRole('button',{name:'TV',exact:true}).click();
+  await page.getByRole('button',{name:/Fixture series.*\b1 file\b/}).click();
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).waitFor();
   await page.getByText('Library settings',{exact:true}).click();
   await page.getByLabel('Series type').selectOption('daily');
@@ -502,8 +733,8 @@ async function verifyMetadataRefresh() {
   await page.getByRole('button',{name:'Monitor New episode',exact:true}).waitFor();
   assert.match(await page.getByRole('article').innerText(),/pilot.mkv/);
   await page.getByRole('button',{name:'Monitor series',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Movies',exact:true}).click();
-  await page.getByRole('button',{name:/Fixture movie.*1 files/}).click();
+  await libraryType.getByRole('button',{name:'Movies',exact:true}).click();
+  await page.getByRole('button',{name:/Fixture movie.*\b1 file\b/}).click();
   await panel.getByText('0 metadata commands for this title.',{exact:true}).waitFor();
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).click();
   await panel.getByRole('heading',{name:'refresh_movie: succeeded',exact:true}).waitFor();
@@ -527,23 +758,23 @@ async function verifyMetadataRefresh() {
   await panel.getByRole('heading',{name:'refresh_movie: cancelled',exact:true}).waitFor();
   // Leave while TV refresh is running; late reads must never replace movie detail.
   await mode(3);
-  await page.getByRole('button',{name:'TV',exact:true}).click();
-  await page.getByRole('button',{name:/Refreshed series.*1 files/}).click();
+  await libraryType.getByRole('button',{name:'TV',exact:true}).click();
+  await page.getByRole('button',{name:/Refreshed series.*\b1 file\b/}).click();
   // Bind this assertion to the newly accepted command, never an earlier success.
   const accepted=page.waitForResponse(response=>response.url().endsWith('/api/v1/metadata-refresh/commands')&&response.request().method()==='POST');
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).click();
   const acceptedResponse=await accepted;assert.equal(acceptedResponse.status(),202);
   const lateCommand=await acceptedResponse.json();
   assert.deepEqual(lateCommand.target,{media_type:'tv',series_id:1});
-  await page.getByRole('button',{name:'Movies',exact:true}).click();
-  await page.getByRole('button',{name:/Refreshed movie.*1 files/}).click();
+  await libraryType.getByRole('button',{name:'Movies',exact:true}).click();
+  await page.getByRole('button',{name:/Refreshed movie.*\b1 file\b/}).click();
   await waitForCommand('/api/v1/metadata-refresh/commands',lateCommand.id,'succeeded');
   await page.getByRole('article').getByRole('heading',{name:'Refreshed movie',exact:true}).waitFor();
   assert.ok((await history('movies')).every(command=>command.target.media_type==='movies'));
   await mode(1);
   const before=(await history('movies')).length;
-  await page.reload();await page.getByRole('button',{name:'Movies',exact:true}).click();
-  await page.getByRole('button',{name:/Refreshed movie.*1 files/}).click();
+  await page.reload();await libraryType.getByRole('button',{name:'Movies',exact:true}).click();
+  await page.getByRole('button',{name:/Refreshed movie.*\b1 file\b/}).click();
   await panel.getByRole('button',{name:'Check metadata status',exact:true}).click();
   assert.equal((await history('movies')).length,before,'Readback and reload do not enqueue metadata refresh');
   assert.equal(await readFile(`${scratch}/tv/pilot.mkv`,'utf8'),'scratch episode media');
@@ -565,7 +796,7 @@ async function verifyBlocklist() {
   assert.notEqual(tv.id.fingerprint,movie.id.fingerprint);
   assert.ok(!JSON.stringify(records).includes('PRIVATE_BLOCKLIST_SENTINEL'));
   assert.ok(!JSON.stringify(records).includes('private-indexer'));
-  await page.getByRole('button',{name:'Blocklist',exact:true}).click();
+  await navigate(page, 'Blocklist');
   await page.getByText('27 matching entries. Selection applies only to the current page.',{exact:true}).waitFor();
   const next=page.waitForResponse(response=>response.url().includes('/api/v1/blocklist?')&&response.url().includes('offset=25'));
   await page.getByRole('button',{name:'Next blocklist page',exact:true}).click();
@@ -612,7 +843,7 @@ async function verifyBlocklist() {
   for(const report of replayReports){assert.equal(report.applied,true);assert.equal(report.conflicts,0);}
   records=await read();assert.equal(records.total,24,'Same-snapshot replay must retain removals');
   assert.ok(records.items.every(item=>item.target.media_type==='tv'));
-  await page.reload();await page.getByRole('button',{name:'Blocklist',exact:true}).click();
+  await page.reload();await navigate(page, 'Blocklist');
   await page.getByText('24 matching entries. Selection applies only to the current page.',{exact:true}).waitFor();
   assert.equal(await readFile(`${scratch}/tv/pilot.mkv`,'utf8'),'scratch episode media');
   assert.equal(await readFile(`${scratch}/movies/movie.mkv`,'utf8'),'scratch movie media');
@@ -665,14 +896,14 @@ async function verifyClearBlocklist() {
   const movieClear=await (await movieResponse).json();
   await waitForCommand('/api/v1/blocklist/clear-commands',movieClear.id,'succeeded',1);
   await importPair('import-blocklists');await importPair('import-clear-blocklists');assert.equal((await read()).total,0);
-  await page.reload();await page.getByRole('button',{name:'Blocklist',exact:true}).click();
+  await page.reload();await navigate(page, 'Blocklist');
   await page.getByText('0 matching entries. Selection applies only to the current page.',{exact:true}).waitFor();
   assert.equal(await readFile(`${scratch}/tv/pilot.mkv`,'utf8'),'scratch episode media');
   assert.equal(await readFile(`${scratch}/movies/movie.mkv`,'utf8'),'scratch movie media');
 }
 
 async function verifyNaming() {
-  await page.getByRole('button',{name:'Naming',exact:true}).click();
+  await navigate(page, 'Naming');
   const panel=page.getByRole('region',{name:'Naming'});
   await panel.getByLabel('Standard episode format').waitFor();
   assert.equal(await panel.getByLabel('Rename on automated import').isChecked(),false);
@@ -724,7 +955,16 @@ async function verifyNaming() {
 
 try {
   await page.goto(origin);
-  await add('tv', 'Fixture series', `${scratch}/tv`);
+  const browse = await page.request.get(`${origin}/api/v1/filesystem`, {params:{path:`${scratch}/`}});
+  assert.equal(browse.status(),200);
+  assert.ok((await browse.json()).directories.some(entry=>entry.path===`${scratch}/tv/`));
+  for (const endpoint of ['filesystem','filesystem/type','filesystem/media-files']) {
+    const denied = await page.request.get(`${origin}/api/v1/${endpoint}`, {params:{path:`${scratch}/tv/../movies`}});
+    assert.equal(denied.status(),403,'Reject traversal before filesystem lookup or classification');
+  }
+  const escapedRoot = await page.request.post(`${origin}/api/v1/tv/root-folders`,{data:{path:`${scratch}/tv/../movies`}});
+  assert.equal(escapedRoot.status(),403,'Reject traversal before a root write probe');
+  const tv = await add('tv', 'Fixture series', `${scratch}/tv`);
   await page.getByRole('button', {name:'Unmonitor series', exact:true}).click();
   await page.getByRole('button', {name:'Monitor series', exact:true}).waitFor();
   await page.getByRole('button', {name:'Season 1: monitored', exact:true}).click();
@@ -740,6 +980,7 @@ try {
   assert.notEqual(confirmed.operationId,unexecuted.operationId,'Editing captures a new immutable preview identity');
   assert.equal(confirmed.request.target.media_type, 'episode');
   await page.reload();
+  await openManualImport();
   await manualRow(confirmed.operationId).getByRole('button', {name:'Execute import', exact:true}).waitFor();
   assert.equal((await receipt()).operationId, confirmed.operationId);
   let executions = 0;
@@ -764,10 +1005,11 @@ try {
   await page.getByRole('button', {name:'Add series', exact:true}).click();
   await page.getByLabel('Search catalogue').fill('slow');
   await page.getByRole('button', {name:'Search', exact:true}).click();
-  await page.getByRole('button', {name:'Movies', exact:true}).click();
+  await libraryType.getByRole('button',{name:'Movies',exact:true}).click();
   await page.waitForTimeout(2200); // Owned fixture deliberately delays this request by two seconds.
   assert.equal(await page.locator('.lookup-results button').count(), 0);
-  await add('movies', 'Fixture movie', `${scratch}/movies`);
+  const movies = await add('movies', 'Fixture movie', `${scratch}/movies`);
+  assert.equal(tv.item.id,movies.item.id,'Reloaded details must distinguish series and movies with the same ID');
   await page.getByRole('button', {name:'Unmonitor movie', exact:true}).click();
   await page.getByRole('button', {name:'Monitor movie', exact:true}).waitFor();
   await prepare(`${scratch}/incoming/movie.mkv`, `${scratch}/movies/movie.mkv`);
@@ -782,6 +1024,7 @@ try {
   assert.equal((await receipt()).operationId, movieReceipt.operationId);
   await page.unroute('**/api/v1/imports/*/execute');
   await page.reload();
+  await openManualImport();
   await manualRow(movieReceipt.operationId).getByRole('button', {name:'Resume import', exact:true}).click();
   await manualRow(movieReceipt.operationId).getByRole('button', {name:'Prepare another import', exact:true}).waitFor();
   assert.equal((await receipt()).operationId, movieReceipt.operationId);
@@ -790,12 +1033,12 @@ try {
   await manualRow(movieReceipt.operationId).getByRole('button',{name:'Prepare another import',exact:true}).click();
   assert.equal(await manualRow(movieReceipt.operationId).count(),0);
   await page.reload();
-  await page.getByRole('button', {name:'Movies', exact:true}).click();
-  await page.getByRole('button', {name:/Fixture movie.*1 files/}).click();
+  await libraryType.getByRole('button',{name:'Movies',exact:true}).click();
+  await page.getByRole('button', {name:/Fixture movie.*\b1 file\b/}).click();
   await page.getByRole('button', {name:'Monitor movie', exact:true}).waitFor();
   assert.match(await page.getByRole('article').innerText(), /1 associated files/);
-  await page.getByRole('button', {name:'TV', exact:true}).click();
-  await page.getByRole('button', {name:/Fixture series.*1 files/}).click();
+  await libraryType.getByRole('button',{name:'TV',exact:true}).click();
+  await page.getByRole('button', {name:/Fixture series.*\b1 file\b/}).click();
   await page.getByRole('button', {name:'Monitor series', exact:true}).waitFor();
   await page.getByRole('button', {name:'Unmonitor Pilot', exact:true}).waitFor();
   await page.getByRole('button', {name:'Monitor Second episode', exact:true}).waitFor();
@@ -812,13 +1055,13 @@ try {
   await verifyBlocklist();
   await verifyClearBlocklist();
   await verifyDownloadProcessing();
-  await verifySearchGrab();
+  await verifySearchGrab({tv,movies});
   await verifyNaming();
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile viewport must not overflow');
   if (process.env.UI_SCREENSHOT) await page.screenshot({path:process.env.UI_SCREENSHOT, fullPage:true});
   assert.deepEqual(errors, []);
-  console.log('PASS: both-domain add/monitor/import, typed ID collision, reload, stale lookup, lost-response reconciliation, provider create/edit/test/credentials/revision conflict/reload, Activity scoped refresh/retry/cancel/history/schedules, metadata typed refresh/preservation/uncertainty/cancellation/retry, imported blocklist filters/identity/privacy/single-bulk removal/replay, whole-domain clear confirmation/cancel/unknown-response/both-domain completion/replay, profile assignment/reload and release decisions/policies/RSS rejection/schedule/request loss in both domains, default inherited RSS imports (TV copy and movie replacement copy), missing-mapping retry, failed replacement preservation, same-operation resume/uncertain writes, master-off linked recovery, retained recovery feedback, both-domain automatic/interactive search, exact grab and default periodic imports, lost create/grab reply readback and retained history, naming fresh-install defaults/live preview/save round trip in both domains and a real rejected validation error, mobile overflow and browser errors');
+  console.log('PASS: scratch-only browsing, scoped root/profile setup, missing and created folders, offline and committed add reconciliation, both-domain add/monitor/import, typed ID collision, reload, stale lookup, lost-response reconciliation, provider create/edit/test/credentials/revision conflict/reload, explicit activation, wrong category and later-page selection, Activity scoped refresh/retry/cancel/history/schedules, metadata typed refresh/preservation/uncertainty/cancellation/retry, imported blocklist filters/identity/privacy/single-bulk removal/replay, whole-domain clear confirmation/cancel/unknown-response/both-domain completion/replay, profile assignment/reload and release decisions/policies/RSS rejection/schedule/request loss in both domains, default inherited RSS imports (TV copy and movie replacement copy), missing-mapping retry, failed replacement preservation, same-operation resume/uncertain writes, master-off linked recovery, retained recovery feedback, both-domain automatic/interactive search, exact grab and default periodic imports, lost create/grab reply readback and retained history, receipt reload and typed file readback, naming fresh-install defaults/live preview/save round trip in both domains and a real rejected validation error, mobile overflow and browser errors');
 } catch (error) {
   console.error('Browser errors:',errors);
   if(process.env.UI_SCREENSHOT)await page.screenshot({path:process.env.UI_SCREENSHOT,fullPage:true});

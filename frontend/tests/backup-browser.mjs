@@ -3,6 +3,7 @@
 // settings). Restores are only staged and then cancelled: the fixture never restarts, so live
 // state is never replaced; restart application is covered by tests/backup_restore.rs.
 import assert from 'node:assert/strict';
+import { workspaceLink } from './workspace.mjs';
 import {readFile,stat} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -46,7 +47,7 @@ try{
 
  await page.goto(`${origin}/#/system/backup`);
  await panel.getByRole('heading',{name:'Backup',exact:true,level:2}).waitFor();
- assert.equal(await page.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Backup',exact:true}).getAttribute('aria-pressed'),'true');
+ assert.equal(await workspaceLink(page, 'Backup').getAttribute('aria-current'),'page');
  const settings=await api('get','/api/v1/system/backup-settings');
  assert.equal(settings.folder,null);assert.ok(settings.effective_folder.startsWith(scratch),settings.effective_folder);
  await panel.getByText(`Leave empty for the default (${settings.effective_folder})`,{exact:false}).waitFor();

@@ -1,6 +1,7 @@
 // Owned library_ui_fixture only: real HTTP. Rules are created/edited/deleted through real UI clicks;
 // every claim is read back through the production AutoTagging, tag and library APIs.
 import assert from 'node:assert/strict';
+import { navigate, workspaceLink } from './workspace.mjs';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
@@ -11,7 +12,6 @@ const page=await (await browser.newContext({viewport:{width:1280,height:1000}}))
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 page.on('dialog',d=>{errors.push(`Unexpected dialog: ${d.message()}`);void d.dismiss();});
 const panel=page.getByRole('region',{name:'Auto tagging settings',exact:true});
-const nav=page.getByRole('navigation',{name:'Workspace',exact:true});
 async function api(method,path,data,expected){
  const r=await page.request[method](`${origin}${path}`,{...(data===undefined?{}:{data}),timeout:10000});
  if(expected!==undefined)assert.ok([].concat(expected).includes(r.status()),`${method} ${path} -> ${r.status()} ${await r.text()}`);
@@ -20,7 +20,7 @@ async function api(method,path,data,expected){
 const json=async(method,path,data,expected=200)=>(await api(method,path,data,expected)).json();
 async function ready(){await panel.getByRole('button',{name:'New rule',exact:true}).waitFor();await page.waitForFunction(()=>{const b=[...document.querySelectorAll('section[aria-label="Auto tagging settings"] button')].find(x=>x.textContent==='Reload rules');return b&&!b.disabled&&!document.querySelector('section[aria-label="Auto tagging settings"] [role=status]')?.textContent.includes('Loading');});}
 async function open(domain){
- await nav.getByRole('button',{name:'Auto tagging',exact:true}).click();
+ await navigate(page, 'Auto tagging');
  const button=panel.getByRole('navigation',{name:'Auto tagging media type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true});
  if(await button.getAttribute('aria-pressed')!=='true')await button.click();
  await ready();
@@ -107,7 +107,7 @@ try{
  await form.getByLabel(/Remove tags automatically/).uncheck();
  await form.getByRole('button',{name:'Save rule',exact:true}).click();
  await panel.getByText('Rule saved.',{exact:true}).waitFor();
- await page.reload();await nav.getByRole('button',{name:'Auto tagging',exact:true}).waitFor();await ready();
+ await page.reload();await ready();assert.equal(await workspaceLink(page, 'Auto tagging').getAttribute('aria-current'),'page');
  const row=panel.getByRole('list',{name:'Auto tagging rules'}).getByRole('listitem').filter({hasText:'TV anime renamed'}).first();
  await row.waitFor();assert.equal(await row.getByText('removes tags automatically').count(),0);
  const tvAfter=(await json('get','/api/v1/tv/autotagging'))[0];assert.equal(tvAfter.name,'TV anime renamed');assert.equal(tvAfter.remove_tags_automatically,false);

@@ -57,6 +57,79 @@ async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16
     .unwrap()
 }
 #[tokio::test]
+async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path()
+-> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    let conn = db.connect().await?;
+    conn.execute_batch(
+        "INSERT INTO series(id,title,year,path) VALUES
+           (1,'Beta 100%_Match',2020,'/tv//beta/'),(2,'Alpha match',2010,'/tv/alpha'),
+           (3,'alpha MATCH',2010,'/tv/third'),(4,'Other',NULL,'/tv/beta-plus');
+         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES
+           (41,91,'Beta 100%_Match',2020),(42,92,'Alpha match',2010),
+           (43,93,'alpha MATCH',2010),(44,94,'Other',NULL);
+         INSERT INTO movies(id,metadata_id,path) VALUES
+           (1,41,'/movies/beta/'),(2,42,'/movies/alpha'),
+           (3,43,'/movies/third'),(4,44,'/movies/beta-plus');
+         INSERT INTO library_settings(media_type,series_id,movie_id,added) VALUES
+           ('tv',1,NULL,'2024-12-31T23:59:00Z'),('tv',2,NULL,'2025-01-01T00:05:00+01:00'),
+           ('movies',NULL,1,'2024-12-31T23:59:00Z'),('movies',NULL,2,'2025-01-01T00:05:00+01:00');",
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = library::router(db);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (route, domain, other) in [("tv/series", "tv", "movies"), ("movies", "movies", "tv")] {
+        for (query, total, ids) in [
+            ("q=match&sort=title&limit=1", 3, vec![2]),
+            ("q=match&sort=title&limit=1&offset=1", 3, vec![3]),
+            ("q=match&sort=title&descending=true&offset=2", 3, vec![3]),
+            ("q=match&sort=title&offset=3", 3, vec![]),
+            ("q=100%25_", 1, vec![1]),
+            ("q=not-found", 0, vec![]),
+            ("sort=year", 4, vec![2, 3, 1, 4]),
+            ("sort=year&descending=true", 4, vec![1, 2, 3, 4]),
+            ("sort=added", 4, vec![2, 1, 3, 4]),
+            ("sort=added&descending=true", 4, vec![1, 2, 3, 4]),
+            (&format!("path=%2F{domain}%2F%2Fbeta%2F"), 1, vec![1]),
+            (&format!("path=/{other}/beta"), 0, vec![]),
+        ] {
+            let (status, page) =
+                request(addr, "GET", &format!("/api/v1/{route}?{query}"), "").await;
+            assert_eq!(status, 200, "{route}?{query}: {page}");
+            assert_eq!(page["total"], total, "{route}?{query}");
+            let actual: Vec<_> = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    assert_eq!(item["media_type"], domain);
+                    item["id"].as_i64().unwrap()
+                })
+                .collect();
+            assert_eq!(actual, ids, "{route}?{query}");
+        }
+        for query in [
+            "sort=path",
+            "sort=title%20desc",
+            "descending=1",
+            "q=%00",
+            "path=relative",
+            "path=/tv/../beta",
+            "path=/tv/beta&ids=1",
+        ] {
+            let (status, error) =
+                request(addr, "GET", &format!("/api/v1/{route}?{query}"), "").await;
+            assert_eq!(status, 400, "{route}?{query}: {error}");
+        }
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<(), Error> {
     let files = Sandbox::new();
     let db_path = files.0.join("library.db");
