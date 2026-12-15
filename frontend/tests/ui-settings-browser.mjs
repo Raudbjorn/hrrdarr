@@ -52,6 +52,8 @@ try {
   current.library.tv.filters=['Concurrent edit'];
   const updated=await page.request.put(endpoint,{data:current});
   assert.equal(updated.status(),200,await updated.text());
+  // A phone can scroll past both the stale-save explanation and its recovery action.
+  await page.setViewportSize({width:390,height:844});
   const save=page.getByRole('button',{name:'Save UI settings'});
   const stale=page.waitForResponse(r=>r.url()===endpoint&&r.request().method()==='PUT');
   await save.click();
@@ -59,6 +61,12 @@ try {
   await page.getByText('Library preferences changed. Reload UI settings before saving again.').waitFor();
   assert.ok(await save.isDisabled());
   const reload=page.getByRole('button',{name:'Reload UI settings'});
+  const alert=page.getByRole('alert').filter({hasText:'Library preferences changed'});
+  assert.ok(await alert.evaluate(el=>document.activeElement===el));
+  for (const element of [alert,reload]) {
+    const bounds=await element.boundingBox();
+    assert.ok(bounds && bounds.y>=0 && bounds.y+bounds.height<=844,'Both conflict and recovery must be in view');
+  }
   const local=tv.getByRole('button',{name:'Remove filter Local draft'});
   page.once('dialog',dialog=>dialog.dismiss());
   await reload.click();

@@ -42,9 +42,23 @@
   onMount(()=>{void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});return()=>{alive=false;++epoch;};});
 </script>
 <section class="history" aria-label="History" aria-busy={loading}>
-  <h2>History</h2>
   <p>Read-only history of native imports, deletions and events from uploaded Sonarr/Radarr snapshots. Nothing here can be changed.</p>
-  <ul>{#each HISTORY_NOTES as note (note)}<li>{note}</li>{/each}</ul>
+  {#if loading}<p role="status">Loading history…</p>{/if}
+  {#if failure}
+    <div role="alert">
+      <h2>{failure.title}</h2>
+      <p>{failure.advice}</p>
+      <p>Error code: <code>{failure.code}</code>{#if failure.status!==null} (HTTP {failure.status}){/if}. {failure.message}</p>
+      <button type="button" disabled={loading} onclick={retry}>Retry</button>
+    </div>
+  {/if}
+  {#if page}
+    <p role="status">{page.events.length || page.total===0 ? page.rangeLabel : 'No events at this offset. Try the previous page.'}{#if failure} (previous results, may be out of date){/if}</p>
+  {/if}
+  <details>
+    <summary>How to read history</summary>
+    <ul>{#each HISTORY_NOTES as note (note)}<li>{note}</li>{/each}</ul>
+  </details>
   <form onsubmit={apply} aria-label="History filters">
     <label>Media type
       <select bind:value={form.mediaType}><option value="">Any</option><option value="tv">TV</option><option value="movies">Movies</option></select>
@@ -62,20 +76,8 @@
     <button type="submit" disabled={loading}>Apply filters</button>
     <button type="button" disabled={loading} onclick={reset}>Reset</button>
   </form>
-  {#if loading}<p role="status">Loading history…</p>{/if}
-  {#if failure}
-    <div role="alert">
-      <h3>{failure.title}</h3>
-      <p>{failure.advice}</p>
-      <p>Error code: <code>{failure.code}</code>{#if failure.status!==null} (HTTP {failure.status}){/if}. {failure.message}</p>
-      <button type="button" disabled={loading} onclick={retry}>Retry</button>
-    </div>
-  {/if}
   {#if page}
-    <p role="status">{page.rangeLabel}{#if failure} (previous results, may be out of date){/if}</p>
-    {#if page.events.length===0}
-      <p>No history events match these filters.</p>
-    {:else}
+    {#if page.events.length}
       <fieldset disabled={loading}>
         <legend>Filter this history page</legend>
         <label>Event type<select bind:value={eventType}><option value="">All events</option>
@@ -89,7 +91,7 @@
       <ol class="history-list" aria-label="History events">
         {#each visible as event (event.key)}
           <li>
-            <h3>{event.eventLabel} <small>({event.domain}: {event.target})</small></h3>
+            <h2>{event.eventLabel} <small>({event.domain}: {event.target})</small></h2>
             <p><strong>{event.originLabel}</strong></p>
             <p>{event.timeLabel}: <time datetime={event.time}>{event.time}</time></p>
             {#if event.sourceEventType!==null}<p>Original source event type: <code>{event.sourceEventType}</code>{#if event.sourceCodeNote} — {event.sourceCodeNote}{/if}</p>{/if}
@@ -99,10 +101,12 @@
         {/each}
       </ol>
     {/if}
+    {#if page.prevOffset!==null || page.nextOffset!==null}
     <nav aria-label="History pages">
       <button type="button" disabled={loading||page.prevOffset===null} onclick={()=>go(page?.prevOffset??null)}>Previous page</button>
       <button type="button" disabled={loading||page.nextOffset===null} onclick={()=>go(page?.nextOffset??null)}>Next page</button>
     </nav>
+    {/if}
     {#if page.beyondOffsetCap}<p>More events exist beyond offset {HISTORY_MAX_OFFSET}, which the API cannot page to. Narrow the media type, selectors or dates.</p>{/if}
   {:else if !loading && !failure}
     <p role="status">History has not been loaded.</p>
@@ -114,4 +118,5 @@
   fieldset label{flex:1 1 12rem;min-width:0;grid-template-columns:minmax(0,1fr)}
   fieldset input,fieldset select{min-width:0;width:100%}
   .history{overflow-wrap:anywhere}
+  summary{cursor:pointer;font-weight:600;padding:.5rem 0}
 </style>

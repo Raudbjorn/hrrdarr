@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { UiSettings, MediaDomain } from './api.generated';
   import { getUiSettings, saveUiSettings, type Result } from './api';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
   let { initialSettings, onapply }: { initialSettings: Result<UiSettings>; onapply: (value: UiSettings) => void } = $props();
   const initial = untrack(() => initialSettings);
@@ -9,6 +9,8 @@
   let draft = $state(initial.ok ? structuredClone(initial.data) : null);
   let error = $state(initial.ok ? '' : initial.error);
   let busy = $state(false), stale = $state(false), dirty = $state(false), notice = $state('');
+  let conflict = $state(false);
+  let failure = $state<HTMLParagraphElement>();
   let pending = $state({ tv:'', movies:'' });
 
   function edit() { dirty = true; notice = ''; }
@@ -33,12 +35,22 @@
     busy = false;
     if (!result.ok) {
       if (save && (!result.status || result.status >= 500 || result.status === 409)) stale = true;
-      error = result.error;
+      conflict = save && result.status === 409;
+      error = conflict
+        ? 'Library preferences changed. Reload UI settings before saving again.'
+        : result.error;
+      // Save sits below the fold on phones. Keep the reason and recovery
+      // action together without stealing focus from another workspace.
+      await tick();
+      if (failure?.getClientRects().length) {
+        failure.focus({preventScroll:true});
+        failure.scrollIntoView({block:'center'});
+      }
       return;
     }
     draft = structuredClone(result.data);
     pending = {tv:'',movies:''};
-    stale = dirty = false;
+    conflict = stale = dirty = false;
     notice = save ? 'Library preferences saved.' : 'Library preferences reloaded.';
     onapply(result.data);
   }
@@ -48,8 +60,8 @@
 <p>Library defaults and saved filters are shared by everyone using this server. The starting library applies on the next visit without a specific library link.</p>
 {#if busy}<p role="status">Updating preferences…</p>{/if}
 {#if notice}<p role="status">{notice}</p>{/if}
-{#if error}<p role="alert">{error}</p>{/if}
-{#if stale}<p role="alert">The saved version may have changed. Reload settings before saving again.</p>{/if}
+{#if error}<p bind:this={failure} role="alert" tabindex="-1">{error}</p>{/if}
+{#if stale && !conflict}<p role="alert">The saved version may have changed. Reload settings before saving again.</p>{/if}
 <button disabled={busy} onclick={()=>submit(false)}>Reload UI settings</button>
 {#if draft}
   <fieldset disabled={busy || stale} oninput={edit}>
