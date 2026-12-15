@@ -659,6 +659,8 @@ pub(super) async fn evaluate(
                 | "downloadstation"
                 | "rqbit"
                 | "hadouken"
+                | "torrentblackhole"
+                | "usenetblackhole"
                 | "usenetdownloadstation"
                 | "nzbvortex"
         ) {

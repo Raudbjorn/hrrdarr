@@ -8,6 +8,7 @@ pub(crate) mod scan_cleanup;
 mod scan_owned;
 pub(crate) use fs::hash as hash_file;
 pub(crate) use fs::scan as scan_fs;
+pub(crate) use fs::{directory_io, validate_path};
 pub(crate) use owned::{OwnedImport, prepare_owned};
 pub(crate) use scan_owned::{ScanChildAdmission, ScanChildStart, prepare_scan, start_scan};
 

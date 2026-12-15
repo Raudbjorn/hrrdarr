@@ -1,0 +1,624 @@
+//! Local, non-destructive torrent/NZB handoff. Only a durable, scoped receipt
+//! can give an output directory authority. Disappearance never proves success.
+use super::{
+    ClientRetryKind, ProviderSettings,
+    download::{DownloadDetails, ReleaseSource},
+    http::HttpOperation,
+    qbittorrent::{
+        self as qb, AddOutcome, AddSource, ClientStatus, ClientStatusSnapshot, DownloadItem,
+        DownloadPage, DownloadQuery, DownloadStatus, EndpointLocality, QbitError as Error,
+        Reconciliation, RootSource, SubmissionError, SubmissionIdentity, TorrentFile,
+    },
+};
+use crate::{api::MediaDomain, db::MediaTarget};
+use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
+use serde::Serialize;
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::fs::MetadataExt,
+    path::Path,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, Error>;
+pub(super) const GRACE_SECONDS: u32 = 30;
+const MAX_ENTRIES: usize = 10000;
+const MAX_OUTPUTS: usize = 1000;
+const MAX_RECEIPT_BYTES: u64 = 2048;
+const MAX_FILE_BYTES: u64 = 9_007_199_254_740_991;
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct FolderTest {
+    pub read_only: bool,
+    pub grace_seconds: u32,
+    pub domains: Vec<MediaDomain>,
+}
+pub(crate) struct Prepared {
+    pub(super) identity: SubmissionIdentity,
+    payload: Vec<u8>,
+    extension: &'static str,
+}
+
+pub(super) fn overlap(a: &str, b: &str) -> bool {
+    Path::new(a).starts_with(b) || Path::new(b).starts_with(a)
+}
+pub(super) fn validate(settings: &ProviderSettings) -> Result<()> {
+    let (handoff, watch) = match settings {
+        ProviderSettings::TorrentBlackhole {
+            handoff_folder,
+            watch_folder,
+            ..
+        }
+        | ProviderSettings::UsenetBlackhole {
+            handoff_folder,
+            watch_folder,
+            ..
+        } => (handoff_folder, watch_folder),
+        _ => return Err(Error::InvalidRequest),
+    };
+    if overlap(handoff, watch)
+        || [handoff, watch].iter().any(|p| {
+            p.len() > 2048
+                || p.chars().any(char::is_control)
+                || p.contains('\\')
+                || crate::import::validate_path(p).is_err()
+        })
+    {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
+}
+
+struct Folders {
+    domain: MediaDomain,
+    category: String,
+    handoff: String,
+    watch: String,
+    magnets: bool,
+}
+fn folder(settings: &ProviderSettings, domain: MediaDomain) -> Result<Folders> {
+    settings.validate().map_err(|_| Error::InvalidRequest)?;
+    let (handoff, watch, tv, movies) = match settings {
+        ProviderSettings::TorrentBlackhole {
+            handoff_folder,
+            watch_folder,
+            tv,
+            movies,
+            ..
+        }
+        | ProviderSettings::UsenetBlackhole {
+            handoff_folder,
+            watch_folder,
+            tv,
+            movies,
+        } => (handoff_folder, watch_folder, tv, movies),
+        _ => return Err(Error::InvalidRequest),
+    };
+    let scope = match domain {
+        MediaDomain::Tv => tv,
+        MediaDomain::Movies => movies,
+    }
+    .as_ref()
+    .ok_or(Error::ScopeConflict)?;
+    Ok(Folders {
+        domain,
+        category: scope.category.clone(),
+        handoff: format!("{handoff}/{}", scope.category),
+        watch: format!("{watch}/{}", scope.category),
+        magnets: matches!(
+            settings,
+            ProviderSettings::TorrentBlackhole {
+                save_magnet_files: true,
+                ..
+            }
+        ),
+    })
+}
+fn io(_: impl std::fmt::Debug) -> Error {
+    Error::Unstable
+}
+fn hash(bytes: &[u8]) -> String {
+    qb::digest_hex(&ring::digest::SHA256, bytes)
+}
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f).await.map_err(io)?
+}
+
+struct OpenFolders {
+    paths: Folders,
+    handoff: File,
+    watch: File,
+    fingerprint: String,
+}
+impl Folders {
+    fn open(self, provider: Uuid) -> Result<OpenFolders> {
+        let handoff = crate::import::directory_io(Path::new(&self.handoff)).map_err(io)?;
+        let watch = crate::import::directory_io(Path::new(&self.watch)).map_err(io)?;
+        let a = handoff.metadata().map_err(io)?;
+        let b = watch.metadata().map_err(io)?;
+        if (a.dev(), a.ino()) == (b.dev(), b.ino())
+            || a.uid() != rustix::process::geteuid().as_raw()
+            || a.mode() & 0o022 != 0
+        {
+            return Err(Error::ScopeConflict);
+        }
+        // Bind receipts to the directory inodes as well as the configured names.
+        let fingerprint = hash(
+            &serde_json::to_vec(&(
+                provider,
+                self.domain,
+                &self.handoff,
+                &self.watch,
+                self.magnets,
+                a.dev(),
+                a.ino(),
+                b.dev(),
+                b.ino(),
+            ))
+            .map_err(io)?,
+        );
+        Ok(OpenFolders {
+            paths: self,
+            handoff,
+            watch,
+            fingerprint,
+        })
+    }
+}
+pub async fn test(settings: &ProviderSettings) -> Result<FolderTest> {
+    let mut domains = vec![];
+    for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+        if settings.client_scoped(domain) {
+            let paths = folder(settings, domain)?;
+            blocking(move || {
+                let dirs = paths.open(Uuid::nil())?;
+                fs::accessat(&dirs.handoff, ".", fs::Access::WRITE_OK, AtFlags::empty())
+                    .map_err(io)?;
+                Ok(())
+            })
+            .await?;
+            domains.push(domain);
+        }
+    }
+    if domains.is_empty() {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(FolderTest {
+        read_only: true,
+        grace_seconds: GRACE_SECONDS,
+        domains,
+    })
+}
+pub(super) async fn status(
+    settings: &ProviderSettings,
+    domain: MediaDomain,
+) -> Result<ClientStatusSnapshot> {
+    let paths = folder(settings, domain)?;
+    let dirs = blocking(move || paths.open(Uuid::nil())).await?;
+    Ok(ClientStatusSnapshot::Status(ClientStatus {
+        domain,
+        remote_root: dirs.paths.watch,
+        root_source: RootSource::Category,
+        locality: EndpointLocality::Loopback,
+        removes_completed_downloads: false,
+    }))
+}
+
+fn nzb(bytes: &[u8]) -> Result<()> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidResponse)?;
+    let doc = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            nodes_limit: 100000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| Error::InvalidResponse)?;
+    if !doc.root_element().has_tag_name("nzb")
+        || !doc.descendants().any(|n| {
+            n.has_tag_name("segment")
+                && n.parent().is_some_and(|p| {
+                    p.has_tag_name("segments") && p.parent().is_some_and(|f| f.has_tag_name("file"))
+                })
+                && n.text().is_some_and(|s| !s.trim().is_empty())
+        })
+    {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(())
+}
+pub(super) async fn prepare_source(
+    provider: Uuid,
+    operation: &HttpOperation<'_>,
+    settings: &ProviderSettings,
+    target: MediaTarget,
+    source: ReleaseSource,
+) -> Result<Prepared> {
+    let paths = folder(settings, qb::target_domain(&target)?)?;
+    let (payload, extension) = match (settings, source) {
+        (ProviderSettings::TorrentBlackhole { .. }, ReleaseSource::Torrent { source, options }) => {
+            if !options.tags.is_empty()
+                || options.ratio_limit.is_some()
+                || options.seeding_minutes.is_some()
+                || options.inactive_seeding_minutes.is_some()
+            {
+                return Err(Error::UnsupportedFeature);
+            }
+            match qb::resolve_source(operation, source).await?.0 {
+                AddSource::Torrent { bytes, .. } => (bytes, "torrent"),
+                AddSource::Magnet(link) if paths.magnets => (link.into_bytes(), "magnet"),
+                _ => return Err(Error::UnsupportedFeature),
+            }
+        }
+        (ProviderSettings::UsenetBlackhole { .. }, ReleaseSource::Usenet { url, .. }) => {
+            let mut address = url::Url::parse(&url).map_err(|_| Error::InvalidRequest)?;
+            if !matches!(address.scheme(), "http" | "https")
+                || !address.username().is_empty()
+                || address.password().is_some()
+                || address.fragment().is_some()
+            {
+                return Err(Error::InvalidRequest);
+            }
+            let query = address.query_pairs().into_owned().collect::<Vec<_>>();
+            address.set_query(None);
+            let bytes = operation.get(address.as_str(), &query).await?;
+            nzb(&bytes)?;
+            (bytes, "nzb")
+        }
+        _ => return Err(Error::ScopeConflict),
+    };
+    let dirs = blocking(move || paths.open(provider)).await?;
+    let digest = hash(&payload);
+    let token = hash(&serde_json::to_vec(&(&target, &digest, &dirs.fingerprint)).map_err(io)?);
+    let identity = SubmissionIdentity::tokenized(target, token, dirs.fingerprint, digest);
+    Ok(Prepared {
+        identity,
+        payload,
+        extension,
+    })
+}
+
+fn token(identity: &SubmissionIdentity) -> Result<&str> {
+    let [id] = identity.hashes() else {
+        return Err(Error::InvalidRequest);
+    };
+    if identity.version() != 1 || id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(id)
+}
+fn exists(dir: &File, name: &str) -> Result<bool> {
+    match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(e) => Err(io(e)),
+    }
+}
+fn create(dir: &File, name: &str, data: &[u8]) -> Result<File> {
+    let mut file: File = fs::openat(
+        dir,
+        name,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o600),
+    )
+    .map_err(io)?
+    .into();
+    file.write_all(data).map_err(io)?;
+    file.sync_all().map_err(io)?;
+    Ok(file)
+}
+impl OpenFolders {
+    fn receipt(&self, id: &str) -> Result<SubmissionIdentity> {
+        let name = format!(".hrrdarr-{id}.receipt");
+        let file: File = fs::openat(
+            &self.handoff,
+            name.as_str(),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io)?
+        .into();
+        let meta = file.metadata().map_err(io)?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.len() > MAX_RECEIPT_BYTES
+            || meta.mode() & 0o077 != 0
+            || meta.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(Error::ScopeConflict);
+        }
+        let receipt: SubmissionIdentity = serde_json::from_reader(file.take(MAX_RECEIPT_BYTES + 1))
+            .map_err(|_| Error::InvalidResponse)?;
+        if receipt.settings_fingerprint() != self.fingerprint
+            || token(&receipt)? != id
+            || qb::target_domain(receipt.target())? != self.paths.domain
+            || hash(
+                &serde_json::to_vec(&(
+                    receipt.target(),
+                    receipt.payload_sha256(),
+                    &self.fingerprint,
+                ))
+                .map_err(io)?,
+            ) != id
+        {
+            return Err(Error::ScopeConflict);
+        }
+        Ok(receipt)
+    }
+    fn publish(self, prepared: Prepared) -> Result<AddOutcome> {
+        let id = token(&prepared.identity)?;
+        let dir = &self.handoff;
+        let receipt = format!(".hrrdarr-{id}.receipt");
+        let claim = format!(".hrrdarr-{id}.claim");
+        let dest = format!("{id}.{}", prepared.extension);
+        if prepared.identity.settings_fingerprint() != self.fingerprint
+            || hash(&prepared.payload) != prepared.identity.payload_sha256()
+        {
+            return Err(Error::ScopeConflict);
+        }
+        if exists(dir, &receipt)? {
+            self.receipt(id)?;
+            return Ok(AddOutcome::AlreadyPresent {
+                hash: id.to_owned(),
+            });
+        }
+        if exists(dir, &claim)? || exists(dir, &dest)? || exists(&self.watch, id)? {
+            return Err(Error::ScopeConflict);
+        }
+        // The durable claim prevents a second publication even if the daemon
+        // consumes the final file and a crash precedes receipt finalization.
+        let encoded = serde_json::to_vec(&prepared.identity).map_err(io)?;
+        create(dir, &claim, &encoded)?;
+        dir.sync_all().map_err(io)?;
+        let temporary = format!(".hrrdarr-{}.partial", Uuid::new_v4());
+        let staged = create(dir, &temporary, &prepared.payload)?;
+        let stat = fs::statat(dir, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+        if stat.st_ino != staged.metadata().map_err(io)?.ino() {
+            return Err(Error::ScopeConflict);
+        }
+        fs::renameat_with(
+            dir,
+            temporary.as_str(),
+            dir,
+            dest.as_str(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(io)?;
+        dir.sync_all().map_err(io)?;
+        fs::renameat_with(
+            dir,
+            claim.as_str(),
+            dir,
+            receipt.as_str(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(io)?;
+        dir.sync_all().map_err(io)?;
+        Ok(AddOutcome::Observed {
+            hash: id.to_owned(),
+        })
+    }
+}
+pub(super) async fn submit(
+    provider: Uuid,
+    settings: &ProviderSettings,
+    prepared: Prepared,
+) -> std::result::Result<AddOutcome, SubmissionError> {
+    let result = async {
+        let paths = folder(settings, qb::target_domain(prepared.identity.target())?)?;
+        blocking(move || paths.open(provider)?.publish(prepared)).await
+    }
+    .await;
+    result.map_err(|error| SubmissionError {
+        error,
+        definitely_not_submitted: false,
+        client_retry_kind: ClientRetryKind::Other,
+        client_retry_eligible: false,
+    })
+}
+pub(super) async fn reconcile(
+    provider: Uuid,
+    settings: &ProviderSettings,
+    identity: &SubmissionIdentity,
+) -> Result<Reconciliation> {
+    let id = token(identity)?.to_owned();
+    let paths = folder(settings, qb::target_domain(identity.target())?)?;
+    let expected = serde_json::to_vec(identity).map_err(io)?;
+    blocking(move || {
+        let dirs = paths.open(provider)?;
+        if serde_json::to_vec(&dirs.receipt(&id)?).map_err(io)? != expected {
+            return Err(Error::ScopeConflict);
+        }
+        Ok(Reconciliation::Observed { hash: id })
+    })
+    .await
+}
+
+fn entries(dir: &File, remaining: &mut usize) -> Result<Vec<String>> {
+    let mut names = vec![];
+    for entry in fs::Dir::read_from(dir).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let name = entry.file_name().to_str().map_err(io)?;
+        if matches!(name, "." | "..") {
+            continue;
+        }
+        *remaining = remaining.checked_sub(1).ok_or(Error::Unstable)?;
+        names.push(name.to_owned());
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
+impl OpenFolders {
+    // Only a directory with the exact receipt stem may supply completed data.
+    // Unsupported trees and links never turn into partial "complete" listings.
+    fn inspect(&self, id: &str, remaining: &mut usize) -> Result<DownloadDetails> {
+        let mut files = Vec::new();
+        let mut size = 0u64;
+        let mut settled = false;
+        let now = chrono::Utc::now().timestamp();
+        let cutoff = now - i64::from(GRACE_SECONDS);
+        let target = format!("{}/{}", self.paths.watch, id);
+        if exists(&self.watch, id)? {
+            let dir: File = fs::openat(
+                &self.watch,
+                id,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io)?
+            .into();
+            let before = dir.metadata().map_err(io)?;
+            settled = before.ctime().max(before.mtime()) <= cutoff;
+            for name in entries(&dir, remaining)? {
+                if files.len() >= 2048 || name.contains('\\') || name.chars().any(char::is_control)
+                {
+                    return Err(Error::InvalidResponse);
+                }
+                let meta =
+                    fs::statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+                if fs::FileType::from_raw_mode(meta.st_mode) != fs::FileType::RegularFile
+                    || meta.st_nlink != 1
+                {
+                    return Err(Error::ScopeConflict);
+                }
+                let bytes = u64::try_from(meta.st_size).map_err(io)?;
+                size = size
+                    .checked_add(bytes)
+                    .filter(|v| *v <= MAX_FILE_BYTES)
+                    .ok_or(Error::InvalidResponse)?;
+                if bytes == 0
+                    || meta.st_ctime.max(meta.st_mtime) > cutoff
+                    || name.starts_with('.')
+                    || [".part", ".partial", ".tmp", ".!qb"]
+                        .iter()
+                        .any(|suffix| name.to_ascii_lowercase().ends_with(suffix))
+                {
+                    settled = false
+                }
+                files.push(TorrentFile {
+                    index: files.len() as u32,
+                    name,
+                    size_bytes: bytes,
+                    progress: 1.0,
+                    priority: 1,
+                });
+            }
+            let after = dir.metadata().map_err(io)?;
+            if (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec()) {
+                return Err(Error::Unstable);
+            }
+            settled &= !files.is_empty();
+        }
+        if !settled {
+            files.clear();
+        }
+        let item = DownloadItem {
+            hash: id.to_owned(),
+            domain: self.paths.domain,
+            name: format!("Blackhole {}", &id[..12]),
+            category: self.paths.category.clone(),
+            status: if settled {
+                DownloadStatus::Completed
+            } else {
+                DownloadStatus::Queued
+            },
+            diagnostic: None,
+            progress: if settled { 1.0 } else { 0.0 },
+            size_bytes: size,
+            remaining_bytes: settled.then_some(0),
+            download_bytes_per_second: 0,
+            upload_bytes_per_second: 0,
+            eta_seconds: settled.then_some(0),
+            ratio: 0.0,
+            seeding_seconds: None,
+            completed: settled,
+        };
+        Ok(DownloadDetails {
+            item,
+            save_path: target,
+            files,
+        })
+    }
+}
+
+pub(super) async fn details(
+    provider: Uuid,
+    settings: &ProviderSettings,
+    target: &MediaTarget,
+    id: &str,
+) -> Result<DownloadDetails> {
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::InvalidRequest);
+    }
+    let paths = folder(settings, qb::target_domain(target)?)?;
+    let key = serde_json::to_vec(target).map_err(io)?;
+    let id = id.to_owned();
+    blocking(move || {
+        let dirs = paths.open(provider)?;
+        if serde_json::to_vec(dirs.receipt(&id)?.target()).map_err(io)? != key {
+            return Err(Error::ScopeConflict);
+        }
+        let mut remaining = MAX_ENTRIES;
+        dirs.inspect(&id, &mut remaining)
+    })
+    .await
+}
+
+pub(super) async fn refresh(
+    provider: Uuid,
+    settings: &ProviderSettings,
+    domain: MediaDomain,
+) -> Result<Vec<DownloadItem>> {
+    let paths = folder(settings, domain)?;
+    blocking(move || {
+        let dirs = paths.open(provider)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut remaining = MAX_ENTRIES;
+        let mut items = vec![];
+        for name in entries(&dirs.handoff, &mut remaining)? {
+            if Instant::now() >= deadline {
+                return Err(Error::Unstable);
+            }
+            let Some(id) = name
+                .strip_prefix(".hrrdarr-")
+                .and_then(|s| s.strip_suffix(".receipt"))
+            else {
+                continue;
+            };
+            if items.len() >= MAX_OUTPUTS {
+                return Err(Error::Unstable);
+            }
+            dirs.receipt(id)?;
+            items.push(dirs.inspect(id, &mut remaining)?.item);
+        }
+        Ok(items)
+    })
+    .await
+}
+
+pub async fn query(
+    provider: Uuid,
+    settings: &ProviderSettings,
+    input: &DownloadQuery,
+) -> Result<DownloadPage> {
+    if !(1..=500).contains(&input.limit) || input.imported || input.offset > i32::MAX as u32 {
+        return Err(Error::InvalidRequest);
+    }
+    let items = refresh(provider, settings, input.domain).await?;
+    let next = input.offset + input.limit;
+    let next_offset = (next < items.len() as u32).then_some(next);
+    Ok(DownloadPage {
+        domain: input.domain,
+        offset: input.offset,
+        limit: input.limit,
+        next_offset,
+        items: items
+            .into_iter()
+            .skip(input.offset as usize)
+            .take(input.limit as usize)
+            .collect(),
+    })
+}

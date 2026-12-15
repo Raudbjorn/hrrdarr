@@ -432,6 +432,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "release_push",
         include_str!("../../migrations/0111_release_push.sql"),
     ),
+    (
+        "blackhole",
+        include_str!("../../migrations/0112_blackhole.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
