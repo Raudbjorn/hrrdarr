@@ -73,6 +73,8 @@ async fn upgrade_keeps_refresh_history_without_backfilling_searches() -> Result<
     }
     drop(rows);
     assert_eq!(applied, 85);
+    tx.execute("INSERT INTO recycle_bin_cleanup_commands(id,name,media_type,origin,priority,status,attempts,next_attempt_at,created_at)
+                VALUES('22222222-2222-4222-8222-222222222222','clean_up_recycle_bin','movies','manual',0,'queued',0,42,1)", ()).await?;
     tx.execute_batch("INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at,completed_at,started_at,attempts,movies_added,searches_pending) VALUES('11111111-1111-4111-8111-111111111111','refresh_collections','manual','succeeded',1,1,2,1,1,3,3);").await?;
     tx.commit().await?;
     drop(c);
@@ -84,9 +86,20 @@ async fn upgrade_keeps_refresh_history_without_backfilling_searches() -> Result<
         "a validated backup precedes the upgrade"
     );
     let c = db.connect().await?;
+    // Upgrade the 85-entry prefix through the current tail, not just to collection search.
     assert_eq!(
         scalar(&c, "SELECT max(version) FROM schema_migrations").await,
-        88 // Reasoning: 0092, 0094 and then 0093 each append one entry to the fresh 85-entry history.
+        hrrdarr::db::latest_schema_version() as i64
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM recycle_bin_cleanup_commands
+        WHERE id='22222222-2222-4222-8222-222222222222' AND status='queued' AND attempts=0
+          AND next_attempt_at=42 AND busy_deferrals=0 AND waiting_since IS NULL"
+        )
+        .await,
+        1
     );
     assert_eq!(scalar(&c, "SELECT count(*) FROM collection_refresh_commands WHERE movies_added=3 AND searches_pending=3").await, 1);
     // The refresh table keeps its shape in every lineage (the offline converter compares column
