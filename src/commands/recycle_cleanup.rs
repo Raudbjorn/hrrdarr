@@ -679,6 +679,11 @@ mod tests {
             expired.attempts, 0,
             "the wait bound is not an execution attempt"
         );
+        assert_eq!(
+            expired.waiting_since,
+            Some(t0),
+            "the expired wait stays identifiable"
+        );
         drop(import);
 
         // A genuine execution failure (an interrupted run) uses the three-attempt policy; a
