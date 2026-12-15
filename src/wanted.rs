@@ -716,7 +716,6 @@ fn movie_item(
             if crate::search::movie_available(
                 &crate::search::MovieReleaseFacts {
                     minimum: minimum.as_deref(),
-                    status: status.as_deref(),
                     cinema: cinema.as_deref(),
                     digital: digital.as_deref(),
                     physical: physical.as_deref(),

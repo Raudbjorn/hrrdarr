@@ -408,6 +408,40 @@ async fn produced_status_preserves_date_driven_availability_and_recovers_deleted
         SearchContext::Rss,
     )
     .await;
+    // Cinema is authoritative even if home distribution happened earlier.
+    c.execute_batch(
+        "UPDATE release_delay_policies SET availability_delay_days=0;
+         UPDATE movie_metadata SET in_cinemas='2020-04-03 00:00:00',digital_release='2020-04-01 00:00:00',
+         physical_release='2020-04-05 00:00:00' WHERE id=1;",
+    )
+    .await?;
+    let now = "2020-04-02T00:00:00Z";
+    assert_movie_availability(&c, "in_cinemas", now, false, SearchContext::Rss).await;
+    assert_movie_availability(&c, "in_cinemas", now, true, SearchContext::UserSearch).await;
+    assert_movie_availability(&c, "released", now, true, SearchContext::Rss).await;
+    c.execute("UPDATE movie_metadata SET in_cinemas=NULL WHERE id=1", ())
+        .await?;
+    assert_movie_availability(&c, "in_cinemas", now, true, SearchContext::Rss).await;
+    c.execute_batch(
+        "UPDATE movie_metadata SET in_cinemas='2020-01-01 00:00:00',digital_release=NULL,
+         physical_release=NULL WHERE id=1;
+         UPDATE release_delay_policies SET availability_delay_days=1;",
+    )
+    .await?;
+    for (date, expected) in [
+        ("2020-03-31T23:59:59Z", false),
+        ("2020-04-01T00:00:00Z", true),
+    ] {
+        assert_movie_availability(&c, "released", date, expected, SearchContext::Rss).await;
+    }
+    c.execute(
+        "UPDATE movie_metadata SET in_cinemas=NULL,status=NULL WHERE id=1",
+        (),
+    )
+    .await?;
+    for (minimum, expected) in [("announced", true), ("tba", true), ("released", false)] {
+        assert_movie_availability(&c, minimum, now, expected, SearchContext::Rss).await;
+    }
     upstream.abort();
     let _ = upstream.await;
     Ok(())
