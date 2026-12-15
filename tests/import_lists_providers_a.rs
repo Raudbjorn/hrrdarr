@@ -1921,3 +1921,62 @@ async fn hosted_movie_destinations_survive_chart_reordering() {
         }
     }
 }
+
+#[tokio::test]
+async fn tmdb_tv_mapping_backoff_resumes_the_pending_item_without_refetching() {
+    let h = Harness::new().await;
+    let list = h
+        .create(scoped_tmdb(&h, "tmdb_tv_list", json!({"list_id":42})))
+        .await;
+    let page = "/4/list/42?page=1";
+    let first = "/3/tv/11/external_ids";
+    let second = "/3/tv/12/external_ids";
+    let third = "/3/tv/13/external_ids";
+    h.feed.json(
+        page,
+        json!({"id":42,"page":1,"total_pages":1,"results":[
+            {"id":11,"media_type":"tv","name":"First"},
+            {"id":12,"media_type":"tv","name":"Second"},
+            {"id":13,"media_type":"tv","name":"Third"}
+        ]}),
+    );
+    h.feed.json(first, json!({"id":11,"tvdb_id":911}));
+    h.feed.set(second, 429, "text/plain", "slow down");
+    h.feed.json(third, json!({"id":13,"tvdb_id":913}));
+    for (id, title) in [(911, "First"), (912, "Second"), (913, "Third")] {
+        h.meta.show(id, title, Some(2022));
+    }
+    let run = h.sync(&list).await;
+    // A 429 must pause the whole run before the next mapping request.
+    assert_eq!(run["status"], "queued", "{run}");
+    assert_eq!(run["error_code"], "rate_limited");
+    assert_eq!(run["attempts"], 1);
+    assert_eq!(run["added"], 1);
+    assert_eq!(run["failed"], 0);
+    assert_eq!(run["pending"], 2);
+    assert_eq!(targets(&h), [page, first, second]);
+    h.feed.json(second, json!({"id":12,"tvdb_id":912}));
+    h.sql("UPDATE import_list_runs SET next_attempt_at=0 WHERE status='queued'")
+        .await;
+    h.engine.drain().await.unwrap();
+    let (_, runs) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{list}/runs"),
+            Value::Null,
+        )
+        .await;
+    let resumed = &runs["items"][0];
+    assert_eq!(resumed["id"], run["id"]);
+    assert_eq!(resumed["status"], "succeeded", "{resumed}");
+    assert_eq!(resumed["added"], 3);
+    assert_eq!(resumed["failed"], 0);
+    assert_eq!(resumed["pending"], 0);
+    assert_eq!(targets(&h), [page, first, second, second, third]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (911,912,913)")
+            .await,
+        3
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 0);
+}

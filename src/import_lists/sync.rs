@@ -466,8 +466,27 @@ impl Engine {
                 params![now() + LEASE_SECONDS, run_id],
             )
             .await?;
+            // TV identity mapping is part of fetching a TMDb list. A temporary
+            // outage must leave this item pending and pause the rest of the run.
+            if list.media_type == MediaDomain::Tv && tmdb_scoped::tv_source(&runtime.implementation)
+            {
+                let mapping = match item.tmdb_id {
+                    Some(id) => tmdb_scoped::tvdb(&self.transport, &runtime, id).await,
+                    None => Err(FetchError::InvalidResponse),
+                };
+                match mapping {
+                    Ok(tvdb) => item.tvdb_id = tvdb,
+                    Err(error) if error.retryable() => {
+                        return fail_or_retry(&c, run_id, list_id, error).await;
+                    }
+                    Err(error) => {
+                        settle(&c, run_id, list_id, &item, &Outcome::Failed(error.code())).await?;
+                        continue;
+                    }
+                }
+            }
             let outcome = self
-                .process_item(&list, &runtime, &target, run_id, &mut item)
+                .process_item(&list, &runtime, &target, run_id, &item)
                 .await;
             settle(&c, run_id, list_id, &item, &outcome).await?;
         }
@@ -490,27 +509,17 @@ impl Engine {
         runtime: &ListRuntime,
         target: &AddTarget,
         run_id: &str,
-        item: &mut PendingItem,
+        item: &PendingItem,
     ) -> Outcome {
         let media = list.media_type;
         // 1. Library identity: the list's own id, else exact-match metadata resolution.
         let external = match media {
-            MediaDomain::Tv if tmdb_scoped::tv_source(&runtime.implementation) => {
-                let Some(id) = item.tmdb_id else {
-                    return Outcome::Failed("invalid_response");
-                };
-                // Missing external IDs cannot safely fall back to another show
-                // sharing the same name. Retry unavailable mappings per item.
-                match tmdb_scoped::tvdb(&self.transport, runtime, id).await {
-                    Ok(Some(tvdb)) => {
-                        item.tvdb_id = Some(tvdb);
-                        Some(tvdb)
-                    }
-                    Ok(None) => return Outcome::Unresolved,
-                    Err(error) => return Outcome::Failed(error.code()),
-                }
+            // Missing TMDb mappings cannot safely fall back to a same-title show.
+            MediaDomain::Tv
+                if tmdb_scoped::tv_source(&runtime.implementation) && item.tvdb_id.is_none() =>
+            {
+                return Outcome::Unresolved;
             }
-            // A TV TMDb GUID without a mapping cannot be substituted by a same-title show.
             MediaDomain::Tv if runtime.implementation == "plex_rss" && item.tmdb_id.is_some() => {
                 return Outcome::Unresolved;
             }
