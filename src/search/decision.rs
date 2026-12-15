@@ -68,7 +68,7 @@ pub(crate) async fn evaluate_with_pending(
 ) -> Result<ReleaseDecision> {
     let tv = matches!(media, MediaDomain::Tv);
     let title = release.metadata.title.as_deref().unwrap_or("");
-    let parsed = match parser::parse(title, tv) {
+    let mut parsed = match parser::parse(title, tv) {
         Ok(v) => v,
         Err(code) => return Ok(ReleaseDecision::reject(code)),
     };
@@ -244,6 +244,9 @@ pub(crate) async fn evaluate_with_pending(
         let ReleaseIdentifiers::Movie { tmdb_id, imdb_id } = &release.facts.identifiers else {
             unreachable!()
         };
+        let titles = parser::TitleChoices::new(title, Some(&parsed));
+        let mut best = 0;
+        let identified = tmdb_id.is_some() || imdb_id.is_some();
         let mut rows=c.query("SELECT m.id,d.id,d.title,d.year,d.secondary_year,d.tmdb_id,d.imdb_id,m.monitored,l.quality_profile_id,l.minimum_availability,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.original_language,f.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN library_settings l ON l.movie_id=m.id LEFT JOIN movie_files f ON f.movie_id=m.id ORDER BY m.id LIMIT 10001",()).await?;
         let mut scanned = 0;
         while let Some(r) = rows.next().await? {
@@ -262,27 +265,40 @@ pub(crate) async fn evaluate_with_pending(
             if parsed.year != r.get::<Option<i64>>(3)? && parsed.year != r.get::<Option<i64>>(4)? {
                 continue;
             }
-            if tmdb_id.is_none() && imdb_id.is_none() {
-                let mut names = vec![r.get::<String>(2)?];
+            let mut rank = titles.rank(&r.get::<String>(2)?);
+            if !identified || (titles.full_rank() > 0 && rank != Some(titles.full_rank())) {
                 let mut aliases = c
                     .query(
                         "SELECT title FROM movie_alternative_titles WHERE metadata_id=? LIMIT 65",
                         [r.get::<i64>(1)?],
                     )
                     .await?;
+                let mut count = 0;
                 while let Some(a) = aliases.next().await? {
-                    names.push(a.get(0)?)
-                }
-                if names.len() > 65 {
-                    return Err(SearchError("movie_alias_limit"));
-                }
-                if !names
-                    .iter()
-                    .any(|s| parser::normalize(s) == parser::normalize(&parsed.title))
-                {
-                    continue;
+                    count += 1;
+                    if count > 64 {
+                        // The extra row detects overflow. An external ID still
+                        // identifies the movie without relying on more aliases.
+                        if identified {
+                            break;
+                        }
+                        return Err(SearchError("movie_alias_limit"));
+                    }
+                    rank = rank.max(titles.rank(&a.get::<String>(0)?));
                 }
             }
+            // IDs remain authoritative. Without one, only compare candidates
+            // matching the longest library title or alias, preserving ties.
+            let Some(rank) = rank.or(identified.then_some(0)) else {
+                continue;
+            };
+            if !identified && rank < best {
+                continue;
+            }
+            if !identified && rank > best {
+                candidates.clear();
+            }
+            best = rank;
             candidates.push(Candidate {
                 target: ReleaseTarget::Movies {
                     movie_id: r.get(0)?,
@@ -300,6 +316,7 @@ pub(crate) async fn evaluate_with_pending(
                 air_dates: Vec::new(),
             });
         }
+        titles.apply(best, &mut parsed);
     }
     if candidates.len() != 1 {
         return Ok(ReleaseDecision::reject(if candidates.is_empty() {

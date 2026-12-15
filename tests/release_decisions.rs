@@ -36,6 +36,103 @@ fn release(title: &str, tv: bool) -> indexer::Release {
     .remove(0)
 }
 #[tokio::test]
+async fn edition_phrase_in_movie_title_prefers_the_longest_matching_identity() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-title-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("test.db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let provider = fixture_indexer(&c).await;
+    c.execute_batch(
+        "INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime)
+      VALUES(1,201,'The Final Cut',2004,100);
+      INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/synthetic/final');",
+    )
+    .await
+    .unwrap();
+    let decide = async |name: &str| {
+        search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            provider,
+            &release(name, false),
+            SearchContext::UserSearch,
+            1790253000,
+        )
+        .await
+        .unwrap()
+    };
+    let name = "The.Final.Cut.2004.1080p.WEB-DL";
+    let result = decide(name).await;
+    assert_eq!(
+        result.target,
+        Some(ReleaseTarget::Movies { movie_id: 1 }),
+        "{:?}",
+        result.reasons
+    );
+    let parsed = result.parsed.unwrap();
+    assert_eq!(parsed.title, "The Final Cut");
+    assert_eq!(parsed.edition, None);
+    // A shorter title can also match by treating the suffix as an edition.
+    // Prefer the complete identity, including when it is a catalogue alias.
+    c.execute_batch(
+        "UPDATE movie_metadata SET title='Cutter' WHERE id=1;
+      INSERT INTO movie_alternative_titles VALUES(1,'The Final Cut');
+      INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime) VALUES(2,202,'The',2004,100);
+      INSERT INTO movies(id,metadata_id,path) VALUES(2,2,'/synthetic/short');",
+    )
+    .await
+    .unwrap();
+    for (release, edition) in [
+        (name, None),
+        ("The.Final.Cut.Extended.2004.1080p.WEB-DL", Some("Extended")),
+        (
+            "The.Final.Cut.2004.Directors.Cut.1080p.WEB-DL",
+            Some("Directors Cut"),
+        ),
+    ] {
+        let result = decide(release).await;
+        assert_eq!(
+            result.target,
+            Some(ReleaseTarget::Movies { movie_id: 1 }),
+            "{release}"
+        );
+        let parsed = result.parsed.unwrap();
+        assert_eq!(parsed.title, "The Final Cut");
+        assert_eq!(parsed.edition.as_deref(), edition);
+    }
+    // Explicit IDs still select the shorter movie when Final Cut is an actual edition.
+    let mut identified = release(name, false);
+    identified.facts.identifiers = indexer::ReleaseIdentifiers::Movie {
+        tmdb_id: Some(202),
+        imdb_id: None,
+    };
+    let result = search::evaluate(
+        &c,
+        MediaDomain::Movies,
+        provider,
+        &identified,
+        SearchContext::UserSearch,
+        1790253000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.target, Some(ReleaseTarget::Movies { movie_id: 2 }));
+    assert_eq!(result.parsed.unwrap().edition.as_deref(), Some("Final Cut"));
+    // Equal identities still require disambiguation rather than a first-row win.
+    c.execute(
+        "INSERT INTO movie_alternative_titles VALUES(2,'The Final Cut')",
+        (),
+    )
+    .await
+    .unwrap();
+    assert_eq!(decide(name).await.reasons, ["ambiguous_library_match"]);
+}
+
+#[tokio::test]
 async fn both_domain_decisions_and_real_search_consumer() {
     let _serial = TERM_ADMISSION.lock().await;
     let path = std::env::temp_dir().join(format!("hrrdarr-release-{}", uuid::Uuid::new_v4()));

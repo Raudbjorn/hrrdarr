@@ -213,17 +213,27 @@ fn edition_phrase(tokens: &[String]) -> usize {
     }
 }
 
-fn movie_edition(tokens: &[&str], lower: &[String], year: usize) -> (usize, Option<String>) {
-    // Strip only a contiguous edition suffix before the year. Never consume the entire title.
-    let mut title_end = year;
-    while title_end > 1 {
-        let Some(start) = (title_end.saturating_sub(2).max(1)..title_end)
-            .find(|&start| edition_phrase(&lower[start..title_end]) == title_end - start)
-        else {
-            break;
-        };
-        title_end = start;
-    }
+fn tokenize(value: &str) -> Vec<&str> {
+    value
+        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Consider only complete edition phrases. Each cut leaves at least one title token.
+fn movie_title_ends(lower: &[String], year: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(year), |&end| {
+        (end.saturating_sub(2).max(1)..end)
+            .find(|&start| edition_phrase(&lower[start..end]) == end - start)
+    })
+}
+
+fn movie_edition(
+    tokens: &[&str],
+    lower: &[String],
+    title_end: usize,
+    year: usize,
+) -> Option<String> {
     let mut words = tokens[title_end..year].to_vec();
     let mut cursor = year + 1;
     while cursor < lower.len() {
@@ -238,23 +248,71 @@ fn movie_edition(tokens: &[&str], lower: &[String], year: usize) -> (usize, Opti
             cursor += width;
         }
     }
-    let edition = match words.as_slice() {
+    match words.as_slice() {
         [word] if word.eq_ignore_ascii_case("extended") => Some("Extended".into()),
         [word] if word.eq_ignore_ascii_case("unrated") => Some("Unrated".into()),
         [] => None,
         _ => Some(words.join(" ")),
-    };
-    (title_end, edition)
+    }
+}
+
+/// The public parse is a lexical guess. A library may own a longer identity,
+/// e.g. "The Final Cut", or "The Final Cut" followed by another edition tag.
+/// Rank only complete pre-year phrases, never words following the year.
+pub(super) struct TitleChoices {
+    choices: Vec<(String, String, Option<String>)>,
+}
+impl TitleChoices {
+    pub(super) fn new(value: &str, parsed: Option<&ParsedRelease>) -> Self {
+        let title = parsed.map_or(value, |p| p.title.as_str());
+        let mut choices = vec![(
+            normalize(title),
+            title.to_owned(),
+            parsed.and_then(|p| p.edition.clone()),
+        )];
+        if let Some(p) = parsed.filter(|p| p.year.is_some() && p.edition.is_some()) {
+            let tokens = tokenize(value);
+            let lower: Vec<_> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
+            // The parser already selected the year. Begin after its stripped
+            // title so numeric titles, including repeated years, stay intact.
+            let base = title.split_whitespace().count();
+            if let Some(year) = (base..tokens.len()).find(|&i| number(tokens[i]) == p.year) {
+                let mut ends = movie_title_ends(&lower, year)
+                    .take_while(|&i| i > base)
+                    .collect::<Vec<_>>();
+                while let Some(end) = ends.pop() {
+                    let text = tokens[..end].join(" ");
+                    choices.push((
+                        normalize(&text),
+                        text,
+                        movie_edition(&tokens, &lower, end, year),
+                    ));
+                }
+            }
+        }
+        Self { choices }
+    }
+    pub(super) fn rank(&self, name: &str) -> Option<usize> {
+        let key = normalize(name);
+        self.choices
+            .iter()
+            .rposition(|(candidate, _, _)| *candidate == key)
+    }
+    pub(super) fn full_rank(&self) -> usize {
+        self.choices.len() - 1
+    }
+    pub(super) fn apply(&self, rank: usize, parsed: &mut ParsedRelease) {
+        let (_, title, edition) = &self.choices[rank];
+        parsed.title.clone_from(title);
+        parsed.edition.clone_from(edition);
+    }
 }
 
 pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens: Vec<&str> = value
-        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
-        .filter(|s| !s.is_empty())
-        .collect();
+    let tokens = tokenize(value);
     let lower: Vec<String> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
     let mut boundary = tokens.len();
     let mut parsed_numbering = None;
@@ -389,7 +447,10 @@ fn finish_parse(
         return Err("missing_release_title");
     }
     let (title_end, edition) = if !tv && year.is_some() {
-        movie_edition(&tokens, &lower, boundary)
+        let end = movie_title_ends(&lower, boundary)
+            .last()
+            .unwrap_or(boundary);
+        (end, movie_edition(&tokens, &lower, end, boundary))
     } else {
         (boundary, None)
     };
@@ -588,10 +649,7 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens: Vec<&str> = value
-        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
-        .filter(|s| !s.is_empty())
-        .collect();
+    let tokens = tokenize(value);
     let lower = tokens
         .iter()
         .map(|s| s.to_ascii_lowercase())

@@ -211,8 +211,9 @@ async fn evaluate_bound(
             if parsed.year.is_none() || (parsed.year != year && parsed.year != secondary) {
                 return Ok(rejected("filename_year_mismatch"));
             }
-            let mut matches = parser::normalize(&parsed.title) == parser::normalize(&title);
-            if !matches {
+            let titles = parser::TitleChoices::new(stem, Some(&parsed));
+            let mut rank = titles.rank(&title);
+            if rank != Some(titles.full_rank()) {
                 let mut rows = c
                     .query(
                         "SELECT title FROM movie_alternative_titles WHERE metadata_id=? LIMIT 1001",
@@ -225,13 +226,13 @@ async fn evaluate_bound(
                     if count > 1000 {
                         return Err(SearchError("library_match_limit"));
                     }
-                    matches |=
-                        parser::normalize(&r.get::<String>(0)?) == parser::normalize(&parsed.title);
+                    rank = rank.max(titles.rank(&r.get::<String>(0)?));
                 }
             }
-            if !matches {
+            let Some(rank) = rank else {
                 return Ok(rejected("filename_target_mismatch"));
-            }
+            };
+            titles.apply(rank, &mut parsed);
             (
                 ReleaseTarget::Movies { movie_id: *id },
                 root,
@@ -1525,8 +1526,9 @@ pub(crate) async fn resolve_scan_owner(
     let parsed = parser::parse_downloaded(raw, media == MediaDomain::Tv).ok();
     let title = parsed.as_ref().map_or(raw, |p| p.parsed.title.as_str());
     let year = parsed.as_ref().and_then(|p| p.parsed.year);
-    let wanted = parser::normalize(title);
-    if wanted.is_empty() {
+    let titles = parser::TitleChoices::new(raw, parsed.as_ref().map(|p| &p.parsed));
+    let mut best = 0;
+    if parser::normalize(title).is_empty() {
         return Err(SearchError("missing_owner_identification"));
     }
     let sql = if media == MediaDomain::Tv {
@@ -1550,10 +1552,16 @@ pub(crate) async fn resolve_scan_owner(
         }
         let primary_year = r.get::<Option<i64>>(2)?;
         let secondary_year = r.get::<Option<i64>>(3)?;
-        if parser::normalize(&title) == wanted
-            && (media == MediaDomain::Tv
-                || year.is_none_or(|y| primary_year == Some(y) || secondary_year == Some(y)))
+        if media != MediaDomain::Tv
+            && year.is_some_and(|y| primary_year != Some(y) && secondary_year != Some(y))
         {
+            continue;
+        }
+        if let Some(rank) = titles.rank(&title).filter(|&rank| rank >= best) {
+            if rank > best {
+                matches.clear();
+                best = rank;
+            }
             matches.insert(scan_id(r.get(0)?)?);
         }
     }
@@ -2089,24 +2097,40 @@ async fn evaluate_scan_inner(
         return Ok(scan_rejected("excluded_media_path"));
     }
     // "Sample" can be a title; measured runtime and excluded directory segments decide samples.
-    let mut parsed = match parser::parse_downloaded(stem, tv) {
+    // Resolve every independent observation against this owner before
+    // comparing identities or deriving edition-dependent import evidence.
+    let parse_identity = |value: &str| {
+        let mut file = parser::parse_downloaded(value, tv)?;
+        if !tv && file.parsed.edition.is_some() {
+            let titles = parser::TitleChoices::new(value, Some(&file.parsed));
+            if let Some(rank) = std::iter::once(&facts.title)
+                .chain(facts.alternatives.iter())
+                .filter_map(|name| titles.rank(name))
+                .max()
+            {
+                titles.apply(rank, &mut file.parsed);
+            }
+        }
+        Ok(file)
+    };
+    let mut parsed = match parse_identity(stem) {
         Ok(p) => p,
         Err(code) => return Ok(scan_rejected(code)),
     };
     let folder = file
         .folder_name
         .map(folder_identity)
-        .map(|s| parser::parse_downloaded(s, tv))
+        .map(parse_identity)
         .transpose()
         .map_err(SearchError)?;
     let download = file
         .download_name
-        .map(|s| parser::parse_downloaded(s, tv))
+        .map(parse_identity)
         .transpose()
         .map_err(SearchError)?;
     let receipt_parsed = receipt
         .as_ref()
-        .map(|r| parser::parse_downloaded(&r.title, tv))
+        .map(|r| parse_identity(&r.title))
         .transpose()
         .map_err(SearchError)?;
     let mut identified = false;
@@ -2433,6 +2457,43 @@ mod scan_tests {
             other => panic!("expected policy eligibility, got {other:?}"),
         }
     }
+    #[tokio::test]
+    async fn edition_phrase_in_movie_title_survives_download_and_scan_verification() {
+        let (_scratch, _db, c) = fixture().await;
+        c.execute_batch("UPDATE movie_metadata SET title='The Final Cut',year=2004 WHERE id=1;
+          INSERT INTO movie_metadata(id,title,year,runtime) VALUES(2,'The',2004,100);
+          INSERT INTO movies(id,metadata_id,path) VALUES(2,2,'/fictional/short');
+          UPDATE quality_profile_items SET allowed=1 WHERE profile_id=2;
+          UPDATE quality_profile_policies SET language_id=-1,min_format_score=0 WHERE profile_id=2;")
+            .await.unwrap();
+        let owner = ScanOwner::Movies { movie_id: 1 };
+        let authority = ScanAuthority::Local { owner };
+        for (name, edition) in [
+            ("The.Final.Cut.2004.1080p.WEB-DL.mkv", None),
+            (
+                "The.Final.Cut.2004.Extended.1080p.WEB-DL.mkv",
+                Some("Extended"),
+            ),
+            (
+                "The.Final.Cut.Directors.Cut.2004.1080p.WEB-DL.mkv",
+                Some("Directors Cut"),
+            ),
+        ] {
+            let decision = evaluate_fresh_release(&c, &MediaTarget::Movie(1), name, 1073741824)
+                .await
+                .unwrap();
+            let accepted = decision
+                .accepted
+                .unwrap_or_else(|| panic!("{name}: {:?}", decision.reasons));
+            assert_eq!(accepted.edition.as_deref(), edition);
+            let mut source = input(name);
+            source.folder_name = Some("The.Final.Cut.2004");
+            let scan = eligible(assess(&c, &authority, source).await);
+            assert_eq!(scan.parsed.parsed.title, "The Final Cut");
+            assert_eq!(scan.evidence.edition.as_deref(), edition);
+        }
+    }
+
     #[tokio::test]
     async fn scan_observation_consumes_real_source_policy_and_retains_metadata() {
         use crate::import::{scan, scan_fs::Inventory};
