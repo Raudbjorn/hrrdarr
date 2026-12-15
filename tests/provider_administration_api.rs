@@ -642,6 +642,22 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
         tokio::time::sleep(Duration::from_millis(110)).await;
     }
     let (_, listed) = request(address, "GET", "/api/v1/providers?media_type=movies", "").await;
+    let (code, clients) = request(
+        address,
+        "GET",
+        "/api/v1/providers?media_type=movies&enabled_clients=true&limit=1",
+        "",
+    )
+    .await;
+    assert_eq!(code, 200, "{clients}");
+    let enabled: Vec<_> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["enabled"] == true && p["settings"]["implementation"] == "qbittorrent")
+        .collect();
+    assert_eq!(clients["total"], enabled.len());
+    assert_eq!(clients["items"][0], *enabled[0]);
     let indexers: Vec<Value> = listed["items"]
         .as_array()
         .unwrap()

@@ -1,4 +1,5 @@
-//! Manual library records. Physical paths are declarations; no filesystem actions are performed.
+//! Paths are declarations unless a selected catalog add explicitly names a local root.
+mod folder;
 pub mod refresh;
 use crate::db::Database;
 use axum::{
@@ -238,6 +239,13 @@ pub struct Editor {
     patch: Patch,
 }
 #[derive(Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+enum LibrarySort {
+    Title,
+    Year,
+    Added,
+}
+#[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "LibraryQuery", optional_fields)]
 pub struct Page {
@@ -246,6 +254,10 @@ pub struct Page {
     ids: Option<String>,
     tvdb_id: Option<i64>,
     tmdb_id: Option<i64>,
+    q: Option<String>,
+    path: Option<String>,
+    sort: Option<LibrarySort>,
+    descending: Option<bool>,
 }
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "LibrarySettings")]
@@ -408,6 +420,11 @@ fn budget<T: Serialize>(value: &T) -> Result<()> {
     }
     Ok(())
 }
+// Legacy rows can have repeated or trailing slashes. Mark each slash with a control
+// character (forbidden in a path), remove adjacent boundaries, then remove the marks.
+const STORED_PATH: &str = "CASE WHEN instr(r.path,'//')=0 THEN rtrim(r.path,'/')
+    ELSE rtrim(replace(replace(replace(r.path,'/','/'||char(1)),char(1)||'/',''),char(1),''),'/') END";
+
 async fn list(
     State(ctx): State<Context>,
     q: std::result::Result<Query<Page>, QueryRejection>,
@@ -423,13 +440,14 @@ async fn list(
         || usize::from(q.ids.is_some())
             + usize::from(q.tvdb_id.is_some())
             + usize::from(q.tmdb_id.is_some())
+            + usize::from(q.path.is_some())
             > 1
     {
         return Err(bad(
             "Choose at most one domain-appropriate library selector",
         ));
     }
-    let (filter, values) = if let Some(raw) = q.ids {
+    let (mut filter, mut values) = if let Some(raw) = q.ids {
         if raw.len() > 4200 || raw.split(',').count() > MAX_IDS {
             return Err(bad("Too many library ids"));
         }
@@ -445,8 +463,27 @@ async fn list(
         ("r.tvdb_id=?".into(), vec![Value::Integer(positive(id)?)])
     } else if let Some(id) = q.tmdb_id {
         ("m.tmdb_id=?".into(), vec![Value::Integer(positive(id)?)])
+    } else if let Some(raw) = q.path {
+        (format!("{STORED_PATH}=?"), vec![Value::Text(path(&raw)?)])
     } else {
         ("1=1".into(), vec![])
+    };
+    let facts = if ctx.domain == Domain::Tv { "r" } else { "m" };
+    if let Some(term) = q.q {
+        title(Some(&term))?;
+        filter.push_str(&format!(" AND instr(lower({facts}.title),lower(?))>0"));
+        values.push(Value::Text(term));
+    }
+    let direction = if q.descending.unwrap_or(false) {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    let order = match q.sort {
+        Some(LibrarySort::Title) => format!("lower({facts}.title) {direction},r.id"),
+        Some(LibrarySort::Year) => format!("{facts}.year {direction} NULLS LAST,r.id"),
+        Some(LibrarySort::Added) => format!("julianday(s.added) {direction} NULLS LAST,r.id"),
+        None => format!("r.id {direction}"),
     };
     let c = ctx.db.connect().await?;
     let tx = c.transaction().await?;
@@ -471,6 +508,7 @@ async fn list(
         ctx.domain,
         &filter,
         values,
+        &order,
         i64::from(limit),
         i64::from(offset),
         false,
@@ -500,6 +538,7 @@ async fn detail(
         ctx.domain,
         "r.id=?",
         vec![Value::Integer(id)],
+        "r.id",
         1,
         0,
         true,
@@ -557,6 +596,7 @@ async fn fetch(
     d: Domain,
     filter: &str,
     mut values: Vec<Value>,
+    order: &str,
     limit: i64,
     offset: i64,
     include_seasons: bool,
@@ -572,7 +612,7 @@ async fn fetch(
         "m.runtime"
     };
     let sql = format!(
-        "SELECT {core},s.quality_profile_id,p.name,s.series_type,s.season_folder,s.use_scene_numbering,s.monitor_new_items,s.minimum_availability,s.added,{runtime} FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type WHERE {filter} ORDER BY r.id LIMIT ? OFFSET ?",
+        "SELECT {core},s.quality_profile_id,p.name,s.series_type,s.season_folder,s.use_scene_numbering,s.monitor_new_items,s.minimum_availability,s.added,{runtime} FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?",
         d.table(),
         if d == Domain::Movies {
             "JOIN movie_metadata m ON m.id=r.metadata_id"
@@ -990,6 +1030,7 @@ async fn persist(ctx: &Context, items: Vec<Update>) -> Result<Vec<LibraryItem>> 
             ctx.domain,
             &format!("r.id IN ({})", placeholders(selected.len())),
             selected.into_iter().map(Value::Integer).collect(),
+            "r.id",
             MAX_IDS as i64,
             0,
             include,
@@ -1089,16 +1130,24 @@ fn validate_create(d: Domain, req: &Create) -> Result<String> {
     Ok(path)
 }
 
+async fn check_path(c: &Connection, path: &str) -> Result<()> {
+    let sql = format!("SELECT 1 FROM (
+        SELECT {STORED_PATH} AS path FROM (SELECT path FROM series UNION ALL SELECT path FROM movies) r
+    ) WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/'
+      OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1");
+    if c.query(&sql, [path]).await?.next().await?.is_some() {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
 async fn create_record(
     c: &Connection,
     d: Domain,
     req: &mut Create,
     path: &str,
 ) -> Result<LibraryItem> {
-    let existing=c.query("SELECT 1 FROM (SELECT rtrim(path,'/') AS path FROM series UNION ALL SELECT rtrim(path,'/') AS path FROM movies) WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1",[path]).await?.next().await?.is_some();
-    if existing {
-        return Err(conflict());
-    }
+    check_path(c, path).await?;
     let id = if d == Domain::Tv {
         let tvdb_id = positive(req.tvdb_id.ok_or_else(|| bad("TVDB id is required"))?)?;
         let title = title(req.title.as_deref())?;
@@ -1225,7 +1274,7 @@ async fn create_record(
     crate::autotagging::apply_item(c, d, id)
         .await
         .map_err(tag_error)?;
-    fetch(c, d, "r.id=?", vec![Value::Integer(id)], 1, 0, true)
+    fetch(c, d, "r.id=?", vec![Value::Integer(id)], "r.id", 1, 0, true)
         .await?
         .pop()
         .ok_or_else(missing)
@@ -1265,6 +1314,20 @@ pub struct LookupQuery {
 pub struct SeriesLookupAdd {
     pub tvdb_id: i64,
     pub path: String,
+    #[serde(
+        default,
+        deserialize_with = "change",
+        skip_serializing_if = "Change::is_missing"
+    )]
+    #[ts(as = "Option<i64>", optional)]
+    pub root_folder_id: Change<i64>,
+    #[serde(
+        default,
+        deserialize_with = "change",
+        skip_serializing_if = "Change::is_missing"
+    )]
+    #[ts(as = "Option<bool>", optional)]
+    pub create_folder: Change<bool>,
     #[serde(default)]
     #[ts(as = "Option<Patch>", optional)]
     pub settings: Patch,
@@ -1275,6 +1338,20 @@ pub struct SeriesLookupAdd {
 pub struct MovieLookupAdd {
     pub tmdb_id: i64,
     pub path: String,
+    #[serde(
+        default,
+        deserialize_with = "change",
+        skip_serializing_if = "Change::is_missing"
+    )]
+    #[ts(as = "Option<i64>", optional)]
+    pub root_folder_id: Change<i64>,
+    #[serde(
+        default,
+        deserialize_with = "change",
+        skip_serializing_if = "Change::is_missing"
+    )]
+    #[ts(as = "Option<bool>", optional)]
+    pub create_folder: Change<bool>,
     #[serde(default)]
     #[ts(as = "Option<Patch>", optional)]
     pub settings: Patch,
@@ -1360,7 +1437,16 @@ async fn selected_tv(
 ) -> LookupHttp<(StatusCode, Json<LibraryItem>)> {
     no_query(query).map_err(IntoResponse::into_response)?;
     let input = body(payload).map_err(IntoResponse::into_response)?;
-    selected(ctx, input.tvdb_id, input.path, input.settings, None).await
+    selected(
+        ctx,
+        input.tvdb_id,
+        input.path,
+        input.settings,
+        None,
+        input.root_folder_id,
+        input.create_folder,
+    )
+    .await
 }
 async fn selected_movie(
     State(ctx): State<MetadataContext>,
@@ -1399,7 +1485,16 @@ async fn selected_movie(
     {
         return Err(bad("Invalid collection revision").into_response());
     }
-    selected(ctx, input.tmdb_id, input.path, settings, enable).await
+    selected(
+        ctx,
+        input.tmdb_id,
+        input.path,
+        settings,
+        enable,
+        input.root_folder_id,
+        input.create_folder,
+    )
+    .await
 }
 async fn selected(
     ctx: MetadataContext,
@@ -1407,7 +1502,22 @@ async fn selected(
     rawpath: String,
     settings: Patch,
     collection_enable: Option<Option<i64>>,
+    root_folder_id: Change<i64>,
+    create_folder: Change<bool>,
 ) -> LookupHttp<(StatusCode, Json<LibraryItem>)> {
+    let destination = match (root_folder_id, create_folder) {
+        (Change::Missing, Change::Missing) => None,
+        (
+            Change::Value(id @ 1..=9_007_199_254_740_991),
+            create @ (Change::Missing | Change::Value(_)),
+        ) => Some((id, matches!(create, Change::Value(true)))),
+        _ => {
+            return Err(
+                bad("Choose a valid root folder before requesting a library directory")
+                    .into_response(),
+            );
+        }
+    };
     add_inner(
         &ctx.db,
         &ctx.client,
@@ -1417,6 +1527,7 @@ async fn selected(
         settings,
         None,
         collection_enable,
+        destination,
     )
     .await
     .map(|item| (StatusCode::CREATED, Json(item)))
@@ -1468,6 +1579,7 @@ pub async fn add_from_catalog(
         settings,
         list,
         None,
+        None,
     )
     .await
     .map_err(AddFailure::from)
@@ -1490,6 +1602,7 @@ async fn add_inner(
     settings: Patch,
     list: Option<&ListAdd>,
     collection_enable: Option<Option<i64>>,
+    destination: Option<(i64, bool)>,
 ) -> LookupHttp<LibraryItem> {
     if !(1..=9007199254740991).contains(&external_id) {
         return Err(bad("Invalid selected metadata identity").into_response());
@@ -1505,6 +1618,14 @@ async fn add_inner(
         settings,
     };
     let path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
+    let folder = match destination {
+        Some((id, create)) => Some(
+            folder::Pending::capture(db, domain, id, &path, create)
+                .await
+                .map_err(IntoResponse::into_response)?,
+        ),
+        None => None,
+    };
     // Every external request completes before opening the write transaction.
     let mut episodes = Vec::new();
     let mut monitoring = BTreeMap::new();
@@ -1565,41 +1686,129 @@ async fn add_inner(
         .connect()
         .await
         .map_err(|error| Error::from(error).into_response())?;
+    let mut admit = async |tx: &Connection,
+                           collection: crate::metadata::CollectionAssociation,
+                           episodes: &[crate::metadata::EpisodeDetails]|
+           -> Result<LibraryItem> {
+        // Legacy rows need not be globally unique, but a new series must not
+        // adopt an external episode already present in any library series.
+        for chunk in episodes.chunks(MAX_IDS) {
+            let values = chunk
+                .iter()
+                .map(|episode| Value::Integer(episode.tvdb_id))
+                .collect::<Vec<_>>();
+            if tx
+                .query(
+                    &format!(
+                        "SELECT 1 FROM episodes WHERE tvdb_id IN ({}) LIMIT 1",
+                        placeholders(values.len())
+                    ),
+                    values,
+                )
+                .await?
+                .next()
+                .await?
+                .is_some()
+            {
+                return Err(conflict());
+            }
+        }
+        if list.is_some() {
+            if crate::import_lists::excluded(&tx, domain, external_id).await? {
+                return Err(Error(
+                    StatusCode::LOCKED,
+                    "import_list_excluded",
+                    "Item is on the import list exclusion list",
+                ));
+            }
+        }
+        let item = create_record(&tx, domain, &mut req, &path).await?;
+        if let Some(list) = list {
+            crate::import_lists::record_addition(&tx, domain, item.id, external_id, list).await?;
+        }
+        if let Some(detail) = &tv_facts {
+            refresh::series_facts(tx, item.id, detail, false)
+                .await
+                .map_err(|error| match error {
+                    refresh::Error::Storage => Error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "database_error",
+                        "Library operation failed; no partial write committed",
+                    ),
+                    _ => conflict(),
+                })?;
+        }
+        if let Some(detail) = &movie_facts {
+            refresh::movie_facts(tx, item.metadata_id.ok_or_else(conflict)?, detail, false)
+                .await
+                .map_err(|error| match error {
+                    refresh::Error::Storage => Error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "database_error",
+                        "Library operation failed; no partial write committed",
+                    ),
+                    _ => conflict(),
+                })?;
+        }
+        if domain == Domain::Movies {
+            crate::collections::repository::adopt(
+                &tx,
+                item.id,
+                item.metadata_id.ok_or_else(conflict)?,
+                collection,
+                collection_enable,
+            )
+            .await
+            .map_err(|error| match error {
+                refresh::Error::Storage => Error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "database_error",
+                    "Library operation failed; no partial write committed",
+                ),
+                _ => conflict(),
+            })?;
+        }
+        // Catalog facts now exist, so rules that depend on them can be evaluated for the new item.
+        crate::autotagging::apply_item(tx, domain, item.id)
+            .await
+            .map_err(tag_error)?;
+        Ok(item)
+    };
+    let ready = if let Some(folder) = folder {
+        // Check the real identity, policy, episode and collection admission rules under
+        // the file-effect permit. Roll back before mkdir, then check again at commit.
+        let preflight = async {
+            let tx = c
+                .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+                .await?;
+            let result = admit(&tx, collection.clone(), &episodes).await;
+            tx.rollback().await?;
+            result.map(|_| ())
+        };
+        Some(
+            folder
+                .finish(db, &c, preflight)
+                .await
+                .map_err(IntoResponse::into_response)?,
+        )
+    } else {
+        None
+    };
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await
         .map_err(|error| Error::from(error).into_response())?;
     let outcome:Result<LibraryItem>=async {
-        // Legacy rows need not be globally unique, but a new series must not
-        // adopt an external episode already present in any library series.
-        for chunk in episodes.chunks(MAX_IDS) {
-            let values=chunk.iter().map(|episode|Value::Integer(episode.tvdb_id)).collect::<Vec<_>>();
-            if tx.query(&format!("SELECT 1 FROM episodes WHERE tvdb_id IN ({}) LIMIT 1",placeholders(values.len())),values).await?.next().await?.is_some(){return Err(conflict());}
+        if let Some(ready) = &ready {
+            ready.check_root(&tx).await?;
         }
-        if list.is_some() {
-            if crate::import_lists::excluded(&tx,domain,external_id).await? { return Err(Error(StatusCode::LOCKED,"import_list_excluded","Item is on the import list exclusion list")); }
-        }
-        let item=create_record(&tx,domain,&mut req,&path).await?;
-        if let Some(list)=list {
-            crate::import_lists::record_addition(&tx,domain,item.id,external_id,list).await?;
-        }
-        if let Some(detail)=tv_facts {
-            refresh::series_facts(&tx,item.id,&detail,false).await.map_err(|error|match error{refresh::Error::Storage=>Error(StatusCode::INTERNAL_SERVER_ERROR,"database_error","Library operation failed; no partial write committed"),_=>conflict()})?;
-        }
-        if let Some(detail)=movie_facts {
-            refresh::movie_facts(&tx,item.metadata_id.ok_or_else(conflict)?,&detail,false).await.map_err(|error|match error{refresh::Error::Storage=>Error(StatusCode::INTERNAL_SERVER_ERROR,"database_error","Library operation failed; no partial write committed"),_=>conflict()})?;
-        }
-        if domain == Domain::Movies {
-            crate::collections::repository::adopt(&tx,item.id,item.metadata_id.ok_or_else(conflict)?,collection,collection_enable).await.map_err(|error|match error{refresh::Error::Storage=>Error(StatusCode::INTERNAL_SERVER_ERROR,"database_error","Library operation failed; no partial write committed"),_=>conflict()})?;
-        }
-        // Catalog facts now exist, so rules that depend on them can be evaluated for the new item.
-        crate::autotagging::apply_item(&tx,domain,item.id).await.map_err(tag_error)?;
+        let item = admit(&tx, collection, &episodes).await?;
         for episode in episodes {
             let monitored=monitoring.get(&episode.season).ok_or_else(||bad("Episode season is absent from selected catalog"))?;
             tx.execute("INSERT INTO episodes(series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type]).await?;
         }
         // Refresh association-based counts only after every episode has been inserted.
-        fetch(&tx,domain,"r.id=?",vec![item.id.into()],1,0,true).await?.pop().ok_or_else(missing)
+        fetch(&tx,domain,"r.id=?",vec![item.id.into()],"r.id",1,0,true).await?.pop().ok_or_else(missing)
     }.await;
     match outcome {
         Ok(item) => {
