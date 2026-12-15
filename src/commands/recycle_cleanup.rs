@@ -770,6 +770,7 @@ mod tests {
 
             // A published, untracked movie scan replaces file 12. Keep the admission triggers
             // active: the upgrade requires committed history, a quarantined original and a bin.
+            // Reopening also crosses 0100, which requires the original digest and quarantine generation.
             c.execute_batch(
                 r#"UPDATE recycle_bin_settings SET path='/recycle/movies',revision=revision+1 WHERE media_type='movies';
                    INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,ready_order_at,next_attempt_at,created_at)
@@ -795,7 +796,7 @@ mod tests {
                      FROM operations o JOIN downloaded_scan_children c ON c.movie_id=o.movie_id;
                    INSERT INTO scan_import_replacements(operation_id,media_type,old_file_id,old_movie_file_id,old_file_json)
                      SELECT operation_id,'movies',12,12,json_object('version',1,'file_id',12,'path','/movies/film/old.mkv',
-                       'quarantine_name','.hrrdarr-replaced-'||operation_id||'-12','metadata',NULL,
+                       'quarantine_name','.hrrdarr-replaced-'||operation_id||'-12','metadata',NULL,'sha256',printf('%064d',1),
                        'parent',json('{"dev":1,"ino":2,"size":0,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0}'),
                        'file',json('{"dev":1,"ino":3,"size":10,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0}'))
                      FROM scan_import_facts;
@@ -806,7 +807,8 @@ mod tests {
                      SELECT id,media_type,movie_id,12,source,destination,20,printf('%064d',0) FROM operations;
                    UPDATE import_journal SET phase='committed';
                    UPDATE scan_import_replacements SET retirement_state='quarantined',
-                     retirement_json='{"directory":{"dev":1,"ino":5,"size":0,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0}}';"#,
+                     retirement_json='{"directory":{"dev":1,"ino":5,"size":0,"mtime":1,"mtime_ns":0,"ctime":1,"ctime_ns":0},
+                       "generation":{"created":{"secs_since_epoch":1,"nanos_since_epoch":0},"inode_version":3}}';"#,
             )
             .await
             .unwrap();
