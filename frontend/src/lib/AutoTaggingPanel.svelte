@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { AutoTag, AutoTagSchemaEntry, MediaDomain, Tag } from './api.generated';
-  import { listAutoTags, getAutoTagSchema, createAutoTag, updateAutoTag, deleteAutoTag, listTags } from './api';
+  import type { AutoTag, AutoTagPreview, AutoTagSchemaEntry, MediaDomain, Tag } from './api.generated';
+  import { previewAutoTagReapply, reapplyAutoTags, listAutoTags, getAutoTagSchema, createAutoTag, updateAutoTag, deleteAutoTag, listTags } from './api';
   import { unknownTagWrite } from './tag-draft';
   import { emptyRule, newSpec, initFields, draftFromRule, toInput, summarizeSpecification, MAX_RULE_TAGS, MAX_SPECIFICATIONS, type RuleDraft, type SpecDraft } from './autotag-draft';
 
@@ -10,12 +10,96 @@
   let error = $state(''), notice = $state('');
   let draft = $state<RuleDraft | null>(null), editingId = $state<number | null>(null), deleting = $state<AutoTag | null>(null);
   let epoch = 0, alive = true;
-  const blocked = $derived(busy || loading || uncertain);
+  let preview = $state<AutoTagPreview | null>(null);
+  let applying = $state(false), stopping = $state(false);
+  let examined = $state(0), changed = $state(0);
+  const blocked = $derived(busy || loading || uncertain || !!preview);
+  const scopeName = $derived(domain === 'tv' ? 'TV series' : 'movies');
+  const titles = (count:number) => domain === 'movies' && count===1 ? 'movie' : scopeName;
   const tagLabel = (id: number) => tags.find(t => t.id === id)?.label ?? `tag ${id}`;
   const entryFor = (impl: string) => schema.find(e => e.implementation === impl);
 
+  async function review() {
+    if (blocked || draft || deleting || !loaded) return;
+    const scope = domain, version = ++epoch;
+    loading = true; error = ''; notice = '';
+    const [result, catalog] = await Promise.all([previewAutoTagReapply(scope), listTags(scope)]);
+    if (!alive || version !== epoch) return;
+    loading = false;
+    if (!result.ok) { error = result.error; return; }
+    if (!catalog.ok) { error = catalog.error; return; }
+    const data = result.data;
+    const tagIds = new Set(Array.isArray(catalog.data) ? catalog.data.map(t => t?.id) : []);
+    if (!data || typeof data.revision !== 'string' || !data.revision ||
+        !Number.isSafeInteger(data.total) || data.total < 0 ||
+        !Number.isSafeInteger(data.through_id) || data.through_id < data.total ||
+        !Array.isArray(data.rules) || !Array.isArray(catalog.data) ||
+        new Set(data.rules.map(r => r?.id)).size !== data.rules.length ||
+        catalog.data.some(t => t?.media_type !== scope) ||
+        data.rules.some(r => r?.media_type !== scope || typeof r.name !== 'string' ||
+          typeof r.remove_tags_automatically !== 'boolean' || !Array.isArray(r.tag_ids) ||
+          !r.tag_ids.length || new Set(r.tag_ids).size !== r.tag_ids.length ||
+          !r.tag_ids.every(id => tagIds.has(id)) ||
+          !Array.isArray(r.specifications) || !r.specifications.length ||
+          new Set(r.specifications.map(s => s?.id)).size !== r.specifications.length ||
+          !r.specifications.every(s => typeof s?.condition?.implementation === 'string'))) {
+      error = 'Invalid or outdated rule preview. Reload and review the rules again.';
+      return;
+    }
+    rules = data.rules; tags = catalog.data;
+    preview = data;
+  }
+
+  async function reapply() {
+    if (!preview || !preview.total || !preview.rules.length || busy || loading || uncertain) return;
+    const {revision, through_id, total} = preview;
+    const scope = domain;
+    busy = applying = true;
+    stopping = false; examined = changed = 0;
+    error = notice = '';
+    let after_id = 0;
+    while (alive) {
+      const result = await reapplyAutoTags(scope, {revision, through_id, after_id});
+      // Leaving this view stops the loop after the submitted request settles.
+      if (!alive) return;
+      if (!result.ok) {
+        uncertain = unknownTagWrite(result);
+        error = result.status === 409
+          ? 'The rules changed. Review a new preview before continuing.'
+          : uncertain ? 'The last batch may have completed. Check library tags before starting again.'
+          : result.error;
+        break;
+      }
+      const batch = result.data;
+      const next = batch?.next_after_id;
+      if (!batch || !Number.isSafeInteger(batch.examined) || batch.examined < 0 ||
+          !Number.isSafeInteger(batch.changed) || batch.changed < 0 || batch.changed > batch.examined ||
+          !Number.isSafeInteger(examined + batch.examined) ||
+          (next !== null && (!Number.isSafeInteger(next) || next <= after_id || next > through_id || !batch.examined))) {
+        uncertain = true;
+        error = 'Invalid batch result. Check library tags before starting again.';
+        break;
+      }
+      examined += batch.examined;
+      changed += batch.changed;
+      if (next === null) {
+        notice = `Finished reapplying rules to ${scopeName}. Examined ${examined} of ${total} previewed, changed ${changed}.`;
+        break;
+      }
+      if (stopping) {
+        notice = `Stopped after examining ${examined} ${scopeName}. Changed ${changed}. Completed batches are saved.`;
+        break;
+      }
+      after_id = next;
+    }
+    if (error) error += ` Confirmed batches examined ${examined} ${scopeName} and changed ${changed}.`;
+    preview = null;
+    busy = applying = stopping = false;
+  }
+
   async function load() {
     if (busy) return;
+    preview = null;
     const version = ++epoch, scope = domain;
     loading = true; loaded = false; error = ''; deleting = null;
     const [r, t, s] = await Promise.all([listAutoTags(scope), listTags(scope), getAutoTagSchema(scope)]);
@@ -93,9 +177,13 @@
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if uncertain}<p role="alert">Write outcome unknown. Reload rules and review them before any further write.</p>{/if}
   {#if loading}<p role="status">Loading auto tagging rules…</p>{/if}
-  {#if busy}<p role="status">Saving auto tagging change…</p>{/if}
+  {#if applying && preview}
+    <p role="status">Reapplying to {scopeName}. Examined {examined} of {preview.total} previewed, changed {changed}.</p>
+    <button disabled={stopping} onclick={()=>stopping=true}>{stopping ? 'Stopping after this batch…' : 'Stop after this batch'}</button>
+  {:else if busy}<p role="status">Saving auto tagging change…</p>{/if}
   <p><button disabled={busy || loading} onclick={load}>Reload rules</button>
-    <button disabled={blocked || !loaded || !!draft || tags.length === 0} onclick={startCreate}>New rule</button></p>
+    <button disabled={blocked || !loaded || !!draft || tags.length === 0} onclick={startCreate}>New rule</button>
+    <button disabled={blocked || !loaded || !!draft || !!deleting} onclick={review}>Preview reapply</button></p>
   {#if loaded && tags.length === 0}<p role="status">Create a tag for this media type first; rules need at least one tag.</p>{/if}
 
   {#if draft}
@@ -165,6 +253,16 @@
         <li>No auto tagging rules in this media type.</li>
       {/each}
     </ul>
+  {/if}
+  {#if preview && !applying}
+    <fieldset>
+      <legend>Review rules for {scopeName}</legend>
+      <p>{preview.total} {titles(preview.total)} in this preview. Matching rules above can add tags.
+        Rules with automatic removal can remove their tags from titles that no longer match.</p>
+      <p>Completed batches stay saved. Leaving this view stops new batches.</p>
+      <button disabled={!preview.total || !preview.rules.length} onclick={reapply}>Reapply to {preview.total} {titles(preview.total)}</button>
+      <button onclick={()=>preview=null}>Cancel reapply</button>
+    </fieldset>
   {/if}
   {#if deleting}
     <div role="group" aria-label="Confirm rule deletion">
