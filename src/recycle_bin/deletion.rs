@@ -1155,6 +1155,35 @@ pub(super) async fn startup_within(db: &Arc<Database>, wait: std::time::Duration
         }
     }
 }
+/// Follow-up pass for journals an earlier pass deferred: runs the same bounded deletion and
+/// upgrade-recycle recovery as startup when some unfinished row's backoff has expired, so a row
+/// deferred at its only trigger (a startup or deletion pass) is retried without another one. The
+/// command worker calls this every step; with nothing due it is two indexed `EXISTS` reads. Rows
+/// never attempted keep their existing triggers (startup, each deletion batch). A busy permit
+/// skips the pass; the next step checks again. Returns whether a pass ran.
+pub(crate) async fn recover_due(db: &Arc<Database>) -> Result<bool> {
+    let c = db.connect().await?;
+    let due = c
+        .query(
+            "SELECT EXISTS(SELECT 1 FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND recovery_next_at<=?1) OR EXISTS(SELECT 1 FROM upgrade_recycles WHERE phase IN ('admitted','copied') AND recovery_next_at<=?1)",
+            [now()?],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(internal)?
+        .get::<i64>(0)?
+        == 1;
+    drop(c);
+    if !due {
+        return Ok(false);
+    }
+    let Ok(guard) = crate::import::acquire_deletion_guard(db, "recovery-follow-up") else {
+        return Ok(false);
+    };
+    startup_recovery(db, &guard).await?;
+    Ok(true)
+}
 async fn startup_recovery(db: &Database, guard: &DeletionGuard) -> Result<()> {
     recover_unfinished(db, guard).await?;
     // Upgrade recycles share the permit; a failure here is retried by the import's own resume,

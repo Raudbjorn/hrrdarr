@@ -341,6 +341,15 @@ async fn step(
     if let Err(error) = collection_search::admit_due(db, client).await {
         eprintln!("event=collection_search_admission_error code={}", error.1);
     }
+    // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
+    match crate::recycle_bin::deletion::recover_due(db).await {
+        Ok(true) => return Ok(true),
+        Ok(false) => {}
+        Err(error) => eprintln!(
+            "event=file_delete_recovery_failed state=follow_up code={}",
+            error.code()
+        ),
+    }
     let Some(command) = claim(db).await? else {
         return Ok(false);
     };

@@ -82,7 +82,10 @@ therefore cannot fill every pass: a row never attempted is reached within
 ceil((older never-attempted rows + 1) / 64) passes, and once its backoff expires a row competes with
 other rows at the same attempt count by age. Attempt counts and retry times are durable, so a
 restart resumes from them. A blocked row recovers on a later pass after the problem is fixed; no
-row is marked complete or aborted because it was skipped.
+row is marked complete or aborted because it was skipped. Later passes do not depend on another
+deletion or restart: the command worker checks every step (two indexed reads) whether any deferred
+row's retry time has passed and, if the permit is free, runs a follow-up pass of both deletion and
+upgrade-recycle recovery.
 
 - `admitted`, rename: if the file is at the destination and gone from the source, roll forward
   (commit); if still at the source, abort.
@@ -194,9 +197,12 @@ deletion holds the permit, a ready cleanup is deferred instead: it keeps its `qu
 `retry_wait` status and its `attempts`, increments `busy_deferrals`, records `waiting_since` (the
 start of the current wait) and becomes ready again 60 s later. Waiting is one row update per
 minute per domain, with no waiter task. TV and movie cleanups defer on the same cadence and,
-once the permit is free, are claimed in the worker's usual priority and age order. A cleanup that
-has waited six hours fails `import_busy` with `attempts=0`; the daily schedule or an operator
-enqueues a new one. Execution failures (an interrupted or storage-failed run) keep the separate
+once the permit is free, are claimed in the worker's usual priority and age order. Each check tries
+the permit first, so a cleanup that finds it free runs however long it waited. A check that finds
+it still busy six hours or more after the wait began fails the cleanup `import_busy` with
+`attempts=0` (so a cleanup blocked throughout fails at the first check at or after six hours,
+within about a minute of that). A new cleanup comes from the daily schedule, if a bin and a
+retention are configured, or from an operator. Execution failures (an interrupted or storage-failed run) keep the separate
 three-attempt retry policy. Cancelling a waiting cleanup makes it terminal and it never runs.
 `waiting_since` and `busy_deferrals` are durable, so a restart continues the same wait.
 Logs: `event=recycle_bin_cleanup_deferred reason=import_busy state=waiting|wait_expired`.

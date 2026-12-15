@@ -709,6 +709,19 @@ fn lock(path: &std::path::Path, locked: bool) {
     let mode = if locked { 0o000 } else { 0o755 };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
+/// Locks `path` and reports whether that actually blocks access. Under root or
+/// CAP_DAC_OVERRIDE a mode-000 directory stays readable, so these fixtures cannot block an
+/// observation; such tests skip with a printed reason instead of passing vacuously.
+fn lock_blocks(path: &std::path::Path, test: &str) -> bool {
+    lock(path, true);
+    if std::fs::read_dir(path).is_ok() {
+        eprintln!(
+            "SKIPPED {test}: permission bits do not block access here (root or CAP_DAC_OVERRIDE)"
+        );
+        return false;
+    }
+    true
+}
 /// `count` permanently blocked movie deletion journals older than anything real: each path lies in
 /// a directory without search permission, so observing it fails and recovery leaves the row
 /// `admitted` with an error. File ids start at 1000 so they never touch the library's records.
@@ -752,7 +765,12 @@ async fn blocked_journals_cannot_starve_later_recovery_in_either_domain() {
     configure(&db, MediaDomain::Tv, &bin).await;
     configure(&db, MediaDomain::Movies, &bin).await;
     blocked_deletions(&db.connect().await.unwrap(), &locked, 70).await;
-    lock(&locked, true);
+    if !lock_blocks(
+        &locked,
+        "blocked_journals_cannot_starve_later_recovery_in_either_domain",
+    ) {
+        return;
+    }
     let blocked = "SELECT count(*) FROM file_deletions WHERE file_id>=1000 AND phase='admitted' AND error_code IS NOT NULL";
 
     // Two direct passes: the first spends its 64 rows on the oldest blocked journals, the second
@@ -977,5 +995,84 @@ async fn upgrade_recycle_recovery_visits_rows_past_a_blocked_prefix() {
         .await,
         65,
         "unsettled rows keep their phase"
+    );
+}
+
+// #52 review: a journal deferred at its only trigger (worker startup) recovers after its backoff
+// expires with no further deletion, restart or manual pass: the running worker's follow-up check
+// starts the pass. Backoff expiry is simulated by moving `recovery_next_at` into the past.
+#[tokio::test]
+async fn deferred_journal_recovers_after_backoff_without_another_trigger() {
+    let base = scratch_dir(&std::env::temp_dir(), "follow-up");
+    let _scratch = Scratch(vec![base.clone()]);
+    let dbpath = base.join("library.db");
+    let db = Arc::new(Database::open_local(&dbpath).await.unwrap());
+    let (_, movie) = library(&db, &base).await;
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let _unlock = Unlock(vec![bin.clone()]);
+    configure(&db, MediaDomain::Movies, &bin).await;
+    let marker = base.file_name().unwrap().to_str().unwrap().to_owned();
+    arm(&marker);
+    let (url, server) = serve(db.clone()).await;
+    let (status, body) = delete(&url, "movies", 1, "recycle").await;
+    assert_eq!(status, 500, "{body}");
+    disarm(&marker);
+    server.abort();
+    let _ = server.await;
+    assert!(!movie.exists());
+    if !lock_blocks(
+        &bin,
+        "deferred_journal_recovers_after_backoff_without_another_trigger",
+    ) {
+        return;
+    }
+    let phase = "SELECT phase FROM file_deletions WHERE media_type='movies' AND file_id=1";
+    let (_, refresh) = crate::providers::router_with_refresh(db.clone(), None);
+    let runtime = crate::commands::start(db.clone(), refresh).await.unwrap();
+    let c = db.connect().await.unwrap();
+    // The startup pass is the only trigger; it cannot observe the bin copy and defers the row.
+    let give_up = tokio::time::Instant::now() + Duration::from_secs(60);
+    while scalar(
+        &c,
+        "SELECT recovery_attempts FROM file_deletions WHERE media_type='movies'",
+    )
+    .await
+        == 0
+    {
+        assert!(
+            tokio::time::Instant::now() < give_up,
+            "startup pass deferred the row"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(text(&c, phase).await, Some("admitted".into()));
+    lock(&bin, false);
+    c.execute(
+        "UPDATE file_deletions SET recovery_next_at=recovery_next_at-3600 WHERE media_type='movies' AND file_id=1",
+        (),
+    )
+    .await
+    .unwrap();
+    while text(&c, phase).await.as_deref() != Some("complete") {
+        assert!(
+            tokio::time::Instant::now() < give_up,
+            "the worker's follow-up pass recovers the repaired row"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    runtime.shutdown().await;
+    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_files").await, 0);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletion_history WHERE media_type='movie'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        std::fs::read(bin.join("Film (2020)/Film.mkv")).unwrap(),
+        b"movie bytes"
     );
 }

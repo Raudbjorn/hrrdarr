@@ -12,6 +12,12 @@ ALTER TABLE upgrade_recycles ADD COLUMN recovery_attempts INTEGER NOT NULL DEFAU
  CHECK(typeof(recovery_attempts)='integer' AND recovery_attempts BETWEEN 0 AND 9007199254740991);
 ALTER TABLE upgrade_recycles ADD COLUMN recovery_next_at INTEGER
  CHECK(recovery_next_at IS NULL OR (typeof(recovery_next_at)='integer' AND recovery_next_at BETWEEN 0 AND 9007199254740991));
+-- The selectors' order over unfinished rows, with the retry time in the index so eligibility and
+-- the worker's follow-up check for expired backoffs read only the index.
+CREATE INDEX file_deletions_recovery ON file_deletions(recovery_attempts,created_at,id,recovery_next_at)
+ WHERE phase IN ('admitted','copied','committed');
+CREATE INDEX upgrade_recycles_recovery ON upgrade_recycles(recovery_attempts,created_at,id,recovery_next_at)
+ WHERE phase IN ('admitted','copied');
 
 -- A cleanup command that finds the shared file-effect permit busy is deferred before it is
 -- claimed: it keeps its status and execution attempts, counts the deferral, and records when it
