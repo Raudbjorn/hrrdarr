@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import RemotePathMappings from './RemotePathMappings.svelte';
+  import DownloadFailures from './DownloadFailures.svelte';
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentLabelScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
@@ -502,6 +503,17 @@
             <button disabled={locked || loading || conflict} onclick={() => confirmingDelete = !confirmingDelete}>Delete provider</button>
           </div>
           {#if dirty}<p>Save or reload changes to test the saved revision.</p>{/if}
+          {#if selected.settings.implementation === 'sabnzbd' || selected.settings.implementation === 'nzbget'}
+            <h3>Failed downloads</h3>
+            <p>On confirmed failures, block matching titles or search for another release on the original indexer. The failed release is always excluded. Editing the provider resets these permissions.</p>
+            {#key selected.id + ':' + selected.revision}
+              {#each domains as media}
+                {#if selected.settings[media]}
+                  <DownloadFailures provider={selected} {media} locked={locked || dirty || loading || conflict || confirmingDelete} onbusy={value => busy=value} />
+                {/if}
+              {/each}
+            {/key}
+          {/if}
         {/if}
         {#if confirmingDelete}<div class="delete-confirm"><p>Delete configuration for {selected?.name}? This removes both saved scopes and credentials. It does not delete media or remote downloads.</p><button disabled={locked||loading||conflict} onclick={remove}>Confirm delete configuration</button><button disabled={busy} onclick={() => confirmingDelete = false}>Cancel delete</button></div>{/if}
         {#if testResult}

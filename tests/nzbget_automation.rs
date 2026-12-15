@@ -51,6 +51,8 @@ struct Remote {
     adds: Mutex<Vec<HashMap<String, String>>>,
     lose_add_response: AtomicBool,
     next_id: AtomicU32,
+    fail_original: AtomicBool,
+    offer_alternate: AtomicBool,
 }
 fn caps() -> &'static str {
     r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#
@@ -103,7 +105,8 @@ fn nzbget(s: &Remote, auth: Option<&str>, request: &Value) -> Response {
             for slot in queue.drain(..) {
                 let category = slot["Category"].as_str().unwrap().to_owned();
                 let name = slot["NZBName"].as_str().unwrap().to_owned();
-                s.history.lock().unwrap().push(json!({"NZBID":slot["NZBID"],"Name":name,"Category":category,"Kind":"NZB","FileSizeLo":FILE_BYTES,"FileSizeHi":0,"Status":"SUCCESS/ALL","ParStatus":"SUCCESS","UnpackStatus":"SUCCESS","MoveStatus":"SUCCESS","ScriptStatus":"NONE","DeleteStatus":"NONE","MarkStatus":"NONE","DestDir":format!("/remote/{category}/{name}"),"FinalDir":""}));
+                let failed = s.fail_original.load(Ordering::SeqCst) && !name.contains(".ALT");
+                s.history.lock().unwrap().push(json!({"NZBID":slot["NZBID"],"Name":name,"Category":category,"Kind":"NZB","FileSizeLo":FILE_BYTES,"FileSizeHi":0,"Status":if failed {"FAILURE/PAR"}else{"SUCCESS/ALL"},"ParStatus":if failed {"FAILURE"}else{"SUCCESS"},"UnpackStatus":"SUCCESS","MoveStatus":"SUCCESS","ScriptStatus":"NONE","DeleteStatus":"NONE","MarkStatus":"NONE","DestDir":format!("/remote/{category}/{name}"),"FinalDir":""}));
             }
             reply(json!([]))
         }
@@ -123,7 +126,13 @@ fn nzbget(s: &Remote, auth: Option<&str>, request: &Value) -> Response {
             let (stem, _) = file
                 .rsplit_once(".hrrdarr-")
                 .expect("job name carries the marker");
-            assert_eq!(stem, title(category == "tv"));
+            // Only the replacement fixture advertises a second release group.
+            let original = title(category == "tv");
+            if s.offer_alternate.load(Ordering::SeqCst) {
+                assert_eq!(stem, format!("{original}.ALT"));
+            } else {
+                assert_eq!(stem, original);
+            }
             let folder = s.local_roots.lock().unwrap()[&category]
                 .join(&category)
                 .join(&file);
@@ -177,7 +186,12 @@ async fn remote(
             let (title, category, id) = if tv { (title(true), 5030, 1) } else { (title(false), 2030, 2) };
             let link = format!("{}/getnzb/{id}.nzb?apikey=PRIVATE_RSS_LOCATOR", s.origin.lock().unwrap());
             let link = link.replace('&', "&amp;");
-            format!(r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>{title}</title><guid isPermaLink="false">PRIVATE_RSS_GUID-{id}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{link}</link><enclosure url="{link}" length="1073741824" type="application/x-nzb"/><newznab:attr name="category" value="{category}"/><newznab:attr name="size" value="1073741824"/></item></channel></rss>"#).into_response()
+            let feed=format!(r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>{title}</title><guid isPermaLink="false">PRIVATE_RSS_GUID-{id}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{link}</link><enclosure url="{link}" length="1073741824" type="application/x-nzb"/><newznab:attr name="category" value="{category}"/><newznab:attr name="size" value="1073741824"/></item></channel></rss>"#);
+            if s.offer_alternate.load(Ordering::SeqCst) {
+                let item=feed.split_once("<item>").unwrap().1.split_once("</item>").unwrap().0;
+                let alt=item.replace(title,&format!("{title}.ALT")).replace("PRIVATE_RSS_GUID","PRIVATE_RSS_GUID-ALT").replace(".nzb?", "-alt.nzb?");
+                feed.replace("</channel>",&format!("<item>{alt}</item></channel>")).into_response()
+            }else{feed.into_response()}
         }
         _ => (StatusCode::NOT_FOUND, "unexpected owned mock request").into_response(),
     }
@@ -781,4 +795,119 @@ async fn stored_cross_protocol_binding_is_rejected_at_dispatch_without_submissio
         app.state.adds.lock().unwrap().is_empty(),
         "nothing is sent to either client"
     );
+}
+
+async fn refresh_both(app: &App) {
+    for media in ["tv", "movies"] {
+        let (code,v)=request(&app.base,"POST","/api/v1/commands",json!({"name":"refresh_downloads","target":{"provider_id":app.sab["id"],"media_type":media},"provider_revision":app.sab["revision"],"priority":"high"})).await;
+        assert_eq!(code, 202, "{v}");
+    }
+}
+
+#[tokio::test]
+async fn nzbget_failed_par_replays_once_and_imports_distinct_alternates() {
+    let app = app("par-failure").await;
+    app.state.fail_original.store(true, Ordering::SeqCst);
+    let client = app.sab["id"].as_str().unwrap();
+    for media in ["tv", "movies"] {
+        let path = format!("/api/v1/download-processing/failure-policies/{client}/{media}");
+        let (code,v)=request(&app.base,"PUT",&path,json!({"provider_revision":app.sab["revision"],"revision":null,"blocklist":media=="tv","retry":true})).await;
+        assert_eq!(code, 200, "{v}");
+        let (code, v) = enqueue(&app.base, target(&app.indexer, &app.sab, media)).await;
+        assert_eq!(code, 202, "{v}");
+    }
+    let start = || {
+        commands::start_driven_with_metadata(
+            app.db.clone(),
+            app.client.clone(),
+            app.metadata.clone(),
+        )
+    };
+    let driver = start().await.unwrap();
+    let observed = "SELECT count(*) FROM rss_candidates WHERE status='observed'";
+    for _ in 0..48 {
+        driver.step().await.unwrap();
+        if count(&app.db, observed).await == 2 {
+            break;
+        }
+    }
+    assert_eq!(count(&app.db, observed).await, 2);
+    app.state.offer_alternate.store(true, Ordering::SeqCst);
+    refresh_both(&app).await;
+    for _ in 0..48 {
+        driver.step().await.unwrap();
+        if count(&app.db, "SELECT count(*) FROM download_failures").await == 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM download_failures").await,
+        2
+    );
+    drop(driver);
+    let driver = start().await.unwrap();
+    refresh_both(&app).await;
+    for _ in 0..64 {
+        driver.step().await.unwrap();
+        if count(&app.db, observed).await == 4 {
+            break;
+        }
+    }
+    assert_eq!(count(&app.db, observed).await, 4);
+    // Retry settings authorize a new submission, not import of an already observed one.
+    for media in ["tv", "movies"] {
+        let path = format!("/api/v1/download-processing/failure-policies/{client}/{media}");
+        let (code, v) = request(
+            &app.base,
+            "PUT",
+            &path,
+            json!({"provider_revision":app.sab["revision"],"revision":1,"blocklist":media=="tv","retry":false}),
+        ).await;
+        assert_eq!(code, 200, "{v}");
+    }
+    refresh_both(&app).await;
+    for _ in 0..64 {
+        driver.step().await.unwrap();
+        if count(&app.db, "SELECT count(*) FROM import_history").await == 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        count(
+            &app.db,
+            "SELECT count(*) FROM download_failures WHERE replacement='admitted' AND manual=0"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        count(
+            &app.db,
+            "SELECT count(*) FROM download_failures WHERE blocklisted=1"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM search_commands").await,
+        2
+    );
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        2
+    );
+    assert_eq!(app.state.adds.lock().unwrap().len(), 4);
+    for (index, media) in ["tv", "movies"].iter().enumerate() {
+        let path = format!("/api/v1/download-processing/failures/{client}/{media}");
+        let (code, v) = request(&app.base, "GET", &path, Value::Null).await;
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["total"], 1);
+        assert_eq!(v["items"][0]["manual"], false);
+        assert_eq!(v["items"][0]["blocklisted"], index == 0);
+        let file = app.roots[index].join(format!("{}.ALT.mkv", title(index == 0)));
+        assert_eq!(
+            std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())),
+            vec![if index == 0 { 1 } else { 2 }; FILE_BYTES]
+        );
+    }
 }

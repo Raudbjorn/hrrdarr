@@ -26,6 +26,7 @@ pub mod blocklist;
 pub mod collection_refresh;
 mod collection_search;
 pub mod downloaded_scan;
+pub mod failures;
 pub mod housekeeping;
 pub mod manual_import;
 pub mod metadata;
@@ -294,6 +295,8 @@ pub struct QueueQuery {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct QueueObservation {
+    pub can_mark_failed: bool,
+    pub failed: bool,
     pub association: Option<crate::db::MediaTarget>,
     pub receipt_id: Option<Uuid>,
     pub processing: Option<processing::ProcessingStatus>,
@@ -721,21 +724,29 @@ async fn queue(
         .take(q.limit as usize)
     {
         let mut item = QueueObservation {
+            can_mark_failed: false,
+            failed: false,
             association: None,
             receipt_id: None,
             processing: None,
             download,
         };
         if item.download.domain == q.media_type {
+            // The submitted token and the client's observed job ID can differ, e.g. SABnzbd.
+            // rss_observed_remote_owned uniquely identifies the receipt within this client.
             let receipt = c
                 .query(
-                    "SELECT r.id,r.movie_id,e.episode_id,d.status FROM rss_hash_claims h
-                     JOIN rss_candidates r ON r.id=h.candidate_id AND r.client_id=h.client_id
-                         AND r.observed_hash=h.hash
+                    "SELECT r.id,r.movie_id,e.episode_id,d.status,
+                     EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id),
+                     EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.client_revision AND p.enabled=1 AND p.implementation IN ('sabnzbd','nzbget'))
+                     AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)
+                     FROM rss_candidates r
                      LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
                      LEFT JOIN download_processing d ON d.candidate_id=r.id
-                     WHERE h.client_id=? AND h.hash=? AND r.client_revision=?
-                         AND r.media_type=? AND r.status='observed' ORDER BY e.episode_id LIMIT 1",
+                     WHERE r.client_id=? AND r.observed_hash=? AND r.client_revision=?
+                         AND r.media_type=? AND r.status='observed'
+                         AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
+                     ORDER BY e.episode_id LIMIT 1",
                     params![
                         q.provider_id.to_string(),
                         item.download.hash.as_str(),
@@ -755,6 +766,14 @@ async fn queue(
                     _ => None,
                 };
                 if item.association.is_some() {
+                    item.failed = row.get(4)?;
+                    item.can_mark_failed = command_id.is_some()
+                        && !item.failed
+                        && item.download.completed
+                        && item.download.status
+                            == crate::providers::qbittorrent::DownloadStatus::Completed
+                        && row.get::<Option<String>>(3)?.is_none()
+                        && row.get::<bool>(5)?;
                     item.receipt_id = Some(row.get::<String>(0)?.parse().map_err(|_| bad())?);
                     item.processing = row
                         .get::<Option<String>>(3)?

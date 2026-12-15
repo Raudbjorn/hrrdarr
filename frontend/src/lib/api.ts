@@ -736,3 +736,24 @@ export const getBackupCommand = (id: string) => validOperation(id) ? request<Bac
 export const uploadRestore = (file: Blob) => file.size > 0 && file.size <= MAX_UPLOAD_BYTES
   ? send<PendingRestore>('/api/v1/system/restore/upload', { method: 'POST', headers: { 'content-type': 'application/zip' }, body: file }, 'POST', true, UPLOAD_TIMEOUT_MS)
   : Promise.resolve<Result<PendingRestore>>({ ok: false, error: 'Choose a non-empty backup archive of at most 4 GiB.' });
+
+import type { DownloadFailure, DownloadFailurePolicy } from './api.generated';
+export function failurePolicy(provider: string, media: MediaDomain, input?: DownloadFailurePolicy) {
+  if (!validOperation(provider) || input && !validId(input.provider_revision)) return invalidProvider<DownloadFailurePolicy>();
+  return request<DownloadFailurePolicy>(`/api/v1/download-processing/failure-policies/${provider}/${media}`, input, input ? 'PUT' : undefined, true);
+}
+export function downloadFailures(provider: string, media: MediaDomain, offset: number) {
+  if (!validOperation(provider) || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return invalidProvider<ApiPage<DownloadFailure>>();
+  return request<ApiPage<DownloadFailure>>(`/api/v1/download-processing/failures/${provider}/${media}?offset=${offset}`, undefined, undefined, true);
+}
+
+export function markQueueFailed(input: import('./api.generated').MarkFailedInput) {
+  if (!validOperation(input.receipt_id) || !validOperation(input.provider_id) || !validOperation(input.command_id) || !validId(input.provider_revision) || !validId(input.target.id) || !input.confirm) return invalidProvider<string>();
+  return request<string>('/api/v1/queue/mark-failed', input, 'POST', true);
+}
+
+export function recoverDownloadFailure(input: import('./api.generated').FailureRecoveryInput) {
+  const { receipt } = input;
+  if (!validOperation(receipt.receipt_id) || !validOperation(receipt.provider_id) || !validOperation(receipt.command_id) || !validId(receipt.provider_revision) || !validId(receipt.target.id) || !receipt.confirm) return invalidProvider<string>();
+  return request<string>('/api/v1/queue/recover-failure', input, 'POST', true);
+}

@@ -1875,7 +1875,29 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         // migration as latest, so 0092 (download_client_capacity) broke it; each new migration
         // now adds the SQL that removes its own objects here.
         let previous_bounds;
+        let previous_ownership;
         let undo = match name.as_str() {
+            "download_failures" => {
+                // 0102 replaces the ownership guards. Reuse their exact predecessor definitions.
+                let guards = include_str!("../migrations/0054_downloaded_scan.sql")
+                    .split_once("DROP TRIGGER rss_movie_target_owned;")
+                    .unwrap()
+                    .1
+                    .split_once("CREATE TRIGGER scan_same_path_commit")
+                    .unwrap()
+                    .0;
+                previous_ownership = format!(
+                    "DROP TRIGGER failed_receipt_no_import;
+                    DROP TRIGGER rss_movie_target_owned;
+                    DROP INDEX failed_release_series;
+                    DROP INDEX failed_release_movie;
+                    DROP TABLE download_failures;
+                    DROP TABLE search_release_identities;
+                    DROP TABLE download_failure_policies;
+                    {guards}"
+                );
+                &previous_ownership
+            }
             "irish_language" => {
                 // Replay the same lossless column and policy rebuild with the pre-Irish bounds.
                 previous_bounds = include_str!("../migrations/0101_irish_language.sql")

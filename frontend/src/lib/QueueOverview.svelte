@@ -1,12 +1,40 @@
 <script lang="ts">
-  import { getQueueSnapshot, listQueueClients } from './api';
-  import type { MediaDomain, QueueSnapshot } from './api.generated';
+  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
+  import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
 
   type Scope = { key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
   let { providerVersion }: { providerVersion: number } = $props();
   let scopes = $state<Scope[]>([]), error = $state(''), busy = $state(false);
   let offset = $state(0), total = $state(0), limit = $state(0), refresh = $state(0);
+  let marking = $state(false), markError = $state(''), markNotice = $state('');
+  async function mark(snapshot: QueueSnapshot, item: QueueObservation) {
+    if (marking || !item.can_mark_failed || !item.receipt_id || !item.association || !snapshot.command_id) return;
+    marking = true;
+    markNotice = markError = '';
+    try {
+      const { provider_id, media_type } = snapshot.target;
+      const policy = await failurePolicy(provider_id, media_type);
+      if (!policy.ok) { markError = policy.error; return; }
+      if (policy.data.provider_revision !== snapshot.provider_revision) {
+        markError = 'The client changed. Refresh downloads before marking a failure.';
+        return;
+      }
+      const actions = [
+        policy.data.blocklist ? 'Block this title.' : 'Leave the title unblocked.',
+        policy.data.retry ? 'Request an automatic replacement search.' : 'Keep the target reserved without searching.'
+      ];
+      if (!window.confirm(`Mark ${item.download.name} (${item.association.media_type} #${item.association.id}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`)) return;
+      const result = await markQueueFailed({
+        receipt_id: item.receipt_id, target: item.association, command_id: snapshot.command_id,
+        provider_id, media_type, provider_revision: snapshot.provider_revision,
+        policy_revision: policy.data.revision, confirm: true
+      });
+      if (result.ok) markNotice = 'Download marked failed. Client job and files retained.';
+      else markError = result.error + ' Check the refreshed queue and failure history before retrying.';
+      refresh++;
+    } finally { marking = false; }
+  }
   const positions = new Map<string, number>();
   const domains: MediaDomain[] = ['tv', 'movies'];
   function page(next: number) { positions.clear(); scopes = []; offset = next; }
@@ -60,6 +88,9 @@
 
 <section aria-labelledby="queue-title" aria-busy={busy}>
   <header><h2 id="queue-title">Client downloads</h2><button disabled={busy} onclick={() => refresh++}>Reload client downloads</button></header>
+  {#if marking}<p role="status">Checking failure request...</p>{/if}
+  {#if markError}<p role="alert">{markError}</p>{/if}
+  {#if markNotice}<p role="status">{markNotice}</p>{/if}
   {#if error}<p role="alert">Cannot read enabled clients: {error}</p>
   {:else if !scopes.length}
     {#if busy}<p role="status">Reading client downloads…</p>
@@ -79,7 +110,10 @@
               <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
-                  <a href={receiptHash(item.receipt_id)}>{item.association.media_type} {item.association.id} · {item.processing ?? 'observed'}</a>
+                  <a href={receiptHash(item.receipt_id)}>{item.association.media_type} {item.association.id} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
+                  {#if item.can_mark_failed}
+                    <button type="button" disabled={busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
+                  {/if}
                 {:else}Unassociated{/if}</td>
               </tr>
             {/each}</tbody>

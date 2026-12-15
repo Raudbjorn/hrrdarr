@@ -138,7 +138,7 @@ pub(super) async fn resolve(
     // (client, observed hash) is unique across domains, so this is the only possible receipt.
     let Some(row) = c
         .query(
-            "SELECT r.id,r.media_type,r.status,r.client_revision,v.enabled,v.revision FROM rss_candidates r JOIN providers v ON v.id=r.client_id WHERE r.client_id=? AND r.observed_hash=?",
+            "SELECT r.id,r.media_type,r.status,r.client_revision,v.enabled,v.revision,EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) FROM rss_candidates r JOIN providers v ON v.id=r.client_id WHERE r.client_id=? AND r.observed_hash=?",
             params![provider.clone(), remote.clone()],
         )
         .await?
@@ -166,6 +166,7 @@ pub(super) async fn resolve(
     if row.get::<String>(2)? != "observed"
         || row.get::<i64>(4)? != 1
         || row.get::<i64>(5)? != provider_revision
+        || row.get::<bool>(6)?
     {
         return Err(Failure::Fail("scan_tracked_receipt_unavailable"));
     }
@@ -255,6 +256,20 @@ pub(super) async fn capture(
     receipt: &Receipt,
 ) -> std::result::Result<(), Failure> {
     let candidate = receipt.candidate.hyphenated().to_string();
+    // Discovery runs outside this write transaction. A manual failure can win
+    // the receipt between discovery and publication of the scan inventory.
+    if tx
+        .query(
+            "SELECT 1 FROM download_failures WHERE candidate_id=?",
+            [candidate.clone()],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Err(Failure::Fail("scan_tracked_receipt_unavailable"));
+    }
     let fence: String = tx
         .query(
             "SELECT coalesce((SELECT json_object('version',1,'policy_revision',policy_revision,'status',status,'resume_requested',resume_requested,'preflight_attempts',preflight_attempts,'total_preflight_attempts',total_preflight_attempts,'next_attempt_at',next_attempt_at,'created_at',created_at,'updated_at',updated_at,'error_code',error_code,'reasons_json',reasons_json,'scan_command_id',scan_command_id) FROM download_processing WHERE candidate_id=?1),json_object('version',1,'absent',json('true')))",

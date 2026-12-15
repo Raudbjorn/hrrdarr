@@ -6,8 +6,14 @@ Rust-generated DTOs. Refresh commands read client state. Completed-download hand
 **Workspace → Queue** shows the latest observations for up to four enabled
 download clients at a time, with separate TV and movie results. A failed or
 missing observation in one scope does not hide the others. A download is linked
-only when the client, revision, media scope and claimed hash match an observed
-receipt. Unassociated downloads carry no inferred library target.
+only when the client, revision, media scope and observed job ID match a receipt
+with a permanent submission claim. Unassociated downloads carry no inferred library target.
+
+For a completed SABnzbd or NZBGet receipt with no processing or scan reservation,
+**Mark failed** lets you reject the download after reviewing the current failure
+policy. This keeps the client job and files in place. Use the saved provider’s
+[domain-specific failure history](download-processing.md#confirmed-sabnzbd-and-nzbget-failures)
+to review replacement admission and recover a reserved target.
 
 Open a receipt at `#/activity/queue/receipts/{uuid}` from the queue or search
 history to distinguish an uncertain submission from a confirmed observation,

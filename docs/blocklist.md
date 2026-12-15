@@ -1,5 +1,7 @@
 # Imported blocklist management
 
+The snapshot list and its clear command leave [native failed-release exclusions](download-processing.md#confirmed-sabnzbd-and-nzbget-failures) intact.
+
 Supported Sonarr and Radarr snapshot Blocklist records become typed, removable local records. This is a real snapshot-to-API management workflow, not an automatic failure producer or release-decision policy. Raw source rows remain private archives.
 
 ## API
