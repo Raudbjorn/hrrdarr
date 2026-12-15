@@ -427,6 +427,20 @@ async function verifyDownloadProcessing() {
   const processing=async(domain,timeout=10000)=>(await (await page.request.get(`${origin}/api/v1/download-processing?provider_id=${client.id}&media_type=${domain}`,{timeout})).json()).items;
   await expectStatus(await page.request.post(`${providerOrigin}/fixture-processing`),204);
   await expectStatus(await page.request.post(`${providerOrigin}/fixture-mode?mode=0`),204);
+  // A fresh client schedules two initial observations on the same worker as RSS.
+  // Confirm both setup effects before starting the separately timed acquisition.
+  const deadline=Date.now()+10000;
+  const observed=new Set();
+  while(Date.now()<deadline && observed.size<2){
+    const response=await page.request.get(`${origin}/api/v1/commands?limit=25&offset=0`,{timeout:Math.max(1,deadline-Date.now())});
+    assert.equal(response.status(),200);
+    for(const command of (await response.json()).items){
+      if(command.target.provider_id===client.id && command.status==='succeeded' &&
+         command.origin==='automatic' && !command.manual_bypass) observed.add(command.target.media_type);
+    }
+    if(observed.size<2)await page.waitForTimeout(150);
+  }
+  assert.deepEqual([...observed].sort(),['movies','tv'],'both inherited refreshes must complete');
   for(const domain of ['tv','movies']) {
     const profileResponse=await page.request.post(`${origin}/api/v1/${domain}/quality-profiles`,{data:{name:`Completed ${domain}`,items:[{kind:'quality',quality_id:1,allowed:true,min_size:0},{kind:'quality',quality_id:3,allowed:true,min_size:0}],policy:{upgrade_allowed:true,cutoff:{kind:'quality',quality_id:3},min_format_score:0,cutoff_format_score:0,min_upgrade_format_score:1,language_id:domain==='movies'?-2:null,format_items:[]}}});
     await expectStatus(profileResponse,201);const profile=await profileResponse.json();
