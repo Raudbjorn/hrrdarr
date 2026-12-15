@@ -241,15 +241,16 @@ async fn push(
             return Err(Error(StatusCode::CONFLICT, "target_conflict"));
         }
         super::super::search::expire_payloads(&tx).await?;
+        let source_json = serde_json::to_string(&source).map_err(|_| bad())?;
+        tx.execute(
+            "INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,captured_target_json,source_json,fingerprint)
+             VALUES(?,?,?,?,?,?)",
+            params![request_id.to_string(),hash,id.to_string(),identity,source_json,fingerprint.clone()]
+        ).await?;
         insert_captured(
             &tx, &client, CaptureSource::Push(source, &target),
             CapturedRelease {id, fingerprint, title, release},
             now()?, &mut operation
-        ).await?;
-        tx.execute(
-            "INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,captured_target_json)
-             VALUES(?,?,?,?)",
-            params![request_id.to_string(),hash,id.to_string(),identity]
         ).await?;
         Ok((StatusCode::ACCEPTED, bounded(public_candidate(&tx,id).await?)?))
     }.await;
