@@ -1655,3 +1655,75 @@ async fn retained_observation_schedules_health_without_a_tracked_receipt() {
     }).await.unwrap();
     assert_eq!(h.count("SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key='remote_path_mapping' AND due_at<=unixepoch() AND pending_reasons & 8 != 0",vec![]).await,1);
 }
+
+#[tokio::test]
+async fn settled_tv_scan_notifies_only_completed_members_once_after_restart() {
+    use axum::{Json, Router, routing::post};
+    use hrrdarr::notifications::{dispatcher::Dispatcher, transport::Transport};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/complete", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let router = Router::new().route(
+        "/complete",
+        post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                tx.try_send(body).unwrap();
+            }
+        }),
+    );
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap()
+    }));
+    // A multi-episode file contributes one file and two episodes. A singleton
+    // must never imply that the remaining episodes of the season were imported.
+    for (releases, expected_episodes) in [
+        (&["S01E01", "S01E02"][..], 2),
+        (&["S01E01-E02"][..], 2),
+        (&["S01E01"][..], 1),
+    ] {
+        let mut h = Harness::new().await;
+        h.library().await;
+        h.db.connect().await.unwrap().execute_batch(&format!(
+            "INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at)
+             VALUES('00000000-0000-4000-8000-000000000099','Group','webhook',json_object('url','{url}'),1,1);
+             INSERT INTO notification_scopes(notification_id,media_type,on_import_complete)
+             VALUES('00000000-0000-4000-8000-000000000099','tv',1);"
+        )).await.unwrap();
+        let source = h.dir("source").join("Harbor.S01.1080p.WEB-DL");
+        for (index, release) in releases.iter().enumerate() {
+            write(
+                &source.join(format!("Harbor.{release}.1080p.WEB-DL.flv")),
+                &payload(index as u8 + 1),
+            );
+        }
+        let id = Uuid::new_v4();
+        assert_eq!(h.admit("tv", id, &source, "copy").await.0, 202);
+        h.start_worker().await;
+        let done = h.settled("tv", id).await;
+        assert_eq!(done["counts"]["imported"], json!(releases.len()), "{done}");
+        let h = h.reopen().await;
+        assert_eq!(
+            h.count("SELECT count(*) FROM notification_events", vec![])
+                .await,
+            1
+        );
+        let dispatcher = Dispatcher::new(h.db.clone(), None, Transport::new().unwrap());
+        assert_eq!(dispatcher.fan_out().await.unwrap(), 1);
+        assert_eq!(dispatcher.fan_out().await.unwrap(), 0);
+        dispatcher.deliver_due().await.unwrap();
+        let group = rx.try_recv().unwrap();
+        assert_eq!(group["eventType"], "Download");
+        assert_eq!(group["series"]["id"], 1);
+        assert!(group.get("episodeFile").is_none());
+        let episodes = group["episodes"].as_array().unwrap();
+        let files = group["episodeFiles"].as_array().unwrap();
+        assert_eq!(files.len(), releases.len());
+        assert_eq!(episodes.len(), expected_episodes);
+        for (i, episode) in episodes.iter().enumerate() {
+            assert_eq!(episode["episodeNumber"], json!(i + 1));
+        }
+        dispatcher.deliver_due().await.unwrap();
+        assert!(rx.try_recv().is_err());
+    }
+}

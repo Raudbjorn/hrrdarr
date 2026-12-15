@@ -102,7 +102,7 @@ async fn test_draft(
 ) -> Result<Json<TestResult>> {
     let input = body(input)?;
     let c = d.store.db.connect().await?;
-    let (mut secrets, stored, id) = match input.existing_id {
+    let (mut secrets, stored, id, previous) = match input.existing_id {
         Some(id) => {
             let rt = d
                 .store
@@ -115,11 +115,14 @@ async fn test_draft(
                 ));
             }
             let names: BTreeSet<String> = rt.secrets.keys().cloned().collect();
-            (rt.secrets, names, id)
+            (rt.secrets, names, id, Some(rt.notification.settings))
         }
-        None => (Default::default(), BTreeSet::new(), Uuid::nil()),
+        None => (Default::default(), BTreeSet::new(), Uuid::nil(), None),
     };
     let v = store::validate(&input.draft, &stored)?;
+    if let Some(previous) = previous {
+        store::check_destination(&v, &previous)?;
+    }
     for (name, change) in &v.secret_changes {
         match change {
             Some(value) => {
@@ -208,7 +211,7 @@ async fn deliveries(
     let c = d.store.db.connect().await?;
     let mut rows = c
         .query(
-            "SELECT d.id,d.event_sequence,d.notification_id,e.kind,d.media_type,d.state,d.attempts,d.next_attempt_at,d.last_error,d.created_at,d.completed_at FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence ORDER BY d.id DESC LIMIT ?",
+            &format!("SELECT d.id,d.event_sequence,d.notification_id,{},d.media_type,d.state,d.attempts,d.next_attempt_at,d.last_error,d.created_at,d.completed_at FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence ORDER BY d.id DESC LIMIT ?",super::events::completion::EVENT_KIND_SQL),
             [limit],
         )
         .await?;

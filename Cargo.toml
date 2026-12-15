@@ -6,6 +6,7 @@ edition = "2024"
 
 [dependencies]
 ipnet = "=2.12.2"
+lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
 fancy-regex = "=0.19.2"
 html-escape = { version = "=0.2.15", default-features = false }

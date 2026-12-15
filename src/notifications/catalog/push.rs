@@ -46,9 +46,11 @@ fn join_path(base: &str, tail: &str) -> String {
 fn color(kind: EventKind) -> u32 {
     match kind {
         EventKind::Grab => 0xF5A623,
-        EventKind::Import | EventKind::Add | EventKind::Test | EventKind::HealthRestored => {
-            0x2ECC71
-        }
+        EventKind::Import
+        | EventKind::ImportComplete
+        | EventKind::Add
+        | EventKind::Test
+        | EventKind::HealthRestored => 0x2ECC71,
         EventKind::Rename | EventKind::ApplicationUpdate => 0x3498DB,
         EventKind::HealthIssue | EventKind::Delete | EventKind::FileDelete => 0xE74C3C,
         EventKind::ManualInteraction => 0xF1C40F,

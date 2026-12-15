@@ -49,7 +49,7 @@ request bodies, unique case-insensitive names, tag IDs must exist in that scope'
 
 ## Events and the outbox
 
-Events are captured by SQL triggers on the tables the real paths already write, so an event commits
+SQL triggers and the downloaded scan settlement transaction capture events. Each event commits
 or rolls back with the state change that caused it, and nothing is recorded unless an enabled
 notification has the matching trigger for that domain.
 
@@ -57,6 +57,7 @@ notification has the matching trigger for that domain.
 | --- | --- |
 | Grab | `rss_candidates.status` becomes `observed` (the grab journal used by RSS and search grabs) |
 | Import / Upgrade | insert into `import_history`; upgrade = the operation has a replaced-file record (`rss_candidate_imports.old_file_json` or `scan_import_replacements`) |
+| Import complete (TV) | successful downloaded scan settlement, one per series and season with newly imported members, including a singleton. Tracked scans require complete coverage. |
 | Series add / Movie added | insert into `series` / `movies` |
 | Series delete / Movie delete | delete from `series` / `movies` (title, path, tags snapshotted) |
 | File delete | manual deletion of `episode_files` / `movie_files`, or retirement of a replaced original; reason `Manual` (an unfinished `file_deletions` journal: `admitted`, `copied` or `committed`; aborted and completed journals do not count), `Upgrade` (replacement retirement), `NoLinkedEpisodes`, else `MissingFromDisk` |
@@ -64,6 +65,15 @@ notification has the matching trigger for that domain.
 | Manual interaction | `rss_candidates.status` becomes `needs_attention` |
 | Rename | a `rename_commands` row settling (`succeeded`, `failed` or `cancelled`) with `items_renamed > 0`; one event per series or movie listing the paths its `rename_events` rows renamed, cut to the 16 KiB event cap (`rename_events` stays the complete record). Items recovered after the command settled are not announced |
 | Application update | accepted by `notifications::events::emit` and rendered, but **nothing emits it yet**: there is no updater in the codebase |
+
+A successful TV downloaded scan writes an `import` row with subtype `scan_complete_v1`.
+Fan-out, retries and delivery history distinguish it as `import_complete`, separate from per-file
+`on_import`. Webhooks carry `eventType=Download`, `episodes` and plural `episodeFiles`.
+Scripts receive `sonarr_episodefile_count`, pipe-separated file IDs, paths and relative paths,
+and comma-separated episode IDs and numbers. A single file never implies a whole season.
+Rejected, cancelled, prior and historical imports do not contribute files to this event.
+The adapter rechecks member counts when rendering and refuses groups above 1000 episodes.
+Older binaries cannot distinguish the new subtype. Drain grouped events before downgrading.
 
 `notification_events` keeps the newest 2048 events. The worker (`notifications::start`, started by
 every server process) polls every 2 s: it fans events out to one
@@ -105,8 +115,9 @@ plain digest is used. Rotating the key changes every identity, so a retrying del
 had already acknowledged. Rotation also makes every stored secret unreadable: a notification with secrets fails
 permanently as `credentials_unavailable` (its pending deliveries are parked as `failed`) until its secrets are
 entered again, so rotate the key only together with re-entering them. A request that timed out may still have
-arrived, so this narrows duplicates rather than excluding them. Plex refreshes are not tracked: they
-follow a fresh section listing and repeating one is harmless.
+arrived, so this narrows duplicates rather than excluding them. Plex lists sections again on retry and skips
+refresh requests whose identities are already in `sent_parts`. Changed section keys or paths can
+produce new requests.
 
 Disabling a notification **holds** its pending deliveries: they are not claimed, spend no attempt,
 and resume when it is re-enabled. Events that occur while it is disabled are not recorded for it.
@@ -141,11 +152,6 @@ asserted per provider.
 
 Not implemented:
 
-* **Email (SMTP)**: no SMTP crate is a dependency and a TLS-capable client is not lightweight. Use
-  SendGrid/Mailgun, or a script/webhook bridge.
-* **Twitter**: the OAuth1 status API is closed to new use; not attempted.
-* **Synology Indexer**: shells out to a Synology-only binary; cannot be tested here.
-* **Trakt**: needs an OAuth device flow plus list semantics; not attempted.
 * **Plex.tv sign-in**: Plex takes a server token, not a plex.tv login.
 
 Fixed-endpoint providers (Pushover, Telegram, Pushbullet, ...) point at the real vendor hosts; tests
@@ -175,6 +181,29 @@ IDs without labels remain visible and unchanged in the draft.
 `frontend/tests/ux-recovery-browser.mjs` covers both behaviours with transport faults injected
 against an in-process mock API; `frontend/tests/notifications-browser.mjs` also lets the real
 fixture commit creates, updates and deletes, drops their responses, and checks recovery by ID.
+
+## Synology Indexer
+
+The Linux-only `synology_indexer` destination uses the local DSM executable
+`/usr/syno/bin/synoindex`. An operator must explicitly list that exact path in
+`HRRDARR_ALLOWED_SCRIPT_PATHS`. This is the same allowlist used by custom scripts.
+List the binary only when people who can configure scripts may also invoke it.
+Keep the executable and parent directories under administrator control.
+
+Test requests `--help` only. The default `update_library` setting enables file
+indexing on import (`-a`), removal from the index on file deletion (`-d`) and
+folder refresh on rename or TV series addition (`-R`). Enable file-deletion
+notifications for upgrades to include retired files. The adapter passes the
+switch and a single absolute path as distinct arguments, without a shell or
+event environment. It rejects traversal, root paths and files outside the
+title directory. The script timeout, concurrency limit, output cap and
+allowlist hold apply. A command failure or unexpected update output is
+reported without the command output. Interrupted delivery can repeat a command.
+
+TV scan completion rescans the series folder. Library deletion alone does
+not confirm removal of the media, so this adapter sends no folder-delete
+command. The tests use a temporary executable and outbox fixtures. They do
+not establish behavior on a Synology device.
 
 ## Custom script contract
 
@@ -231,23 +260,33 @@ community contract (`research/wiki/custom-scripts.md`):
 
 Not provided: quality, quality version, release group, scene name, indexer flags, custom format
 fields, media info fields, deleted-file lists (`*_deleted*`), `series_titleslug`, `tvmazeid`,
-`originallanguage`, genres, the batch "Import Complete" event, `*_series_deletedfiles` and
+`originallanguage`, genres, `*_series_deletedfiles` and
 `radarr_movie_folder_size` (the delete trigger does not know whether files were removed).
 `sonarr_series_path` is present only on events with a path. The health payload is the wire shape of
 the health-check catalog (`type` = the check's compatibility type).
 
 ## Library updaters
 
-`kodi` (GUI notification, `VideoLibrary.Scan`/`Clean` over JSON-RPC), `media_browser`
-(`/Library/Media/Updated` with changed paths, or `/Library/Refresh`; optional admin notification),
-and `plex` (lists sections, refreshes only sections whose location contains the changed path) react
-only to events that change files; other events are skipped.
+Media-server library updates cover imports, renames and deletions in both domains. Series adds
+and TV import-complete events also qualify. Movie adds and movie import-complete events are
+skipped. A provider test can display a real message, but it never triggers a scan, clean or refresh.
+
+| Provider | Test | Library changes |
+| --- | --- | --- |
+| Kodi | Show a GUI notification if enabled, otherwise ping. | Scan if enabled. Optional cleaning covers series adds, deletions and upgrade imports. |
+| Emby / Jellyfin | Send an enabled admin notification or read `System/Info` if updating is enabled. | Report changed paths to `Library/Media/Updated`. With no paths, use `Library/Refresh`. |
+| Plex | Discover sections of the selected type with the server token. | Refresh matching show or movie sections for changed directories. Skip events without paths. |
+
+Kodi responses must contain the matching JSON-RPC 2.0 request ID, no error and the expected
+result (`pong` for a ping, `OK` otherwise). An HTTP success with an invalid RPC response fails
+as `invalid_receipt`. GUI and admin messages can also report non-library events. Renames suppress
+those messages while still permitting library updates.
 
 ## Not claimed
 
 * No real third-party service was contacted; vendor wire formats are unverified against live APIs.
 * The Application-update trigger is stored and renderable but never fired.
-* Import-complete (TV batch) is stored but never fired.
+* TV import-complete covers downloaded scans only. Manual operations and other import paths remain open.
 * Delivery is at-least-once, not exactly-once; there is no per-target ordering guarantee.
 * Event capture was exercised with fixture rows and the real trigger paths for series/movie
   add/delete, file delete (including the upgrade retirement of a replaced original), health, import
@@ -263,3 +302,42 @@ only to events that change files; other events are skipped.
   idempotent and delivery leases are renewed and owner-fenced. Tests use competing dispatchers over
   one local database; two live processes over a remote database were not exercised. Restart all
   dispatchers when upgrading to migration 0076: older binaries do not honor the new owner token.
+
+### Trakt collection imports
+
+Configure `trakt` with separate sealed `client_id` and OAuth user `access_token` secrets.
+Replace expired tokens manually. The adapter never reads the credentials of an import list.
+Test reads account settings without writing to the collection. Select import and optionally
+upgrade triggers. Movies require a TMDB ID. TV imports require a TVDB series ID and 1 to 1000
+distinct numbered episodes. Empty or ambiguous episodes fail before sending a request.
+The adapter checks the collection receipt for missing items and reconciles the added, existing
+and updated counts before recording delivery. A partial response can leave remote changes.
+Inspect the collection before retrying. Automatic authorization and refresh, file metadata,
+non-scan completion, whole-series updates and removals remain open. No live account was tested.
+
+### Twitter / X
+
+Configure `twitter` with a sealed OAuth 2.0 user token for X API v2.
+Test performs a read-only account lookup. A successful test does not confirm write access.
+Direct delivery requires a numeric recipient ID and DM permissions. A DM receipt must include its event ID, while a public post must return its post ID. Choose public delivery
+explicitly to publish library activity and optionally mention a single handle without `@`.
+Public and direct settings are mutually exclusive. Both modes use only event labels and
+sanitized titles, limited to 140 characters. No paths, release names or diagnostic bodies are
+included. A lost response can cause a duplicate message on retry. Replace expired tokens
+manually. Authorization UI, token renewal, TV grouped delivery verification and live verification remain open.
+
+### Email (SMTP)
+
+Configure `email` with an SMTP server, port and required STARTTLS (default port 587)
+or implicit TLS (typically port 465). Both modes verify certificates using platform trust.
+Plaintext and invalid-certificate overrides are unavailable. Set username and sealed password
+together, or leave both unset for a trusted relay. Re-enter the password to change SMTP
+connection settings, including draft tests. From, To, Cc and Bcc take bare addresses.
+Use commas for multiple recipients, up to 32 unique recipients per notification.
+Test sends mail to the configured recipients for each selected domain.
+
+The adapter sends one envelope through `lettre` per delivery. It requires all recipients
+to be accepted before sending data. It limits concurrency to four sends, caps body text
+at 32 KiB and bounds delivery to 15 seconds. A lost reply after DATA can lead to a duplicate.
+The local fixtures exercise implicit TLS, authentication after STARTTLS and refusal of
+a relay that cannot upgrade. They do not establish external deliverability.
