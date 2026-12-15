@@ -832,6 +832,11 @@ pub(crate) fn acquire_cleanup_guard(db: &Arc<Database>, command_id: &str) -> Res
             )
         })
 }
+// Worker-scoped progress follows a rename into its blocking file operations only.
+tokio::task_local! {
+    pub(crate) static RENAME_HASH: tokio::sync::watch::Sender<()>;
+}
+
 /// Explicit library-file deletion and recycle-bin cleanup share the single global effect
 /// permit, so no import, scan cleanup or other deletion touches files while they run.
 pub(crate) struct DeletionGuard {
@@ -847,9 +852,13 @@ impl DeletionGuard {
         f: impl FnOnce() -> T + Send + 'static,
     ) -> std::result::Result<T, tokio::task::JoinError> {
         let lease = self._permit.clone();
+        let progress = RENAME_HASH.try_with(Clone::clone).ok();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            f()
+            match progress {
+                Some(sender) => RENAME_HASH.sync_scope(sender, f),
+                None => f(),
+            }
         })
         .await
     }

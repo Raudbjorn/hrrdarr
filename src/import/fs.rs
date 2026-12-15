@@ -659,6 +659,17 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
             });
         }
         digest.update(&buffer[..n]);
+        // On shutdown an abandoned verifier must release its permit after the current read.
+        if destination.is_none()
+            && super::RENAME_HASH
+                .try_with(|tx| tx.send(()).is_err())
+                .unwrap_or(false)
+        {
+            return Err(Error::conflict(
+                "verification_cancelled",
+                "Rename verification interrupted",
+            ));
+        }
         if let Some(d) = destination.as_mut() {
             d.write_all(&buffer[..n])
                 .map_err(|e| io(e).at(PathRole::Stage))?;

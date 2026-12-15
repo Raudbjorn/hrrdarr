@@ -178,8 +178,7 @@ async fn iteration(
     client: &RefreshClient,
     metadata: &crate::metadata::MetadataClient,
 ) -> std::result::Result<bool, IterationFailed> {
-    let result = tokio::time::timeout(Duration::from_secs(45), step(db, client, metadata)).await;
-    if let Ok(Ok(claimed)) = result {
+    if let Ok(claimed) = step(db, client, metadata).await {
         return Ok(claimed);
     }
     eprintln!("event=command_worker_error code=storage_error");
@@ -334,34 +333,59 @@ async fn step(
     client: &RefreshClient,
     metadata_client: &crate::metadata::MetadataClient,
 ) -> Result<bool> {
-    // A prior local storage failure can leave an interrupted claim. There is no other worker.
-    recover(db, "storage_error").await?;
-    // Durable collection search-on-add intents become queued search commands before the claim.
-    // Each intent records its own deferral; a storage failure here must not stall other work.
-    if let Err(error) = collection_search::admit_due(db, client).await {
-        eprintln!("event=collection_search_admission_error code={}", error.1);
+    let (progress, rx) = tokio::sync::watch::channel(());
+    with_hash_progress(rx, Duration::from_secs(45), async {
+        // A prior local storage failure can leave an interrupted claim. There is no other worker.
+        recover(db, "storage_error").await?;
+        // Durable collection search-on-add intents become queued search commands before the claim.
+        // Each intent records its own deferral; a storage failure here must not stall other work.
+        if let Err(error) = collection_search::admit_due(db, client).await {
+            eprintln!("event=collection_search_admission_error code={}", error.1);
+        }
+        // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
+        match crate::recycle_bin::deletion::recover_due(db).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "event=file_delete_recovery_failed state=follow_up code={}",
+                error.code()
+            ),
+        }
+        let Some(command) = claim(db).await? else {
+            return Ok(false);
+        };
+        run_claimed(db, client, metadata_client, command, progress)
+            .await
+            .map(|()| true)
+    })
+    .await
+}
+
+// The worker's storage deadline is an idle deadline during rename verification.
+// Each file still has the independent byte and elapsed limits in import::fs::stream.
+async fn with_hash_progress<T>(
+    mut rx: tokio::sync::watch::Receiver<()>,
+    idle: Duration,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::pin!(work);
+    let delay = tokio::time::sleep(idle);
+    tokio::pin!(delay);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut work => return result,
+            Ok(()) = rx.changed() => delay.as_mut().reset(tokio::time::Instant::now()+idle),
+            _ = &mut delay => return Err(Error(StatusCode::SERVICE_UNAVAILABLE,"command_storage_timeout")),
+        }
     }
-    // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
-    match crate::recycle_bin::deletion::recover_due(db).await {
-        Ok(true) => return Ok(true),
-        Ok(false) => {}
-        Err(error) => eprintln!(
-            "event=file_delete_recovery_failed state=follow_up code={}",
-            error.code()
-        ),
-    }
-    let Some(command) = claim(db).await? else {
-        return Ok(false);
-    };
-    run_claimed(db, client, metadata_client, command)
-        .await
-        .map(|()| true)
 }
 async fn run_claimed(
     db: &Arc<Database>,
     client: &RefreshClient,
     metadata_client: &crate::metadata::MetadataClient,
     command: Claimed,
+    progress: tokio::sync::watch::Sender<()>,
 ) -> Result<()> {
     let command = match command {
         Claimed::Downloads(command) => command,
@@ -381,7 +405,11 @@ async fn run_claimed(
         Claimed::CollectionRefresh(command) => {
             return collection_refresh::run(db, metadata_client, command).await;
         }
-        Claimed::Rename(command) => return rename::run(db, command).await,
+        Claimed::Rename(command) => {
+            return crate::import::RENAME_HASH
+                .scope(progress, rename::run(db, command))
+                .await;
+        }
         Claimed::Backup(command) => return backup::run(db, command).await,
         Claimed::Health(command) => {
             return crate::health::run(db, client, command)
@@ -534,6 +562,57 @@ mod tests {
         }
         (Scratch(path), db, c, provider)
     }
+    #[tokio::test]
+    async fn rename_verification_renews_only_on_read_progress_and_stops_when_abandoned() {
+        let (scratch, db, _, _) = health_refresh_fixture().await;
+        let file = scratch.0.join("media");
+        std::fs::write(&file, b"one verified media group").unwrap();
+        let guard = crate::import::acquire_deletion_guard(&db, "rename-progress").unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let source = file.clone();
+        // Total time exceeds the idle budget. Each real file digest advances it.
+        let result = with_hash_progress(
+            rx,
+            Duration::from_secs(2),
+            crate::import::RENAME_HASH.scope(tx, async {
+                guard
+                    .run_blocking(move || {
+                        let mut media = std::fs::File::open(source).unwrap();
+                        for _ in 0..3 {
+                            std::thread::sleep(Duration::from_millis(850));
+                            crate::import::hash_file(&mut media).unwrap();
+                        }
+                    })
+                    .await
+                    .unwrap();
+                Ok(())
+            }),
+        )
+        .await;
+        assert!(result.is_ok());
+
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let stalled = with_hash_progress(
+            rx,
+            Duration::from_millis(20),
+            std::future::pending::<Result<()>>(),
+        )
+        .await;
+        assert!(matches!(stalled, Err(Error(_, "command_storage_timeout"))));
+        // A blocking read returning after the watchdog expired must not continue hashing.
+        let refused = crate::import::RENAME_HASH
+            .scope(
+                tx,
+                guard.run_blocking(move || {
+                    let mut media = std::fs::File::open(file).unwrap();
+                    crate::import::hash_file(&mut media).unwrap_err().code()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused, "verification_cancelled");
+    }
+
     async fn health_running_refresh(c: &Connection, provider: Uuid, media: MediaDomain) -> Command {
         let cmd = enqueue_origin(
             c,

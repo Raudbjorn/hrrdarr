@@ -67,7 +67,12 @@ original spelling in place flushes the directory before `rolled_back` is recorde
 entries sharing an inode remain a conflict. When both path lookups return the recorded identity,
 recovery uses the directory entry's exact spelling to distinguish source from destination. Cancel
 stops before the next item; finished renames
-stay. A run handles at most 1000 items (`bounded`); rerunning continues, since renamed files then
+stay. The worker uses a 45-second idle deadline for rename verification. Reading another
+chunk of a file resets that deadline. A single digest still has a 30-minute limit and
+a 256 GiB size limit. If the worker stops, a pending blocking read retains the file
+permit until it returns. The verifier then stops before reading another chunk.
+
+A run handles at most 1000 items (`bounded`); rerunning continues, since renamed files then
 plan as unchanged.
 
 Folder destinations are checked against both declared series and movie paths, including equal
