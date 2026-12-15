@@ -11,7 +11,7 @@ use hrrdarr::{
         sabnzbd, usenet_downloadstation as dsm,
     },
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
