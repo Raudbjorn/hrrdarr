@@ -145,6 +145,8 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
         ("utorrent", "download_client", "torrent"),
         ("aria2", "download_client", "torrent"),
         ("flood", "download_client", "torrent"),
+        // 0109 keeps Hadouken distinct from other RPC clients.
+        ("hadouken", "download_client", "torrent"),
         ("downloadstation", "download_client", "torrent"),
         ("nzbget", "download_client", "usenet"),
         // 0108 adds a separate client with group-scoped queues.
