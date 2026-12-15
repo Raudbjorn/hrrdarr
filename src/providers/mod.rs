@@ -2017,6 +2017,7 @@ fn local_download_root(path: &str) -> Option<String> {
 
 /// Private download paths and file facts; never directly serialize these into an API response.
 pub(crate) struct OwnedDownloadDetails {
+    pub local_watch: bool,
     pub details: download::DownloadDetails,
     pub host: String,
 }
@@ -2475,6 +2476,7 @@ impl RefreshClient {
                 .ensure_active()
                 .map_err(|e| refresh_error(http_error(e).0))?;
             Ok(OwnedDownloadDetails {
+                local_watch: provider.settings.is_blackhole(),
                 details: result?,
                 host,
             })
@@ -3611,19 +3613,47 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             }
         }
     }
-    if let ProviderSettings::TorrentBlackhole { watch_folder, .. }
-    | ProviderSettings::UsenetBlackhole { watch_folder, .. } = settings
+    if let ProviderSettings::TorrentBlackhole {
+        watch_folder,
+        tv,
+        movies,
+        ..
+    }
+    | ProviderSettings::UsenetBlackhole {
+        watch_folder,
+        tv,
+        movies,
+        ..
+    } = settings
     {
-        let mut existing=conn.query("SELECT p.endpoint,r.watch_folder FROM blackhole_roots r JOIN providers p ON p.id=r.provider_id WHERE r.provider_id<>?",[id]).await?;
+        // Compare the actual scoped folders. Two disabled snapshot clients
+        // may legitimately use different categories below the same parent.
+        let mut existing = conn
+            .query(
+                "SELECT p.endpoint,r.watch_folder,s.category FROM blackhole_roots r
+             JOIN providers p ON p.id=r.provider_id JOIN provider_scopes s ON s.provider_id=p.id
+             WHERE r.provider_id<>?",
+                [id],
+            )
+            .await?;
         while let Some(row) = existing.next().await? {
+            let category = row.get::<String>(2)?;
             for other in [row.get::<String>(0)?, row.get::<String>(1)?] {
-                if blackhole::overlap(settings.endpoint(), &other)
-                    || blackhole::overlap(watch_folder, &other)
-                {
-                    return Err(bad());
+                let owned = format!("{other}/{category}");
+                for scope in tv.iter().chain(movies.iter()) {
+                    if blackhole::overlap(
+                        &format!("{}/{}", settings.endpoint(), scope.category),
+                        &owned,
+                    ) || blackhole::overlap(
+                        &format!("{watch_folder}/{}", scope.category),
+                        &owned,
+                    ) {
+                        return Err(bad());
+                    }
                 }
             }
         }
+        drop(existing);
         let magnet = matches!(
             settings,
             ProviderSettings::TorrentBlackhole {
@@ -5419,7 +5449,10 @@ pub(crate) async fn import_configuration(
         scope.tags = download_client_tags;
     } else if let ProviderSettings::Hadouken { tv, movies, .. } = &mut settings {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
-    } else if let ProviderSettings::NzbVortex { tv, movies, .. } = &mut settings {
+    } else if let ProviderSettings::NzbVortex { tv, movies, .. }
+    | ProviderSettings::TorrentBlackhole { tv, movies, .. }
+    | ProviderSettings::UsenetBlackhole { tv, movies, .. } = &mut settings
+    {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     }
     if input.enabled {
@@ -5455,6 +5488,16 @@ pub(crate) async fn import_configuration(
             movies: None,
             ..
         }
+        | ProviderSettings::TorrentBlackhole {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
+        | ProviderSettings::UsenetBlackhole {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
         | ProviderSettings::NzbVortex {
             tv: Some(_),
             movies: None,
@@ -5481,6 +5524,16 @@ pub(crate) async fn import_configuration(
             ..
         }
         | ProviderSettings::Hadouken {
+            tv: None,
+            movies: Some(_),
+            ..
+        }
+        | ProviderSettings::TorrentBlackhole {
+            tv: None,
+            movies: Some(_),
+            ..
+        }
+        | ProviderSettings::UsenetBlackhole {
             tv: None,
             movies: Some(_),
             ..

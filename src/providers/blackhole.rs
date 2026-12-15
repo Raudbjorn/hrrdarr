@@ -41,7 +41,7 @@ pub(crate) struct Prepared {
     extension: &'static str,
 }
 
-pub(super) fn overlap(a: &str, b: &str) -> bool {
+pub(crate) fn overlap(a: &str, b: &str) -> bool {
     Path::new(a).starts_with(b) || Path::new(b).starts_with(a)
 }
 pub(super) fn validate(settings: &ProviderSettings) -> Result<()> {

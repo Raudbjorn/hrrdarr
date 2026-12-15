@@ -1024,14 +1024,16 @@ async fn preflight(
                 media(&item.target),
                 crate::remote_paths::ResolveInput {
                     host: observed.host.clone(),
-                    path,
+                    path: path.clone(),
                     direction: crate::remote_paths::Direction::RemoteToLocal,
                 },
             )
             .await
             .map_err(|_| Error(StatusCode::CONFLICT, "path_mapping_missing"))?;
             let (Some(mapping_id), Some(mapping_revision)) =
-                (mapped.mapping_id, mapped.mapping_revision)
+                // Watch-folder files already live on this host. Require an explicit
+                // mapping fence, but never let it redirect a verified local file.
+                (mapped.mapping_id.filter(|_| !observed.local_watch || mapped.output==path), mapped.mapping_revision)
             else {
                 blocked(
                     &c,
