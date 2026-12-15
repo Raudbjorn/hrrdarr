@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'hrr-journey-'));
 const executable = join(root, 'hrrdarr'),
   database = join(root, 'library.db');
 const key = randomBytes(32).toString('hex');
-let peers, browser, page, origin;
+const password = randomBytes(24).toString('hex');
+let peers, browser, page, origin, token;
 let failed = false,
   phase = 'copy debug installation';
 const step = (name) => {
@@ -26,7 +27,7 @@ const step = (name) => {
   console.log(name);
 };
 function inspect(text) {
-  if ([key, peers?.password, peers?.session].some((value) => value && text.includes(value)))
+  if ([key, password, token, peers?.password, peers?.session].some((value) => value && text.includes(value)))
     failed = true;
 }
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
@@ -40,7 +41,7 @@ async function submit(control, path, status = 201, method = 'POST') {
   assert.equal(result.status(), status);
   return status === 204 ? undefined : result.json();
 }
-async function openPage(current) {
+async function login(current, first) {
   origin = current;
   page = await browser.newPage({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(12000);
@@ -56,6 +57,14 @@ async function openPage(current) {
     return route.abort();
   });
   await page.goto(origin + '/');
+  if (first) {
+    token = (await readFile(database + '.setup', 'utf8')).trim();
+    await label(page, 'Setup token').fill(token);
+  }
+  await label(page, first ? 'Administrator username' : 'Username').fill('owner');
+  await label(page, first ? 'New password' : 'Password').fill(password);
+  await button(page, first ? 'Create administrator' : 'Sign in').click();
+  await button(page, 'Sign out').waitFor();
 }
 // Route changes intentionally focus the new heading, so the skip link is
 // earlier in tab order. Use the keyboard to get there without forcing focus.
@@ -560,7 +569,7 @@ try {
   const local = { root, executable, database, key, inspect, metadata: peers.url + '/' };
   step('start fresh installed process with owned catalogue');
   await withInstalledServer(local, async (current) => {
-    await openPage(current);
+    await login(current, true);
     await checkNavigation();
     await navigate(page, 'Providers');
     const indexer = await provider('torznab');
@@ -580,7 +589,7 @@ try {
   step('finish both transfers while the service is stopped');
   await peers.complete();
   await withInstalledServer(local, async (current) => {
-    await openPage(current);
+    await login(current, false);
     for (const item of peers.items) await readback(item);
     await page.close();
   });

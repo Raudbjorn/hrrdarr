@@ -452,3 +452,43 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
         .unwrap();
     assert_eq!(duplicate.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn installed_enrollment_survives_an_interruption_and_an_older_restore() {
+    use hrrdarr::{db::Database, host::auth::Auth};
+    use std::sync::Arc;
+
+    let install = Installation::new();
+    let path = install.0.join("data/library.db");
+    let setup = path.with_added_extension("setup");
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    assert!(Auth::initialize(db.clone(), false).await.unwrap().is_none());
+    assert!(Auth::initialize(db.clone(), true).await.unwrap().is_some());
+    let original = fs::read(&setup).unwrap();
+    Auth::initialize(db.clone(), true).await.unwrap();
+    assert!(original == fs::read(&setup).unwrap());
+
+    // Interrupted publication leaves a committed digest without its private file.
+    fs::remove_file(&setup).unwrap();
+    Auth::initialize(db.clone(), true).await.unwrap();
+    assert!(original != fs::read(&setup).unwrap());
+
+    // Restoring a pre-enrollment database and losing the UI must still require setup.
+    fs::remove_file(&setup).unwrap();
+    db.connect()
+        .await
+        .unwrap()
+        .execute("DELETE FROM administrator", ())
+        .await
+        .unwrap();
+    assert!(Auth::initialize(db.clone(), false).await.unwrap().is_some());
+    let other = install.0.join("unrelated");
+    fs::rename(&setup, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &setup).unwrap();
+    assert!(Auth::initialize(db.clone(), false).await.is_err());
+    assert!(setup.is_symlink() && other.is_file());
+    fs::remove_file(&setup).unwrap();
+    fs::write(&setup, b"unrelated data").unwrap();
+    assert!(Auth::initialize(db, false).await.is_err());
+    assert_eq!(fs::read(&setup).unwrap(), b"unrelated data");
+}

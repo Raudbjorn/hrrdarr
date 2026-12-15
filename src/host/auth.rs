@@ -17,9 +17,9 @@ use libsql::params;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    io::{self, Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -78,6 +78,106 @@ fn setup_path(db: &Database) -> Result<PathBuf, crate::db::Error> {
         .ok_or("local data required for setup")?
         .with_added_extension("setup"))
 }
+// An older database restore must not silently return an installed host to API-only access.
+async fn identity_required(db: &Database, required: bool) -> Result<bool, crate::db::Error> {
+    let Some(db_path) = db.local_path() else {
+        return Ok(required);
+    };
+    let marker = db_path.with_added_extension("identity-required");
+    match tokio::fs::symlink_metadata(&marker).await {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(true),
+        Ok(_) => return Err("invalid identity marker".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    if required {
+        tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(marker)
+            .await?
+            .sync_all()
+            .await?;
+    }
+    Ok(required)
+}
+
+fn setup_digest(path: &Path) -> io::Result<Option<String>> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.nlink() != 1
+        || meta.mode() & 0o777 != 0o600
+    {
+        return Err(io::Error::other("expected a private setup file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(66).read_to_end(&mut bytes)?;
+    if bytes.len() != 65 || bytes[64] != b'\n' || !bytes[..64].iter().all(u8::is_ascii_hexdigit) {
+        return Err(io::Error::other("invalid setup file"));
+    }
+    Ok(Some(sha256_hex(&bytes[..64])))
+}
+
+async fn prepare_setup(
+    db: &Database,
+    c: &libsql::Connection,
+    pending: Option<String>,
+) -> Result<(), crate::db::Error> {
+    let path = setup_path(db)?;
+    let check_path = path.clone();
+    if let Some(digest) = tokio::task::spawn_blocking(move || setup_digest(&check_path)).await?? {
+        if pending.as_ref() != Some(&digest) {
+            return Err("setup file does not match the pending administrator".into());
+        }
+        return Ok(());
+    }
+    // Reserve the digest first. A missing file after interruption can be reissued on restart.
+    let secret = token();
+    let digest = sha256_hex(secret.as_bytes());
+    let changed = match pending {
+        Some(previous) => {
+            c.execute(
+                "UPDATE administrator SET setup_digest=? WHERE singleton=1 AND setup_digest=?",
+                params![digest, previous],
+            )
+            .await?
+        }
+        None => {
+            c.execute(
+                "INSERT INTO administrator(singleton,setup_digest) VALUES(1,?)",
+                [digest],
+            )
+            .await?
+        }
+    };
+    if changed != 1 {
+        return Err("administrator changed during setup".into());
+    }
+    tokio::task::spawn_blocking(move || -> io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        writeln!(file, "{secret}")?;
+        file.sync_all()
+    })
+    .await??;
+    Ok(())
+}
+
 fn denied() -> Response {
     host_error(
         StatusCode::UNAUTHORIZED,
@@ -117,28 +217,16 @@ impl Auth {
             .await?
             .next()
             .await?;
-        if row.is_none() {
-            if !installed {
-                return Ok(None);
+        if !identity_required(&db, installed || row.is_some()).await? {
+            return Ok(None);
+        }
+        match row {
+            None => prepare_setup(&db, &c, None).await?,
+            Some(row) => {
+                if let Some(pending) = row.get::<Option<String>>(0)? {
+                    prepare_setup(&db, &c, Some(pending)).await?;
+                }
             }
-            let path = setup_path(&db)?;
-            let secret = token();
-            let digest = sha256_hex(secret.as_bytes());
-            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                let mut file = std::fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(path)?;
-                writeln!(file, "{secret}")?;
-                file.sync_all()
-            })
-            .await??;
-            c.execute(
-                "INSERT INTO administrator(singleton,setup_digest) VALUES(1,?)",
-                [digest],
-            )
-            .await?;
         }
         Ok(Some(Self(Arc::new(Service {
             db,
@@ -351,11 +439,23 @@ async fn setup(
     .await
     .map_err(|_| unavailable())?
     .ok_or_else(unavailable)?;
-    if c.execute("UPDATE administrator SET setup_digest=NULL,username=?,password_hash=? WHERE singleton=1 AND setup_digest=?",params![input.username.clone(),hash,expected]).await.map_err(|_|unavailable())?!=1 { return Err(forbidden()); }
-    if let Ok(path) = setup_path(&auth.0.db)
-        && tokio::fs::remove_file(path).await.is_err()
-    {
-        eprintln!("event=spent_setup_file_retained");
+    if c.execute(
+        "UPDATE administrator SET setup_digest=NULL,username=?,password_hash=? WHERE singleton=1 AND setup_digest=?",
+        params![input.username.clone(),hash,expected.clone()],
+    ).await.map_err(|_|unavailable())?!=1 {
+        return Err(forbidden());
+    }
+    if let Ok(path) = setup_path(&auth.0.db) {
+        let removed = tokio::task::spawn_blocking(move || -> io::Result<()> {
+            if setup_digest(&path)?.as_ref() != Some(&expected) {
+                return Err(io::Error::other("setup file changed"));
+            }
+            std::fs::remove_file(path)
+        })
+        .await;
+        if !matches!(removed, Ok(Ok(()))) {
+            eprintln!("event=spent_setup_file_retained");
+        }
     }
     Ok(auth.issue(input.username, &ctx).await)
 }

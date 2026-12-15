@@ -138,6 +138,13 @@ does not clear the account. A fresh API-only development database has no adminis
 by default. Use a separate database for the Vite quickstart. The provider encryption
 key is separate from both the password and the one-time setup token.
 
+Keep the empty `<database>.identity-required` marker with the local installation.
+It keeps sign-in required if an older backup has no account. After a restart, a
+missing pending setup file is reissued. A mismatched or non-private file stops
+startup. With the service stopped, verify its origin and move it aside before
+restarting. The database backup includes administrator password hashes and pending setup
+token digests. Protect backups as private data and review credentials after restore.
+
 #### Deployment variables
 
 | Variable | Purpose |
