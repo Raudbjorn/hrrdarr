@@ -139,6 +139,8 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
     let mut registry = before[5].clone();
     for (name, kind, protocol) in [
         ("deluge", "download_client", "torrent"),
+        // 0107 registers RQBit independently of other torrent clients.
+        ("rqbit", "download_client", "torrent"),
         ("rtorrent", "download_client", "torrent"),
         ("utorrent", "download_client", "torrent"),
         ("aria2", "download_client", "torrent"),

@@ -421,4 +421,5 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "collection_member_status",
         include_str!("../../migrations/0106_collection_member_status.sql"),
     ),
+    ("rqbit", include_str!("../../migrations/0107_rqbit.sql")),
 ];

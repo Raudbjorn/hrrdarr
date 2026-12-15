@@ -415,6 +415,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "collection_member_status",
         include_str!("../../migrations/0106_collection_member_status.sql"),
     ),
+    ("rqbit", include_str!("../../migrations/0107_rqbit.sql")),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

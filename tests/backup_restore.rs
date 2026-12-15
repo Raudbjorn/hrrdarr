@@ -1878,6 +1878,31 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "rqbit" => {
+                // 0107 replaces the same six provider scope guards last published in 0105.
+                let predecessor = include_str!("../migrations/0105_usenet_downloadstation.sql");
+                // Only the synthetic downgrade may remove a registered implementation.
+                let retained = include_str!("../migrations/0059_download_client_registry.sql")
+                    .lines()
+                    .find(|line| {
+                        line.starts_with("CREATE TRIGGER provider_implementation_retained ")
+                    })
+                    .unwrap();
+                previous_placement = format!(
+                    "DROP TRIGGER rqbit_scope_insert;
+                     DROP TRIGGER rqbit_scope_update;
+                     DROP INDEX provider_rqbit_labels;
+                     DROP TABLE rqbit_roots;
+                     DROP TRIGGER provider_implementation_retained;
+                     DELETE FROM provider_implementations WHERE implementation='rqbit';
+                     {retained}
+                     {}",
+                    &predecessor[predecessor
+                        .find("DROP TRIGGER provider_scope_shape_insert;")
+                        .unwrap()..]
+                );
+                &previous_placement
+            }
             "usenet_downloadstation" => {
                 // 0105 adds one destination index and replaces the six scope guards from 0103.
                 let guards = include_str!("../migrations/0103_vuze.sql")
