@@ -165,12 +165,19 @@ impl Process {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(status) = process.child.try_wait().unwrap() {
-                let failed_open = process.output().lines().any(|line| {
-                    serde_json::from_str::<Value>(line).is_ok_and(|event| {
-                        event["event"] == "process_failed" && event["phase"] == "database_open"
-                    })
-                });
-                panic!("{database} startup exited ({status}), database_open failed={failed_open}");
+                let failure = process
+                    .output()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .find(|event| event["event"] == "process_failed")
+                    .map(|event| {
+                        json!({
+                            "phase": event["phase"],
+                            "error_class": event["error_class"],
+                            "capability": event["storage"]["capability"],
+                        })
+                    });
+                panic!("{database} startup exited ({status}), diagnostic={failure:?}");
             }
             if let Some(base) = process
                 .output()
