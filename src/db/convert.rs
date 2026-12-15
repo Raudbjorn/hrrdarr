@@ -301,15 +301,19 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             columns(conn, "main", table).await?,
         );
         // Main 0079 adds facts the historical runner never recorded; preserve NULL defaults.
-        let appended = match table.as_str() {
-            "episodes" | "movies" => Some("native_last_search_at"),
-            "search_commands" => Some("dispatch_completed_at"),
-            _ => None,
+        // Main 0097 adds recovery and permit-wait bookkeeping; its defaults (no attempts, no
+        // backoff, no wait) are exactly the state of a row the source never retried or deferred.
+        let appended: &[&str] = match table.as_str() {
+            "episodes" | "movies" => &["native_last_search_at"],
+            "search_commands" => &["dispatch_completed_at"],
+            "file_deletions" | "upgrade_recycles" => &["recovery_attempts", "recovery_next_at"],
+            "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
+            _ => &[],
         };
         let mut expected = old
             .iter()
             .map(String::as_str)
-            .chain(appended)
+            .chain(appended.iter().copied())
             .collect::<Vec<_>>();
         expected.sort_unstable();
         if new.iter().map(String::as_str).collect::<Vec<_>>() != expected {

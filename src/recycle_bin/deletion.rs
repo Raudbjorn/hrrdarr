@@ -26,8 +26,6 @@ use uuid::Uuid;
 
 /// Bulk requests are synchronous filesystem work; keep each one short and reviewable.
 pub const MAX_DELETE_IDS: usize = 50;
-/// Unfinished journal rows reconciled per recovery pass.
-const RECOVERY_BATCH: i64 = 64;
 /// A shared TV file can serve many episodes; the detach is still one bounded statement.
 const MAX_TARGETS: i64 = 10_000;
 
@@ -1056,18 +1054,14 @@ async fn note(db: &Database, id: Uuid, code: &str) -> Result<()> {
     Ok(())
 }
 
-/// Reconciles every unfinished deletion. The caller holds the deletion guard, so no unfinished
-/// row has a live owner; every filesystem effect below carries a clone of its permit. Individual
-/// rows that cannot be resolved keep their phase and an error code; only storage failures
-/// propagate.
+/// Reconciles one bounded batch of unfinished deletions whose retry time has come, fewest
+/// recovery attempts first (see [`super::recovery_rows`]). The caller holds the deletion guard,
+/// so no unfinished row has a live owner; every filesystem effect below carries a clone of its
+/// permit. Individual rows that cannot be resolved keep their phase and an error code, count one
+/// attempt and back off; only storage failures propagate.
 pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> Result<()> {
     let c = db.connect().await?;
-    let mut rows = c
-        .query(
-            "SELECT id FROM file_deletions WHERE phase IN ('admitted','copied','committed') ORDER BY created_at,id LIMIT ?",
-            [RECOVERY_BATCH],
-        )
-        .await?;
+    let mut rows = super::recovery_rows(&c, super::RecoveryJournal::Deletion, now()?).await?;
     let mut ids = Vec::new();
     while let Some(r) = rows.next().await? {
         ids.push(Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| internal())?);
@@ -1075,7 +1069,16 @@ pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> 
     drop(rows);
     drop(c);
     for id in ids {
-        if let Err(error) = reconcile(db, guard, id, None).await {
+        let outcome = reconcile(db, guard, id, None).await;
+        // Whatever happened, a row still unfinished counts this attempt and backs off.
+        db.connect()
+            .await?
+            .execute(
+                &format!("UPDATE file_deletions SET {} WHERE id=?4 AND phase IN ('admitted','copied','committed')", super::RECOVERY_DEFER),
+                params![now()?, super::RECOVERY_BACKOFF_MAX_SECONDS, super::RECOVERY_BACKOFF_BASE_SECONDS, id.to_string()],
+            )
+            .await?;
+        if let Err(error) = outcome {
             eprintln!(
                 "event=file_delete_recovery_failed deletion_id={id} code={}",
                 error.code()
@@ -1111,6 +1114,16 @@ pub(super) async fn startup_within(db: &Arc<Database>, wait: std::time::Duration
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
+    run_owned_pass(db, guard, wait).await
+}
+
+/// Both startup and worker follow-ups may lose their waiter while a file effect is in flight.
+/// Keep the entire pass, including journal settlement and backoff, under the same ownership.
+async fn run_owned_pass(
+    db: &Arc<Database>,
+    guard: DeletionGuard,
+    wait: std::time::Duration,
+) -> Result<()> {
     // Exactly one side observes the other finishing first: the waiter reports a detached pass,
     // and only a detached pass reports its own outcome.
     let handoff = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1146,6 +1159,35 @@ pub(super) async fn startup_within(db: &Arc<Database>, wait: std::time::Duration
             Ok(())
         }
     }
+}
+/// Follow-up pass for journals an earlier pass deferred: runs the same bounded deletion and
+/// upgrade-recycle recovery as startup when some unfinished row's backoff has expired, so a row
+/// deferred at its only trigger (a startup or deletion pass) is retried without another one. The
+/// command worker calls this every step; with nothing due it is two indexed `EXISTS` reads. Rows
+/// never attempted keep their existing triggers (startup, each deletion batch). A busy permit
+/// skips the pass; the next step checks again. Returns whether a pass ran.
+pub(crate) async fn recover_due(db: &Arc<Database>) -> Result<bool> {
+    let c = db.connect().await?;
+    let due = c
+        .query(
+            "SELECT EXISTS(SELECT 1 FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND recovery_next_at<=?1) OR EXISTS(SELECT 1 FROM upgrade_recycles WHERE phase IN ('admitted','copied') AND recovery_next_at<=?1)",
+            [now()?],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(internal)?
+        .get::<i64>(0)?
+        == 1;
+    drop(c);
+    if !due {
+        return Ok(false);
+    }
+    let Ok(guard) = crate::import::acquire_deletion_guard(db, "recovery-follow-up") else {
+        return Ok(false);
+    };
+    run_owned_pass(db, guard, STARTUP_WAIT).await?;
+    Ok(true)
 }
 async fn startup_recovery(db: &Database, guard: &DeletionGuard) -> Result<()> {
     recover_unfinished(db, guard).await?;

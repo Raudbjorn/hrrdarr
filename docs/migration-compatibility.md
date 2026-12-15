@@ -22,6 +22,10 @@ registered after 0094) each append one entry to every supported history, so fina
 or 92 for the original-main/legacy history.
 Trakt authorization (`0096_import_list_authorization.sql`) then appends after 0093: final
 versions 89, or 93 for the original-main/legacy history.
+Recovery fairness (`0097_recovery_fairness.sql`) appends at 90, or 94 for the
+original-main/legacy history. Existing cleanup requests and unfinished file
+journals keep their identities. Wait and retry counters start at zero with no
+recorded wait or retry deadline.
 
 The supported histories converge to compatible application schemas while keeping
 their own ledger identities. The normal transactional runner validates a backup

@@ -377,10 +377,15 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "import_list_authorization",
         include_str!("../../migrations/0096_import_list_authorization.sql"),
     ),
+    // Recovery fairness and cleanup permit waits, file 0097; registered after 0096, so it is version 90 (legacy 94).
+    (
+        "recovery_fairness",
+        include_str!("../../migrations/0097_recovery_fairness.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 89];
+    let mut history = [("", ""); 90];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -397,12 +402,13 @@ const MAIN_MIGRATIONS: &[Migration] = &{
     history[86] = MIGRATIONS[86];
     history[87] = MIGRATIONS[87];
     history[88] = MIGRATIONS[88];
+    history[89] = MIGRATIONS[89];
     history
 };
 
 // PR #32's published main-merged history (8032213) keeps tracker/receipt ordinals 82–83.
 const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 89];
+    let mut history = [("", ""); 90];
     let mut index = 0;
     while index < 81 {
         history[index] = MAIN_MIGRATIONS[index];
@@ -416,11 +422,12 @@ const INDEXER_MAIN_MIGRATIONS: &[Migration] = &{
     history[86] = MIGRATIONS[86];
     history[87] = MIGRATIONS[87];
     history[88] = MIGRATIONS[88];
+    history[89] = MIGRATIONS[89];
     history
 };
 // PR #32 before that merge (3987479) keeps tracker/receipt ordinals 79–80.
 const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
-    let mut history = [("", ""); 89];
+    let mut history = [("", ""); 90];
     let mut index = 0;
     while index < 78 {
         history[index] = MIGRATIONS[index];
@@ -437,6 +444,7 @@ const INDEXER_EARLY_MIGRATIONS: &[Migration] = &{
     history[86] = MIGRATIONS[86];
     history[87] = MIGRATIONS[87];
     history[88] = MIGRATIONS[88];
+    history[89] = MIGRATIONS[89];
     history
 };
 const HISTORIES: [&[Migration]; 5] = [

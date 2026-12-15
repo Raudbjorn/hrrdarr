@@ -89,6 +89,7 @@ export function describeDeletionFailure(failure: { error: string; code?: string;
 
 export function describeCleanup(command: RecycleBinCleanupCommand): string {
   const origin = command.origin === 'automatic' ? 'Scheduled' : 'Manual';
+  if ((command.status === 'queued' || command.status === 'retry_wait') && command.waiting_since !== null) return `${origin} cleanup is waiting for an import or other file operation to finish; waiting does not use a retry attempt.`;
   if (command.status === 'queued' || command.status === 'retry_wait') return `${origin} cleanup is waiting to run.`;
   if (command.status === 'running') return `${origin} cleanup is running.`;
   if (command.status === 'cancelled') return `${origin} cleanup was cancelled.`;

@@ -383,4 +383,9 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "import_list_authorization",
         include_str!("../../migrations/0096_import_list_authorization.sql"),
     ),
+    // Recovery fairness and cleanup permit waits, file 0097; registered after 0096, so it is version 90 (legacy 94).
+    (
+        "recovery_fairness",
+        include_str!("../../migrations/0097_recovery_fairness.sql"),
+    ),
 ];

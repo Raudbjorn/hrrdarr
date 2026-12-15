@@ -1771,6 +1771,22 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TRIGGER import_list_oauth_connections_revision; \
                  DROP TABLE import_list_oauth_connections;"
             }
+            // 0097 adds columns, four indexes and replaces one trigger: drop the replacement and the
+            // indexes (they reference the new columns), then the columns (each CHECK is a column constraint); the 0060 trigger
+            // is restored from the migration file below and its stored SQL is compared.
+            "recovery_fairness" => {
+                "DROP TRIGGER recycle_bin_cleanup_transition; \
+                 DROP INDEX file_deletions_due; \
+                 DROP INDEX upgrade_recycles_due; \
+                 DROP INDEX file_deletions_ready; \
+                 DROP INDEX upgrade_recycles_ready; \
+                 ALTER TABLE file_deletions DROP COLUMN recovery_attempts; \
+                 ALTER TABLE file_deletions DROP COLUMN recovery_next_at; \
+                 ALTER TABLE upgrade_recycles DROP COLUMN recovery_attempts; \
+                 ALTER TABLE upgrade_recycles DROP COLUMN recovery_next_at; \
+                 ALTER TABLE recycle_bin_cleanup_commands DROP COLUMN busy_deferrals; \
+                 ALTER TABLE recycle_bin_cleanup_commands DROP COLUMN waiting_since;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"
@@ -1778,6 +1794,35 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         };
         assert_eq!(version as usize, hrrdarr::db::latest_schema_version());
         c.execute_batch(undo).await?;
+        if name == "recovery_fairness" {
+            // The exact statement from 0060, up to the trigger's own closing line (its body holds
+            // inner `CASE ... END;` lines, so the first `END;` is not the end).
+            let source = include_str!("../migrations/0060_recycle_bin.sql");
+            let start = source
+                .find("CREATE TRIGGER recycle_bin_cleanup_transition")
+                .expect("0060 defines the cleanup transition trigger");
+            let end = start
+                + source[start..]
+                    .find("\nEND;")
+                    .expect("the trigger ends on its own END; line")
+                + "\nEND".len();
+            let statement = &source[start..end];
+            c.execute_batch(&format!("{statement};")).await?;
+            let stored: String = c
+                .query(
+                    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='recycle_bin_cleanup_transition'",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .expect("the restored trigger exists")
+                .get(0)?;
+            assert_eq!(
+                stored, statement,
+                "the pre-0097 trigger is restored verbatim"
+            );
+        }
         c.execute("DELETE FROM schema_migrations WHERE version=?1", [version])
             .await?;
     }

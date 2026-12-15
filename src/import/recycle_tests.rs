@@ -155,6 +155,21 @@ impl Case {
     async fn c(&self) -> Connection {
         self.db.connect().await.unwrap()
     }
+    async fn crash_after_transfer(&self, op: &str) {
+        let marker = self.dir.0.file_name().unwrap().to_str().unwrap();
+        recycle::arm_crash(marker);
+        let crashed = execute_owned(&self.db, op).await;
+        recycle::disarm_crash(marker);
+        assert!(crashed.is_err(), "expected interruption of {op}");
+    }
+    async fn startup_pass(&self) {
+        let (_, refresh) = crate::providers::router_with_refresh(self.db.clone(), None);
+        let _driver = crate::commands::start_driven(self.db.clone(), refresh)
+            .await
+            .unwrap();
+        // Startup may stop observing after ten seconds; the owned pass must actually finish.
+        wait_permit_released(self.db.permit_id(), Some(&self.db), None).await;
+    }
 }
 
 pub(super) async fn upgrades() {
@@ -390,11 +405,7 @@ async fn crash_after_rename_before_commit_rolls_forward_at_worker_startup() {
             &bin,
         )
         .await;
-        let marker = case.dir.0.file_name().unwrap().to_str().unwrap().to_owned();
-        recycle::arm_crash(&marker);
-        let crashed = execute_owned(&case.db, &case.op).await;
-        recycle::disarm_crash(&marker);
-        assert!(crashed.is_err());
+        case.crash_after_transfer(&case.op).await;
         // The rename happened; the journal still says admitted and no history exists.
         assert_eq!(
             std::fs::read(case.recycled(&bin)).unwrap(),
@@ -450,6 +461,179 @@ async fn crash_after_rename_before_commit_rolls_forward_at_worker_startup() {
             b"original-media"
         );
     }
+}
+
+#[test]
+fn movie_upgrade_reaches_the_tail_on_second_startup_despite_64_due_failures() {
+    run_bounded("movie_upgrade_recovery_tail", recover_upgrade_tail(true));
+}
+
+#[test]
+fn tv_upgrade_reaches_the_tail_on_second_startup_despite_64_due_failures() {
+    run_bounded("tv_upgrade_recovery_tail", recover_upgrade_tail(false));
+}
+
+async fn recover_upgrade_tail(movie: bool) {
+    phase("seed_interrupted_upgrades");
+    let case = Case::new(movie, None).await;
+    let bin = case.bin();
+    std::fs::create_dir(&bin).unwrap();
+    let media = if movie {
+        MediaDomain::Movies
+    } else {
+        MediaDomain::Tv
+    };
+    configure(&case.db, media, &bin).await;
+    let c = case.c().await;
+    let mut predecessors = Vec::with_capacity(64);
+    // Descending original IDs stay below the new episode file IDs allocated by each commit.
+    for id in (2..=65).rev() {
+        let input = owned_cases::fixture_at(&case.dir, &c, movie, id).await;
+        let root = Path::new(&input.destination).parent().unwrap();
+        let recycled = bin.join(root.file_name().unwrap()).join("old.mkv");
+        let inode = std::fs::metadata(root.join("old.mkv")).unwrap().ino();
+        let op = prepare_owned(case.db.clone(), input)
+            .await
+            .unwrap()
+            .id
+            .to_string();
+        case.crash_after_transfer(&op).await;
+        assert_eq!(std::fs::metadata(&recycled).unwrap().ino(), inode);
+        assert_eq!(std::fs::read(recycled).unwrap(), b"original-media");
+        predecessors.push(op);
+        progress();
+    }
+    // The admission timestamp is immutable and recorded in whole seconds by the import task.
+    // Cross the next second once, without rewriting the trigger or depending on UUID order.
+    let last = scalar(&c, "SELECT max(created_at) FROM upgrade_recycles").await;
+    let next = std::time::UNIX_EPOCH + std::time::Duration::from_secs(last as u64 + 1);
+    if let Ok(wait) = next.duration_since(std::time::SystemTime::now()) {
+        tokio::time::sleep(wait).await;
+    }
+    let recycled = case.recycled(&bin);
+    let inode = std::fs::metadata(&case.oldpath).unwrap().ino();
+    case.crash_after_transfer(&case.op).await;
+    assert_eq!(std::fs::metadata(&recycled).unwrap().ino(), inode);
+    assert!(!case.artifact().exists());
+    assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE phase='admitted' AND recovery_attempts=0 AND recovery_next_at IS NULL").await, 65);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE created_at < (SELECT created_at FROM upgrade_recycles WHERE owner_id=1)").await, 64);
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM upgrade_recycle_history").await,
+        0
+    );
+    c.execute_batch(
+        "CREATE TRIGGER stall_predecessors BEFORE INSERT ON upgrade_recycle_history
+         WHEN EXISTS (SELECT 1 FROM upgrade_recycles WHERE id=NEW.recycle_id AND owner_id BETWEEN 2 AND 65)
+         BEGIN SELECT RAISE(ABORT,'injected predecessor history failure'); END;"
+    ).await.unwrap();
+    drop(c);
+
+    phase("first_startup_defers_the_prefix");
+    let case = case.reopen().await;
+    case.startup_pass().await;
+    let c = case.c().await;
+    assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE owner_id<>1 AND phase='admitted' AND recovery_attempts=1 AND recovery_next_at IS NOT NULL").await, 64);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE owner_id=1 AND phase='admitted' AND recovery_attempts=0 AND recovery_next_at IS NULL").await, 1);
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM upgrade_recycle_history").await,
+        0
+    );
+    drop(c);
+
+    phase("second_startup_prioritizes_the_unattempted_tail");
+    let case = case.reopen().await;
+    let c = case.c().await;
+    // All 65 are eligible again: backoff alone cannot make the tail pass this test.
+    let force_due =
+        "UPDATE upgrade_recycles SET recovery_next_at=0 WHERE owner_id<>1 AND phase='admitted'";
+    assert_eq!(c.execute(force_due, ()).await.unwrap(), 64);
+    case.startup_pass().await;
+    assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE phase='admitted' AND recovery_attempts=2 AND recovery_next_at>0").await, 63);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE phase='admitted' AND recovery_attempts=1 AND recovery_next_at=0").await, 1);
+    assert_eq!(text(&c, "SELECT phase||':'||transfer FROM upgrade_recycles WHERE owner_id=1 AND error_code IS NULL").await.as_deref(), Some("complete:rename"));
+    assert_eq!(
+        status(case.db.clone(), &case.op).await.unwrap().status,
+        "committed"
+    );
+    let association = if movie {
+        "SELECT f.path FROM movie_files f JOIN import_history h ON h.movie_file_id=f.id
+         WHERE f.movie_id=1 AND f.id=1 AND h.movie_id=1 AND h.destination=f.path"
+    } else {
+        "SELECT f.path FROM episodes e JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=e.series_id
+         JOIN import_history h ON h.episode_file_id=f.id
+         WHERE e.id=1 AND f.id<>1 AND h.episode_id=1 AND h.destination=f.path"
+    };
+    assert_eq!(
+        text(&c, association).await.as_deref(),
+        Some(case.destination.as_str())
+    );
+    assert_eq!(
+        std::fs::read(&case.destination).unwrap(),
+        b"new-media-content"
+    );
+    assert_eq!(std::fs::read(&recycled).unwrap(), b"original-media");
+    let event = c
+        .query(
+            "SELECT h.media_type,h.episode_id,h.movie_id,h.path,h.recycle_path
+         FROM upgrade_recycle_history h JOIN upgrade_recycles r ON r.id=h.recycle_id
+         WHERE r.operation_id=? AND h.file_id=1 AND h.reason='upgrade'",
+            [case.op.as_str()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.get::<String>(0).unwrap(), case.history_media());
+    assert_eq!(event.get::<Option<i64>>(1).unwrap(), (!movie).then_some(1));
+    assert_eq!(event.get::<Option<i64>>(2).unwrap(), movie.then_some(1));
+    assert_eq!(event.get::<String>(3).unwrap(), case.oldpath);
+    assert_eq!(event.get::<String>(4).unwrap(), recycled.to_str().unwrap());
+    // Release the read snapshot before resume writes through another connection.
+    drop(event);
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM upgrade_recycle_history").await,
+        1
+    );
+
+    let resumed = execute_owned(&case.db, &case.op).await.unwrap();
+    assert_eq!(resumed.id.to_string(), case.op);
+    assert_eq!(resumed.status, "complete");
+    assert_eq!(std::fs::metadata(&recycled).unwrap().ino(), inode);
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM upgrade_recycle_history").await,
+        1
+    );
+    assert_eq!(scalar(&c, "SELECT count(*) FROM import_history").await, 65);
+
+    phase("repaired_predecessors_settle_once");
+    c.execute_batch("DROP TRIGGER stall_predecessors;")
+        .await
+        .unwrap();
+    assert_eq!(c.execute(force_due, ()).await.unwrap(), 64);
+    case.startup_pass().await;
+    assert_eq!(scalar(&c, "SELECT count(*) FROM upgrade_recycles WHERE phase='complete' AND transfer='rename' AND error_code IS NULL").await, 65);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(DISTINCT recycle_id) FROM upgrade_recycle_history"
+        )
+        .await,
+        65
+    );
+    for op in predecessors {
+        assert_eq!(
+            execute_owned(&case.db, &op).await.unwrap().status,
+            "complete"
+        );
+        progress();
+    }
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM upgrade_recycle_history").await,
+        65
+    );
+    assert_eq!(scalar(&c, "SELECT count(*) FROM import_history").await, 65);
 }
 
 async fn failed_commit_preserves_original_in_place_and_bin_untouched() {
@@ -573,11 +757,7 @@ async fn cross_device_bin_copies_verifies_then_removes_artifact() {
         )
         .await;
         // Crash after the verified copy is published and checkpointed, before artifact removal.
-        let marker = case.dir.0.file_name().unwrap().to_str().unwrap().to_owned();
-        recycle::arm_crash(&marker);
-        let crashed = execute_owned(&case.db, &case.op).await;
-        recycle::disarm_crash(&marker);
-        assert!(crashed.is_err());
+        case.crash_after_transfer(&case.op).await;
         let recycled = case.recycled(&bin);
         assert_eq!(std::fs::read(&recycled).unwrap(), b"original-media");
         assert_eq!(

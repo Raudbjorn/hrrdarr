@@ -267,12 +267,15 @@ enum Claimed {
     Rescan(rescan::RescanCommand),
     Health(crate::health::HealthCommand),
     DownloadedScan(downloaded_scan::ScanClaim),
-    RecycleCleanup(recycle_cleanup::RecycleBinCleanupCommand),
+    RecycleCleanup(
+        recycle_cleanup::RecycleBinCleanupCommand,
+        crate::import::DeletionGuard,
+    ),
     CollectionRefresh(collection_refresh::CollectionRefreshCommand),
     Rename(rename::RenameCommand),
     Backup(backup::BackupCommand),
 }
-async fn claim(db: &Database) -> Result<Option<Claimed>> {
+async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
     let c = connection(db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -297,7 +300,12 @@ async fn claim(db: &Database) -> Result<Option<Claimed>> {
         // became ready so it yields between slices instead of monopolising the single worker.
         if row.get::<i64>(1)?==14 {return Ok(Some(Claimed::CollectionRefresh(collection_refresh::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==13 {return Ok(Some(Claimed::Rename(rename::claim(&tx,id,timestamp).await?)))}
-        if row.get::<i64>(1)?==12 {return Ok(Some(Claimed::RecycleCleanup(recycle_cleanup::claim(&tx,id,timestamp).await?)))}
+        // A cleanup is claimed only with the file-effect permit in hand; while an import holds it the
+        // cleanup is deferred without spending an execution attempt (#65).
+        if row.get::<i64>(1)?==12 {return Ok(match recycle_cleanup::admit(db,&tx,id,timestamp).await? {
+            recycle_cleanup::Admission::Claimed(command,guard)=>Some(Claimed::RecycleCleanup(command,guard)),
+            recycle_cleanup::Admission::Deferred=>None,
+        })}
         if row.get::<i64>(1)?==11 {return Ok(downloaded_scan::claim(&tx,id,timestamp).await?.map(Claimed::DownloadedScan))}
         if row.get::<i64>(1)?==10 {return Ok(Some(Claimed::Health(crate::health::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==9 {return Ok(rescan::claim(&tx,id,timestamp).await?.map(Claimed::Rescan))}
@@ -333,6 +341,15 @@ async fn step(
     if let Err(error) = collection_search::admit_due(db, client).await {
         eprintln!("event=collection_search_admission_error code={}", error.1);
     }
+    // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
+    match crate::recycle_bin::deletion::recover_due(db).await {
+        Ok(true) => return Ok(true),
+        Ok(false) => {}
+        Err(error) => eprintln!(
+            "event=file_delete_recovery_failed state=follow_up code={}",
+            error.code()
+        ),
+    }
     let Some(command) = claim(db).await? else {
         return Ok(false);
     };
@@ -358,7 +375,9 @@ async fn run_claimed(
         Claimed::QualityReset(command) => return quality_reset::run(db, command).await,
         Claimed::Rescan(command) => return rescan::run(db, command).await,
         Claimed::DownloadedScan(claim) => return downloaded_scan::run(db, claim).await,
-        Claimed::RecycleCleanup(command) => return recycle_cleanup::run(db, command).await,
+        Claimed::RecycleCleanup(command, guard) => {
+            return recycle_cleanup::run(db, command, guard).await;
+        }
         Claimed::CollectionRefresh(command) => {
             return collection_refresh::run(db, metadata_client, command).await;
         }
@@ -503,10 +522,10 @@ mod tests {
         }
     }
 
-    async fn health_refresh_fixture() -> (Scratch, Database, Connection, Uuid) {
+    async fn health_refresh_fixture() -> (Scratch, Arc<Database>, Connection, Uuid) {
         let path = std::env::temp_dir().join(format!("hrrdarr-health-refresh-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         let provider = Uuid::new_v4();
         c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent','Status fixture',1,1,1,1,'http://127.0.0.1:1/')",[provider.to_string()]).await.unwrap();
@@ -894,7 +913,7 @@ mod tests {
             std::env::temp_dir().join(format!("hrrdarr-refresh-fairness-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         let _scratch = Scratch(path.clone());
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = connection(&db).await.unwrap();
         let (refresh, clear) = (Uuid::new_v4(), Uuid::new_v4());
         // created_at is recent so schedule_due does not add a second automatic run.
@@ -1232,7 +1251,7 @@ mod tests {
         );
         drop(c);
         drop(db);
-        let db = Database::open_local(scratch.0.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         assert!(claim(&db).await.unwrap().is_none());
         for media in [MediaDomain::Tv, MediaDomain::Movies] {
@@ -1594,7 +1613,7 @@ mod tests {
         ));
         std::fs::create_dir(&path).unwrap();
         let _scratch = Scratch(path.clone());
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         let refresh = Uuid::new_v4().to_string();
         let reset = Uuid::new_v4().to_string();
@@ -1637,7 +1656,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("hrrdarr-scan-fairness-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         let _scratch = Scratch(path.clone());
-        let db = Database::open_local(path.join("db")).await.unwrap();
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let c = db.connect().await.unwrap();
         let scan = Uuid::new_v4().to_string();
         let reset = Uuid::new_v4().to_string();
@@ -1743,5 +1762,248 @@ mod tests {
             panic!("older automatic collections must yield to normal-priority work")
         };
         assert_eq!(fourth.id.to_string(), reset);
+    }
+
+    // #65 through the real ready selection: while the file-effect permit is held, the worker
+    // defers a ready cleanup without claiming it (no attempt); a wait cancelled meanwhile never runs.
+    #[tokio::test]
+    async fn worker_defers_a_ready_cleanup_while_the_file_effect_permit_is_held() {
+        let path = std::env::temp_dir().join(format!("hrrdarr-worker-cleanup-{}", Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
+        let c = db.connect().await.unwrap();
+        let id = Uuid::new_v4();
+        c.execute(
+            "INSERT INTO recycle_bin_cleanup_commands(id,name,media_type,origin,priority,status,attempts,next_attempt_at,created_at) VALUES(?,'clean_up_recycle_bin','tv','manual',0,'queued',0,0,0)",
+            [id.to_string()],
+        )
+        .await
+        .unwrap();
+        let state = |c: Connection| async move {
+            let row = c
+                .query(
+                    "SELECT status,attempts,busy_deferrals,waiting_since IS NOT NULL FROM recycle_bin_cleanup_commands",
+                    (),
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            (
+                row.get::<String>(0).unwrap(),
+                row.get::<i64>(1).unwrap(),
+                row.get::<i64>(2).unwrap(),
+                row.get::<bool>(3).unwrap(),
+            )
+        };
+        let import = crate::import::acquire_deletion_guard(&db, "long-import").unwrap();
+        assert!(claim(&db).await.unwrap().is_none());
+        assert_eq!(state(c.clone()).await, ("queued".into(), 0, 1, true));
+        // Deferred one minute: not ready again on an immediate second claim.
+        assert!(claim(&db).await.unwrap().is_none());
+        assert_eq!(state(c.clone()).await, ("queued".into(), 0, 1, true));
+        drop(import);
+        c.execute(
+            "UPDATE recycle_bin_cleanup_commands SET status='cancelled',completed_at=1 WHERE id=?",
+            [id.to_string()],
+        )
+        .await
+        .unwrap();
+        assert!(
+            claim(&db).await.unwrap().is_none(),
+            "a cancelled wait never runs"
+        );
+        assert_eq!(state(c).await, ("cancelled".into(), 0, 1, true));
+    }
+
+    // #65: simulate command time only. Both domains go through the public routes, the real
+    // worker's ready selection and an on-disk reopen; file age uses the real filesystem clock.
+    #[tokio::test]
+    async fn cleanup_wait_survives_worker_restart_until_release_or_cancellation() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use serde_json::Value;
+        use tower_service::Service;
+
+        const BASE: &str = "/api/v1/recycle-bin/cleanup-commands";
+        const START: i64 = 1_800_000_000;
+        const LATE: i64 = START + 7 * 3600;
+
+        async fn api(app: &mut Router, request: Request<Body>, expected: StatusCode) -> Value {
+            let response = app.call(request).await.unwrap();
+            assert_eq!(response.status(), expected);
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        async fn detail(app: &mut Router, id: &str) -> Value {
+            let request = Request::get(format!("{BASE}/{id}"))
+                .body(Body::empty())
+                .unwrap();
+            api(app, request, StatusCode::OK).await
+        }
+        async fn launch(db: Arc<Database>, at: i64) -> Driver {
+            let (_, client) = crate::providers::router_with_refresh(db.clone(), None);
+            let driver = TEST_COMMAND_NOW
+                .scope(at, start_driven(db, client))
+                .await
+                .unwrap();
+            // Backup precedes the ready union. Keep it and startup/grace health work out of
+            // the simulated window on both starts so every eligible step belongs to this pair.
+            let later = START + 86_400;
+            let c = driver.db.connect().await.unwrap();
+            c.execute_batch(&format!(
+                "UPDATE backup_settings SET next_backup_at={later};
+                 UPDATE health_lifecycle SET grace_due_at={later},next_scheduled_at={later};
+                 UPDATE health_checks SET due_at={later} WHERE due_at IS NOT NULL;"
+            ))
+            .await
+            .unwrap();
+            driver
+        }
+        async fn step_at(driver: &Driver, at: i64) -> bool {
+            TEST_COMMAND_NOW.scope(at, driver.step()).await.unwrap()
+        }
+
+        for cancel_tv in [false, true] {
+            let root =
+                Scratch(std::env::temp_dir().join(format!("hrrdarr-wait-{}", Uuid::new_v4())));
+            std::fs::create_dir(&root.0).unwrap();
+            let path = root.0.join("db");
+            let db = Arc::new(Database::open_local(&path).await.unwrap());
+            let c = db.connect().await.unwrap();
+            let mut app = router(db.clone());
+            let mut jobs = Vec::new();
+            for media in ["tv", "movies"] {
+                let bin = root.0.join(media);
+                std::fs::create_dir(&bin).unwrap();
+                let file = bin.join("expired.mkv");
+                std::fs::write(&file, media).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&file)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(8 * 86_400))
+                    .unwrap();
+                c.execute(
+                    "UPDATE recycle_bin_settings SET path=?,cleanup_days=7 WHERE media_type=?",
+                    [bin.to_str().unwrap(), media],
+                )
+                .await
+                .unwrap();
+                let input = json!({"target":{"media_type":media},"priority":"high"});
+                let request = Request::post(BASE)
+                    .header("content-type", "application/json")
+                    .body(Body::from(input.to_string()))
+                    .unwrap();
+                let queued = TEST_COMMAND_NOW
+                    .scope(START - 2, api(&mut app, request, StatusCode::ACCEPTED))
+                    .await;
+                let id = queued["id"].as_str().unwrap().to_owned();
+                // In the cancellation case the peer has a real spent attempt: let startup
+                // recover an interrupted execution, rather than manufacturing retry_wait.
+                let retry = cancel_tv && media == "movies";
+                if retry {
+                    c.execute(
+                        "UPDATE recycle_bin_cleanup_commands SET status='running',attempts=1,started_at=? WHERE id=?",
+                        params![START - 1, id.as_str()],
+                    )
+                    .await
+                    .unwrap();
+                }
+                jobs.push((media, id, file, retry));
+            }
+            drop(c);
+            let waiting = async |app: &mut Router, deferrals: i64, due: i64| {
+                for (media, id, file, retry) in &jobs {
+                    let cmd = detail(app, id).await;
+                    assert_eq!(cmd["id"], *id);
+                    assert_eq!(cmd["target"]["media_type"], *media);
+                    assert_eq!(cmd["status"], if *retry { "retry_wait" } else { "queued" });
+                    assert_eq!(cmd["attempts"], i64::from(*retry));
+                    assert_eq!(cmd["started_at"], json!(retry.then_some(START - 1)));
+                    assert_eq!(cmd["error_code"], json!(retry.then_some("interrupted")));
+                    assert_eq!(cmd["completed_at"], Value::Null);
+                    assert_eq!(cmd["busy_deferrals"], deferrals);
+                    assert_eq!(cmd["waiting_since"], START);
+                    assert_eq!(cmd["next_attempt_at"], due);
+                    assert_eq!(cmd["files_removed"], 0);
+                    assert_eq!(std::fs::read(file).unwrap(), media.as_bytes());
+                }
+            };
+
+            let driver = launch(db, START).await;
+            let import = crate::import::acquire_deletion_guard(&driver.db, "long-import").unwrap();
+            for round in 1..=15 {
+                let at = START + (round - 1) * 60;
+                // A deferral reports no claim, but the other ID is still due.
+                assert!(!step_at(&driver, at).await);
+                assert!(!step_at(&driver, at).await);
+                waiting(&mut app, round, at + 60).await;
+                if round == 1 {
+                    assert!(!step_at(&driver, at + 59).await);
+                    waiting(&mut app, round, at + 60).await;
+                }
+            }
+            drop((import, driver, app));
+
+            let db = Arc::new(Database::open_local(&path).await.unwrap());
+            let mut app = router(db.clone());
+            let driver = launch(db, START + 15 * 60).await;
+            let import = crate::import::acquire_deletion_guard(&driver.db, "long-import").unwrap();
+            waiting(&mut app, 15, START + 15 * 60).await;
+            assert!(!step_at(&driver, LATE).await);
+            assert!(!step_at(&driver, LATE).await);
+            waiting(&mut app, 16, LATE + 60).await;
+            if cancel_tv {
+                let id = &jobs[0].1;
+                let request = Request::post(format!("{BASE}/{id}/cancel"))
+                    .body(Body::empty())
+                    .unwrap();
+                let cancelled = TEST_COMMAND_NOW
+                    .scope(LATE + 1, api(&mut app, request, StatusCode::OK))
+                    .await;
+                assert_eq!(cancelled["id"], *id);
+                assert_eq!(cancelled["status"], "cancelled");
+            }
+            drop(import);
+            assert!(!step_at(&driver, LATE + 59).await);
+            assert!(step_at(&driver, LATE + 60).await);
+            assert_eq!(step_at(&driver, LATE + 60).await, !cancel_tv);
+            assert!(!step_at(&driver, LATE + 120).await);
+            for (media, id, file, retry) in jobs {
+                let cmd = detail(&mut app, &id).await;
+                assert_eq!(cmd["id"], id);
+                assert_eq!(cmd["busy_deferrals"], 16);
+                assert_eq!(cmd["error_code"], Value::Null);
+                if cancel_tv && media == "tv" {
+                    assert_eq!(cmd["status"], "cancelled");
+                    assert_eq!(cmd["attempts"], 0);
+                    assert_eq!(cmd["started_at"], Value::Null);
+                    assert_eq!(cmd["completed_at"], LATE + 1);
+                    assert_eq!(cmd["files_removed"], 0);
+                    assert_eq!(std::fs::read(file).unwrap(), media.as_bytes());
+                } else {
+                    assert_eq!(cmd["status"], "succeeded");
+                    assert_eq!(cmd["attempts"], i64::from(retry) + 1);
+                    assert_eq!(cmd["waiting_since"], Value::Null);
+                    assert_eq!(cmd["started_at"], LATE + 60);
+                    assert_eq!(cmd["completed_at"], LATE + 60);
+                    assert_eq!(cmd["outcome"], "cleaned");
+                    assert_eq!(cmd["files_removed"], 1);
+                    assert!(!file.try_exists().unwrap());
+                }
+            }
+        }
     }
 }
