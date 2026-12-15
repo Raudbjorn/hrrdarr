@@ -76,10 +76,18 @@ async fn presets_distinguish_episode_selection_from_future_season_monitoring() -
     let route = "/api/v1/tv/series/editor";
     for (preset, episode_ids, seasons) in [
         ("future", "3,4", "1:2,1:3,3:3"),
-        ("pilot", "2", ""),
+        // The pilot needs the season gate for RSS, while its siblings remain off.
+        ("pilot", "2", "1:2"),
         ("all", "2,3,4,5", "1:2,1:3,2:3,3:3"),
+        // A specials-only edit must preserve empty regular seasons reserved by All.
+        (
+            "monitor_specials",
+            "1,2,3,4,5",
+            "1:0,1:2,1:3,2:0,2:3,3:0,3:3",
+        ),
+        ("unmonitor_specials", "2,3,4,5", "1:2,1:3,2:3,3:3"),
         ("none", "", ""),
-        ("monitor_specials", "1", "1:0"),
+        ("monitor_specials", "1", "1:0,2:0,3:0"),
         ("unmonitor_specials", "", ""),
         ("first_season", "2,3,4", "1:2"),
         ("last_season", "5", "2:3"),

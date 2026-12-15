@@ -164,18 +164,22 @@ async fn apply_episode_monitor(c: &Connection, id: i64, mode: EpisodeMonitor) ->
         FirstSeason => "season=(SELECT min(number) FROM seasons WHERE series_id=?1 AND number>0)",
         LastSeason => "season=(SELECT max(number) FROM seasons WHERE series_id=?1)",
         MonitorSpecials | UnmonitorSpecials => {
+            let enabled = i64::from(matches!(mode, MonitorSpecials));
             c.execute(
                 "UPDATE episodes SET monitored=? WHERE series_id=? AND season=0",
-                params![i64::from(matches!(mode, MonitorSpecials)), id],
+                params![enabled, id],
             )
             .await?;
-            ""
+            c.execute(
+                "UPDATE seasons SET monitored=? WHERE series_id=? AND number=0",
+                params![enabled, id],
+            )
+            .await?;
+            return Ok(());
         }
     };
-    if !predicate.is_empty() {
-        c.execute(&format!("UPDATE episodes SET monitored=CASE WHEN season>0 AND ({predicate}) THEN 1 ELSE 0 END WHERE series_id=?1"),[id]).await?;
-    }
-    // The pilot is an episode choice, not a subscription to the whole season.
+    c.execute(&format!("UPDATE episodes SET monitored=CASE WHEN season>0 AND ({predicate}) THEN 1 ELSE 0 END WHERE series_id=?1"),[id]).await?;
+    // RSS and series search require both the selected episode and its season.
     let reserve_latest = match mode {
         All => true,
         Future => c
@@ -192,13 +196,9 @@ async fn apply_episode_monitor(c: &Connection, id: i64, mode: EpisodeMonitor) ->
     c.execute(
         "UPDATE seasons SET monitored=(
         (?2 AND number>0 AND number=(SELECT max(number) FROM seasons WHERE series_id=?1))
-        OR (?3 AND number IN (SELECT season FROM episodes WHERE series_id=?1 AND monitored=1))
+        OR number IN (SELECT season FROM episodes WHERE series_id=?1 AND monitored=1)
     ) WHERE series_id=?1",
-        params![
-            id,
-            i64::from(reserve_latest),
-            i64::from(!matches!(mode, Pilot))
-        ],
+        params![id, i64::from(reserve_latest)],
     )
     .await?;
     Ok(())
