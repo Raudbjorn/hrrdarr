@@ -496,7 +496,11 @@ export type ImportListField = { name: string, label: string, kind: ImportListFie
 /**
  * Secret fields are submitted through `secrets`, stored encrypted and never returned.
  */
-secret: boolean, help: string, default: ImportListSettingValue | null, options: Array<string>, min: number | null, max: number | null, max_length: number | null, };
+secret: boolean, help: string, default: ImportListSettingValue | null, options: Array<string>,
+/**
+ * A select option can require a longer refresh interval than the provider default.
+ */
+option_minimum_minutes?: { [key in string]: number }, min: number | null, max: number | null, max_length: number | null, };
 
 export type ImportListFieldKind = "text" | "url" | "number" | "boolean" | "select";
 

@@ -101,6 +101,14 @@ export function validHttpUrl(text: string): boolean {
   return !!match && !match[1].includes('@');
 }
 
+/** The generated schema declares mode-specific provider polling limits. */
+export function minimumInterval(impl: ImportListImplementation, draft: ImportListDraft): number {
+  return impl.fields.reduce((minimum, field) => {
+    const value = draft.settings[field.name];
+    return typeof value === 'string' ? Math.max(minimum, field.option_minimum_minutes?.[value] ?? 0) : minimum;
+  }, impl.min_interval_minutes);
+}
+
 /** Client mirror of server validation; the server stays authoritative. */
 export function buildInput(draft: ImportListDraft, impl: ImportListImplementation, storedSecrets: readonly string[] = []): Result<ImportListInput> {
   const name = draft.name;
@@ -110,8 +118,9 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
   const tv = draft.media === 'tv';
   if (!monitorOptions(draft.media).some(o => o.value === draft.monitor)) return fail('Movie lists monitor either all or none.');
   const interval = typeof draft.intervalMinutes === 'number' ? draft.intervalMinutes : Number(draft.intervalMinutes);
-  if (draft.intervalMinutes === '' || !Number.isSafeInteger(interval) || interval < impl.min_interval_minutes || interval > MAX_INTERVAL_MINUTES)
-    return fail(`Interval must be a whole number from ${impl.min_interval_minutes} to ${MAX_INTERVAL_MINUTES} minutes.`);
+  const minimum = minimumInterval(impl, draft);
+  if (draft.intervalMinutes === '' || !Number.isSafeInteger(interval) || interval < minimum || interval > MAX_INTERVAL_MINUTES)
+    return fail(`Interval must be a whole number from ${minimum} to ${MAX_INTERVAL_MINUTES} minutes.`);
   const profile = draft.qualityProfileId === '' ? null : positiveId(draft.qualityProfileId);
   const root = draft.rootFolderId === '' ? null : positiveId(draft.rootFolderId);
   if ((draft.qualityProfileId !== '' && profile === null) || (draft.rootFolderId !== '' && root === null)) return fail('Profile and root folder IDs must be positive.');
@@ -150,6 +159,14 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
     if (f.kind === 'url' && text !== '' && !validHttpUrl(text)) return fail(`${f.label} must be an http(s) URL without credentials or a fragment.`);
     if (text !== '') settings[f.name] = text;
   }
+  if (impl.implementation === 'trakt' && settings.list_type === 'smart_list' && (typeof settings.smart_list_id !== 'string' || !/^[a-z0-9-]+$/.test(settings.smart_list_id)))
+    return fail('Enter a Smart List ID using lowercase letters, numbers and hyphens.');
+  if (impl.implementation === 'tmdb_tv_list' && (settings.list_id === undefined) === (settings.account_list_id === undefined))
+    return fail('Enter either a manual list ID or a list ID from your account.');
+  if (impl.implementation === 'tmdb_tv_discover' && typeof settings.air_date_min_days === 'number' && typeof settings.air_date_max_days === 'number' && settings.air_date_min_days > settings.air_date_max_days)
+    return fail('Earliest air date must come before or on the latest air date.');
+  if ((impl.implementation === 'tmdb_tv_person' || impl.implementation === 'tmdb_movie_person') && !impl.fields.some(f => f.kind === 'boolean' && settings[f.name] === true))
+    return fail('Choose cast appearances or at least one crew department.');
   return {
     ok: true,
     data: {

@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 pub mod anilist;
 pub mod arr;
+pub mod couchpotato;
 pub mod custom;
+pub mod hosted;
 pub mod imdb;
 pub mod mal;
 pub mod plex;
@@ -21,6 +23,7 @@ pub mod rss;
 pub mod simkl;
 pub mod stevenlu;
 pub mod tmdb;
+pub mod tmdb_scoped;
 pub mod trakt;
 pub mod trakt_auth;
 
@@ -166,6 +169,7 @@ pub fn field(
         help,
         default: None,
         options: Vec::new(),
+        option_minimum_minutes: None,
         min: None,
         max: None,
         max_length: None,
@@ -187,6 +191,12 @@ impl Field {
     }
     pub fn options(mut self, options: &[&'static str]) -> Self {
         self.options = options.to_vec();
+        self
+    }
+    pub fn option_minimum(mut self, option: &str, minutes: u32) -> Self {
+        self.option_minimum_minutes
+            .get_or_insert_with(BTreeMap::new)
+            .insert(option.into(), minutes);
         self
     }
     pub fn range(mut self, min: i64, max: i64) -> Self {

@@ -1,8 +1,9 @@
 <script lang="ts">
+  import {startTmdbGrant,createTmdbList} from './api';
   import {onMount} from 'svelte';
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
+  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validImportLists} from './settings-reads';
 
@@ -151,20 +152,36 @@
     const domains=found?supportedDomains(found):[];
     if(found&&!domains.includes(pickMedia))pickMedia=domains[0]??'tv';
   }
+  let tmdbApp=$state(''),tmdbRequest=$state(''),useGrant=$state(false);
+  const canGrant=$derived(!editing && (impl?.implementation==='tmdb_tv_account'||impl?.implementation==='tmdb_movie_user'));
+  const grantMode=$derived(canGrant && useGrant);
+  const grantField=(name:string)=>name==='account_id'||name==='access_token';
+  function resetGrant(){tmdbApp='';tmdbRequest='';useGrant=false;}
+  async function startGrant(){
+    if(writeLocked||draftBlocked||!grantMode||!tmdbApp)return;
+    testing=true;error='';tmdbRequest='';
+    const result=await startTmdbGrant(tmdbApp);
+    if(!alive)return;
+    testing=false;
+    if(!result.ok){error=result.error;return;}
+    if(typeof result.data!=='string'||!result.data||result.data.length>1024){error='Invalid TMDb approval response.';return;}
+    tmdbRequest=result.data;
+  }
   function startAdd() {
     const found=pickable;
     if(!found||writeLocked||!lookupsReady||!supportedDomains(found).includes(pickMedia))return;
-    editing=null;draft=blankDraft(found,pickMedia);notice='';error='';testNote='';
+    resetGrant();editing=null;draft=blankDraft(found,pickMedia);notice='';error='';testNote='';
   }
   function startEdit(l:ImportList) {
     const found=schema.find(s=>s.implementation===l.implementation);
     if(!found||writeLocked||!lookupsReady)return;
-    editing=l;draft=draftFromList(l,found);notice='';error='';testNote='';
+    resetGrant();editing=l;draft=draftFromList(l,found);notice='';error='';testNote='';
   }
-  function cancel() {if(writeLocked)return;write='idle';draft=null;editing=null;notice='';error='';testNote='';}
+  function cancel() {if(writeLocked)return;write='idle';resetGrant();draft=null;editing=null;notice='';error='';testNote='';}
   function built() {
     if(!draft||!impl)return null;
-    const input=buildInput(draft,impl,editing?.secrets_configured??[]);
+    const fields=grantMode?impl.fields.filter(f=>!grantField(f.name)):impl.fields;
+    const input=buildInput(draft,{...impl,fields},editing?.secrets_configured??[]);
     if(!input.ok){error=input.error;return null;}
     return input.data;
   }
@@ -172,9 +189,13 @@
     if(!draft||writeLocked||draftBlocked)return;
     const input=built();
     if(!input)return;
+    if(grantMode&&!tmdbRequest){error='Request approval from TMDb before saving.';return;}
     const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,media:input.media_type,existingIds:lists.map(l=>l.id)};
     write='busy';error='';notice='';
-    const result=editing?await updateImportList(editing.id,input):await createImportList(input);
+    const result=editing?await updateImportList(editing.id,input):
+      grantMode?await createTmdbList(tmdbApp,tmdbRequest,input):await createImportList(input);
+    // Approval is single use. Reconcile uncertain writes before starting another.
+    tmdbRequest='';
     if(!alive)return;
     if(!result.ok){
       if(target.kind==='update'&&result.code==='import_list_revision_conflict'){
@@ -185,7 +206,7 @@
     }
     notice=`Import list "${result.data.name}" saved.`;
     // Typed secrets leave state with the draft.
-    draft=null;editing=null;testNote='';await loadLists();write='idle';
+    resetGrant();draft=null;editing=null;testNote='';await loadLists();write='idle';
   }
   async function runTest() {
     if(!draft||writeLocked||draftBlocked)return;
@@ -593,6 +614,9 @@
       <fieldset disabled={writeLocked}>
         <legend>{editing?'Edit':'Add'} {impl.label} ({DOMAIN_LABELS[draft.media]})</legend>
         <p>{impl.description}</p>
+        {#if impl.implementation.startsWith('tmdb_tv_')}
+          <p>Sync checks each series against its TMDb external IDs. Series without a TVDB match remain unresolved.</p>
+        {/if}
         <label>Name<input bind:value={draft.name} autocomplete="off" required/></label>
         <label class="inline"><input type="checkbox" bind:checked={draft.enabled}/> Enabled</label>
         {#if !editing&&supportedDomains(impl).length>1}
@@ -602,7 +626,20 @@
             </select>
           </label>
         {/if}
-        {#each impl.fields as f (f.name)}
+        {#if canGrant}
+          <label class="inline"><input type="checkbox" checked={useGrant} onchange={e=>{resetGrant();useGrant=e.currentTarget.checked;}}/> Authorize a new TMDb account</label>
+          {#if grantMode}
+            <label>TMDb application read token
+              <input type="password" autocomplete="new-password" maxlength="1024" bind:value={tmdbApp} oninput={()=>tmdbRequest=''}/>
+            </label>
+            <button type="button" disabled={draftBlocked||!tmdbApp} onclick={startGrant}>Request TMDb approval</button>
+            {#if tmdbRequest}
+              <a target="_blank" rel="noopener noreferrer" href={`https://www.themoviedb.org/auth/access?request_token=${encodeURIComponent(tmdbRequest)}`}>Approve on TMDb (opens a new tab)</a>
+              <p role="status">Approve the request, then return here and save this list. Test the saved list to check access.</p>
+            {/if}
+          {/if}
+        {/if}
+        {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>impl?.implementation!=='trakt'||f.name!=='smart_list_id'||draft?.settings.list_type==='smart_list') as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
               <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]}/>
@@ -611,7 +648,12 @@
           {:else if f.kind==='boolean'}
             <label class="inline"><input type="checkbox" checked={draft.settings[f.name]===true} onchange={e=>draft!.settings[f.name]=e.currentTarget.checked}/> {f.label}</label>
           {:else if f.kind==='select'}
-            <label>{f.label}<select aria-label={f.label} bind:value={draft.settings[f.name]}>{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
+            <label>{f.label}<select aria-label={f.label} value={String(draft.settings[f.name]??"")} onchange={e=>{
+                if(!draft||!impl)return;
+                draft.settings[f.name]=e.currentTarget.value;
+                const minimum=minimumInterval(impl,draft);
+                if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
+              }}>{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
             <label>{f.label}{f.required?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
           {:else}
@@ -645,8 +687,8 @@
           {/if}
           <label class="inline"><input type="checkbox" bind:checked={draft.enableAutomaticAdd}/> Enable automatic add</label>
           <label class="inline"><input type="checkbox" bind:checked={draft.searchOnAdd}/> Search on add</label>
-          <label>Sync interval (minutes, at least {impl.min_interval_minutes})
-            <input type="number" min={impl.min_interval_minutes} max="43200" step="1" bind:value={draft.intervalMinutes}/>
+          <label>Sync interval (minutes, at least {minimumInterval(impl,draft)})
+            <input type="number" min={minimumInterval(impl,draft)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
           </label>
           <div role="group" aria-label="Tags">
             <small>Tags applied to added {draft.media==='tv'?'series':'movies'}</small>
@@ -665,8 +707,8 @@
           </div>
         </fieldset>
         <div class="actions">
-          <button type="submit" disabled={draftBlocked}>Save</button>
-          <button type="button" disabled={draftBlocked} onclick={runTest}>Test</button>
+          <button type="submit" disabled={draftBlocked||(grantMode&&!tmdbRequest)}>Save</button>
+          <button type="button" disabled={draftBlocked||grantMode} onclick={runTest}>Test</button>
           <button type="button" onclick={cancel}>Cancel</button>
         </div>
         {#if testing}<p role="status">Testing the list…</p>{/if}

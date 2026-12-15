@@ -61,6 +61,30 @@ pub struct Validated {
     pub secret_changes: BTreeMap<String, Option<String>>,
 }
 
+/// An unchanged credential may only be reused with the account or peer it
+/// was saved for. Apply the same rule to an unsaved test and a committed edit.
+fn check_credential_binding(
+    draft: &Validated,
+    previous: &BTreeMap<String, SettingValue>,
+) -> Result<()> {
+    use super::providers::tmdb_scoped::{MOVIE_USER, TV_ACCOUNT};
+    let (secret, bound_fields): (&str, &[&str]) = match draft.implementation {
+        TV_ACCOUNT | MOVIE_USER => ("access_token", &["account_id"]),
+        "couchpotato" => ("api_key", &["link", "port", "url_base"]),
+        _ => return Ok(()),
+    };
+    if !draft.secret_changes.contains_key(secret)
+        && bound_fields
+            .iter()
+            .any(|key| previous.get(*key) != draft.settings.get(*key))
+    {
+        return Err(ApiError::invalid(
+            "Enter a new credential when changing the account or peer",
+        ));
+    }
+    Ok(())
+}
+
 fn no_control(value: &str) -> bool {
     !value.chars().any(char::is_control)
 }
@@ -144,15 +168,6 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             "Series type and season folder apply to TV lists",
         ));
     }
-    let interval = input
-        .interval_minutes
-        .unwrap_or(implementation.default_interval_minutes);
-    if !(implementation.min_interval_minutes..=MAX_INTERVAL_MINUTES).contains(&interval) {
-        return Err(ApiError::invalid(format!(
-            "Interval must be {} to {MAX_INTERVAL_MINUTES} minutes",
-            implementation.min_interval_minutes
-        )));
-    }
     for id in [input.quality_profile_id, input.root_folder_id]
         .into_iter()
         .flatten()
@@ -196,6 +211,9 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
         match by_name.get(key.as_str()) {
             Some(f) if f.secret => {
                 if let Some(value) = value {
+                    if f.kind == FieldKind::Url {
+                        validate_setting(f, &SettingValue::Text(value.clone()))?;
+                    }
                     if value.len() > f.max_length.unwrap_or(1024) as usize
                         || !no_control(value)
                         || value != value.trim()
@@ -243,6 +261,40 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             None => {}
         }
     }
+    let minimum = fields
+        .iter()
+        .filter_map(|field| {
+            let SettingValue::Text(option) = settings.get(field.name)? else {
+                return None;
+            };
+            field
+                .option_minimum_minutes
+                .as_ref()?
+                .get(option)
+                .copied()
+                .map(i64::from)
+        })
+        .fold(implementation.min_interval_minutes, i64::max);
+    let interval = input
+        .interval_minutes
+        .unwrap_or(implementation.default_interval_minutes.max(minimum));
+    if !(minimum..=MAX_INTERVAL_MINUTES).contains(&interval) {
+        return Err(ApiError::invalid(format!(
+            "Interval must be {minimum} to {MAX_INTERVAL_MINUTES} minutes"
+        )));
+    }
+    if implementation.name == "imdb_hosted"
+        && !matches!(settings.get("list_id"), Some(SettingValue::Text(id)) if super::providers::hosted::valid_id(id))
+    {
+        return Err(ApiError::invalid(
+            "Use popular, top250 or an IMDb ur user ID",
+        ));
+    }
+    if implementation.name == "trakt" {
+        super::providers::trakt::validate(&settings).map_err(ApiError::invalid)?;
+    }
+    super::providers::tmdb_scoped::validate(implementation.name, &settings)
+        .map_err(ApiError::invalid)?;
     let secret_changes: BTreeMap<String, Option<String>> = input
         .secrets
         .iter()
@@ -401,10 +453,10 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let (implementation, media, revision, names_json, blob) = {
+        let (implementation, media, revision, names_json, blob, previous_settings) = {
             let mut rows = tx
                 .query(
-                    "SELECT implementation,media_type,revision,secret_names,credentials FROM import_lists WHERE id=?",
+                    "SELECT implementation,media_type,revision,secret_names,credentials,settings_json FROM import_lists WHERE id=?",
                     [id.clone()],
                 )
                 .await?;
@@ -415,6 +467,7 @@ impl Store {
                 r.get::<i64>(2)?,
                 r.get::<String>(3)?,
                 r.get::<Option<Vec<u8>>>(4)?,
+                r.get::<String>(5)?,
             )
         };
         if input.implementation != implementation || domain_name(input.media_type) != media {
@@ -436,6 +489,9 @@ impl Store {
             .into_iter()
             .collect();
         let v = validate(input, &stored)?;
+        let previous = serde_json::from_str(&previous_settings)
+            .map_err(|_| ApiError::invalid("Invalid stored list settings"))?;
+        check_credential_binding(&v, &previous)?;
         let existing = match (&blob, v.secret_changes.is_empty()) {
             (_, true) => None,
             (Some(blob), false) => Some(self.open(&id, &implementation, blob)?),
@@ -538,7 +594,7 @@ impl Store {
         existing: Option<Uuid>,
     ) -> Result<ListRuntime> {
         let c = self.db.connect().await?;
-        let (mut secrets, stored, id) = match existing {
+        let (mut secrets, stored, id, previous) = match existing {
             Some(id) => {
                 let (list, rt) = self
                     .runtime(&c, &id.to_string())
@@ -552,11 +608,14 @@ impl Store {
                     ));
                 }
                 let names: BTreeSet<String> = rt.secrets.keys().cloned().collect();
-                (rt.secrets, names, id)
+                (rt.secrets, names, id, Some(rt.settings))
             }
-            None => (BTreeMap::new(), BTreeSet::new(), Uuid::nil()),
+            None => (BTreeMap::new(), BTreeSet::new(), Uuid::nil(), None),
         };
         let v = validate(input, &stored)?;
+        if let Some(previous) = previous {
+            check_credential_binding(&v, &previous)?;
+        }
         for (name, change) in &v.secret_changes {
             match change {
                 Some(value) => {

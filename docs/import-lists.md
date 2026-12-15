@@ -23,6 +23,8 @@ All routes are under `/api/v1/importlist` (generated types: `ImportList*` in
 | `POST /{id}/runs/{run_id}/resume` | Re-queue the list's newest run when it stopped as `interrupted`; `202` with the run |
 | `GET /{id}/items?state=&limit=&offset=` | The list's membership snapshot and what happened to each item |
 | `GET/POST /exclusions`, `GET/DELETE /exclusions/{id}`, `DELETE /exclusions/bulk` | Exclusions |
+| `POST /tmdb/request` | Begin TMDb account approval with an application token. Returns a temporary approval code with caching disabled. |
+| `POST /tmdb/complete` | Exchange an approved code and create a TV or movie list with the granted account ID and encrypted user token. |
 | `GET /{id}/authorization` | Device-authorization status of a list (no network); see [Trakt authorization](#trakt-authorization) |
 | `POST /{id}/authorization` | Start (or restart) a device authorization; `201` with the user code and verification URL |
 | `POST /{id}/authorization/poll` | Ask the service once whether the code was approved; paced server-side |
@@ -55,9 +57,15 @@ Secret fields (API tokens, client ids) are stored in one AES-256-GCM envelope bo
 and implementation (a distinct AEAD purpose from provider and notification credentials, so an
 envelope cannot be replayed across them), using the independently stored `HRRDARR_PROVIDER_KEY`.
 Responses list only `secrets_configured` names; on update an omitted secret is kept and `null`
-clears it. Without the key, creating a list that has secrets fails with `503`. Secrets are sent only
-in request headers; errors, logs, run journals and test results carry stable class codes, never
-URLs, tokens or response bodies.
+clears it. Without the key, creating a list that has secrets fails with `503`.
+When changing a TMDb account ID, enter a replacement user token. When changing the
+CouchPotato origin, port or URL base, enter a replacement API key. Both draft tests
+and saved edits enforce these rules before using the stored credential.
+
+Most providers accept credentials in request headers. CouchPotato places the key
+in its API path and Plex watchlist RSS uses a private URL. Keep peer access logs
+private. Authentication exchanges also use POST bodies. List errors, run journals
+and test results use stable codes and omit remote URLs, tokens and response bodies.
 
 ## Synchronisation
 
@@ -217,16 +225,43 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | Implementation | Domains | Source |
 | --- | --- | --- |
 | `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. |
+| `radarr_custom` | movies | A JSON movie list with a positive numeric TMDb `id` on every entry. Conflicting IDs or TV rows reject the feed. Twelve-hour minimum. |
 | `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. DTDs are refused; size, nesting and node counts are bounded. |
-| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist and user list. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
+| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist, user list and `smart_list`. Smart Lists require a lowercase slug, an authorized list or static token, and a 12-hour minimum interval. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
+| `tmdb_tv_list` | TV | Choose exactly one public or account list ID. Mixed lists skip movies. Six-hour minimum. |
+| `tmdb_tv_discover` | TV | Filter by rolling air dates, genres, language, votes and networks. Six-hour minimum. |
+| `tmdb_tv_person`, `tmdb_movie_person` | TV or movies | Select cast or crew departments for a given person. Six-hour TV minimum and twelve-hour movie minimum. |
+| `tmdb_tv_account` | TV | TMDb v4 account favorites (0), rated (1), recommendations (2), watchlist (3). Six-hour minimum. |
+| `tmdb_movie_user` | movies | TMDb v4 user watchlist (1), recommendations (2), rated (3), favorites (4). Twelve-hour minimum. |
 | `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. v4 read token as bearer; at most 500 items (20 per page, 25 requests). |
 | `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. |
+| `couchpotato` | movies | Peer origin, port, optional URL base and encrypted API key. Only active by default. Done and seeding releases are excluded. 30 minute minimum. |
+| `imdb_hosted` | movies | Radarr metadata charts (popular, top250) or public user watchlist (ur ID), 12 hour minimum. |
+| `stevenlu_hosted` | movies | Radarr metadata standard chart or IMDb, Metacritic or Rotten Tomatoes scores. 5 through 8, scaled to tens for the latter two. 12 hour minimum. |
 | `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. |
+| `plex_rss` | TV, movies | Private Plex watchlist RSS URL in `secrets.url`, six-hour minimum. Every item requires one GUID. Movies use TMDb or IMDb and TV uses TVDB or IMDb. TV TMDb-only entries stay unresolved without a TVDB mapping. Invalid or mixed-domain GUIDs fail the fetch and preserve the previous snapshot. |
 | `plex` | TV, movies | The account watchlist (`X-Plex-Token` header, paged by container start/size); GUIDs `tvdb://`, `tmdb://`, `imdb://`. |
 | `mal` | TV | A user's anime list by status (`X-MAL-CLIENT-ID`); title and start year only — MAL ids are not mapped to TVDB ids, so items resolve by exact title. |
 | `anilist` | TV | A public user's anime list (GraphQL, no auth); movies/music formats skipped; resolved by exact title. |
 | `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token); TVDB/TMDb ids carried. |
 | `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. |
+
+TV lists from TMDb keep the source TMDb ID and look up the TVDB ID for each title.
+A missing TVDB match leaves the title unresolved. If separate shows have the same
+name and year, the second folder includes its TVDB ID. These sources return
+up to 500 distinct matching titles. A malformed or repeated page fails the fetch.
+
+For either TMDb account list, supply your existing user token and account ID or select
+**Authorize a new TMDb account** when adding a list. Enter your application's
+read token and request approval. Follow the [TMDb approval process](https://developer.themoviedb.org/v4/docs/authentication-user)
+in a separate tab and return to save. Only the temporary approval code appears
+in the TMDb approval link. hrrdarr receives the application token via POST
+(`/api/v1/importlist/tmdb/request` and `/api/v1/importlist/tmdb/complete`).
+Completion exchanges the approved request and stores the account ID and encrypted
+user token. Neither the application token nor the approval code is stored on the server.
+If authorization succeeds but the save fails, check the saved lists before retrying.
+An unused grant may require revocation on TMDb. The form requests a fresh approval
+for another save. Existing lists can replace credentials manually.
 
 ## Trakt authorization
 
@@ -466,8 +501,7 @@ are exercised in the browser only through Custom.
   request, and an all-at-once request that never finds enough free capacity also holds back
   chunked ones. A request with more than 256 automatic-search indexers in its domain waits as
   `search_on_add_target_limit`.
-* **Not the whole Sonarr/Radarr surface.** Not built: CouchPotato (`lst.009`), RadarrList /
-  RadarrList2 curated lists (`lst.011`), the Radarr discovery feed `GET /importlist/movie`
+* The remaining work includes the Radarr discovery feed `GET /importlist/movie`
   (`api.050`), per-season monitoring copied from a source Sonarr, "tag existing items", list
   cleanup levels (unmonitor/delete removed items) and any destructive cleanup, snapshot import of
   existing lists/exclusions, a health check for failing lists, and a Sonarr-V3-wire-compatible

@@ -127,7 +127,7 @@ fn name_and_year(media: MediaDomain, raw: &str) -> (String, Option<i64>) {
     (clean_title(trimmed), None)
 }
 
-pub fn parse(media: MediaDomain, input: &str) -> Fetched {
+fn document(input: &str) -> Result<Document<'_>, FetchError> {
     if input.len() > MAX_BODY_BYTES || !depth_ok(input) {
         return Err(FetchError::InvalidResponse);
     }
@@ -136,8 +136,11 @@ pub fn parse(media: MediaDomain, input: &str) -> Fetched {
         nodes_limit: 200_000,
         ..roxmltree::ParsingOptions::default()
     };
-    let doc =
-        Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)?;
+    Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)
+}
+
+pub fn parse(media: MediaDomain, input: &str) -> Fetched {
+    let doc = document(input)?;
     let root = doc.root_element();
     let entries: Vec<Node<'_, '_>> = match root.tag_name().name() {
         "rss" | "RDF" => doc
@@ -189,4 +192,107 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let body = get(transport, url, &[]).await?;
     let text = std::str::from_utf8(&body).map_err(|_| FetchError::InvalidResponse)?;
     parse(list.media, text)
+}
+
+/// Unlike ordinary RSS, the URL itself is a bearer capability. Keep it sealed.
+pub fn plex_watchlist() -> Implementation {
+    Implementation {
+        name: "plex_rss",
+        label: "Plex Watchlist RSS",
+        description: "A private Plex RSS feed with explicit provider identifiers. TV TMDb-only entries require a TVDB mapping and remain unresolved.",
+        domains: &[MediaDomain::Tv, MediaDomain::Movies],
+        default_interval_minutes: 360,
+        min_interval_minutes: 360,
+        fields: || {
+            vec![
+                field(
+                    "url",
+                    "Watchlist RSS URL",
+                    FieldKind::Url,
+                    "Private feed URL. Stored encrypted.",
+                )
+                .required()
+                .secret()
+                .max_length(2048),
+            ]
+        },
+        available: true,
+    }
+}
+
+pub async fn fetch_plex(transport: &Transport, list: &ListRuntime) -> Fetched {
+    let body = get(transport, list.need_secret("url")?.to_owned(), &[]).await?;
+    parse_plex(
+        list.media,
+        std::str::from_utf8(&body).map_err(|_| FetchError::InvalidResponse)?,
+    )
+}
+
+fn parse_plex(media: MediaDomain, input: &str) -> Fetched {
+    let doc = document(input)?;
+    let root = doc.root_element();
+    if !root.has_tag_name("rss") {
+        return Err(FetchError::InvalidResponse);
+    }
+    let mut channels = root.children().filter(|n| n.has_tag_name("channel"));
+    let channel = channels.next().ok_or(FetchError::InvalidResponse)?;
+    if channels.next().is_some() {
+        return Err(FetchError::InvalidResponse);
+    }
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, entry) in channel
+        .children()
+        .filter(|n| n.has_tag_name("item"))
+        .enumerate()
+    {
+        if index >= MAX_ITEMS {
+            return Err(FetchError::ResourceLimit);
+        }
+        let mut guids = entry.children().filter(|n| n.has_tag_name("guid"));
+        let guid = guids.next().ok_or(FetchError::InvalidResponse)?;
+        if guids.next().is_some() || guid.children().any(|n| n.is_element()) {
+            return Err(FetchError::InvalidResponse);
+        }
+        let (scheme, raw) = guid
+            .text()
+            .and_then(|v| v.trim().split_once("://"))
+            .ok_or(FetchError::InvalidResponse)?;
+        let title = child_text(entry, "title")
+            .map(|v| clean_title(&v))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "Unknown".into());
+        let mut item = ListItem {
+            tvdb_id: None,
+            tmdb_id: None,
+            imdb_id: None,
+            title,
+            year: None,
+        };
+        let numeric = || {
+            raw.parse::<i32>()
+                .ok()
+                .filter(|v| *v > 0 && raw.bytes().all(|c| c.is_ascii_digit()))
+                .map(i64::from)
+                .ok_or(FetchError::InvalidResponse)
+        };
+        match scheme {
+            "tvdb" if media == MediaDomain::Tv => item.tvdb_id = Some(numeric()?),
+            "tmdb" => item.tmdb_id = Some(numeric()?),
+            "imdb" => {
+                item.imdb_id = Some(
+                    valid_imdb(raw)
+                        .filter(|s| (8..=14).contains(&s.len()))
+                        .ok_or(FetchError::InvalidResponse)?
+                        .to_owned(),
+                )
+            }
+            _ => return Err(FetchError::InvalidResponse),
+        }
+        // Two different TMDb shows with the same display title are distinct.
+        if seen.insert((item.tvdb_id, item.tmdb_id, item.imdb_id.clone())) {
+            items.push(item);
+        }
+    }
+    Ok(items)
 }

@@ -35,6 +35,7 @@ pub const FIXED_ORIGINS: &[&str] = &[
     "https://graphql.anilist.co",
     "https://api.simkl.com",
     "https://www.imdb.com",
+    "https://api.radarr.video",
     "https://s3.amazonaws.com",
 ];
 

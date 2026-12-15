@@ -1823,3 +1823,74 @@ async fn continuation_slices_and_interruptions_separated_by_progress_never_exhau
     assert_eq!(h.count("SELECT count(*) FROM series").await, 60);
     assert_eq!(h.feed.requests().len(), 1, "one fetch for every slice");
 }
+
+#[tokio::test]
+async fn plex_rss_requires_scoped_guids_and_keeps_private_urls_sealed() {
+    let h = Harness::new().await;
+    h.meta.show(1234, "Beacon", Some(2019));
+    h.meta.movie(1234, "Beacon", Some(2021), Some("tt1234567"));
+    for (scope, scheme) in [("tv", "tvdb"), ("movies", "tmdb")] {
+        let path = format!("/private-feed-{scope}.xml");
+        let extra = if scope == "tv" {
+            "<item><title>Beacon</title><guid>tmdb://34</guid></item><item><title>Beacon</title><guid>tmdb://35</guid></item>"
+        } else {
+            ""
+        };
+        let feed = format!(
+            "<rss><channel><item><title>Beacon</title><guid>{scheme}://1234</guid></item><item><guid>{scheme}://1234</guid></item>{extra}</channel></rss>"
+        );
+        h.feed.set(&path, 200, "application/rss+xml", feed);
+        let mut input = h.input(&format!("Plex {scope}"), "plex_rss", scope, json!({}));
+        input["secrets"] = json!({"url":format!("{}{path}",h.feed_base)});
+        input["interval_minutes"] = json!(359);
+        assert_eq!(
+            h.call("POST", "/api/v1/importlist", input.clone()).await.0,
+            400
+        );
+        input["interval_minutes"] = json!(360);
+        let (status, created) = h.call("POST", "/api/v1/importlist", input).await;
+        assert_eq!(status, 201, "{created}");
+        assert!(!created.to_string().contains("private-feed"));
+        assert_eq!(created["secrets_configured"], json!(["url"]));
+        let id = created["id"].as_str().unwrap();
+        let run = h.sync(id).await;
+        assert_eq!(run["added"], 1, "{run}");
+        if scope == "tv" {
+            assert_eq!(
+                run["unresolved"], 2,
+                "TV TMDb-only identities must not alias a same-title TVDB show"
+            );
+        }
+        let old = h.items(id, "added").await;
+        assert_eq!(old.len(), 1);
+        for bad in [
+            "<item><title>Beacon</title></item>",
+            "<item><guid>tvdb://0</guid></item>",
+            "<item><guid>tmdb://1234</guid><guid>tmdb://5678</guid></item>",
+            "<item><guid>imdb://not-an-id</guid></item>",
+        ] {
+            h.feed.set(
+                &path,
+                200,
+                "application/rss+xml",
+                format!(
+                    "<rss><channel><item><guid>{scheme}://1234</guid></item>{bad}</channel></rss>"
+                ),
+            );
+            let failed = h.sync(id).await;
+            assert_eq!(failed["status"], "failed", "{failed}");
+            assert!(!failed.to_string().contains("private-feed"));
+            assert_eq!(h.items(id, "added").await, old);
+        }
+        if scope == "movies" {
+            h.feed.set(
+                &path,
+                200,
+                "application/rss+xml",
+                "<rss><channel><item><guid>tvdb://1234</guid></item></channel></rss>",
+            );
+            assert_eq!(h.sync(id).await["status"], "failed");
+        }
+    }
+    assert_eq!(h.count("SELECT count(*) FROM import_lists WHERE settings_json LIKE '%private-feed%' OR credentials IS NULL").await,0);
+}

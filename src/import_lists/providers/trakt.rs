@@ -23,7 +23,7 @@ pub fn implementation() -> Implementation {
     Implementation {
         name: "trakt",
         label: "Trakt",
-        description: "Popular, trending, anticipated and most-watched lists, a user's watchlist or a custom list from Trakt. \
+        description: "Popular, trending, anticipated and most-watched lists, a user's watchlist, a custom list or a Smart List from Trakt. \
             Uses a Trakt client id. Private lists and watchlists need authorization: connect the saved list with Trakt \
             (device code; the token is refreshed automatically), or supply a static OAuth access token that you renew by hand.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
@@ -48,7 +48,9 @@ fn fields() -> Vec<Field> {
             "watched",
             "user_watchlist",
             "user_list",
+            "smart_list",
         ])
+        .option_minimum("smart_list",720)
         .with_default(text_default("popular")),
         field(
             "username",
@@ -64,6 +66,7 @@ fn fields() -> Vec<Field> {
             "Slug of the custom list; required for user_list.",
         )
         .max_length(NAME_MAX_BYTES as u32),
+        field("smart_list_id","Smart List ID",FieldKind::Text,"For smart_list, use the lowercase slug and connect the saved list to Trakt or supply a static access token.").max_length(NAME_MAX_BYTES as u32),
         field(
             "limit",
             "Item limit",
@@ -118,9 +121,36 @@ fn name_of(list: &ListRuntime, key: &str) -> Result<String, FetchError> {
     Ok(segment(value))
 }
 
+pub fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), &'static str> {
+    if matches!(settings.get("list_type"),Some(SettingValue::Text(kind)) if kind=="smart_list") {
+        let Some(SettingValue::Text(slug)) = settings.get("smart_list_id") else {
+            return Err("Enter a Smart List ID");
+        };
+        if slug.is_empty()
+            || slug.len() > NAME_MAX_BYTES
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("Smart List IDs use lowercase letters, numbers and hyphens");
+        }
+    }
+    Ok(())
+}
+
 fn endpoint(list: &ListRuntime, list_type: &str, kind: &str) -> Result<String, FetchError> {
     match list_type {
         "popular" | "trending" | "anticipated" | "watched" => Ok(format!("/{kind}/{list_type}")),
+        "smart_list" => {
+            validate(&list.settings).map_err(|_| FetchError::InvalidSettings)?;
+            if list.secret("access_token").is_none() {
+                return Err(FetchError::ReconnectRequired);
+            }
+            Ok(format!(
+                "/smart-lists/{}/items/{kind}",
+                name_of(list, "smart_list_id")?
+            ))
+        }
         "user_watchlist" => Ok(format!(
             "/users/{}/watchlist/{kind}",
             name_of(list, "username")?
@@ -213,11 +243,26 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     }
     let page_size = limit.min(PAGE_SIZE_MAX);
     let mut items: Vec<ListItem> = Vec::new();
+    let mut smart_keys = BTreeSet::new();
     for page in 1..=MAX_REQUESTS {
         let url = format!("{ORIGIN}{path}?page={page}&limit={page_size}");
         let document = get_json(transport, url, &headers).await?;
         let (raw, parsed) = parse_page(list.media, bare, &document)?;
-        items.extend(parsed);
+        if list_type == "smart_list" {
+            // A repeated full page must not inflate the configured limit or
+            // replace a prior snapshot with a truncated success.
+            let before = items.len();
+            for item in finish(list.media, parsed)? {
+                if smart_keys.insert(item_key(list.media, &item)) {
+                    items.push(item)
+                }
+            }
+            if raw >= page_size && before == items.len() {
+                return Err(FetchError::InvalidResponse);
+            }
+        } else {
+            items.extend(parsed);
+        }
         if items.len() >= limit || raw < page_size {
             items.truncate(limit);
             return finish(list.media, items);

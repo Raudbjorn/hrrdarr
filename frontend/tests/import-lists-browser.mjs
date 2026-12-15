@@ -72,6 +72,28 @@ try{
  // --- TV list: schema-driven form, write-only token, test from the draft, save.
  const implementations=await until(()=>panel.getByLabel('Implementation',{exact:true}).locator('option').allTextContents(),o=>o.length>0,'schema options');
  assert.ok(implementations.includes('Custom list'),`implementations: ${implementations}`);
+ // Check the generated provider fields without contacting an external account.
+ await addList('Trakt','tv');
+ const smart=panel.getByRole('form',{name:'Add Trakt'});
+ await smart.getByLabel('List type',{exact:true}).selectOption('smart_list');
+ assert.equal(await smart.getByLabel('Smart List ID',{exact:true}).count(),1);
+ const interval=smart.getByLabel(/^Sync interval/);
+ assert.equal(await interval.getAttribute('min'),'720');
+ assert.equal(await interval.inputValue(),'720');
+ await smart.getByRole('button',{name:'Cancel'}).click();
+ await addList('Plex Watchlist RSS','movies');
+ const rss=panel.getByRole('form',{name:'Add Plex Watchlist RSS'});
+ assert.equal(await rss.getByLabel(/^Watchlist RSS URL/).getAttribute('type'),'password');
+ await rss.getByRole('button',{name:'Cancel'}).click();
+ for(const [label,media] of [['TMDb TV account','tv'],['TMDb movie user','movies']]){
+   await addList(label,media);
+   const account=panel.getByRole('form',{name:'Add '+label});
+   await account.getByLabel('Authorize a new TMDb account').check();
+   assert.equal(await account.getByLabel('TMDb application read token').getAttribute('type'),'password');
+   assert.ok(await account.getByRole('button',{name:'Request TMDb approval'}).isDisabled());
+   assert.ok(await account.getByRole('button',{name:'Save',exact:true}).isDisabled());
+   await account.getByRole('button',{name:'Cancel'}).click();
+ }
  await addList('Custom list','tv');
  const form=panel.getByRole('form',{name:'Add Custom list'});
  await form.waitFor();

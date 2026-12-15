@@ -155,6 +155,10 @@ pub struct Field {
     pub help: &'static str,
     pub default: Option<SettingValue>,
     pub options: Vec<&'static str>,
+    /// A select option can require a longer refresh interval than the provider default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub option_minimum_minutes: Option<BTreeMap<String, u32>>,
     pub min: Option<i64>,
     pub max: Option<i64>,
     pub max_length: Option<u32>,
