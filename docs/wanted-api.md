@@ -62,7 +62,9 @@ Count, page and diagnostics come from one read transaction with one captured clo
 - `{"kind":"ids","ids":[...]}` — explicit targets (deduplicated, 1–1024), searched even if unmonitored, not in the list, or already being searched. Unknown IDs fail the whole request (409 `target_changed`).
 - `{"kind":"all","monitored":..., "availability"?: ...}` — every current member under that filter, captured inside the admission transaction oldest-searched-first (the `last_search` ascending order: never searched, then oldest instant, then typed ID), at most 1025 read; more than 1024 is 413 `wanted_search_target_limit` (the whole request is refused, never truncated; the total order makes the bounded read deterministic). Targets with an active (queued/running/retry-wait) search command are skipped and counted (`skipped_active`).
 
-Both selections are admitted in that oldest-searched-first order (explicit IDs are ordered the same way). The receipt lists children in admission order, and each child ID carries its admission ordinal after the request prefix, so the worker's `priority, created_at, id` claim order runs one request's children oldest-searched-first; an exact replay returns the same order. Children admitted before ordered IDs existed (version-1 IDs) are still read back on replay, ordered by target ID.
+- `{"kind":"series","series_id":1}` and `{"kind":"season","series_id":1,"season":0}` select TV members of the current missing or cutoff list. Season zero selects specials where the list permits them. Both require monitored series, season and episode, known elapsed air time plus runtime, and any required indexer tag match. Active or uncertain download owners are excluded. Already active searches are skipped and counted.
+
+All selections are admitted in that oldest-searched-first order (explicit IDs are ordered the same way). The receipt lists children in admission order, and each child ID carries its admission ordinal after the request prefix, so the worker's `priority, created_at, id` claim order runs one request's children oldest-searched-first; an exact replay returns the same order. Children admitted before ordered IDs existed (version-1 IDs) are still read back on replay, ordered by target ID.
 
 All children are inserted in one Immediate transaction as ordinary `search_commands` rows (no batch table, no second worker). If the remaining shared active-command pool (1024) cannot hold them all, the request is refused as a whole (429 `command_history_full`). Child command IDs derive from the request UUID, a SHA-256 digest of the canonical body, the target and its admission ordinal.
 
@@ -84,7 +86,7 @@ TV search-all enqueues one episode search per episode: the existing search comma
 
 ## UI
 
-`#/wanted/missing` and `#/wanted/cutoffunmet` with a TV/Movies switch: accessible table (labelled checkboxes, select-all on page, a "Last searched" column rendered as a `<time datetime>` in minute-precision UTC, "Never searched" for none and "(imported)" for a snapshot value), a "Last searched" sort choice in every list, loading/error/empty states, unknown-fact diagnostics, monitoring/sort/direction/page-size (and movie availability) filters, pagination, monitor/unmonitor selected (existing episode/movie editor writes), search selected, search all behind an inline confirmation, receipt summary, per-command status readback (first 25) and explicit same-request retry after an uncertain admission.
+`#/wanted/missing` and `#/wanted/cutoffunmet` with a TV/Movies switch: accessible table (labelled checkboxes, select-all on page, a "Last searched" column rendered as a `<time datetime>` in minute-precision UTC, "Never searched" for none and "(imported)" for a snapshot value), a "Last searched" sort choice in every list, loading/error/empty states, unknown-fact diagnostics, monitoring/sort/direction/page-size (and movie availability) filters, pagination, monitor/unmonitor selected (existing episode/movie editor writes), search selected, search all behind an inline confirmation, receipt summary, a single group progress read with local pages of 25 commands and explicit same-request retry after an uncertain admission.
 
 ## Evidence
 
@@ -105,3 +107,11 @@ TV search-all enqueues one episode search per episode: the existing search comma
 - Retired/quarantined replacement files are excluded through the shared active-file predicate, but no Wanted test seeds a retired file.
 - No V3/V5 wire compatibility, no real indexer/download-client run (the worker is stopped or absent in all Wanted tests), no restart-during-admission process-kill test, no load test beyond 1027 episodes.
 - The movie missing default follows the reference (no availability gate); the `availability` filter is a native addition.
+
+## Grouped search progress
+
+Select a single TV episode on Wanted, choose the indexer and use **Search season** or **Search series**. Confirmation describes the expanded scope, including matching episodes beyond the visible page. Each admitted member still has its own episode command and download decision. This workflow does not submit a season pack or rank offers across several indexers.
+
+`GET /api/v1/{tv|movies}/wanted/search/{request_id}` returns the media type, expiry and every admitted member with command ID, typed target, status, error code, fetched count and selected download status. One read transaction covers at most 1024 members. A null status means command history was pruned. The receipt remains readable for seven days. A wrong domain, missing or expired receipt returns 404.
+
+Migration `0110_wanted_tv_scopes.sql` ties the series, optional season and list kind to each scoped child command for its full lifetime. Dispatch and selection recheck monitoring, air time, indexer tags and list membership even if the admission receipt has expired. Replay returns the original membership.

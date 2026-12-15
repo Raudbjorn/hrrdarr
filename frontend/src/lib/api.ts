@@ -638,11 +638,23 @@ export const listWanted = <T extends TvWantedItem | MovieWantedItem>(domain: Med
   (domain === 'tv' || domain === 'movies') && (kind === 'missing' || kind === 'cutoff')
     ? request<WantedPage<T>>(`/api/v1/${domain}/wanted/${kind}${query ? `?${query}` : ''}`, undefined, undefined, true)
     : Promise.resolve<Result<WantedPage<T>>>({ ok: false, error: 'Unknown Wanted list.' });
-const validWantedSelection = (input: WantedSearchInput) => input.selection.kind === 'all'
-  || (input.selection.ids.length >= 1 && input.selection.ids.length <= 1024 && input.selection.ids.every(validId));
+function validWantedSelection(domain: MediaDomain, { selection }: WantedSearchInput) {
+  switch (selection.kind) {
+    case 'all': return true;
+    case 'ids': return selection.ids.length >= 1 && selection.ids.length <= 1024 && selection.ids.every(validId);
+    case 'series': return domain === 'tv' && validId(selection.series_id);
+    case 'season': return domain === 'tv' && validId(selection.series_id) && Number.isInteger(selection.season) && selection.season >= 0 && selection.season <= 65535;
+    default: return false;
+  }
+}
+export function getWantedProgress(domain: MediaDomain, id: string) {
+  return validOperation(id) && (domain === 'tv' || domain === 'movies')
+    ? request<import('./api.generated').WantedProgress>(`/api/v1/${domain}/wanted/search/${id}`, undefined, undefined, true)
+    : Promise.resolve<Result<import('./api.generated').WantedProgress>>({ ok: false, error: 'Invalid Wanted request ID.' });
+}
 export const createWantedSearch = (domain: MediaDomain, input: WantedSearchInput) =>
   (domain === 'tv' || domain === 'movies') && validOperation(input.request_id) && validOperation(input.indexer_id) && validId(input.indexer_revision)
-    && validClientSelection({ client_selection: input.client_selection }) && validWantedSelection(input)
+    && validClientSelection({ client_selection: input.client_selection }) && validWantedSelection(domain, input)
     ? request<WantedSearchReceipt>(`/api/v1/${domain}/wanted/search`, input, 'POST', true)
     : Promise.resolve<Result<WantedSearchReceipt>>({ ok: false, error: 'Invalid Wanted search request.' });
 const validMonitorIds = (ids: number[]) => ids.length >= 1 && ids.length <= 100 && ids.every(validId) && new Set(ids).size === ids.length;

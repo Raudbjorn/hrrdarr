@@ -13,7 +13,12 @@ const artifacts=await screenshotDir('wanted');
 const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
-page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+let groupConfirmation = '';
+page.on('dialog',dialog=>{
+ if(groupConfirmation && dialog.type()==='confirm' && dialog.message().includes(groupConfirmation)){
+   groupConfirmation=''; void dialog.accept(); return;
+ }
+ errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 async function api(method,path,data,status=200){
  const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
  assert.equal(response.status(),status,`${method} ${path}: ${await response.text()}`);return status===204?null:response.json();
@@ -127,6 +132,16 @@ try{
  assert.equal((await commandsFor('episode',episodes.pilot)).length,1);
  assert.equal((await commandsFor('episode',episodes.second)).length,1);
 
+ // Both existing searches are still active. Expanding the selected pilot to its
+ // season and series must reuse the same monitored members without duplicating either.
+ for(const [label,expected] of [['Search season 1','Wanted Harbor, season 1'],['Search series','Wanted Harbor']]){
+   await pilot.check();
+   groupConfirmation=expected;
+   const group=await admitted(()=>search.getByRole('button',{name:label,exact:true}).click());
+   assert.equal(groupConfirmation,'');
+   assert.deepEqual([group.matched,group.skipped_active,group.admitted],[2,2,0]);
+   assert.deepEqual((await api('get',`/api/v1/tv/wanted/search/${group.request_id}`)).commands,[]);
+ }
  // Cutoff unmet TV via the route switch.
  await wanted.getByRole('navigation',{name:'Wanted lists'}).getByRole('button',{name:'Cutoff unmet',exact:true}).click();
  await until(()=>page.evaluate(()=>location.hash),hash=>hash==='#/wanted/cutoffunmet','Cutoff route');
