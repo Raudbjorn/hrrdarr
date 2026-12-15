@@ -436,24 +436,58 @@ const invalidHealth = <T>():Promise<Result<T>> => Promise.resolve({ok:false,erro
 export const getHealth = (scope:HealthScope='all',offset=0) => healthScope(scope)&&healthOffset(offset,127)?request<HealthSnapshot>(`/api/v1/health?${new URLSearchParams({scope,limit:'16',offset:String(offset)})}`,undefined,undefined,true):invalidHealth<HealthSnapshot>();
 export type HealthRequestObservation = {epoch:string;checks:HealthSnapshot['checks']};
 const healthIdentity = (value:HealthSnapshot['coverage']['identities'][number]) => `${value.scope}:${value.check_key}`;
-export async function getHealthRequestObservation(first?:HealthSnapshot):Promise<Result<HealthRequestObservation>> {
-  const initial=first?{ok:true as const,data:first}:await getHealth();
+async function readHealthPages(scope:HealthScope, first?:HealthSnapshot):Promise<Result<HealthSnapshot[]>> {
+  const initial=first?{ok:true as const,data:first}:await getHealth(scope);
   if(!initial.ok)return initial;
   const start=initial.data;
   const incomplete=()=>({ok:false as const,error:'Requested check observations are incomplete or changed while reading; refresh again.'});
-  if(!Number.isInteger(start.total)||start.total<0||start.total>128||start.offset!==0||start.limit!==16||!Array.isArray(start.checks)||!Array.isArray(start.coverage?.identities)||typeof start.lifecycle?.epoch!=='string')return incomplete();
+  if(!start || !Number.isInteger(start.total)||start.total<0||start.total>128||start.offset!==0||start.limit!==16||!Array.isArray(start.checks)||!Array.isArray(start.coverage?.identities)||typeof start.lifecycle?.epoch!=='string')return incomplete();
+  const validIdentity=(key:HealthSnapshot['coverage']['identities'][number])=>
+    !!key && healthScope(key.scope) && key.scope!=='all' && (scope==='all'||key.scope===scope) && typeof key.check_key==='string' && key.check_key.length>0;
+  if(!start.coverage.identities.every(validIdentity))return incomplete();
   const registry=start.coverage.identities.map(healthIdentity);
   if(registry.length!==start.total||new Set(registry).size!==registry.length)return incomplete();
-  const pages=await Promise.all(Array.from({length:Math.max(0,Math.ceil(start.total/16)-1)},(_,n)=>getHealth('all',(n+1)*16)));
-  const checks=[...start.checks];
+  const pages=await Promise.all(Array.from({length:Math.max(0,Math.ceil(start.total/16)-1)},(_,n)=>getHealth(scope,(n+1)*16)));
+  const snapshots=[start];
   for(const [index,page] of pages.entries()){
     if(!page.ok)return page;
     const value=page.data;
-    if(!Array.isArray(value.checks)||!Array.isArray(value.coverage?.identities)||value.lifecycle?.epoch!==start.lifecycle.epoch||value.total!==start.total||value.offset!==(index+1)*16||value.limit!==16||JSON.stringify(value.coverage.identities.map(healthIdentity))!==JSON.stringify(registry))return incomplete();
-    checks.push(...value.checks);
+    if(!value || !Array.isArray(value.checks)||!Array.isArray(value.coverage?.identities)||!value.coverage.identities.every(validIdentity)||value.lifecycle?.epoch!==start.lifecycle.epoch||value.total!==start.total||value.offset!==(index+1)*16||value.limit!==16||JSON.stringify(value.coverage.identities.map(healthIdentity))!==JSON.stringify(registry))return incomplete();
+    snapshots.push(value);
   }
-  if(checks.length!==registry.length||checks.some((check,index)=>healthIdentity(check.identity)!==registry[index]))return incomplete();
-  return {ok:true,data:{epoch:start.lifecycle.epoch,checks}};
+  for(const page of snapshots) {
+    if(page.checks.length!==Math.min(page.limit,page.total-page.offset) ||
+       page.checks.some((check,index)=>!validIdentity(check?.identity) ||
+         healthIdentity(check.identity)!==registry[page.offset+index]))return incomplete();
+  }
+  return {ok:true,data:snapshots};
+}
+export async function getHealthRequestObservation(first?:HealthSnapshot):Promise<Result<HealthRequestObservation>> {
+  const pages=await readHealthPages('all',first);
+  if(!pages.ok)return pages;
+  return {ok:true,data:{epoch:pages.data[0].lifecycle.epoch,checks:pages.data.flatMap(page=>page.checks)}};
+}
+
+// A summary spans the full scope, but issue rows belong to individual pages.
+// Refuse a partial list if a worker changes the counts between reads.
+export async function getHealthOverview(scope:HealthScope):Promise<Result<HealthSnapshot>> {
+  const pages=await readHealthPages(scope);
+  if(!pages.ok)return pages;
+  const first=pages.data[0];
+  const incomplete=()=>({ok:false as const,error:'Health issues changed or were incomplete. Refresh health to try again.'});
+  const issues:HealthSnapshot['issues']=[];
+  for(const page of pages.data) {
+    if(!Array.isArray(page.issues) || page.summary?.total!==first.total ||
+       page.summary.non_ok!==first.summary.non_ok || page.summary.failed!==first.summary.failed) return incomplete();
+    const available=new Set(page.checks.map(check=>healthIdentity(check.identity)));
+    for(const issue of page.issues) {
+      if(!issue?.identity || !available.delete(healthIdentity(issue.identity))) return incomplete();
+      issues.push(issue);
+    }
+  }
+  const checks=pages.data.flatMap(page=>page.checks);
+  if(issues.length!==first.summary.non_ok || checks.filter(check=>check.last_error!==null).length!==first.summary.failed) return incomplete();
+  return {ok:true,data:{...first,issues,checks}};
 }
 export function healthRequestObserved(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):boolean {
   return !!observation&&observation.epoch===epoch&&admission.selection.every(token=>observation.checks.some(check=>healthIdentity(check.identity)===healthIdentity(token.identity)&&check.observed_generation!==null&&check.observed_generation>=token.generation&&check.observed_epoch===epoch&&check.evaluation==='current'&&!check.last_error));

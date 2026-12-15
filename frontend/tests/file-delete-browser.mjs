@@ -1,6 +1,7 @@
 // Owned fixture only: real add/import/settings/delete/health/cleanup endpoints, real command worker,
 // and filesystem assertions inside the fixture scratch directory. No response overlays.
 import assert from 'node:assert/strict';
+import { assertIssue, checkAdmission, healthRow, observed, openCheckPage, readHealth } from './health-inventory.mjs';
 import { navigate } from './workspace.mjs';
 import {mkdir, readFile, realpath, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join, relative} from 'node:path';
@@ -96,11 +97,30 @@ async function confirmDeletion(ids, expectedConfirm) {
 }
 async function healthIssue(domain, reason) {
   await navigate(page, 'Health'); await idle(health);
+  // Restored checks leave the initial issue list. Inspect the full registry here.
+  await health.getByLabel('Show issues and failed checks across all pages').uncheck();
   await health.getByLabel('Health scope').selectOption(domain); await idle(health);
+  const reply = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/health/commands');
   await health.getByRole('button', {name: `Run ${domain} health checks`, exact: true}).click();
-  const row = health.getByRole('article', {name: `${domain}:recycle_bin`, exact: true});
-  const want = reason ? new RegExp(`^error: .*\\(${reason}\\)$`) : /^No cached issue on this check/;
-  await until(async () => {await idle(health); await health.getByRole('button', {name: 'Refresh health', exact: true}).click(); await idle(health); return row.getByText(want).count();}, count => count === 1, `Health ${domain} recycle_bin ${reason ?? 'restored'}`);
+  const response = await reply;
+  assert.equal(response.status(), 202);
+  const admission = checkAdmission(await response.json(), domain);
+  const snapshot = await until(() => readHealth(get, domain), value => observed(value, admission), 'Recycling bin health request did not settle');
+  const issue = snapshot.issues.find(value => value.identity.check_key === 'recycle_bin');
+  const row = healthRow(health, domain, 'recycle_bin');
+  await idle(health);
+  await health.getByRole('button', {name: 'Refresh health', exact: true}).click();
+  await idle(health);
+  await openCheckPage(health, snapshot, 'recycle_bin');
+  // The label is human-readable. Check the machine reason separately in Diagnostics.
+  if (reason) {
+    assert.equal(issue?.reason, reason);
+    assert.equal(issue.severity, 'error');
+    await assertIssue(row, issue);
+  } else {
+    assert.equal(issue, undefined);
+    await row.getByText('No cached issue.', {exact: true}).waitFor();
+  }
   return row;
 }
 
@@ -179,7 +199,7 @@ try {
   // Health: a configured but missing movie bin is an error; creating it restores the check.
   await saveBin('movies', missingBin, 0);
   const row = await healthIssue('movies', 'recycle_bin_missing');
-  await row.getByText(`error: The configured recycling bin folder does not exist: ${missingBin}. File deletion is refused until it exists. (recycle_bin_missing)`, {exact: true}).waitFor();
+  await row.getByText(`error: The configured recycling bin folder does not exist: ${missingBin}. File deletion is refused until it exists.`, {exact: true}).waitFor();
   if (artifacts) {await row.scrollIntoViewIfNeeded(); await page.screenshot({path: join(artifacts, 'file-delete-health-missing-bin.png')});}
   await mkdir(missingBin);
   await healthIssue('movies', null);

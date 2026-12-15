@@ -1,9 +1,8 @@
+import { assertIssue, checkAdmission, healthRow, readHealth, observed } from './health-inventory.mjs';
 // Real owned client failures/recovery. Clock aging and pending automatic commands are explicit fixture seeds; no UI overlays.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
-// Reasoning: 0080 registers root_folder and mount_read_only per domain plus movies collection_root_folder, so scoped registries differ (tv 14, movies 15).
-const scopedChecks=domain=>domain==='tv'?14:15;
 const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,remote])assert.equal(new URL(value).hostname,'127.0.0.1');
 const browser=await launchChromium();
@@ -26,10 +25,9 @@ async function testSaved(provider,success){
 async function healthFor(domain){
  await navigate(page, 'Health');await idle(health);await health.getByLabel('Health scope').selectOption(domain);await idle(health);
  const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/health/commands'&&r.request().method()==='POST');
- await health.getByRole('button',{name:`Run ${domain} health checks`,exact:true}).click();const reply=await response;assert.equal(reply.status(),202);const admission=await reply.json();// Reasoning: migration 0053 added remote_path_mapping, so each domain registers 11 checks.
-assert.equal(admission.selection.length,scopedChecks(domain)); // Reasoning: 0080 adds root_folder and mount_read_only per domain and movies-only collection_root_folder (tv 12 -> 14, movies 12 -> 15).
- // Reasoning: 0059 adds recycle_bin per domain (11 -> 12).
- const snapshot=await until(()=>get(`/api/v1/health?scope=${domain}`),s=>s.summary.current===scopedChecks(domain)&&!s.active_command&&admission.selection.every(token=>s.checks.some(c=>c.identity.check_key===token.identity.check_key&&c.observed_generation>=token.generation)),'Scoped health did not settle');
+ await health.getByRole('button',{name:`Run ${domain} health checks`,exact:true}).click();const reply=await response;assert.equal(reply.status(),202);const admission=await reply.json();
+ checkAdmission(admission,domain);
+ const snapshot=await until(()=>readHealth(get,domain),s=>observed(s,admission),'Scoped health did not settle');
  await health.getByRole('button',{name:'Refresh health',exact:true}).click();await idle(health);return snapshot;
 }
 async function schedules(provider,enabled){
@@ -53,7 +51,7 @@ try{
  await testSaved(provider,false);const blocked=await state();assert.ok(blocked.every(s=>s.disabled_until>s.last_failure_at));await mode(0);
  for(const domain of ['tv','movies']){
   const snapshot=await healthFor(domain),issue=snapshot.issues.find(i=>i.identity.check_key==='download_client_backoff');assert.ok(issue);assert.equal(issue.severity,'error');assert.equal(issue.reason,'download_clients_backoff');assert.equal(issue.compatibility_type,'DownloadClientStatusCheck');
-  const row=health.getByRole('article',{name:`${domain}:download_client_backoff`,exact:true});await row.getByText(`error: ${issue.message} (${issue.reason})`,{exact:true}).waitFor();assert.ok(!JSON.stringify(snapshot).includes('PRIVATE_FIXTURE_CLIENT_FAILURE'));
+  const row=healthRow(health,domain,'download_client_backoff');await assertIssue(row,issue);assert.ok(!JSON.stringify(snapshot).includes('PRIVATE_FIXTURE_CLIENT_FAILURE'));
  }
  await schedules(provider,true);
  const pending=await api('post','/api/fixture/client-backoff/pending',{provider_id:provider.id});console.log('FIXTURE seed: two pending automatic commands under an already-real block; real schedules are enabled and due.');

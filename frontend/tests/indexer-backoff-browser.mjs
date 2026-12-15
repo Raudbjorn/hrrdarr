@@ -1,9 +1,8 @@
+import { assertIssue, checkAdmission, healthRow, readHealth, observed } from './health-inventory.mjs';
 // Owned loopback HTTP failure -> persisted backoff -> Health UI -> saved-Test recovery. No overlays.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
-// Reasoning: 0080 registers root_folder and mount_read_only per domain plus movies collection_root_folder, so scoped registries differ (tv 14, movies 15).
-const scopedChecks=domain=>domain==='tv'?14:15;
 const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,remote])assert.equal(new URL(value).hostname,'127.0.0.1');
 const browser=await launchChromium();
@@ -34,16 +33,17 @@ async function testSaved(provider,success){
 }
 async function runHealth(domain){
  await navigate(page, 'Health');await idle();
+ // Restored checks leave the initial issue list. Inspect the full registry here.
+ await health.getByLabel('Show issues and failed checks across all pages').uncheck();
  await health.getByLabel('Health scope').selectOption(domain);await idle();
  await until(()=>get('/api/v1/health'),s=>!s.active_command,'Prior health work did not settle');
  await health.getByRole('button',{name:'Refresh health',exact:true}).click();await idle();
  const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/health/commands'&&r.request().method()==='POST');
  await health.getByRole('button',{name:`Run ${domain} health checks`,exact:true}).click();
  const reply=await response;assert.equal(reply.status(),202);const admission=await reply.json();
- // Reasoning: migration 0053 added remote_path_mapping, so each domain registers 11 checks.
-assert.equal(admission.selection.length,scopedChecks(domain)); // Reasoning: 0080 adds root_folder and mount_read_only per domain and movies-only collection_root_folder (tv 12 -> 14, movies 12 -> 15).
- // Reasoning: 0059 adds recycle_bin per domain (11 -> 12). // Schema0051 adds client backoff to nine existing identities.
- const snapshot=await until(()=>get(`/api/v1/health?scope=${domain}`),s=>s.summary.current===scopedChecks(domain)&&!s.active_command&&admission.selection.every(token=>s.checks.some(check=>check.identity.check_key===token.identity.check_key&&check.observed_generation>=token.generation)),'Requested health observations did not settle');
+
+ checkAdmission(admission,domain);
+ const snapshot=await until(()=>readHealth(get,domain),s=>observed(s,admission),'Requested health observations did not settle');
  await health.getByRole('button',{name:'Refresh health',exact:true}).click();await idle();return snapshot;
 }
 try{
@@ -57,7 +57,7 @@ try{
   assert.ok(issue);assert.equal(issue.severity,'error');assert.equal(issue.reason,'indexers_temporary_backoff');assert.equal(issue.compatibility_type,'IndexerStatusCheck');
   assert.equal(snapshot.issues.some(i=>i.identity.check_key==='indexer_failures'),false);
   assert.equal(JSON.stringify(snapshot).includes('PRIVATE_FIXTURE_INDEXER_FAILURE'),false);assert.equal(JSON.stringify(snapshot).includes(remote),false);
-  const row=health.getByRole('article',{name:`${domain}:indexer_status`,exact:true});await row.getByText(`error: ${issue.message} (${issue.reason})`,{exact:true}).waitFor();
+  const row=healthRow(health,domain,'indexer_status');await assertIssue(row,issue);
   assert.equal(await row.getByRole('link',{name:'Check help'}).getAttribute('href'),`https://wiki.servarr.com/${domain==='tv'?'sonarr':'radarr'}/system#indexers-are-unavailable-due-to-failures`);
   await health.getByRole('region',{name:'Health diagnostic transitions'}).getByText(new RegExp(`issue — ${domain}:indexer_status`)).first().waitFor();
  }
@@ -66,14 +66,14 @@ try{
  for(const domain of ['tv','movies']){
   const snapshot=await runHealth(domain);
   assert.equal(snapshot.issues.some(i=>['indexer_status','indexer_failures'].includes(i.identity.check_key)),false);
-  const row=health.getByRole('article',{name:`${domain}:indexer_status`,exact:true});await row.getByText('No cached issue on this check; evaluation state determines freshness.',{exact:true}).waitFor();
+  const row=healthRow(health,domain,'indexer_status');await row.getByText('No cached issue.',{exact:true}).waitFor();
   await health.getByRole('region',{name:'Health diagnostic transitions'}).getByText(new RegExp(`restored — ${domain}:indexer_status`)).first().waitFor();
  }
- // All twenty-four tokens (0053 added remote_path_mapping, 0060 recycle_bin) must be observed even though the first visible page holds only sixteen checks.
+ // All registered tokens must be observed even though the first visible page holds only sixteen checks.
  await health.getByLabel('Health scope').selectOption('all');await idle();
  const admitted=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/health/commands'&&r.request().method()==='POST');
  await health.getByRole('button',{name:'Run all health checks',exact:true}).click();
- const admissionResponse=await admitted;assert.equal(admissionResponse.status(),202);assert.equal((await admissionResponse.json()).selection.length,29);// Reasoning: 0080 adds five identities to the all-scope registry (24 -> 29).
+ const admissionResponse=await admitted;assert.equal(admissionResponse.status(),202);checkAdmission(await admissionResponse.json(),'all');
 
  const allRequest=health.getByRole('region',{name:'Manual health requests'}).getByRole('article').filter({has:page.getByRole('heading',{name:/Request \d+: all —/})});
  await allRequest.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();

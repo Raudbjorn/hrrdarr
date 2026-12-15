@@ -1,3 +1,4 @@
+import { assertIssue, checkAdmission, healthRow, openCheckPage, readHealth } from './health-inventory.mjs';
 // Owned browser regression: real source-parent loss/recovery and Health in both domains.
 // Explicit read-only reconciliation/GET overlays exercise lease projections and malformed completion rejection.
 // Run against a fresh owned library_ui_fixture, separate from library-browser.mjs.
@@ -80,24 +81,28 @@ async function enableCdh(domain){
 async function healthRun(domain,expectedReason){
  await navigate(page, 'Health');
  await until(()=>health.getAttribute('aria-busy'),value=>value==='false','Health panel did not settle');
+ // Restored checks leave the initial issue list. Inspect the full registry here.
+ await health.getByLabel('Show issues and failed checks across all pages').uncheck();
  await health.getByLabel('Health scope').selectOption(domain);
  await until(()=>health.getAttribute('aria-busy'),value=>value==='false','Scoped health read did not settle');
  const button=health.getByRole('button',{name:`Run ${domain} health checks`,exact:true});await ready(button);
  const reply=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/health/commands'&&response.request().method()==='POST');
  await button.focus();await page.keyboard.press('Enter');
  const response=await reply;assert.equal(response.status(),202);const admission=await response.json();
+ checkAdmission(admission,domain);
  const token=admission.selection.find(value=>value.identity.scope===domain&&value.identity.check_key==='remote_path_mapping');assert.ok(token,'Admission must include the real path check');
- const snapshot=await until(()=>get(`/api/v1/health?scope=${domain}`),value=>{
+ const snapshot=await until(()=>readHealth(get,domain),value=>{
   const check=value.checks.find(check=>check.identity.check_key==='remote_path_mapping');
   const issue=value.issues.find(issue=>issue.identity.check_key==='remote_path_mapping');
   return check?.evaluation==='current'&&check.observed_generation>=token.generation&&(expectedReason===null?!issue:issue?.reason===expectedReason);
  },'Requested path observation did not become current');
  const refresh=health.getByRole('button',{name:'Refresh health',exact:true});await ready(refresh);await refresh.click();
  await until(()=>health.getAttribute('aria-busy'),value=>value==='false','Health readback did not finish');
- const row=health.getByRole('article',{name:`${domain}:remote_path_mapping`,exact:true});
+ await openCheckPage(health,snapshot,'remote_path_mapping');
+ const row=healthRow(health,domain,'remote_path_mapping');
  const issue=snapshot.issues.find(issue=>issue.identity.check_key==='remote_path_mapping');
- if(issue){assert.equal(issue.severity,'error');await row.getByText(`error: ${issue.message} (${issue.reason})`,{exact:true}).waitFor();assert.ok(!issue.message.includes(scratch));}
- else await row.getByText('No cached issue on this check; evaluation state determines freshness.',{exact:true}).waitFor();
+ if(issue){assert.equal(issue.severity,'error');await assertIssue(row,issue);assert.ok(!issue.message.includes(scratch));}
+ else await row.getByText('No cached issue.',{exact:true}).waitFor();
  return snapshot;
 }
 async function manualProjectionOverlays(operation){
@@ -138,7 +143,9 @@ async function oldReceiptRefresh(operation){
  try{
   // The retained authorized entry deliberately warns before this explicit migration reload.
   expectedLegacyBeforeUnload=true;
-  try{await page.reload();await page.locator('details > summary').filter({hasText:/^Manual import$/}).click();}finally{expectedLegacyBeforeUnload=false;}
+  // Restoring a retained receipt opens the panel automatically. Clicking its
+  // summary here would hide the readback whose freshness we are verifying.
+  try{await page.reload();await manual.waitFor();}finally{expectedLegacyBeforeUnload=false;}
   await Promise.race([held,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error('Saved receipt reconciliation did not enter gate')),10000);})]);
   await row.getByText('Check status before authorizing this operation. Saved receipts never restore action freshness.',{exact:true}).waitFor();
   assert.equal(await row.getByRole('button',{name:'Resume import',exact:true}).count(),0);
