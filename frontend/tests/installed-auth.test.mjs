@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  authStatus, createNotification, deleteNotification, enableInstalledSession, getUiSettings,
+  saveUiSettings, setupOwner, signIn, signOut, uploadRestore,
+} from '../src/lib/api.ts';
+
+test('installed session protects native writes without changing unmarked clients or replaying expired requests', async t => {
+  const calls = [];
+  const reply = () => Response.json({configured:true,authenticated:false,username:null,csrf_token:null});
+  const stub = t.mock.method(globalThis, 'fetch', async (path, init) => {
+    calls.push({path,init});
+    return reply();
+  });
+  await createNotification({});
+  assert.equal(new Headers(calls[0].init.headers).has('X-CSRF-Token'), false);
+  assert.equal(calls[0].init.mode, undefined);
+
+  let expired = 0;
+  const onExpire = () => ++expired;
+  enableInstalledSession(null, onExpire);
+  assert.equal((await createNotification({})).status, 401);
+  assert.equal(calls.length, 1);
+  await authStatus();
+  await setupOwner({username:'fixture',password:'example-only',setup_token:'example'});
+  await signIn({username:'fixture',password:'example-only'});
+  for (const {init} of calls.slice(1)) {
+    assert.equal(init.mode, 'same-origin');
+    assert.equal(init.credentials, 'same-origin');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.headers.has('X-CSRF-Token'), false);
+    if (init.method) assert.equal(init.headers.get('content-type'), 'application/json');
+  }
+
+  enableInstalledSession('first', onExpire);
+  await createNotification({});
+  await saveUiSettings({});
+  await deleteNotification('11111111-1111-4111-8111-111111111111');
+  await uploadRestore(new Blob(['zip']));
+  await signOut();
+  assert.deepEqual(calls.slice(4).map(({init}) => init.method), ['POST','PUT','DELETE','POST','POST']);
+  assert.equal(calls.at(-2).init.headers.get('content-type'), 'application/zip');
+  assert.ok(calls.slice(4).every(({init}) => init.headers.get('X-CSRF-Token') === 'first'));
+
+  let release;
+  stub.mock.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const old = getUiSettings();
+  enableInstalledSession('second', onExpire);
+  release(new Response(null, {status:401}));
+  await old;
+  assert.equal(expired, 0, 'an older unauthorized response cannot expire a newer session');
+
+  const before = stub.mock.callCount();
+  stub.mock.mockImplementationOnce(async () => new Response(null, {status:401}));
+  assert.equal((await createNotification({})).status, 401);
+  assert.equal(expired, 1);
+  assert.equal((await createNotification({})).status, 401);
+  assert.equal(stub.mock.callCount(), before + 1, 'no write replay or new request while signed out');
+});

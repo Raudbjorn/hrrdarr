@@ -54,3 +54,9 @@ test('getHostSettings issues a bare GET and surfaces failures as results',async(
     assert.equal(r.ok,false);assert.equal(describeHostResult(r).kind,'error');
   }finally{globalThis.fetch=old;}
 });
+
+test('forms authentication is reflected in host settings without contradictory deployment guidance',()=>{
+  const view=ready({...base(),authentication:'forms'});
+  assert.match(view.authentication,/Sign-in required/);
+  assert.doesNotMatch(view.limits.join(' '),/no credential authentication/);
+});

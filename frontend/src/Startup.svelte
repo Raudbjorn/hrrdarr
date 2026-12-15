@@ -1,0 +1,179 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import App from './App.svelte';
+  import { authStatus, enableInstalledSession, getUiSettings, setupOwner, signIn, signOut } from './lib/api';
+  import type { AuthStatus } from './lib/api.generated';
+
+  const { installed }: { installed: boolean } = $props();
+  type Stage = 'checking' | 'unavailable' | 'setup' | 'login' | 'loading' | 'ready' | 'leaving';
+  let stage = $state<Stage>('checking');
+  let username = $state('');
+  let password = $state('');
+  let setupToken = $state('');
+  let message = $state('');
+  let busy = $state(false);
+  let initialSettings = $state.raw<Awaited<ReturnType<typeof getUiSettings>>>();
+  let generation = 0;
+
+  function expire() {
+    ++generation;
+    initialSettings = undefined;
+    stage = 'login';
+    busy = false;
+    password = setupToken = '';
+    message = 'Your session ended. Sign in again, then check any pending changes before trying them again.';
+  }
+
+  function loadPreferences() {
+    stage = 'loading';
+    const version = ++generation;
+    void getUiSettings().then(result => {
+      // A late response cannot replace an active draft, a sign-in screen or
+      // preferences fetched by another session.
+      if (version !== generation || stage !== 'loading') return;
+      initialSettings = result;
+      stage = 'ready';
+    });
+  }
+
+  function skipPreferences() {
+    initialSettings = { ok: false, error: 'Preferences skipped. Reload to edit settings.' };
+    stage = 'ready';
+  }
+
+  function unavailable(reason: string) {
+    enableInstalledSession(null, expire);
+    stage = 'unavailable';
+    message = reason;
+  }
+
+  function enter(status: AuthStatus) {
+    if (status?.configured === true && status.authenticated === true && typeof status.username === 'string' &&
+        status.username.trim() && typeof status.csrf_token === 'string' && status.csrf_token.trim()) {
+      username = status.username;
+      enableInstalledSession(status.csrf_token, expire);
+      loadPreferences();
+    } else if (status?.authenticated === false && typeof status.configured === 'boolean') {
+      enableInstalledSession(null, expire);
+      stage = status.configured ? 'login' : 'setup';
+    } else {
+      unavailable('The server returned an invalid sign-in status.');
+    }
+  }
+
+  async function check() {
+    stage = 'checking';
+    message = '';
+    enableInstalledSession(null, expire);
+    const result = await authStatus();
+    if (result.ok) enter(result.data);
+    else unavailable('Could not check sign-in status. Check your connection and try again.');
+  }
+
+  const byteLength = (text: string) => new TextEncoder().encode(text).length;
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    const setup = stage === 'setup';
+    username = username.trim();
+    if (!username || byteLength(username) > 64 || /\p{Cc}/u.test(username)) {
+      message = 'Use a username of 1 to 64 bytes without control characters.';
+      return;
+    }
+    if (setup && (!setupToken.trim() || byteLength(password) < 12 || byteLength(password) > 256)) {
+      message = 'Enter the setup token and a password of 12 to 256 bytes.';
+      return;
+    }
+    busy = true;
+    message = '';
+    const result = setup
+      ? await setupOwner({ username, password, setup_token: setupToken.trim() })
+      : await signIn({ username, password });
+    password = setupToken = '';
+    busy = false;
+    if (result.ok) enter(result.data);
+    else if (!result.status || result.status >= 500 || result.status === 409) {
+      unavailable('Could not confirm the account state. Check the status before submitting again.');
+    } else {
+      message = result.status === 429 ? 'Too many attempts. Wait before trying again.'
+        : setup ? 'Setup failed. Check the setup token and use a direct localhost connection without a proxy.'
+        : 'Sign-in failed. Check your username and password.';
+    }
+  }
+
+  async function logout() {
+    if (stage !== 'ready') return;
+    ++generation;
+    stage = 'leaving';
+    initialSettings = undefined;
+    username = '';
+    const result = await signOut();
+    if (result.ok && result.data?.authenticated === false) enter(result.data);
+    else if (!result.ok && result.status === 401) message = 'Your session has ended.';
+    else unavailable('Sign-out could not be confirmed. Check the session before leaving this device.');
+  }
+
+  onMount(() => {
+    if (installed) void check();
+    else loadPreferences();
+  });
+</script>
+
+<svelte:head>
+  {#if installed && stage !== 'ready'}
+    <title>{stage === 'setup' ? 'Set up administrator' : 'Sign in'} · hrrdarr</title>
+  {/if}
+</svelte:head>
+
+{#if stage === 'ready' && initialSettings}
+  <App {initialSettings} account={installed ? { username, logout } : undefined} />
+{:else if stage === 'loading'}
+  <p role="status">Loading library preferences…</p>
+  <button type="button" onclick={skipPreferences}>Continue with defaults</button>
+{:else}
+  <main class="access">
+    <section aria-labelledby="access-title">
+      <div class="wordmark">hrrdarr</div>
+      {#if stage === 'checking' || stage === 'leaving'}
+        <h1 id="access-title" role="status">{stage === 'checking' ? 'Checking access…' : 'Signing out…'}</h1>
+      {:else if stage === 'unavailable'}
+        <h1 id="access-title">Check access</h1>
+        <p role="alert">{message}</p>
+        <button type="button" onclick={check}>Check status</button>
+      {:else}
+        {@const setup = stage === 'setup'}
+        <h1 id="access-title">{setup ? 'Set up administrator' : 'Sign in'}</h1>
+        <form onsubmit={submit}>
+          {#if setup}
+            <p id="setup-help">Connect directly to hrrdarr on the server using localhost. Open the owner-only setup file beside your database. For <code>library.db</code>, use <code>library.db.setup</code>.</p>
+            <label>Setup token<input required type="password" autocomplete="off" aria-describedby="setup-help" disabled={busy} bind:value={setupToken} /></label>
+          {/if}
+          <label>{setup ? 'Administrator username' : 'Username'}<input required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={username} /></label>
+          <label>{setup ? 'New password' : 'Password'}
+            <input type="password" required autocomplete={setup ? 'new-password' : 'current-password'} aria-describedby={setup ? 'password-help' : undefined} disabled={busy} bind:value={password} />
+          </label>
+          {#if setup}<small id="password-help">Use 12 to 256 bytes. Some characters use more than one byte.</small>{/if}
+          {#if message}<p role="alert">{message}</p>{/if}
+          <button type="submit" class="primary" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create administrator' : 'Sign in'}</button>
+          {#if setup && message && !busy}<button type="button" onclick={check}>Check setup status</button>{/if}
+        </form>
+      {/if}
+    </section>
+  </main>
+{/if}
+
+<style>
+  .access{display:grid;place-items:center;min-height:100dvh;padding:1.25rem}
+  section{width:min(100%,26rem);min-width:0;padding:clamp(1.25rem,5vw,2rem);background:white;border:1px solid #cbd5de;border-radius:.5rem}
+  .wordmark{font-size:1.35rem;font-weight:800;letter-spacing:-.06em;color:#245ba8}
+  h1{font-size:1.65rem;line-height:1.2;margin:.5rem 0 1.5rem}
+  form,label{display:grid;gap:.4rem;min-width:0}
+  form{gap:1rem}
+  label{font-weight:600}
+  input{width:100%;min-width:0;font-weight:400}
+  p{margin:0;overflow-wrap:anywhere}
+  small{margin-top:-.65rem;color:#455f72}
+  [role="alert"]{color:#9b271e}
+  button{margin-top:.35rem;min-height:2.8rem}
+</style>

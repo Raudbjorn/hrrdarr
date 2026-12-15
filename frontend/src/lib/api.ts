@@ -1,4 +1,5 @@
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
+import type { AuthLogin, AuthSetup, AuthStatus } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
@@ -33,9 +34,39 @@ async function request<T>(path: string, body?: unknown, method?: 'POST' | 'PUT' 
   return send<T>(path, body !== undefined ? { method: method ?? 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : method ? { method } : {}, method, native, timeout);
 }
 
+// Only the installed HTML enables this gate. An expired gate remains in place
+// until the user signs in again. In-flight calls cannot expire a newer session.
+type InstalledSession = { csrf: string | null; expired: () => void };
+let installedSession: InstalledSession | undefined;
+export function enableInstalledSession(csrf: string | null, expired: () => void) {
+  installedSession = { csrf, expired };
+}
+
+export const authStatus = () => request<AuthStatus>('/api/v1/auth/status', undefined, undefined, true);
+export const setupOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/auth/setup', input, 'POST', true);
+export const signIn = (input: AuthLogin) => request<AuthStatus>('/api/v1/auth/login', input, 'POST', true);
+export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
+
 async function send<T>(path: string, init: RequestInit, method: string | undefined, native: boolean, timeout: number): Promise<Result<T>> {
   try {
+    const session = installedSession;
+    const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup';
+    if (session) {
+      if (!session.csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
+      const headers = new Headers(init.headers);
+      // Use the effective method so implicit JSON POSTs, uploads and bodyless
+      // deletes receive the same protection. Never follow a write redirect.
+      if (session.csrf && init.method && init.method !== 'GET' && !publicAuth) {
+        headers.set('X-CSRF-Token', session.csrf);
+      }
+      init = { ...init, headers, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
+    }
     const response = await fetch(path, { signal: AbortSignal.timeout(timeout), ...init });
+    if (response.status === 401 && session && session === installedSession && !publicAuth) {
+      installedSession = { ...session, csrf: null };
+      session.expired();
+      return { ok: false, status: 401, error: 'Your session ended. Sign in again.' };
+    }
     if (method === 'DELETE' && response.status === 204) return { ok: true, data: undefined as T };
     const reader = response.body?.getReader();
     if (!reader) return { ok: false, error: `Empty API response (${response.status}).` };
