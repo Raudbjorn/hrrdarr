@@ -44,6 +44,7 @@ impl ProviderKind {
                     | ProviderSettings::Downloadstation { .. }
                     | ProviderSettings::Rqbit { .. }
                     | ProviderSettings::Hadouken { .. }
+                    | ProviderSettings::Tribler { .. }
                     | ProviderSettings::Flood { .. }
                     | ProviderSettings::Aria2 { .. }
                     | ProviderSettings::Utorrent { .. }
@@ -112,6 +113,7 @@ impl ProviderFilter {
                 | ProviderSettings::Downloadstation { .. }
                 | ProviderSettings::Rqbit { .. }
                 | ProviderSettings::Hadouken { .. }
+                | ProviderSettings::Tribler { .. }
                 | ProviderSettings::Flood { .. }
                 | ProviderSettings::Aria2 { .. }
                 | ProviderSettings::Utorrent { .. }),
@@ -222,6 +224,7 @@ pub enum ProviderImplementation {
     Downloadstation,
     Rqbit,
     Hadouken,
+    Tribler,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "media_type", rename_all = "snake_case")]
@@ -351,6 +354,7 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         | ProviderImplementation::Downloadstation
         | ProviderImplementation::Rqbit
         | ProviderImplementation::Hadouken
+        | ProviderImplementation::Tribler
         | ProviderImplementation::Flood
         | ProviderImplementation::Aria2
         | ProviderImplementation::Utorrent
@@ -714,6 +718,20 @@ pub(super) async fn schema(
                     add_paused: false,
                     tags: vec![],
                     endpoint_hint: "http://hadouken.example:7070".into(),
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::Tribler,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::LabelTorrentClient {
+                    recent_priority: TorrentQueuePriority::Last,
+                    older_priority: TorrentQueuePriority::Last,
+                    add_paused: false,
+                    tags: vec![],
+                    endpoint_hint: "http://tribler.example:20100".into(),
                 },
             },
             ProviderTemplate {

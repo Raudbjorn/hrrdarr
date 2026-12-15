@@ -18,6 +18,7 @@ pub mod rqbit;
 pub mod sabnzbd;
 pub(crate) mod selection;
 pub mod transmission;
+pub mod tribler;
 pub mod usenet_downloadstation;
 mod vuze;
 use crate::{
@@ -693,7 +694,7 @@ pub(crate) enum Protocol {
     Usenet,
 }
 /// Implementations on the shared label-torrent engine, in registry order.
-pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 8] = [
+pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 9] = [
     "deluge",
     "rtorrent",
     "utorrent",
@@ -702,6 +703,7 @@ pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 8] = [
     "downloadstation",
     "rqbit",
     "hadouken",
+    "tribler",
 ];
 impl Protocol {
     pub(crate) fn of_implementation(implementation: &str) -> Option<Self> {
@@ -956,6 +958,14 @@ pub enum ProviderSettings {
         #[serde(deserialize_with = "required_nullable")]
         movies: Option<TorrentLabelScope>,
     },
+    /// Tribler base URL, excluding /api.
+    Tribler {
+        endpoint: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<TorrentLabelScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<TorrentLabelScope>,
+    },
     /// RQBit API base and a dedicated absolute output root.
     Rqbit {
         endpoint: String,
@@ -1010,6 +1020,7 @@ impl ProviderSettings {
             Self::Flood { .. } => "flood",
             Self::Downloadstation { .. } => "downloadstation",
             Self::Hadouken { .. } => "hadouken",
+            Self::Tribler { .. } => "tribler",
             Self::Rqbit { .. } => "rqbit",
             Self::Torrentrss { .. } => "torrentrss",
         }
@@ -1041,6 +1052,7 @@ impl ProviderSettings {
             | Self::Rtorrent { endpoint, .. }
             | Self::Downloadstation { endpoint, .. }
             | Self::Hadouken { endpoint, .. }
+            | Self::Tribler { endpoint, .. }
             | Self::Rqbit { endpoint, .. }
             | Self::Flood { endpoint, .. }
             | Self::Aria2 { endpoint, .. }
@@ -1068,6 +1080,7 @@ impl ProviderSettings {
             | Self::Downloadstation { .. }
             | Self::TorrentBlackhole { .. }
             | Self::Hadouken { .. }
+            | Self::Tribler { .. }
             | Self::Rqbit { .. }
             | Self::Flood { .. }
             | Self::Aria2 { .. }
@@ -1177,6 +1190,7 @@ impl ProviderSettings {
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
             | Self::Hadouken { tv, movies, .. }
+            | Self::Tribler { tv, movies, .. }
             | Self::Rqbit { tv, movies, .. }
             | Self::Flood { tv, movies, .. }
             | Self::Aria2 { tv, movies, .. }
@@ -1223,6 +1237,11 @@ impl ProviderSettings {
                 movies,
             },
             "hadouken" => Self::Hadouken {
+                endpoint,
+                tv,
+                movies,
+            },
+            "tribler" => Self::Tribler {
                 endpoint,
                 tv,
                 movies,
@@ -1278,6 +1297,11 @@ impl ProviderSettings {
                 movies,
             }),
             Self::Hadouken { endpoint, .. } => Some(Self::Hadouken {
+                endpoint: endpoint.clone(),
+                tv,
+                movies,
+            }),
+            Self::Tribler { endpoint, .. } => Some(Self::Tribler {
                 endpoint: endpoint.clone(),
                 tv,
                 movies,
@@ -1556,6 +1580,7 @@ impl ProviderSettings {
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
             | Self::Hadouken { tv, movies, .. }
+            | Self::Tribler { tv, movies, .. }
             | Self::Rqbit { tv, movies, .. }
             | Self::Flood { tv, movies, .. }
             | Self::Aria2 { tv, movies, .. }
@@ -1570,6 +1595,15 @@ impl ProviderSettings {
                             ids: ids.clone(),
                         })
                         .map_err(|_| bad())?;
+                    }
+                    if matches!(self, Self::Tribler { .. })
+                        && (movies.is_some()
+                            || s.add_paused
+                            || s.recent_priority != TorrentQueuePriority::Last
+                            || s.older_priority != TorrentQueuePriority::Last
+                            || matches!(s.category.as_str(), "." | ".."))
+                    {
+                        return Err(bad());
                     }
                     if let Self::Rqbit { download_root, .. } = self
                         && (!rqbit::valid_root(download_root)
@@ -3583,6 +3617,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
         | ProviderSettings::Hadouken { tv, movies, .. }
+        | ProviderSettings::Tribler { tv, movies, .. }
         | ProviderSettings::Rqbit { tv, movies, .. }
         | ProviderSettings::Flood { tv, movies, .. }
         | ProviderSettings::Aria2 { tv, movies, .. }
@@ -3808,6 +3843,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
         | ProviderSettings::Hadouken { tv, movies, .. }
+        | ProviderSettings::Tribler { tv, movies, .. }
         | ProviderSettings::Rqbit { tv, movies, .. }
         | ProviderSettings::Flood { tv, movies, .. }
         | ProviderSettings::Aria2 { tv, movies, .. }
@@ -3957,6 +3993,7 @@ impl HealthConfigurationChanges {
                 | ProviderSettings::Rtorrent { tv, movies, .. }
                 | ProviderSettings::Downloadstation { tv, movies, .. }
                 | ProviderSettings::Hadouken { tv, movies, .. }
+                | ProviderSettings::Tribler { tv, movies, .. }
                 | ProviderSettings::Rqbit { tv, movies, .. }
                 | ProviderSettings::Flood { tv, movies, .. }
                 | ProviderSettings::Aria2 { tv, movies, .. }

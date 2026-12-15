@@ -323,3 +323,10 @@ test('replacement credentials skip disabled feed drafts without clearing them',(
   assert.ok('problem' in trackerCredentials(FEED_INFO,draft,{tv:true,movies:true}));
  }
 });
+
+test('Tribler is eligible only for TV torrent bindings',()=>{
+ const providers=[{id:'tribler',revision:1,enabled:true,settings:{implementation:'tribler',tv:{category:'series'},movies:null}}];
+ assert.equal(clientBinding('tribler',null,providers,'tv','torznab'),'tribler');
+ assert.equal(clientBinding('tribler',null,providers,'movies','torznab'),null);
+ assert.equal(clientBinding('tribler',null,providers,'tv','newznab'),null);
+});

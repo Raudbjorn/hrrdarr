@@ -1,0 +1,230 @@
+//! TV-only Tribler REST transport. A category owns exactly one subdirectory
+//! of the current daemon download root. Never adopt unscoped torrents.
+use super::{
+    Credentials,
+    http::{HttpError, HttpOperation, HttpRequestBody},
+    label_client::{
+        AddReply, AddRequest, MAX_FILES, MAX_LISTED_TORRENTS, RawFile, RawState, RawTorrent, Wire,
+        WireInfo, valid_hash,
+    },
+    qbittorrent::{AddSource, Control, QbitError},
+};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+type Result<T> = std::result::Result<T, QbitError>;
+fn text<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
+    row[key]
+        .as_str()
+        .filter(|v| !v.is_empty() && v.len() <= 4096 && !v.chars().any(char::is_control))
+        .ok_or(QbitError::InvalidResponse)
+}
+fn bytes(row: &Value) -> Result<(u64, u64)> {
+    let size = row["size"].as_u64().ok_or(QbitError::InvalidResponse)?;
+    let progress = row["progress"]
+        .as_f64()
+        .filter(|n| (0.0..=1.0).contains(n))
+        .ok_or(QbitError::InvalidResponse)?;
+    let done = if progress == 1.0 {
+        size
+    } else {
+        ((size as f64 * progress) as u64).min(size.saturating_sub(1))
+    };
+    Ok((size, done))
+}
+pub(crate) struct TriblerWire<'o, 'a> {
+    op: &'o HttpOperation<'a>,
+    base: String,
+    key: String,
+    root: String,
+}
+impl<'o, 'a> TriblerWire<'o, 'a> {
+    pub(crate) fn new(
+        op: &'o HttpOperation<'a>,
+        base: &str,
+        credentials: Option<&Credentials>,
+    ) -> Result<Self> {
+        let Some(Credentials::ApiKey { api_key }) = credentials else {
+            return Err(HttpError::Authentication.into());
+        };
+        if api_key.is_empty() || api_key.chars().any(char::is_control) {
+            return Err(HttpError::Authentication.into());
+        }
+        Ok(Self {
+            op,
+            base: format!("{}/api", base.trim_end_matches('/')),
+            key: api_key.clone(),
+            root: String::new(),
+        })
+    }
+    async fn request(&self, path: &str, body: HttpRequestBody) -> Result<Value> {
+        let response = self
+            .op
+            .request(
+                &format!("{}/{}", self.base, path),
+                &[],
+                &[("X-Api-Key".into(), self.key.clone())],
+                body,
+            )
+            .await?;
+        match response.status {
+            200..=299 => {
+                serde_json::from_slice(&response.body).map_err(|_| QbitError::InvalidResponse)
+            }
+            401 | 403 => Err(HttpError::Authentication.into()),
+            409 => Err(QbitError::ScopeConflict),
+            500..=599 => Err(HttpError::Transport.into()),
+            _ => Err(QbitError::Rejected),
+        }
+    }
+    fn torrent(&self, v: &Value) -> Result<RawTorrent> {
+        let hash = text(v, "infohash")?.to_ascii_lowercase();
+        if !valid_hash(&hash) {
+            return Err(QbitError::InvalidResponse);
+        }
+        let path = text(v, "destination")?.trim_end_matches('/');
+        let label = path
+            .strip_prefix(&self.root)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .filter(|s| super::valid_torrent_label(s) && !matches!(*s, "." | ".."))
+            .unwrap_or("");
+        let (size_bytes, downloaded_bytes) = bytes(v)?;
+        let state = match text(v, "status")? {
+            "WAITING4HASHCHECK" | "HASHCHECKING" => RawState::Checking,
+            "METADATA" => RawState::Metadata,
+            "DOWNLOADING" => RawState::Downloading,
+            "CIRCUITS" | "EXIT_NODES" | "ALLOCATING_DISKSPACE" | "LOADING" => RawState::Queued,
+            "STOPPED_ON_ERROR" => RawState::Error,
+            "SEEDING" => RawState::Seeding,
+            "STOPPED" => RawState::Paused,
+            _ => RawState::Unknown,
+        };
+        Ok(RawTorrent {
+            hash,
+            name: text(v, "name")?.into(),
+            save_path: path.into(),
+            label: label.into(),
+            size_bytes,
+            downloaded_bytes,
+            state,
+            download_rate: v["speed_down"].as_f64().unwrap_or_default() as u64,
+            upload_rate: v["speed_up"].as_f64().unwrap_or_default() as u64,
+            eta_seconds: v["eta"].as_u64(),
+            ratio: v["all_time_ratio"].as_f64().unwrap_or_default(),
+            seeding_seconds: None,
+        })
+    }
+}
+impl Wire for TriblerWire<'_, '_> {
+    fn redact(&self, value: String) -> String {
+        value.replace(&self.key, "[redacted]")
+    }
+    async fn connect(&mut self) -> Result<WireInfo> {
+        let response = self.request("settings", HttpRequestBody::Empty).await?;
+        let root = text(
+            &response["settings"]["libtorrent"]["download_defaults"],
+            "saveas",
+        )?
+        .trim_end_matches('/');
+        if !super::rqbit::valid_root(root) || root.contains(&self.key) {
+            return Err(QbitError::InvalidResponse);
+        }
+        self.root = root.to_string();
+        Ok(WireInfo {
+            version: "REST".into(),
+            default_dir: self.root.clone(),
+            labels_supported: true,
+        })
+    }
+    async fn list(&mut self, _: Option<&str>) -> Result<Vec<RawTorrent>> {
+        let response = self.request("downloads", HttpRequestBody::Empty).await?;
+        let rows = response["downloads"]
+            .as_array()
+            .filter(|a| a.len() <= MAX_LISTED_TORRENTS)
+            .ok_or(QbitError::InvalidResponse)?;
+        let mut seen = BTreeSet::new();
+        rows.iter()
+            .map(|v| {
+                let t = self.torrent(v)?;
+                if !seen.insert(t.hash.clone()) {
+                    return Err(QbitError::InvalidResponse);
+                }
+                Ok(t)
+            })
+            .collect()
+    }
+    async fn get(&mut self, hash: &str) -> Result<Option<RawTorrent>> {
+        Ok(self.list(None).await?.into_iter().find(|t| t.hash == hash))
+    }
+    async fn files(&mut self, hash: &str) -> Result<Vec<RawFile>> {
+        let response = self
+            .request(&format!("downloads/{hash}/files"), HttpRequestBody::Empty)
+            .await?;
+        let files = response["files"]
+            .as_array()
+            .filter(|a| a.len() <= MAX_FILES)
+            .ok_or(QbitError::InvalidResponse)?;
+        files
+            .iter()
+            .map(|v| {
+                let (size_bytes, downloaded_bytes) = bytes(v)?;
+                Ok(RawFile {
+                    path: text(v, "name")?.into(),
+                    size_bytes,
+                    downloaded_bytes,
+                    wanted: v["included"].as_bool().ok_or(QbitError::InvalidResponse)?,
+                })
+            })
+            .collect()
+    }
+    async fn ensure_label(&mut self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    async fn adopt(&mut self, _: &str, _: &str, _: bool) -> Result<()> {
+        Err(QbitError::ScopeConflict)
+    }
+    async fn add(&mut self, r: &AddRequest<'_>) -> Result<AddReply> {
+        let AddSource::Magnet(uri) = r.source else {
+            return Err(QbitError::UnsupportedFeature);
+        };
+        if r.first || r.paused {
+            return Err(QbitError::UnsupportedFeature);
+        }
+        let payload = json!({"uri":uri,"destination":format!("{}/{}",self.root,r.label),"safe_seeding":true,"anon_hops":1});
+        let reply = self
+            .request(
+                "downloads",
+                HttpRequestBody::JsonPut(payload.to_string().into_bytes()),
+            )
+            .await?;
+        if reply["started"] != true
+            || !reply["infohash"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(r.hash))
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(AddReply::Added)
+    }
+    async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
+        let Control::Remove { delete_files } = action else {
+            return Err(QbitError::UnsupportedFeature);
+        };
+        let reply = self
+            .request(
+                &format!("downloads/{hash}"),
+                HttpRequestBody::JsonDelete(
+                    json!({"remove_data":delete_files}).to_string().into_bytes(),
+                ),
+            )
+            .await?;
+        if reply["removed"] != true
+            || !reply["infohash"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(hash))
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(())
+    }
+}

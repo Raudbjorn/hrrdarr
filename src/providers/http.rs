@@ -50,6 +50,8 @@ pub enum HttpRequestBody {
     },
     /// A serialized JSON document POSTed as `application/json` (bounded by [`MAX_JSON_BYTES`]).
     Json(Vec<u8>),
+    JsonPut(Vec<u8>),
+    JsonDelete(Vec<u8>),
     /// A serialized XML-RPC call POSTed as `text/xml` (bounded by [`MAX_JSON_BYTES`]).
     Xml(Vec<u8>),
 }
@@ -334,6 +336,7 @@ impl HttpOperation<'_> {
                     | "authorization"
                     | "apiuser"
                     | "apikey"
+                    | "x-api-key"
                     | SESSION_HEADER
             ) || header_map.contains_key(&name)
                 || value.len() > 4096
@@ -356,7 +359,13 @@ impl HttpOperation<'_> {
             value.set_sensitive(true);
             header_map.insert(name, value);
         }
-        let length_limit = if matches!(body, HttpRequestBody::Json(_) | HttpRequestBody::Xml(_)) {
+        let length_limit = if matches!(
+            body,
+            HttpRequestBody::Json(_)
+                | HttpRequestBody::JsonPut(_)
+                | HttpRequestBody::JsonDelete(_)
+                | HttpRequestBody::Xml(_)
+        ) {
             MAX_JSON_BYTES as u64
         } else {
             MAX_MULTIPART_BYTES
@@ -417,6 +426,21 @@ impl HttpOperation<'_> {
                     form = form.text(name, value);
                 }
                 self.client.client.post(url).multipart(form)
+            }
+            HttpRequestBody::JsonPut(ref bytes) | HttpRequestBody::JsonDelete(ref bytes) => {
+                if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
+                    return Err(HttpError::InvalidRequest);
+                }
+                let method = if matches!(body, HttpRequestBody::JsonPut(_)) {
+                    reqwest::Method::PUT
+                } else {
+                    reqwest::Method::DELETE
+                };
+                self.client
+                    .client
+                    .request(method, url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(bytes.clone())
             }
             HttpRequestBody::Json(bytes) => {
                 if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
