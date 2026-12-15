@@ -282,6 +282,36 @@ fn parse_authority(value: &str) -> Option<(String, Option<u16>)> {
     Some((canonical_host(host)?, port))
 }
 
+fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    }
+}
+
+// Browser origins omit scheme-default ports even when a proxy includes
+// them in the effective authority. Keep the browser host spelling strict:
+// DNS aliases such as a trailing dot are not interchangeable origins.
+fn same_origin(origin: &str, scheme: &str, authority: &str) -> bool {
+    let Some((sender_scheme, sender)) = origin.split_once("://") else {
+        return false;
+    };
+    if sender_scheme != scheme {
+        return false;
+    }
+    let (Some(default), Some((host, port)), Some((sender_host, sender_port))) = (
+        default_port(scheme),
+        parse_authority(authority),
+        parse_authority(sender),
+    ) else {
+        return false;
+    };
+    host == sender_host
+        && port.unwrap_or(default) == sender_port.unwrap_or(default)
+        && sender == format_authority((sender_host, sender_port))
+}
+
 fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
     let mut values = request.headers().get_all(HOST).iter();
     let header = values
@@ -301,11 +331,7 @@ fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
     };
     match (uri, header) {
         (Some(uri), Some(header)) => {
-            let default_port = match request.uri().scheme_str() {
-                Some("http") => Some(80),
-                Some("https") => Some(443),
-                _ => None,
-            };
+            let default_port = request.uri().scheme_str().and_then(default_port);
             if uri.0 != header.0 || uri.1.or(default_port) != header.1.or(default_port) {
                 return None;
             }
@@ -379,7 +405,9 @@ async fn enforce_authority(
         if let Some(origin) = origins.next() {
             let authority = context.authority.as_deref().unwrap_or_default();
             if origins.next().is_some()
-                || origin.as_bytes() != format!("{}://{authority}", context.scheme).as_bytes()
+                || !origin
+                    .to_str()
+                    .is_ok_and(|value| same_origin(value, &context.scheme, authority))
             {
                 return host_error(
                     StatusCode::FORBIDDEN,

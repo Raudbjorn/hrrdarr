@@ -31,7 +31,7 @@ impl Installation {
         fs::copy(env!("CARGO_BIN_EXE_hrrdarr"), root.join("hrrdarr")).unwrap();
         Self(root)
     }
-    fn start(&self, hosts: Option<&str>) -> Server {
+    fn start(&self, hosts: Option<&str>, trust_proxy: bool) -> Server {
         let mut cmd = Command::new(self.0.join("hrrdarr"));
         let log = fs::File::create(self.0.join("startup.log")).unwrap();
         cmd.env_clear()
@@ -43,13 +43,21 @@ impl Installation {
         if let Some(hosts) = hosts {
             cmd.env("HRRDARR_ALLOWED_HOSTS", hosts);
         }
+        if trust_proxy {
+            cmd.env("HRRDARR_TRUSTED_NETWORKS", "127.0.0.1/32");
+        }
         Server(cmd.spawn().unwrap())
     }
     fn log(&self) -> String {
         fs::read_to_string(self.0.join("startup.log")).unwrap()
     }
-    async fn ready(&self, client: &Client, hosts: Option<&str>) -> (Server, String) {
-        let mut server = self.start(hosts);
+    async fn ready(
+        &self,
+        client: &Client,
+        hosts: Option<&str>,
+        trust_proxy: bool,
+    ) -> (Server, String) {
+        let mut server = self.start(hosts, trust_proxy);
         let origin = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 assert!(server.0.try_wait().unwrap().is_none(), "{}", self.log());
@@ -76,7 +84,7 @@ impl Installation {
         (server, origin)
     }
     async fn invalid(&self) {
-        let mut server = self.start(None);
+        let mut server = self.start(None, false);
         tokio::time::timeout(Duration::from_secs(30), async {
             while server.0.try_wait().unwrap().is_none() {
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -104,7 +112,7 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
         .build()
         .unwrap();
     {
-        let (_server, origin) = install.ready(&client, None).await;
+        let (_server, origin) = install.ready(&client, None, false).await;
         assert_eq!(client.get(&origin).send().await.unwrap().status(), 404);
         assert!(install.log().contains("api_only"));
     }
@@ -129,7 +137,7 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
     fs::write(assets.join("debug.js.map"), "private-source").unwrap();
     fs::write(assets.join("library.db"), "private-config").unwrap();
     {
-        let (_server, origin) = install.ready(&client, None).await;
+        let (_server, origin) = install.ready(&client, None, false).await;
         for url in ["/", "/index.html"] {
             let r = client.get(format!("{origin}{url}")).send().await.unwrap();
             assert_eq!(r.status(), 200);
@@ -231,7 +239,7 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
             );
         }
     }
-    let (_server, origin) = install.ready(&client, Some("only.example")).await;
+    let (direct, origin) = install.ready(&client, Some("only.example"), false).await;
     assert_eq!(client.get(&origin).send().await.unwrap().status(), 403);
     assert_eq!(
         client
@@ -243,4 +251,74 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
             .status(),
         200
     );
+    drop(direct);
+    let (_proxy, origin) = install
+        .ready(&client, Some("library.example,other.example,[::1]"), true)
+        .await;
+    // An allowed origin reaches the unknown API route (404). A denied origin
+    // must stop at the mutation guard (403), even for another allowed host.
+    let secure = "library.example:443";
+    let plain = "library.example:80";
+    let browser = "https://library.example";
+    for (scheme, host, sender, allowed) in [
+        ("https", secure, browser, true),
+        ("http", plain, "http://library.example", true),
+        (
+            "https",
+            "library.example",
+            "https://library.example:443",
+            true,
+        ),
+        ("http", "library.example", "http://library.example:80", true),
+        ("https", "[::1]:443", "https://[::1]", true),
+        (
+            "https",
+            "library.example:8443",
+            "https://library.example:8443",
+            true,
+        ),
+        ("https", "library.example:8443", browser, false),
+        (
+            "https",
+            "library.example",
+            "https://library.example:80",
+            false,
+        ),
+        ("http", secure, "http://library.example", false),
+        ("https", secure, "http://library.example:443", false),
+        ("https", secure, "https://other.example", false),
+        ("https", secure, "https://library.example.", false),
+        ("https", secure, "https://library.example/", false),
+        ("https", secure, "https://library.example:65536", false),
+    ] {
+        let res = client
+            .post(format!("{origin}/api/unknown"))
+            .header("x-forwarded-for", "192.0.2.1")
+            .header("x-forwarded-host", host)
+            .header("x-forwarded-proto", scheme)
+            .header(ORIGIN, sender)
+            .send()
+            .await
+            .unwrap();
+        let expected = if allowed {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(res.status(), expected, "{scheme}://{host} from {sender}");
+        if !allowed {
+            let body: serde_json::Value =
+                serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+            assert_eq!(body["error"]["code"], "origin_not_allowed");
+        }
+    }
+    let duplicate = client
+        .post(format!("{origin}/api/unknown"))
+        .header(HOST, "library.example:80")
+        .header(ORIGIN, "http://library.example")
+        .header(ORIGIN, "http://library.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::FORBIDDEN);
 }
