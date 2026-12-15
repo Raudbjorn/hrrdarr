@@ -98,7 +98,17 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     for row in rows {
         let id = id_of(row.get("tmdbId").or_else(|| row.get("TmdbId")))?
             .ok_or(FetchError::InvalidResponse)?;
+        // The list title is also the input to the permanent movie folder.
+        // A chart position can belong to a different movie on the next sync.
+        let title = title_of(row.get("title").or_else(|| row.get("Title")));
+        let (title, year) = if title.is_empty() {
+            (format!("TMDb {id}"), None)
+        } else {
+            (title, year_of(row.get("year").or_else(|| row.get("Year")))?)
+        };
         items.push(ListItem {
+            title,
+            year,
             tmdb_id: Some(id),
             ..Default::default()
         });

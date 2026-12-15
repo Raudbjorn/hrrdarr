@@ -1869,3 +1869,55 @@ async fn saved_list_credentials_stay_bound_to_their_account_or_peer() {
         assert!(!updated.to_string().contains("fixture_key"));
     }
 }
+
+#[tokio::test]
+async fn hosted_movie_destinations_survive_chart_reordering() {
+    for (provider, route) in [
+        ("imdb_hosted", "/v1/list/imdb/popular"),
+        ("stevenlu_hosted", "/v1/list/stevenlu"),
+    ] {
+        let h = Harness::new().await;
+        for (id, title) in [(71, "First"), (72, "Second"), (73, "Third")] {
+            h.meta.movie(id, title, Some(2023), None);
+        }
+        let list = h
+            .create(h.input(
+                "Chart",
+                provider,
+                "movies",
+                if provider == "imdb_hosted" {
+                    json!({"list_id":"popular"})
+                } else {
+                    json!({})
+                },
+            ))
+            .await;
+        h.feed.json(route, json!([{"tmdbId":71}]));
+        assert_eq!(h.sync(&list).await["added"], 1);
+        // The new first movie must not target the previous first movie's folder.
+        h.feed.json(
+            route,
+            json!([{"TmdbId":72},{"tmdbId":71},{"tmdbId":73,"title":"Third","year":2023}]),
+        );
+        let run = h.sync(&list).await;
+        assert_eq!(run["added"], 2, "{provider} {run}");
+        assert_eq!(h.sync(&list).await["added"], 0);
+        assert_eq!(h.count("SELECT count(*) FROM series").await, 0);
+        let db = h.db.connect().await.unwrap();
+        for (id, folder) in [(71, "TMDb 71"), (72, "TMDb 72"), (73, "Third (2023)")] {
+            let mut rows = db
+                .query(
+                    "SELECT m.path FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?",
+                    [id],
+                )
+                .await
+                .unwrap();
+            let path: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+            assert_eq!(
+                std::path::Path::new(&path),
+                h.dir.join("movies").join(folder),
+                "{provider} {id}"
+            );
+        }
+    }
+}
