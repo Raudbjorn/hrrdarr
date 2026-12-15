@@ -222,8 +222,8 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
         .next()
         .await?
         .ok_or_else(bad)?;
-    // Revalidate the captured failure policy before dispatch, selection and grab.
-    if !stored.get::<bool>(1)? {
+    // A policy edit can stop a pending grab, but cannot revoke an observed receipt.
+    if command.selected_candidate_status.as_deref() != Some("observed") && !stored.get::<bool>(1)? {
         return Err(Error(StatusCode::CONFLICT, "provider_changed"));
     }
     if (stored.get::<bool>(2)? && !super::failures::eligible(c, &command.target, now()?).await?)

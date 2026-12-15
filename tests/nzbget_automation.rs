@@ -854,6 +854,17 @@ async fn nzbget_failed_par_replays_once_and_imports_distinct_alternates() {
         }
     }
     assert_eq!(count(&app.db, observed).await, 4);
+    // Retry settings authorize a new submission, not import of an already observed one.
+    for media in ["tv", "movies"] {
+        let path = format!("/api/v1/download-processing/failure-policies/{client}/{media}");
+        let (code, v) = request(
+            &app.base,
+            "PUT",
+            &path,
+            json!({"provider_revision":app.sab["revision"],"revision":1,"blocklist":media=="tv","retry":false}),
+        ).await;
+        assert_eq!(code, 200, "{v}");
+    }
     refresh_both(&app).await;
     for _ in 0..64 {
         driver.step().await.unwrap();

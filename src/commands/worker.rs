@@ -119,7 +119,14 @@ impl Driver {
     /// iteration failed or timed out and its storage recovery already ran, as in the loop.
     pub async fn step(&self) -> std::result::Result<bool, IterationFailed> {
         let mut renames = self.gate.lock().await;
-        iteration(&self.db, &self.client, &self.metadata, &mut renames).await
+        // Nested scan and replacement scenarios otherwise exhaust the default test stack.
+        Box::pin(iteration(
+            &self.db,
+            &self.client,
+            &self.metadata,
+            &mut renames,
+        ))
+        .await
     }
 }
 

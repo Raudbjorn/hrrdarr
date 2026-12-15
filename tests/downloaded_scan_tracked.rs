@@ -864,8 +864,7 @@ impl Upgrade {
                 {
                     return command;
                 }
-                // Keep the worker future off the default test stack when nested in scan and offer.
-                if !Box::pin(self.driver.step()).await.unwrap() {
+                if !self.driver.step().await.unwrap() {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
