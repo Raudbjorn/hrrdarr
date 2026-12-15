@@ -628,7 +628,7 @@ pub(crate) fn hash(file: &mut File) -> Result<String> {
     file.rewind().map_err(io)?;
     Ok(digest)
 }
-fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<String> {
+fn stream(source: &mut impl Read, mut destination: Option<&mut File>) -> Result<String> {
     let started = Instant::now();
     let mut digest = Context::new(&SHA256);
     let mut buffer = vec![0u8; 1024 * 1024];
@@ -640,6 +640,16 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
                 "Transfer time budget exceeded; source is retained",
             ));
         }
+        if destination.is_none()
+            && super::WORKER_HASH
+                .try_with(|tx| tx.is_closed())
+                .unwrap_or(false)
+        {
+            return Err(Error::conflict(
+                "verification_cancelled",
+                "File verification interrupted",
+            ));
+        }
         let n = source.read(&mut buffer).map_err(|e| {
             if destination.is_some() {
                 io(e).at(PathRole::Source)
@@ -647,6 +657,17 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
                 io(e)
             }
         })?;
+        // On shutdown an abandoned verifier must release its permit after the current read.
+        if destination.is_none()
+            && super::WORKER_HASH
+                .try_with(|tx| tx.send(()).is_err())
+                .unwrap_or(false)
+        {
+            return Err(Error::conflict(
+                "verification_cancelled",
+                "File verification interrupted",
+            ));
+        }
         if n == 0 {
             break;
         }
@@ -659,17 +680,6 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
             });
         }
         digest.update(&buffer[..n]);
-        // On shutdown an abandoned verifier must release its permit after the current read.
-        if destination.is_none()
-            && super::WORKER_HASH
-                .try_with(|tx| tx.send(()).is_err())
-                .unwrap_or(false)
-        {
-            return Err(Error::conflict(
-                "verification_cancelled",
-                "File verification interrupted",
-            ));
-        }
         if let Some(d) = destination.as_mut() {
             d.write_all(&buffer[..n])
                 .map_err(|e| io(e).at(PathRole::Stage))?;
@@ -684,6 +694,33 @@ fn stream(source: &mut File, mut destination: Option<&mut File>) -> Result<Strin
 }
 
 /// Immutable original-file evidence for an owned replacement. Recovery artifacts are retained.
+#[test]
+fn abandoned_verification_stops_before_read_and_at_eof() {
+    struct CancelAtEof(Option<tokio::sync::watch::Receiver<()>>);
+    impl Read for CancelAtEof {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            // Simulate worker timeout while the last filesystem read is blocked.
+            drop(
+                self.0
+                    .take()
+                    .expect("cancelled verifier must not start another read"),
+            );
+            Ok(0)
+        }
+    }
+    for before in [false, true] {
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let mut source = CancelAtEof(Some(rx));
+        if before {
+            drop(source.0.take());
+        }
+        let err = super::WORKER_HASH
+            .sync_scope(tx, || stream(&mut source, None))
+            .unwrap_err();
+        assert_eq!(err.code(), "verification_cancelled");
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct OldFile {
     pub version: u8,
