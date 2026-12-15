@@ -649,6 +649,7 @@ pub(super) async fn evaluate(
             "qbittorrent"
                 | "sabnzbd"
                 | "transmission"
+                | "vuze"
                 | "nzbget"
                 | "deluge"
                 | "rtorrent"

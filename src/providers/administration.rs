@@ -34,6 +34,7 @@ impl ProviderKind {
                     | ProviderSettings::Sabnzbd { .. }
                     | ProviderSettings::Nzbget { .. }
                     | ProviderSettings::Transmission { .. }
+                    | ProviderSettings::Vuze { .. }
                     | ProviderSettings::Deluge { .. }
                     | ProviderSettings::Rtorrent { .. }
                     | ProviderSettings::Downloadstation { .. }
@@ -95,6 +96,7 @@ impl ProviderFilter {
                 | ProviderSettings::Sabnzbd { .. }
                 | ProviderSettings::Nzbget { .. }
                 | ProviderSettings::Transmission { .. }
+                | ProviderSettings::Vuze { .. }
                 | ProviderSettings::Deluge { .. }
                 | ProviderSettings::Rtorrent { .. }
                 | ProviderSettings::Downloadstation { .. }
@@ -190,6 +192,7 @@ pub enum ProviderImplementation {
     Torrentpotato,
     Torznab,
     Transmission,
+    Vuze,
     Deluge,
     Rtorrent,
     Utorrent,
@@ -306,6 +309,7 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         | ProviderImplementation::Sabnzbd
         | ProviderImplementation::Nzbget
         | ProviderImplementation::Transmission
+        | ProviderImplementation::Vuze
         | ProviderImplementation::Nyaa
         | ProviderImplementation::Fanzub
         | ProviderImplementation::Iptorrents
@@ -530,6 +534,20 @@ pub(super) async fn schema(
                     add_paused: false,
                     tags: vec![],
                     endpoint_hint: "http://transmission.example:9091/transmission".into(),
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::Vuze,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::TransmissionClient {
+                    recent_priority: TorrentQueuePriority::Last,
+                    older_priority: TorrentQueuePriority::Last,
+                    add_paused: false,
+                    tags: vec![],
+                    endpoint_hint: "http://vuze.example:9091/transmission".into(),
                 },
             },
             // The label has no safe default on a shared client; the user names each domain's label.

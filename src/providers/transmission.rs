@@ -148,7 +148,8 @@ impl PreparedTorrent {
 fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<&TransmissionScope> {
     settings.validate().map_err(|_| QbitError::InvalidRequest)?;
     match settings {
-        ProviderSettings::Transmission { tv, movies, .. } => match domain {
+        ProviderSettings::Transmission { tv, movies, .. }
+        | ProviderSettings::Vuze { tv, movies, .. } => match domain {
             MediaDomain::Tv => tv.as_ref(),
             MediaDomain::Movies => movies.as_ref(),
         }
@@ -159,7 +160,9 @@ fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<&Transmissi
 /// Eligibility tags do not change remote submission behaviour; exclude them like qBittorrent.
 pub(crate) fn settings_fingerprint(settings: &ProviderSettings) -> Result<String> {
     let mut settings = settings.clone();
-    if let ProviderSettings::Transmission { tv, movies, .. } = &mut settings {
+    if let ProviderSettings::Transmission { tv, movies, .. }
+    | ProviderSettings::Vuze { tv, movies, .. } = &mut settings
+    {
         for scope in tv.iter_mut().chain(movies.iter_mut()) {
             scope.tags = None;
         }
@@ -222,6 +225,7 @@ fn rooted(path: &str) -> bool {
 }
 
 struct Rpc<'o, 'a> {
+    vuze: bool,
     operation: &'o HttpOperation<'a>,
     url: String,
     authorization: Option<String>,
@@ -236,7 +240,9 @@ impl<'o, 'a> Rpc<'o, 'a> {
         settings: &ProviderSettings,
         credentials: Option<&Credentials>,
     ) -> Result<Self> {
-        let ProviderSettings::Transmission { endpoint, .. } = settings else {
+        let (ProviderSettings::Transmission { endpoint, .. }
+        | ProviderSettings::Vuze { endpoint, .. }) = settings
+        else {
             return Err(QbitError::ScopeConflict);
         };
         let (authorization, secrets) = match credentials {
@@ -266,6 +272,7 @@ impl<'o, 'a> Rpc<'o, 'a> {
         let path = format!("{}/rpc", url.path().trim_end_matches('/'));
         url.set_path(&path);
         Ok(Self {
+            vuze: matches!(settings, ProviderSettings::Vuze { .. }),
             operation,
             url: url.into(),
             authorization,
@@ -387,6 +394,7 @@ impl<'o, 'a> Rpc<'o, 'a> {
             Some(_) => return Err(QbitError::InvalidResponse),
         };
         Ok(Session {
+            vuze: self.vuze,
             rpc_version,
             version: self.redact(version),
             download_dir,
@@ -421,6 +429,7 @@ fn optional_bool(value: &Value, key: &str) -> Result<Option<bool>> {
     }
 }
 struct Session {
+    vuze: bool,
     rpc_version: u64,
     version: String,
     download_dir: String,
@@ -429,11 +438,11 @@ struct Session {
 }
 impl Session {
     fn labels_supported(&self) -> bool {
-        self.rpc_version >= LABELS_RPC_VERSION
+        !self.vuze && self.rpc_version >= LABELS_RPC_VERSION
     }
     fn fields(&self, base: &[&'static str]) -> Vec<&'static str> {
         let mut fields = base.to_vec();
-        if self.rpc_version >= LABEL_FIELD_RPC_VERSION {
+        if !self.vuze && self.rpc_version >= LABEL_FIELD_RPC_VERSION {
             fields.push("labels");
         }
         fields
@@ -491,7 +500,9 @@ impl Owners {
         settings: &ProviderSettings,
         session: &Session,
     ) -> std::result::Result<Self, TransmissionTestFailure> {
-        let ProviderSettings::Transmission { tv, movies, .. } = settings else {
+        let (ProviderSettings::Transmission { tv, movies, .. }
+        | ProviderSettings::Vuze { tv, movies, .. }) = settings
+        else {
             return Err(QbitError::ScopeConflict.into());
         };
         let tv = tv.as_ref().map(|s| owner(s, session)).transpose()?;
@@ -805,7 +816,9 @@ pub async fn test_connection(
     credentials: Option<&Credentials>,
 ) -> std::result::Result<TransmissionTest, TransmissionTestFailure> {
     settings.validate().map_err(|_| QbitError::InvalidRequest)?;
-    let ProviderSettings::Transmission { tv, movies, .. } = settings else {
+    let (ProviderSettings::Transmission { tv, movies, .. }
+    | ProviderSettings::Vuze { tv, movies, .. }) = settings
+    else {
         return Err(QbitError::ScopeConflict.into());
     };
     let mut rpc = Rpc::new(operation, settings, credentials)?;
@@ -1204,7 +1217,17 @@ pub async fn details(
             // The private import path keeps the original remote name: the receipt evaluation and
             // the source-file lookup join it to `save_path`. Redaction belongs to the public
             // projections, exactly as in the qBittorrent client.
-            name: name.to_owned(),
+            name: if rpc.vuze {
+                super::vuze::relative_file(
+                    &save_path,
+                    text(&torrent, "name", 1024)?,
+                    name,
+                    files.len(),
+                )?
+                .to_owned()
+            } else {
+                name.to_owned()
+            },
             size_bytes: length,
             progress: if length == 0 {
                 1.0
