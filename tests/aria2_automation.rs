@@ -365,7 +365,7 @@ async fn request_with_timeout(
                 built.as_millis(),
                 e.is_timeout(),
                 e.is_connect(),
-                stall_watchdog::report()
+                stall_watchdog::report(Some(started))
             )
         });
     let status = response.status().as_u16();
@@ -376,7 +376,7 @@ async fn request_with_timeout(
             started.elapsed().as_millis(),
             headers.as_millis(),
             e.is_timeout(),
-            stall_watchdog::report()
+            stall_watchdog::report(Some(started))
         )
     });
     stall_watchdog::note_client_call(
@@ -602,8 +602,10 @@ async fn wait_candidate(
     let started = tokio::time::Instant::now();
     let deadline = started + budget;
     let mut items = Vec::new();
+    let mut timed_out_poll = None;
     // Keep the last completed response if the overall deadline cuts off a final poll.
     while tokio::time::Instant::now() < deadline {
+        let poll = std::time::Instant::now();
         let request = request_with_timeout(
             &app.base,
             "GET",
@@ -611,10 +613,16 @@ async fn wait_candidate(
             Value::Null,
             request_timeout,
         );
-        let Ok((_, response)) = tokio::time::timeout_at(deadline, request).await else {
+        let Ok((code, response)) = tokio::time::timeout_at(deadline, request).await else {
+            timed_out_poll = Some(poll);
             break;
         };
-        items = response["items"].as_array().cloned().unwrap_or_default();
+        // An API failure is not an empty page that a later successful poll can erase.
+        assert_eq!(code, 200, "{what}: {}", stall_watchdog::report(Some(poll)));
+        items = response["items"]
+            .as_array()
+            .expect("candidate list requires an items array")
+            .clone();
         if started.elapsed() >= budget {
             break;
         }
@@ -632,15 +640,15 @@ async fn wait_candidate(
         .map(|i| format!("{}/{}", i["status"], i["error_code"]))
         .collect();
     let elapsed = started.elapsed();
+    let diagnostics = stall_watchdog::report(timed_out_poll);
     let commands = tokio::time::timeout(REQUEST_TIMEOUT, command_states(&app.db))
         .await
         .unwrap_or_else(|_| "state read timed out".into());
     panic!(
-        "{what}: no candidate in {wanted:?} after {} ms; candidates=[{}]; commands={commands}; adds={}; {}",
+        "{what}: no candidate in {wanted:?} after {} ms; candidates=[{}]; commands={commands}; adds={}; {diagnostics}",
         elapsed.as_millis(),
         seen.join(","),
         app.state.adds.lock().unwrap().len(),
-        stall_watchdog::report()
     );
 }
 async fn wait_command(base: &str, id: &Value, status: &str) -> Value {
@@ -850,6 +858,20 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     let _serial = SERIAL.lock().await;
     let app = app_with("lost", false).await;
     let base = &app.base;
+    // Only reconciliation should rediscover the torrent. Scheduled listings share the same mock.
+    let schedules = "/api/v1/download-refresh/schedules";
+    let (code, current) = request(base, "GET", schedules, Value::Null).await;
+    assert_eq!(code, 200);
+    for schedule in current.as_array().unwrap() {
+        let (code, _) = request(
+            base,
+            "DELETE",
+            schedules,
+            json!({"target": schedule["target"], "revision": schedule["revision"]}),
+        )
+        .await;
+        assert_eq!(code, 204);
+    }
     app.state.lose_add_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.aria2, "movies")).await;
     assert_eq!(code, 202, "{command}");
@@ -871,6 +893,15 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     assert_eq!(receipt["error_code"], "presence_unconfirmed");
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
+    // The mock marks a transfer complete only when Aria2 lists it after the lost reply.
+    assert!(
+        app.state
+            .downloads
+            .lock()
+            .unwrap()
+            .first()
+            .is_some_and(|d| d.complete && d.hash == MOVIE_HASH)
+    );
     app.state.lose_add_response.store(false, Ordering::SeqCst);
     let (code, again) = enqueue(base, target(&app.indexer, &app.aria2, "movies")).await;
     assert_eq!(code, 202, "{again}");
@@ -881,6 +912,15 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
         "retry after a lost response must not double-submit"
     );
     runtime.shutdown().await;
+    assert_eq!(
+        count(
+            &app.db,
+            "SELECT count(*) FROM commands WHERE name='refresh_downloads'"
+        )
+        .await,
+        0,
+        "refreshes must not help reconciliation"
+    );
 }
 
 #[tokio::test]
