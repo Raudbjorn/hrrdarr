@@ -21,7 +21,9 @@ A shared episode file contributes one file and one size, not one per episode.
 
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular
-season. RSS and search on add can acquire that episode if the series is monitored.
+season. RSS can acquire that episode if the series is monitored. When adding a
+series here, you can open release search for review. Import lists can search
+automatically on add, but their monitoring options do not include Pilot.
 The season stays off, so refresh leaves newly discovered siblings off too.
 Future includes undated episodes and
 keeps the last regular season open for continuing or upcoming shows. Recent

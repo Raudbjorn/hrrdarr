@@ -3,7 +3,7 @@
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,loading,locked,presetLocked,selected,onselect,onload,onmonitor,query=$bindable(),sort=$bindable(),descending=$bindable()}:{
+  let {domain,page,loading,locked:parentLocked,presetLocked,selected,onselect,onload,onmonitor,query=$bindable(),sort=$bindable(),descending=$bindable()}:{
     domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
     onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
     query:string;sort:'title'|'year'|'added';descending:boolean;
@@ -15,7 +15,15 @@
   const ids=$derived(checked.filter(id=>page?.items.some(item=>item.id===id)));
   function load(offset=0) {checked=[];onload(offset);}
   let preset=$state<EpisodeMonitoringPreset | ''>('');
-  async function monitor(patch:LibraryPatch){if(ids.length && await onmonitor(ids,patch)){checked=[];preset='';}}
+  let pending=$state(false);
+  const locked=$derived(parentLocked||pending);
+  async function monitor(patch:LibraryPatch){
+    if(locked || !ids.length)return;
+    pending=true;
+    try {
+      if(await onmonitor(ids,patch)){checked=[];preset='';}
+    } finally {pending=false;}
+  }
 </script>
 
 <aside aria-label="Library collection" aria-busy={loading}>

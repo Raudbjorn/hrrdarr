@@ -35,6 +35,32 @@ try {
   await button('Unmonitor selected').click();
   await page.getByText('Updated monitoring for 2 selected titles.', {exact:true}).waitFor();
   assert.ok(await season.isVisible(), 'a bulk response omits season detail');
+  // Pause the write and the subsequent detail read independently. Neither may erase a new draft.
+  await page.getByText('Library settings',{exact:true}).click();
+  await page.getByLabel('Select Zebra',{exact:true}).check();
+  const preset=page.getByLabel('Episode monitoring');
+  await preset.selectOption('none');
+  function holdRequest(pattern) {
+    const gate=Promise.withResolvers();
+    const started=page.waitForRequest(pattern);
+    const installed=page.route(pattern,async route=>{await gate.promise; await route.continue();},{times:1});
+    return {started,installed,resume:gate.resolve};
+  }
+  const write=holdRequest('**/api/v1/tv/series/editor');
+  await write.installed;
+  await button('Apply episode monitoring').click();
+  await write.started;
+  assert.ok(await page.getByLabel('Series type',{exact:true}).isDisabled(),'settings locked until the preset is saved');
+  const read=holdRequest(/\/api\/v1\/tv\/series\/\d+$/);
+  await read.installed;
+  write.resume();
+  await read.started;
+  assert.ok(await page.getByLabel('Select Alpine',{exact:true}).isDisabled(),'a pending detail read must not consume a new selection');
+  assert.ok(await preset.isDisabled(),'a pending detail read must not clear a new preset');
+  read.resume();
+  await button('Season 1: unmonitored').waitFor();
+  await preset.waitFor({state:'hidden'});
+  assert.ok(await page.getByLabel('Select Alpine',{exact:true}).isEnabled());
   // Hold one profile page while the operator requests a newer copy.
   let release, requested;
   const firstPage = new Promise(resolve => { requested=resolve; });
