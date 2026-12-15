@@ -14,6 +14,7 @@ pub mod qbittorrent;
 pub mod sabnzbd;
 pub(crate) mod selection;
 pub mod transmission;
+mod vuze;
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
     db::Database,
@@ -698,7 +699,9 @@ pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 6] = [
 impl Protocol {
     pub(crate) fn of_implementation(implementation: &str) -> Option<Self> {
         match implementation {
-            "torznab" | "torrentrss" | "qbittorrent" | "transmission" => Some(Self::Torrent),
+            "torznab" | "torrentrss" | "qbittorrent" | "transmission" | "vuze" => {
+                Some(Self::Torrent)
+            }
             label if LABEL_IMPLEMENTATIONS.contains(&label) => Some(Self::Torrent),
             "newznab" | "sabnzbd" | "nzbget" | "fanzub" => Some(Self::Usenet),
             tracker if TrackerKind::from_name(tracker).is_some() => Some(Self::Torrent),
@@ -750,6 +753,14 @@ pub enum ProviderSettings {
     /// Endpoint is the Transmission web base: scheme (SSL), host, port and URL base (default
     /// `/transmission`); the RPC is `<endpoint>/rpc`.
     Transmission {
+        endpoint: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<TransmissionScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<TransmissionScope>,
+    },
+    /// Vuze with the Transmission-compatible RPC plugin. Placement always uses paths.
+    Vuze {
         endpoint: String,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<TransmissionScope>,
@@ -908,6 +919,7 @@ impl ProviderSettings {
             Self::Qbittorrent { .. } => "qbittorrent",
             Self::Sabnzbd { .. } => "sabnzbd",
             Self::Nzbget { .. } => "nzbget",
+            Self::Vuze { .. } => "vuze",
             Self::Transmission { .. } => "transmission",
             Self::Nyaa { .. } => "nyaa",
             Self::Fanzub { .. } => "fanzub",
@@ -935,6 +947,7 @@ impl ProviderSettings {
             | Self::Sabnzbd { endpoint, .. }
             | Self::Nzbget { endpoint, .. }
             | Self::Transmission { endpoint, .. }
+            | Self::Vuze { endpoint, .. }
             | Self::Nyaa { endpoint, .. }
             | Self::Fanzub { endpoint, .. }
             | Self::Iptorrents { endpoint, .. }
@@ -967,6 +980,7 @@ impl ProviderSettings {
             | Self::Torrentpotato { .. }
             | Self::Qbittorrent { .. }
             | Self::Transmission { .. }
+            | Self::Vuze { .. }
             | Self::Deluge { .. }
             | Self::Rtorrent { .. }
             | Self::Downloadstation { .. }
@@ -986,6 +1000,7 @@ impl ProviderSettings {
                 | Self::Sabnzbd { .. }
                 | Self::Nzbget { .. }
                 | Self::Transmission { .. }
+                | Self::Vuze { .. }
         ) || self.is_label_torrent()
     }
     /// The tracker kind and its TV/movie scopes (one arm per tracker of the indexer-breadth family).
@@ -1189,8 +1204,13 @@ impl ProviderSettings {
             (Self::Sabnzbd { movies, .. }, MediaDomain::Movies) => movies.is_some(),
             (Self::Nzbget { tv, .. }, MediaDomain::Tv) => tv.is_some(),
             (Self::Nzbget { movies, .. }, MediaDomain::Movies) => movies.is_some(),
-            (Self::Transmission { tv, .. }, MediaDomain::Tv) => tv.is_some(),
-            (Self::Transmission { movies, .. }, MediaDomain::Movies) => movies.is_some(),
+            (Self::Transmission { tv, .. } | Self::Vuze { tv, .. }, MediaDomain::Tv) => {
+                tv.is_some()
+            }
+            (
+                Self::Transmission { movies, .. } | Self::Vuze { movies, .. },
+                MediaDomain::Movies,
+            ) => movies.is_some(),
             _ => self.label_scope(domain).is_some(),
         }
     }
@@ -1414,7 +1434,7 @@ impl ProviderSettings {
                     }
                 }
             }
-            Self::Transmission { tv, movies, .. } => {
+            Self::Transmission { tv, movies, .. } | Self::Vuze { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
                     return Err(bad());
                 }
@@ -2087,7 +2107,7 @@ impl RefreshClient {
                     )
                     .await
                 }
-                ProviderSettings::Transmission { .. } => {
+                ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. } => {
                     transmission::client_status_snapshot(
                         &operation,
                         &provider.settings,
@@ -2198,16 +2218,18 @@ impl RefreshClient {
                 .await
                 .map(download::DownloadDetails::from)
                 .map_err(|e| refresh_error(qbit_error(e).0)),
-                ProviderSettings::Transmission { .. } => transmission::details(
-                    &operation,
-                    &provider.settings,
-                    credentials.as_ref(),
-                    target,
-                    remote_id,
-                )
-                .await
-                .map(download::DownloadDetails::from)
-                .map_err(|e| refresh_error(qbit_error(e).0)),
+                ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. } => {
+                    transmission::details(
+                        &operation,
+                        &provider.settings,
+                        credentials.as_ref(),
+                        target,
+                        remote_id,
+                    )
+                    .await
+                    .map(download::DownloadDetails::from)
+                    .map_err(|e| refresh_error(qbit_error(e).0))
+                }
                 _ => qbittorrent::details(
                     &operation,
                     &provider.settings,
@@ -2335,7 +2357,10 @@ impl RefreshClient {
                     .map(download::PreparedSubmission::Label)
                 }
                 download::ReleaseSource::Torrent { source, options }
-                    if matches!(provider.settings, ProviderSettings::Transmission { .. }) =>
+                    if matches!(
+                        provider.settings,
+                        ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. }
+                    ) =>
                 {
                     transmission::prepare(
                         &operation,
@@ -2475,7 +2500,7 @@ impl RefreshClient {
                     .await
                 }
                 (
-                    ProviderSettings::Transmission { .. },
+                    ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. },
                     download::PreparedSubmission::Transmission(prepared),
                 ) => {
                     transmission::submit_classified(
@@ -2579,7 +2604,7 @@ impl RefreshClient {
                     )
                     .await
                 }
-                ProviderSettings::Transmission { .. } => {
+                ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. } => {
                     transmission::reconcile(
                         &operation,
                         &provider.settings,
@@ -2766,7 +2791,7 @@ async fn refresh_items(
         settings if settings.is_label_torrent() => {
             label_client::refresh_pages(operation, settings, credentials, domain).await
         }
-        ProviderSettings::Transmission { .. } => {
+        ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. } => {
             transmission::refresh_pages(operation, settings, credentials, domain).await
         }
         _ => qbittorrent::refresh_pages(operation, settings, credentials, domain).await,
@@ -2963,7 +2988,7 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             } else {
                 movie_tracker = Some(item)
             }
-        } else if implementation == "transmission" {
+        } else if matches!(implementation, "transmission" | "vuze") {
             let directory: Option<String> = conn
                 .query(
                     "SELECT directory FROM provider_scope_directories WHERE provider_id=? AND media_type=?",
@@ -3137,6 +3162,11 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             tv: tv_torrent,
             movies: movie_torrent,
         },
+        "vuze" => ProviderSettings::Vuze {
+            endpoint,
+            tv: tv_torrent,
+            movies: movie_torrent,
+        },
         _ if tracker_kind.is_some() => ProviderSettings::from_tracker_parts(
             tracker_kind.ok_or_else(corrupt)?,
             endpoint,
@@ -3205,7 +3235,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             ("tv", tv.as_ref().map(|s| &s.tags)),
             ("movies", movies.as_ref().map(|s| &s.tags)),
         ],
-        ProviderSettings::Transmission { tv, movies, .. } => [
+        ProviderSettings::Transmission { tv, movies, .. }
+        | ProviderSettings::Vuze { tv, movies, .. } => [
             ("tv", tv.as_ref().map(|s| &s.tags)),
             ("movies", movies.as_ref().map(|s| &s.tags)),
         ],
@@ -3384,7 +3415,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
                 conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state) VALUES(?,?,?,?,?,?,?)",params![id,implementation,domain,s.category.clone(),s.recent_priority.wire(),s.older_priority.wire(),state]).await?;
             }
         }
-        ProviderSettings::Transmission { tv, movies, .. } => {
+        ProviderSettings::Transmission { tv, movies, .. }
+        | ProviderSettings::Vuze { tv, movies, .. } => {
             for (domain, s) in tv
                 .iter()
                 .map(|s| ("tv", s))
@@ -3506,7 +3538,8 @@ impl HealthConfigurationChanges {
                     client = true;
                     (&mut self.clients, tv.is_some(), movies.is_some())
                 }
-                ProviderSettings::Transmission { tv, movies, .. } => {
+                ProviderSettings::Transmission { tv, movies, .. }
+                | ProviderSettings::Vuze { tv, movies, .. } => {
                     client = true;
                     (&mut self.clients, tv.is_some(), movies.is_some())
                 }
@@ -4277,7 +4310,10 @@ async fn probe(
             .await
             .map(ProviderTestOutcome::LabelClient)
             .map_err(label_test_error)
-    } else if matches!(settings, ProviderSettings::Transmission { .. }) {
+    } else if matches!(
+        settings,
+        ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. }
+    ) {
         transmission::test_connection(operation, settings, credentials.as_ref())
             .await
             .map(ProviderTestOutcome::TorrentClient)
@@ -4428,7 +4464,10 @@ async fn run_test(
                     None,
                     observation,
                 )
-            } else if matches!(provider.settings, ProviderSettings::Transmission { .. }) {
+            } else if matches!(
+                provider.settings,
+                ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. }
+            ) {
                 let result = transmission::test_connection(
                     &operation,
                     &provider.settings,
@@ -4753,7 +4792,7 @@ async fn downloads(
                 label_client::query(&operation, &provider.settings, credentials.as_ref(), &input)
                     .await
             }
-            ProviderSettings::Transmission { .. } => {
+            ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. } => {
                 transmission::query(&operation, &provider.settings, credentials.as_ref(), &input)
                     .await
             }

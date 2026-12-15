@@ -460,6 +460,7 @@ impl Credentials {
                 !matches!(
                     implementation,
                     "transmission"
+                        | "vuze"
                         | "nzbget"
                         | "torrentrss"
                         | "nyaa"
@@ -513,6 +514,7 @@ impl Credentials {
                     implementation,
                     "qbittorrent"
                         | "transmission"
+                        | "vuze"
                         | "nzbget"
                         | "filelist"
                         | "hdbits"
