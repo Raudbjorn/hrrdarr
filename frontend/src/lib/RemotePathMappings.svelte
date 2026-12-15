@@ -5,6 +5,7 @@
     deleteMapping,
     fetchMapping,
     fetchMappings,
+    lookupMapping,
     previewMapping,
     updateMapping,
     type SettingsWriteState,
@@ -115,32 +116,20 @@
     busy = true;
     error = '';
     try {
-      let id = selected?.id;
-      // A newly created row may be on a later page. Resolve its remote path
-      // with the server's matching rules, then read the actual saved record.
-      if (!id) {
-        const result = await previewMapping(domain, { host, path: remote, direction: 'remote_to_local' });
-        // A rejected host or path cannot be used as a readback key. Keep
-        // the draft for correction once the saved list can be reviewed.
-        if (!result.ok && result.code !== 'invalid_mapping_request') {
-          error = result.error;
-          return;
-        }
-        id = result.ok ? (result.data.mapping_id ?? undefined) : undefined;
-      }
-      const result = id ? await fetchMapping(domain, id) : null;
-      if (result && !result.ok && result.status !== 404) {
+      const result =
+        uncertain === 'delete' && selected
+          ? await fetchMapping(domain, selected.id)
+          : await lookupMapping(domain, { host, remote_path: remote, local_path: local });
+      if (!result.ok && result.code !== 'mapping_not_found' && result.code !== 'invalid_mapping_request') {
         error = result.error;
         return;
       }
-      const current = result?.ok ? result.data : null;
-      const matches =
-        current && current.host === host && current.remote_path === remote && current.local_path === local;
+      const current = result.ok ? result.data : null;
       if (!(await read(rows?.offset ?? 0))) return;
-      if (uncertain === 'delete' && !current) {
+      if (uncertain === 'delete' && !result.ok && result.code === 'mapping_not_found') {
         fill(null);
         notice = 'The mapping is absent.';
-      } else if (uncertain === 'save' && matches) {
+      } else if (uncertain === 'save' && current && (!selected || current.id === selected.id)) {
         fill(current);
         notice = 'Matching saved mapping loaded.';
       } else {

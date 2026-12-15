@@ -535,7 +535,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | api.023 | Quality profiles | 3 | Partial | Partial | `{domain}/quality-profiles` | [#113][i113] |
 | api.024 | Quality definitions and reset | 0 | Partial | Partial | `{domain}/quality-definitions` | [#113][i113] |
 | api.025 | Queue and removal actions | 2 | Partial | Partial | `queue` | [#115][i115] |
-| api.026 | Remote path mappings | 1 | Partial | Partial | `{domain}/remote-path-mappings` · `frontend/src/lib/RemotePathMappings.svelte` | [#118][i118] |
+| api.026 | Remote path mappings | 1 | Partial | Partial | `{domain}/remote-path-mappings` including exact lost-save lookup · `frontend/src/lib/RemotePathMappings.svelte` · `tests/remote_paths.rs` | [#118][i118] |
 | api.027 | Root folders and unmapped directories | 1 | Partial | Partial | `{domain}/root-folders` | [#110][i110] |
 | api.028 | System operations, tasks and backups | 5 | Partial | Partial | `system/backups` | [#128][i128] |
 | api.029 | Tags and owners | 5 | Partial | Partial | `{domain}/tags` | [#110][i110] |

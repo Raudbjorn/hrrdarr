@@ -79,6 +79,8 @@ export const fetchMappings = (domain: MediaDomain, offset: number) =>
   request<ApiPage<Mapping>>(`${mappingsPath(domain)}?limit=10&offset=${offset}`, undefined, undefined, true);
 export const fetchMapping = (domain: MediaDomain, id: number) =>
   request<Mapping>(`${mappingsPath(domain)}/${id}`, undefined, undefined, true);
+export const lookupMapping = (domain: MediaDomain, input: MappingInput) =>
+  request<Mapping>(`${mappingsPath(domain)}/lookup`, input, 'POST', true);
 export const createMapping = (domain: MediaDomain, input: MappingInput) =>
   request<Mapping>(mappingsPath(domain), input, 'POST', true);
 export const updateMapping = (domain: MediaDomain, id: number, input: MappingUpdate) =>

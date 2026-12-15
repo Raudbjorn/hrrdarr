@@ -182,7 +182,9 @@ async function mappings(item) {
     await panel.getByText('Mapping saved.', { exact: true }).waitFor();
   } else {
     step('recover an acknowledged movie mapping with the response discarded');
-    await draft(incoming, incoming);
+    // A lost reply must recover the server's canonical paths, including a Windows client.
+    await draft('d:/incoming/', incoming + '/');
+    await label(panel, 'Client host').fill('CLIENT.Example');
     let writes = 0,
       status;
     await page.route('**' + path, async (route) => {
@@ -199,6 +201,31 @@ async function mappings(item) {
     await panel.getByText('Matching saved mapping loaded.').waitFor();
     assert.equal(writes, 1);
     await page.unroute('**' + path);
+    assert.equal(await label(panel, 'Client host').inputValue(), 'client.example');
+    assert.equal(await label(panel, 'Remote directory').inputValue(), 'D:\\incoming');
+    assert.equal(await label(panel, 'Local directory').inputValue(), incoming);
+    assert.ok(await save.isDisabled());
+    const {items} = await (await page.request.get(origin + path)).json();
+    assert.equal(items.length, 1);
+    await draft(incoming + '/', incoming);
+    const key = path + '/' + items[0].id;
+    await page.route('**' + key, async (route) => {
+      if (route.request().method() !== 'PUT') return route.continue();
+      writes++;
+      status = (await route.fetch()).status();
+      return route.abort('failed');
+    });
+    await save.click();
+    await button(panel, 'Check mapping outcome').click();
+    await panel.getByText('Matching saved mapping loaded.').waitFor();
+    assert.equal(status, 200);
+    assert.equal(writes, 2);
+    assert.equal(await label(panel, 'Remote directory').inputValue(), incoming);
+    await page.unroute('**' + key);
+    // A subsequent edit must use the revision recovered from the lost update.
+    await draft(incoming, incoming + '/');
+    const next = await submit(save, key, 200, 'PUT');
+    assert.equal(next.revision, items[0].revision + 2);
   }
   await summary.click();
 }

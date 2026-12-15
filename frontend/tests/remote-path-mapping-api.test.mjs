@@ -5,6 +5,7 @@ import {
   deleteMapping,
   fetchMapping,
   fetchMappings,
+  lookupMapping,
   previewMapping,
   updateMapping,
 } from '../src/lib/api.ts';
@@ -30,6 +31,7 @@ test('mapping clients scope every call and preserve update and delete revision c
     await fetchMappings(domain, 10);
     await fetchMapping(domain, row.id);
     await createMapping(domain, input);
+    await lookupMapping(domain, input);
     await previewMapping(domain, preview);
     const update = { ...input, revision: row.revision };
     for (const response of [await updateMapping(domain, row.id, update), await deleteMapping(row)]) {
@@ -40,6 +42,7 @@ test('mapping clients scope every call and preserve update and delete revision c
       ['GET', base + '?limit=10&offset=10', undefined],
       ['GET', base + '/12', undefined],
       ['POST', base, input],
+      ['POST', base + '/lookup', input],
       ['POST', base + '/resolve', preview],
       ['PUT', base + '/12', update],
       ['DELETE', base + '/12?revision=7', undefined],
