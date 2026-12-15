@@ -14,6 +14,7 @@ The UI uses dependency-free hash routing (`#/...`), implemented by the pure tabl
 | `#/settings/customformats` | Custom formats |
 | `#/settings/tags` | Tags |
 | `#/settings/general` | General |
+| `#/settings/ui` | Library defaults and saved title filters |
 | `#/settings/autotagging` | Auto tagging |
 | `#/settings/connect` | Connect (notifications); see `docs/notifications.md` |
 | `#/settings/lists` | Import lists and exclusions (upstream path `/settings/importlists`); see `docs/import-lists.md` |
@@ -31,7 +32,7 @@ The UI uses dependency-free hash routing (`#/...`), implemented by the pure tabl
 
 Parsing rules: one trailing slash and any `?query` are ignored; paths are case-sensitive; each segment is percent-decoded separately (malformed encoding or an encoded `/` is not-found, never an exception); hashes over 256 characters are rejected. Anything else shows the not-found page, which displays the path as bounded text with control characters replaced (Svelte text interpolation only, never HTML).
 
-The settings index links only sections that exist (`SETTINGS_SECTIONS`). Metadata, UI settings, updates and logs are listed as "Not available in this build" without links (`UNAVAILABLE_SECTIONS`). Earlier builds also listed import lists and connect/notifications there; both now have views.
+The settings index links only sections that exist (`SETTINGS_SECTIONS`). Metadata, updates and logs are listed as "Not available in this build" without links (`UNAVAILABLE_SECTIONS`). Earlier builds also listed import lists and connect/notifications there; both now have views.
 
 ## Verification status
 
