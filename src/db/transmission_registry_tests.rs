@@ -152,6 +152,8 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
         // 0108 adds a separate client with group-scoped queues.
         ("nzbvortex", "download_client", "usenet"),
         ("transmission", "download_client", "torrent"),
+        // 0114 registers TV-only Tribler even when upgrading from schema 61.
+        ("tribler", "download_client", "torrent"),
         // Migration 0103 registers Vuze as a separate client despite the shared RPC.
         ("vuze", "download_client", "torrent"),
         // 0105 keeps DSM's NZB provider distinct from its torrent registry entry.
