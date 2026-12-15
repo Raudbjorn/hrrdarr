@@ -1750,15 +1750,30 @@ async fn restore_uploaded_backup(interrupted: bool) -> Result<(), Error> {
         std::fs::File::create(dir.join("output-2"))?;
         let permissions = std::fs::metadata(dir)?.permissions();
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500))?;
-        let refusal = expect_restore_refusal(dir, 2).await;
+        // Some execution identities can still create directories at 0500. In that
+        // case exercise recovery from the partial marker without claiming a second stop.
+        let probe = dir.join("retention-probe");
+        let created = std::fs::create_dir(&probe);
+        let denied = matches!(&created, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied);
+        let refusal = if denied {
+            expect_restore_refusal(dir, 2).await
+        } else {
+            Ok(())
+        };
         std::fs::set_permissions(dir, permissions)?;
         refusal?;
-        assert!(!partial.try_exists()?);
-        let name = std::fs::read_to_string(pending.join("original"))?;
-        assert!(name.starts_with(".instance.db.restore-original-"));
+        if denied {
+            assert!(!partial.try_exists()?);
+            let name = std::fs::read_to_string(pending.join("original"))?;
+            assert!(name.starts_with(".instance.db.restore-original-"));
+            recorded = Some(name);
+        } else {
+            created?;
+            std::fs::remove_dir(probe)?;
+            assert_eq!(std::fs::read(&partial)?, b".instance.db.restore-orig");
+        }
         assert!(instance_originals(dir).is_empty());
         assert_eq!(database_digests(dir, "instance.db"), live);
-        recorded = Some(name);
     }
 
     let first = if interrupted { 3 } else { 2 };
