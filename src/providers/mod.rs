@@ -14,6 +14,7 @@ pub mod qbittorrent;
 pub mod sabnzbd;
 pub(crate) mod selection;
 pub mod transmission;
+pub mod usenet_downloadstation;
 mod vuze;
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
@@ -703,7 +704,9 @@ impl Protocol {
                 Some(Self::Torrent)
             }
             label if LABEL_IMPLEMENTATIONS.contains(&label) => Some(Self::Torrent),
-            "newznab" | "sabnzbd" | "nzbget" | "fanzub" => Some(Self::Usenet),
+            "newznab" | "sabnzbd" | "usenetdownloadstation" | "nzbget" | "fanzub" => {
+                Some(Self::Usenet)
+            }
             tracker if TrackerKind::from_name(tracker).is_some() => Some(Self::Torrent),
             _ => None,
         }
@@ -735,6 +738,14 @@ pub enum ProviderSettings {
     },
     /// Endpoint is the SABnzbd base URL (scheme, host, port and URL base); the API is `<endpoint>/api`.
     Sabnzbd {
+        endpoint: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<UsenetScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<UsenetScope>,
+    },
+    /// DSM web base. Usenet categories are distinct subfolders.
+    UsenetDownloadStation {
         endpoint: String,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<UsenetScope>,
@@ -917,6 +928,7 @@ impl ProviderSettings {
             Self::Torznab { .. } => "torznab",
             Self::Newznab { .. } => "newznab",
             Self::Qbittorrent { .. } => "qbittorrent",
+            Self::UsenetDownloadStation { .. } => "usenetdownloadstation",
             Self::Sabnzbd { .. } => "sabnzbd",
             Self::Nzbget { .. } => "nzbget",
             Self::Vuze { .. } => "vuze",
@@ -945,6 +957,7 @@ impl ProviderSettings {
             | Self::Newznab { endpoint, .. }
             | Self::Qbittorrent { endpoint, .. }
             | Self::Sabnzbd { endpoint, .. }
+            | Self::UsenetDownloadStation { endpoint, .. }
             | Self::Nzbget { endpoint, .. }
             | Self::Transmission { endpoint, .. }
             | Self::Vuze { endpoint, .. }
@@ -990,6 +1003,7 @@ impl ProviderSettings {
             Self::Newznab { .. }
             | Self::Fanzub { .. }
             | Self::Sabnzbd { .. }
+            | Self::UsenetDownloadStation { .. }
             | Self::Nzbget { .. } => Protocol::Usenet,
         }
     }
@@ -998,6 +1012,7 @@ impl ProviderSettings {
             self,
             Self::Qbittorrent { .. }
                 | Self::Sabnzbd { .. }
+                | Self::UsenetDownloadStation { .. }
                 | Self::Nzbget { .. }
                 | Self::Transmission { .. }
                 | Self::Vuze { .. }
@@ -1200,8 +1215,14 @@ impl ProviderSettings {
         match (self, domain) {
             (Self::Qbittorrent { tv, .. }, MediaDomain::Tv) => tv.is_some(),
             (Self::Qbittorrent { movies, .. }, MediaDomain::Movies) => movies.is_some(),
-            (Self::Sabnzbd { tv, .. }, MediaDomain::Tv) => tv.is_some(),
-            (Self::Sabnzbd { movies, .. }, MediaDomain::Movies) => movies.is_some(),
+            (
+                Self::Sabnzbd { tv, .. } | Self::UsenetDownloadStation { tv, .. },
+                MediaDomain::Tv,
+            ) => tv.is_some(),
+            (
+                Self::Sabnzbd { movies, .. } | Self::UsenetDownloadStation { movies, .. },
+                MediaDomain::Movies,
+            ) => movies.is_some(),
             (Self::Nzbget { tv, .. }, MediaDomain::Tv) => tv.is_some(),
             (Self::Nzbget { movies, .. }, MediaDomain::Movies) => movies.is_some(),
             (Self::Transmission { tv, .. } | Self::Vuze { tv, .. }, MediaDomain::Tv) => {
@@ -1339,7 +1360,7 @@ impl ProviderSettings {
                     }
                 }
             }
-            Self::Sabnzbd { tv, movies, .. } => {
+            Self::Sabnzbd { tv, movies, .. } | Self::UsenetDownloadStation { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
                     return Err(bad());
                 }
@@ -1362,7 +1383,13 @@ impl ProviderSettings {
                         })
                         .map_err(|_| bad())?;
                     }
-                    if !category(&s.category) {
+                    if !category(&s.category)
+                        || (matches!(self, Self::UsenetDownloadStation { .. })
+                            && (!valid_torrent_label(&s.category)
+                                || matches!(s.category.as_str(), "." | "..")
+                                || s.recent_priority != UsenetPriority::Default
+                                || s.older_priority != UsenetPriority::Default))
+                    {
                         return Err(bad());
                     }
                 }
@@ -2080,6 +2107,15 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let status = match &provider.settings {
+                ProviderSettings::UsenetDownloadStation { .. } => {
+                    usenet_downloadstation::client_status_snapshot(
+                        &operation,
+                        &provider.settings,
+                        credentials.as_ref(),
+                        domain,
+                    )
+                    .await
+                }
                 ProviderSettings::Sabnzbd { .. } => {
                     sabnzbd::client_status_snapshot(
                         &operation,
@@ -2180,6 +2216,20 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let result = match &provider.settings {
+                ProviderSettings::UsenetDownloadStation { .. } => {
+                    match usenet_downloadstation::job(
+                        &operation,
+                        &provider.settings,
+                        credentials.as_ref(),
+                        target,
+                        remote_id,
+                    )
+                    .await
+                    {
+                        Ok(job) => self.usenet_details(job, &host, target).await,
+                        Err(e) => Err(refresh_error(qbit_error(e).0)),
+                    }
+                }
                 ProviderSettings::Sabnzbd { .. } => {
                     match sabnzbd::job(
                         &operation,
@@ -2465,7 +2515,8 @@ impl RefreshClient {
                     .await
                 }
                 (
-                    ProviderSettings::Sabnzbd { .. },
+                    ProviderSettings::Sabnzbd { .. }
+                    | ProviderSettings::UsenetDownloadStation { .. },
                     download::PreparedSubmission::Usenet(prepared),
                 ) => {
                     sabnzbd::submit_classified(
@@ -2577,6 +2628,15 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let result = match &provider.settings {
+                ProviderSettings::UsenetDownloadStation { .. } => {
+                    usenet_downloadstation::reconcile(
+                        &operation,
+                        &provider.settings,
+                        credentials.as_ref(),
+                        identity,
+                    )
+                    .await
+                }
                 ProviderSettings::Sabnzbd { .. } => {
                     sabnzbd::reconcile(
                         &operation,
@@ -2782,6 +2842,9 @@ async fn refresh_items(
     domain: MediaDomain,
 ) -> std::result::Result<Vec<qbittorrent::DownloadItem>, qbittorrent::QbitError> {
     match settings {
+        ProviderSettings::UsenetDownloadStation { .. } => {
+            usenet_downloadstation::refresh_pages(operation, settings, credentials, domain).await
+        }
         ProviderSettings::Sabnzbd { .. } => {
             sabnzbd::refresh_pages(operation, settings, credentials, domain).await
         }
@@ -3054,7 +3117,7 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             } else {
                 movie_nzbget = Some(item)
             }
-        } else if implementation == "sabnzbd" {
+        } else if matches!(implementation.as_str(), "sabnzbd" | "usenetdownloadstation") {
             let item = UsenetScope {
                 category: scope.get(3)?,
                 recent_priority: UsenetPriority::stored(scope.get::<i64>(5)?)?,
@@ -3152,6 +3215,11 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             tv: tv_usenet,
             movies: movie_usenet,
         },
+        "usenetdownloadstation" => ProviderSettings::UsenetDownloadStation {
+            endpoint,
+            tv: tv_usenet,
+            movies: movie_usenet,
+        },
         "nzbget" => ProviderSettings::Nzbget {
             endpoint,
             tv: tv_nzbget,
@@ -3227,7 +3295,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             ("tv", tv.as_ref().map(|s| &s.tags)),
             ("movies", movies.as_ref().map(|s| &s.tags)),
         ],
-        ProviderSettings::Sabnzbd { tv, movies, .. } => [
+        ProviderSettings::Sabnzbd { tv, movies, .. }
+        | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => [
             ("tv", tv.as_ref().map(|s| &s.tags)),
             ("movies", movies.as_ref().map(|s| &s.tags)),
         ],
@@ -3381,7 +3450,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
                 conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![id,implementation,domain,s.category.clone(),s.imported_category.clone(),i64::from(s.recent_priority),i64::from(s.older_priority),match s.initial_state { DownloadInitialState::Started => "started", DownloadInitialState::Stopped => "stopped", DownloadInitialState::Forced => "forced" },match s.content_layout { DownloadContentLayout::Default => "default", DownloadContentLayout::Original => "original", DownloadContentLayout::Subfolder => "subfolder" },i64::from(s.sequential_order),i64::from(s.first_last_first),i64::from(s.add_tags)]).await?;
             }
         }
-        ProviderSettings::Sabnzbd { tv, movies, .. } => {
+        ProviderSettings::Sabnzbd { tv, movies, .. }
+        | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => {
             for (domain, s) in tv
                 .iter()
                 .map(|s| ("tv", s))
@@ -3530,7 +3600,8 @@ impl HealthConfigurationChanges {
                     client = true;
                     (&mut self.clients, tv.is_some(), movies.is_some())
                 }
-                ProviderSettings::Sabnzbd { tv, movies, .. } => {
+                ProviderSettings::Sabnzbd { tv, movies, .. }
+                | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => {
                     client = true;
                     (&mut self.clients, tv.is_some(), movies.is_some())
                 }
@@ -4305,6 +4376,11 @@ async fn probe(
             .await
             .map(ProviderTestOutcome::NzbgetClient)
             .map_err(nzbget_test_error)
+    } else if matches!(settings, ProviderSettings::UsenetDownloadStation { .. }) {
+        usenet_downloadstation::test_connection(operation, settings, credentials.as_ref())
+            .await
+            .map(ProviderTestOutcome::LabelClient)
+            .map_err(label_test_error)
     } else if settings.is_label_torrent() {
         label_client::test_connection(operation, settings, credentials.as_ref())
             .await
@@ -4442,6 +4518,33 @@ async fn run_test(
                 )
             } else if provider.settings.is_label_torrent() {
                 let result = label_client::test_connection(
+                    &operation,
+                    &provider.settings,
+                    credentials.as_ref(),
+                )
+                .await;
+                let observation = match result.as_ref() {
+                    Ok(_) => Some(backoff::Observation::Success),
+                    Err(failure)
+                        if communication_error(failure.error)
+                            == CommunicationProbeError::RemoteFailure =>
+                    {
+                        Some(backoff::Observation::Failure)
+                    }
+                    Err(_) => None,
+                };
+                (
+                    result
+                        .map(ProviderTestOutcome::LabelClient)
+                        .map_err(label_test_error),
+                    None,
+                    observation,
+                )
+            } else if matches!(
+                provider.settings,
+                ProviderSettings::UsenetDownloadStation { .. }
+            ) {
+                let result = usenet_downloadstation::test_connection(
                     &operation,
                     &provider.settings,
                     credentials.as_ref(),
@@ -4782,6 +4885,15 @@ async fn downloads(
         .map_err(|e| http_error(e).0)?;
     let work = async {
         let result = match &provider.settings {
+            ProviderSettings::UsenetDownloadStation { .. } => {
+                usenet_downloadstation::query(
+                    &operation,
+                    &provider.settings,
+                    credentials.as_ref(),
+                    &input,
+                )
+                .await
+            }
             ProviderSettings::Sabnzbd { .. } => {
                 sabnzbd::query(&operation, &provider.settings, credentials.as_ref(), &input).await
             }

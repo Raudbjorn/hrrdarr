@@ -59,7 +59,7 @@ fn folder_error(code: i64) -> QbitError {
 /// One folder name below the shared folders. The engine already restricts labels and hashes;
 /// this guards the string that becomes a File Station path, including the destination read from
 /// the NAS, so no segment can climb out of or alias the configured destination.
-fn safe_segment(segment: &str) -> bool {
+pub(crate) fn safe_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment.len() <= MAX_SEGMENT_BYTES
         && segment != "."
@@ -101,6 +101,66 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         })
     }
 
+    pub(crate) async fn open_session(&mut self) -> Result<WireInfo> {
+        self.login().await?;
+        let info = self
+            .call(INFO_PATH, "SYNO.DownloadStation.Info", 1, "getinfo", &[])
+            .await?;
+        let version = info
+            .get("version_string")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty() && v.len() <= 64 && !v.chars().any(char::is_control))
+            .ok_or(QbitError::InvalidResponse)?
+            .to_owned();
+        let config = self
+            .call(INFO_PATH, "SYNO.DownloadStation.Info", 1, "getconfig", &[])
+            .await?;
+        let destination = config
+            .get("default_destination")
+            .and_then(Value::as_str)
+            .map(|d| d.trim_matches('/').to_owned())
+            .filter(|d| !d.is_empty() && d.len() <= 4096 && !d.chars().any(char::is_control))
+            .ok_or(QbitError::UnsupportedFeature)?;
+        self.root = destination.clone();
+        Ok(WireInfo {
+            version,
+            default_dir: format!("/{destination}"),
+            // A domain is a destination folder; nothing needs declaring.
+            labels_supported: true,
+        })
+    }
+    pub(crate) async fn upload(
+        &self,
+        destination: String,
+        file_name: String,
+        file: Vec<u8>,
+    ) -> Result<()> {
+        let mut fields = vec![
+            ("api".to_owned(), "SYNO.DownloadStation.Task".to_owned()),
+            ("version".to_owned(), "1".to_owned()),
+            ("method".to_owned(), "create".to_owned()),
+            ("destination".to_owned(), destination),
+        ];
+        if let Some(sid) = &self.sid {
+            fields.push(("_sid".to_owned(), sid.clone()));
+        }
+        let response = self
+            .operation
+            .request(
+                &format!("{}{TASK_PATH}", self.base),
+                &[],
+                &[],
+                HttpRequestBody::Multipart {
+                    fields,
+                    file_name,
+                    field_name: "file".to_owned(),
+                    file,
+                },
+            )
+            .await?;
+        self.parse(response.status, &response.body)?;
+        Ok(())
+    }
     /// One API call; returns the `data` member of a successful reply.
     async fn call(
         &mut self,
@@ -215,7 +275,7 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         self.sid = Some(sid.to_owned());
         Ok(())
     }
-    async fn tasks(&mut self) -> Result<Vec<(String, RawTorrent)>> {
+    pub(crate) async fn task_rows(&mut self, require_complete: bool) -> Result<Vec<Value>> {
         let data = self
             .call(
                 TASK_PATH,
@@ -238,8 +298,17 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         {
             return Err(HttpError::ResponseTooLarge.into());
         }
+        // A truncated listing cannot authorize another NZB upload.
+        if require_complete && data.get("total").and_then(Value::as_u64) != Some(rows.len() as u64)
+        {
+            return Err(QbitError::Unstable);
+        }
+        Ok(rows.clone())
+    }
+    async fn tasks(&mut self) -> Result<Vec<(String, RawTorrent)>> {
+        let rows = self.task_rows(false).await?;
         let mut out = Vec::new();
-        for row in rows {
+        for row in &rows {
             if let Some(task) = task(row, &self.root)? {
                 out.push(task);
             }
@@ -339,7 +408,7 @@ fn task(row: &Value, root: &str) -> Result<Option<(String, RawTorrent)>> {
 /// A byte count or rate as Download Station reports it: its API guide types these as strings,
 /// while some builds send JSON numbers. A missing field is zero; a present value that is neither
 /// a number nor a plain decimal string is a malformed response, never a silent zero.
-fn bytes(value: Option<&Value>) -> Result<u64> {
+pub(crate) fn bytes(value: Option<&Value>) -> Result<u64> {
     match value {
         None | Some(Value::Null) => Ok(0),
         Some(Value::Number(n)) => n.as_u64().ok_or(QbitError::InvalidResponse),
@@ -375,34 +444,9 @@ impl Wire for DownloadStationWire<'_, '_> {
         value
     }
     async fn connect(&mut self) -> Result<WireInfo> {
-        self.login().await?;
-        let info = self
-            .call(INFO_PATH, "SYNO.DownloadStation.Info", 1, "getinfo", &[])
-            .await?;
-        let version = info
-            .get("version_string")
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty() && v.len() <= 64 && !v.chars().any(char::is_control))
-            .ok_or(QbitError::InvalidResponse)?
-            .to_owned();
-        let config = self
-            .call(INFO_PATH, "SYNO.DownloadStation.Info", 1, "getconfig", &[])
-            .await?;
-        let destination = config
-            .get("default_destination")
-            .and_then(Value::as_str)
-            .map(|d| d.trim_matches('/').to_owned())
-            .filter(|d| !d.is_empty() && d.len() <= 4096 && !d.chars().any(char::is_control))
-            .ok_or(QbitError::UnsupportedFeature)?;
-        self.root = destination.clone();
-        // The task listing proves the account may use Download Station.
+        let info = self.open_session().await?;
         self.tasks().await?;
-        Ok(WireInfo {
-            version,
-            default_dir: format!("/{destination}"),
-            // A domain is a destination folder; nothing needs declaring.
-            labels_supported: true,
-        })
+        Ok(info)
     }
     async fn list(&mut self, _label: Option<&str>) -> Result<Vec<RawTorrent>> {
         Ok(self.tasks().await?.into_iter().map(|(_, t)| t).collect())
@@ -510,30 +554,8 @@ impl Wire for DownloadStationWire<'_, '_> {
                 .await?;
             }
             AddSource::Torrent { bytes, .. } => {
-                let mut fields = vec![
-                    ("api".to_owned(), "SYNO.DownloadStation.Task".to_owned()),
-                    ("version".to_owned(), "1".to_owned()),
-                    ("method".to_owned(), "create".to_owned()),
-                    ("destination".to_owned(), destination),
-                ];
-                if let Some(sid) = &self.sid {
-                    fields.push(("_sid".to_owned(), sid.clone()));
-                }
-                let response = self
-                    .operation
-                    .request(
-                        &format!("{}{TASK_PATH}", self.base),
-                        &[],
-                        &[],
-                        HttpRequestBody::Multipart {
-                            fields,
-                            file_name: "release.torrent".to_owned(),
-                            field_name: "file".to_owned(),
-                            file: bytes.clone(),
-                        },
-                    )
+                self.upload(destination, "release.torrent".to_owned(), bytes.clone())
                     .await?;
-                self.parse(response.status, &response.body)?;
             }
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         }

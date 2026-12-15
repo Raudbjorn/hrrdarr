@@ -1,0 +1,112 @@
+//! Task ownership is established by the submitted NZB name and destination.
+//! A torrent with the same title, or an NZB moved to another scope, cannot own it.
+use axum::{Json, Router, body::Bytes, routing::post};
+use hrrdarr::{
+    api::MediaDomain,
+    db::MediaTarget,
+    providers::{
+        Credentials, ProviderSettings,
+        http::HttpClient,
+        qbittorrent::{QbitError, Reconciliation},
+        sabnzbd, usenet_downloadstation as dsm,
+    },
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+fn config(endpoint: &str, movies: &str) -> ProviderSettings {
+    serde_json::from_value(json!({"implementation":"usenetdownloadstation","endpoint":endpoint,"tv":{"category":"tv"},"movies":{"category":movies}})).unwrap()
+}
+
+#[tokio::test]
+async fn scoped_nzb_identity_never_adopts_moved_or_duplicate_tasks() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let provider = Uuid::new_v4();
+    let target = MediaTarget::Episode(1);
+    let prepare = |cfg: &ProviderSettings| {
+        sabnzbd::prepare(
+            provider,
+            cfg,
+            MediaTarget::Episode(1),
+            format!("{endpoint}/item.nzb"),
+            "Show",
+            false,
+        )
+    };
+    for bad in ["tv", "TV", "..", "bad/name"] {
+        assert!(prepare(&config(&endpoint, bad)).is_err())
+    }
+    let settings = config(&endpoint, "movies");
+    let prepared = prepare(&settings).unwrap();
+    let identity = prepared.identity();
+    let token = &identity.hashes()[0];
+    let uri = format!("Show.hrrdarr-{token}.nzb");
+    let destination = format!("remote/tv/{token}");
+    let task = json!({"id":"n-1","type":"NZB","title":"Show","size":"8","status":"finished","additional":{"detail":{"destination":destination,"uri":uri},"transfer":{"size_downloaded":"8"}}});
+    let state = Arc::new(Mutex::new(
+        json!({"total":2,"tasks":[task,{"id":"t-1","type":"bt","title":"Show"}]}),
+    ));
+    let shared = state.clone();
+    let router = Router::new().fallback(post(move |body: Bytes| {
+        let shared = shared.clone();
+        async move {
+            let form: std::collections::HashMap<_, _> =
+                url::form_urlencoded::parse(&body).into_owned().collect();
+            if form["method"] != "login" {
+                assert_eq!(form["_sid"], "test_sid")
+            }
+            let data = match form["method"].as_str() {
+                "login" => json!({"sid":"test_sid"}),
+                "getinfo" => json!({"version_string":"DSM mock"}),
+                "getconfig" => json!({"default_destination":"remote"}),
+                "list" => shared.lock().unwrap().clone(),
+                "logout" => json!({}),
+                _ => panic!("read operations must not issue mutations"),
+            };
+            Json(json!({"success":true,"data":data}))
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let credentials = Credentials::UsernamePassword {
+        username: "fixture".into(),
+        password: "owned-secret".into(),
+    };
+    let creds = Some(&credentials);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(provider).unwrap();
+    let Reconciliation::Observed { hash } = dsm::reconcile(&op, &settings, creds, identity)
+        .await
+        .unwrap()
+    else {
+        panic!("expected matching NZB")
+    };
+    let job = dsm::job(&op, &settings, creds, &target, &hash)
+        .await
+        .unwrap();
+    assert_eq!(job.storage, Some(format!("/{destination}/Show")));
+    assert!(
+        dsm::refresh_pages(&op, &settings, creds, MediaDomain::Movies)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    state.lock().unwrap()["tasks"][0]["additional"]["detail"]["destination"] =
+        json!(format!("remote/movies/{token}"));
+    assert!(matches!(
+        sabnzbd::submit(&op, &settings, creds, prepare(&settings).unwrap()).await,
+        Err(QbitError::ScopeConflict)
+    ));
+    *state.lock().unwrap() = json!({"total":2,"tasks":[task,task]});
+    assert!(matches!(
+        dsm::reconcile(&op, &settings, creds, identity).await,
+        Err(QbitError::ScopeConflict)
+    ));
+    *state.lock().unwrap() = json!({"total":1,"tasks":[]});
+    assert!(matches!(
+        dsm::reconcile(&op, &settings, creds, identity).await,
+        Err(QbitError::Unstable)
+    ));
+    server.abort();
+}

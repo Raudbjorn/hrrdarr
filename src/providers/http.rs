@@ -391,9 +391,14 @@ impl HttpOperation<'_> {
                 {
                     return Err(HttpError::InvalidRequest);
                 }
+                let mime = if file_name.ends_with(".nzb") {
+                    "application/x-nzb"
+                } else {
+                    "application/x-bittorrent"
+                };
                 let part = reqwest::multipart::Part::bytes(file)
                     .file_name(file_name)
-                    .mime_str("application/x-bittorrent")
+                    .mime_str(mime)
                     .map_err(|_| HttpError::InvalidRequest)?;
                 let mut form = reqwest::multipart::Form::new().part(field_name, part);
                 for (name, value) in fields {

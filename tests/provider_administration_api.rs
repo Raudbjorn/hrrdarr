@@ -196,8 +196,8 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
             assert_eq!(code, 200);
             let templates = schema["templates"].as_array().unwrap();
             // Reasoning: download clients are qBittorrent, SABnzbd (dlc.014), NZBGet (dlc.009) and
-            // Transmission (dlc.015), path-only Vuze, Deluge (dlc.004), rTorrent (dlc.013), uTorrent (dlc.017), Aria2 (dlc.002), Flood (dlc.006) and DownloadStation (dlc.005); indexers are Torznab, Newznab, the 0068 torrentrss feed and the nine 0090 trackers (indexer breadth).
-            assert_eq!(templates.len(), if kind == "indexer" { 12 } else { 11 });
+            // Transmission (dlc.015), path-only Vuze, Usenet Download Station, Deluge (dlc.004), rTorrent (dlc.013), uTorrent (dlc.017), Aria2 (dlc.002), Flood (dlc.006) and DownloadStation (dlc.005); indexers are Torznab, Newznab, the 0068 torrentrss feed and the nine 0090 trackers (indexer breadth).
+            assert_eq!(templates.len(), 12);
             assert_eq!(
                 templates
                     .iter()
@@ -222,6 +222,7 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                     vec![
                         "qbittorrent",
                         "sabnzbd",
+                        "usenetdownloadstation",
                         "nzbget",
                         "transmission",
                         "vuze",
@@ -263,7 +264,9 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                     assert_eq!(t["defaults"]["tv"]["categories"], json!([]));
                     assert_eq!(t["defaults"]["tv"]["anime_standard_format_search"], false);
                     assert_eq!(t["defaults"]["movies"]["remove_year"], false);
-                } else if t["implementation"] == "sabnzbd" {
+                } else if t["implementation"] == "sabnzbd"
+                    || t["implementation"] == "usenetdownloadstation"
+                {
                     // Usenet defaults: category default priority for both windows, no tags.
                     assert_eq!(t["defaults"]["kind"], "usenet_client");
                     assert_eq!(t["defaults"]["recent_priority"], "default");

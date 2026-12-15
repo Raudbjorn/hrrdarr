@@ -413,4 +413,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "library_preferences",
         include_str!("../../migrations/0104_library_preferences.sql"),
     ),
+    (
+        "usenet_downloadstation",
+        include_str!("../../migrations/0105_usenet_downloadstation.sql"),
+    ),
 ];
