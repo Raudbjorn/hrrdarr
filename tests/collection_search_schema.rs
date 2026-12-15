@@ -101,9 +101,9 @@ async fn upgrade_keeps_refresh_history_without_backfilling_searches() -> Result<
         .await,
         1
     );
-    assert_eq!(scalar(&c, "SELECT count(*) FROM collection_refresh_commands WHERE movies_added=3 AND searches_pending=3").await, 1);
-    // The refresh table keeps its shape in every lineage (the offline converter compares column
-    // sets); the stored counter is reinterpreted as `searches_requested` by the API.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM collection_refresh_commands WHERE movies_added=3 AND searches_pending=3 AND unavailable=0").await, 1);
+    // 0098 appends a zero outage count without reinterpreting the historical search requests.
+    // Preserve the common column order used by the offline converter across all lineages.
     let mut columns = Vec::new();
     let mut rows = c
         .query(
@@ -115,8 +115,8 @@ async fn upgrade_keeps_refresh_history_without_backfilling_searches() -> Result<
         columns.push(r.get::<String>(0)?);
     }
     drop(rows);
-    assert_eq!(columns.last().map(String::as_str), Some("searches_pending"));
-    assert_eq!(columns.len(), 15);
+    assert_eq!(columns.len(), 16);
+    assert_eq!(&columns[14..], ["searches_pending", "unavailable"]);
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM collection_search_requests").await,
         0,
