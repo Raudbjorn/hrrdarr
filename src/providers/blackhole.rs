@@ -126,6 +126,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await.map_err(io)?
 }
 
+pub(super) fn in_scope(settings: &ProviderSettings, domain: MediaDomain, path: &str) -> bool {
+    crate::import::validate_path(path).is_ok()
+        && folder(settings, domain).is_ok_and(|paths| Path::new(path).starts_with(paths.watch))
+}
+
 struct OpenFolders {
     paths: Folders,
     handoff: File,
@@ -138,9 +143,11 @@ impl Folders {
         let watch = crate::import::directory_io(Path::new(&self.watch)).map_err(io)?;
         let a = handoff.metadata().map_err(io)?;
         let b = watch.metadata().map_err(io)?;
+        let owner = rustix::process::geteuid().as_raw();
         if (a.dev(), a.ino()) == (b.dev(), b.ino())
-            || a.uid() != rustix::process::geteuid().as_raw()
-            || a.mode() & 0o022 != 0
+            || a.uid() != owner
+            || b.uid() != owner
+            || (a.mode() | b.mode()) & 0o022 != 0
         {
             return Err(Error::ScopeConflict);
         }
@@ -475,6 +482,9 @@ impl OpenFolders {
             .map_err(io)?
             .into();
             let before = dir.metadata().map_err(io)?;
+            if before.uid() != rustix::process::geteuid().as_raw() || before.mode() & 0o022 != 0 {
+                return Err(Error::ScopeConflict);
+            }
             settled = before.ctime().max(before.mtime()) <= cutoff;
             for name in entries(&dir, remaining)? {
                 if files.len() >= 2048 || name.contains('\\') || name.chars().any(char::is_control)
@@ -485,6 +495,8 @@ impl OpenFolders {
                     fs::statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
                 if fs::FileType::from_raw_mode(meta.st_mode) != fs::FileType::RegularFile
                     || meta.st_nlink != 1
+                    || meta.st_uid != before.uid()
+                    || meta.st_mode & 0o022 != 0
                 {
                     return Err(Error::ScopeConflict);
                 }
@@ -511,6 +523,10 @@ impl OpenFolders {
                 });
             }
             let after = dir.metadata().map_err(io)?;
+            let current = fs::statat(&self.watch, id, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+            if current.st_ino != after.ino() || current.st_dev != after.dev() {
+                return Err(Error::Unstable);
+            }
             if (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec()) {
                 return Err(Error::Unstable);
             }
@@ -702,7 +718,10 @@ mod tests {
 
         let output = root.0.join("out/tv").join(&id);
         std::fs::create_dir(&output).unwrap();
+        std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(output.join("x.mkv"), b"x").unwrap();
+        std::fs::set_permissions(output.join("x.mkv"), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
         let dirs = folder(&settings, MediaDomain::Tv)
             .unwrap()
             .open(provider)
@@ -715,6 +734,11 @@ mod tests {
         assert!(ready.item.completed);
         assert_eq!(ready.files[0].name, "x.mkv");
         std::fs::write(output.join("active.part"), b"unfinished").unwrap();
+        std::fs::set_permissions(
+            output.join("active.part"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
         assert!(
             !dirs
                 .inspect(&id, &mut budget, settled)

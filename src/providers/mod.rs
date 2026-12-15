@@ -5654,11 +5654,19 @@ async fn path_preview(
     if !provider.settings.client_scoped(input.media_type) {
         return Err(bad().into_response());
     }
-    let url = url::Url::parse(provider.settings.endpoint()).map_err(|_| bad().into_response())?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| bad().into_response())?
-        .to_string();
+    let local_watch = provider.settings.is_blackhole();
+    let host = if local_watch {
+        if !blackhole::in_scope(&provider.settings, input.media_type, &input.remote_path) {
+            return Err(bad().into_response());
+        }
+        "localhost".to_owned()
+    } else {
+        let url =
+            url::Url::parse(provider.settings.endpoint()).map_err(|_| bad().into_response())?;
+        url.host_str()
+            .ok_or_else(|| bad().into_response())?
+            .to_owned()
+    };
     let resolution = crate::remote_paths::resolve(
         &tx,
         input.media_type,
@@ -5670,6 +5678,9 @@ async fn path_preview(
     )
     .await
     .map_err(IntoResponse::into_response)?;
+    if local_watch && resolution.input != resolution.output {
+        return Err(bad().into_response());
+    }
     tx.commit().await.map_err(|_| corrupt().into_response())?;
     Ok(Json(crate::remote_paths::ProviderPathPreview {
         provider_id: provider.id,

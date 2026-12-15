@@ -85,6 +85,24 @@ async fn shared(kind: &str) {
     )
     .await;
     assert_eq!(test["result"]["read_only"], true);
+    let preview = format!(
+        "/api/v1/providers/{}/path-preview",
+        download["id"].as_str().unwrap()
+    );
+    post(
+        &base,
+        &preview,
+        json!({"media_type":"tv","remote_path":root.0.join("out/tv/job/release.mkv")}),
+        200,
+    )
+    .await;
+    post(
+        &base,
+        &preview,
+        json!({"media_type":"tv","remote_path":root.0.join("out/movies/job/release.mkv")}),
+        400,
+    )
+    .await;
     let indexer=post(&base,"/api/v1/providers",provider(json!({"implementation":if torrent{"torznab"}else{"newznab"},"endpoint":base,"tv":{"categories":[5030],"anime_categories":[]},"movies":{"categories":[2030]}})),201).await;
     let c = db.connect().await.unwrap();
     c.execute(
