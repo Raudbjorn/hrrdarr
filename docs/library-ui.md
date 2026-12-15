@@ -11,6 +11,8 @@ Use **Workspace → TV** or **Movies** to filter and sort titles, switch between
 table and posters, or monitor the selected titles. The detail links
 `#/tv/series/{id}` and `#/movies/{id}` address different libraries. A missing
 record never falls back to a same-number title in the other library.
+Movie filters also match stored alternative titles. A movie appears only once,
+even if several of its names match, and sorts by its main title.
 
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular

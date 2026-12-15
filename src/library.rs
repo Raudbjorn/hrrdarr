@@ -546,7 +546,14 @@ async fn list(
     let facts = if ctx.domain == Domain::Tv { "r" } else { "m" };
     if let Some(term) = q.q {
         title(Some(&term))?;
-        filter.push_str(&format!(" AND instr(lower({facts}.title),lower(?))>0"));
+        let parameter = values.len() + 1;
+        filter.push_str(&format!(
+            " AND (instr(lower({facts}.title),lower(?{parameter}))>0"
+        ));
+        if ctx.domain == Domain::Movies {
+            filter.push_str(&format!(" OR EXISTS(SELECT 1 FROM movie_alternative_titles a WHERE a.metadata_id=m.id AND instr(lower(a.title),lower(?{parameter}))>0)"));
+        }
+        filter.push(')');
         values.push(Value::Text(term));
     }
     let direction = if q.descending.unwrap_or(false) {

@@ -136,6 +136,8 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
          INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES
            (41,91,'Beta 100%_Match',2020),(42,92,'Alpha match',2010),
            (43,93,'alpha MATCH',2010),(44,94,'Other',NULL);
+         INSERT INTO movie_alternative_titles(metadata_id,title) VALUES
+           (41,'Harbor 100%_'),(41,'Harbor 100%_ extended'),(42,'Harbor'),(43,'Alpha match');
          INSERT INTO movies(id,metadata_id,path) VALUES
            (1,41,'/movies/beta/'),(2,42,'/movies/alpha'),
            (3,43,'/movies/third'),(4,44,'/movies/beta-plus');
@@ -156,6 +158,13 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
             ("q=match&sort=title&offset=3", 3, vec![]),
             ("q=100%25_", 1, vec![1]),
             ("q=not-found", 0, vec![]),
+            // Two matching names for one movie must not shift the next page or leak into TV.
+            (
+                "q=harbor&limit=1&offset=1",
+                if domain == "movies" { 2 } else { 0 },
+                if domain == "movies" { vec![2] } else { vec![] },
+            ),
+            ("q=harbor&ids=4", 0, vec![]),
             ("sort=year", 4, vec![2, 3, 1, 4]),
             ("sort=year&descending=true", 4, vec![1, 2, 3, 4]),
             ("sort=added", 4, vec![2, 1, 3, 4]),
