@@ -199,8 +199,8 @@ start of the current wait) and becomes ready again 60 s later. Waiting is one ro
 minute per domain, with no waiter task. TV and movie cleanups defer on the same cadence and,
 once the permit is free, are claimed in the worker's usual priority and age order. Each check tries
 the permit first, so a cleanup that finds it free runs however long it waited. A check that finds
-it still busy six hours or more after the wait began fails the cleanup `import_busy` with
-`attempts=0` (so a cleanup blocked throughout fails at the first check at or after six hours,
+it still busy six hours or more after the wait began fails the cleanup `import_busy` without
+spending an attempt; `waiting_since` stays set to identify the expired wait (so a cleanup blocked throughout fails at the first check at or after six hours,
 within about a minute of that). A new cleanup comes from the daily schedule, if a bin and a
 retention are configured, or from an operator. Execution failures (an interrupted or storage-failed run) keep the separate
 three-attempt retry policy. Cancelling a waiting cleanup makes it terminal and it never runs.

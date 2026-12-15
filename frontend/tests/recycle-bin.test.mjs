@@ -58,6 +58,10 @@ test('cleanup summaries cover outcomes and bounds',()=>{
   assert.match(describeCleanup({...base,status:'queued',outcome:null,attempts:0,waiting_since:5,busy_deferrals:3}),/waiting for an import .* does not use a retry attempt/);
   assert.equal(describeCleanup({...base,status:'queued',outcome:null,attempts:0,waiting_since:null,busy_deferrals:0}),'Manual cleanup is waiting to run.');
   assert.match(describeCleanup({...base,status:'failed',outcome:null,attempts:0,error_code:'import_busy',waiting_since:5}),/gave up after waiting six hours/);
+  // An expired wait after an earlier execution attempt is still a wait expiry: the recorded wait
+  // identifies it, not the attempt count. A legacy import_busy failure (no recorded wait) stays generic.
+  assert.match(describeCleanup({...base,status:'failed',outcome:null,attempts:1,error_code:'import_busy',waiting_since:5}),/gave up after waiting six hours/);
+  assert.match(describeCleanup({...base,status:'failed',outcome:null,attempts:3,error_code:'import_busy',waiting_since:null}),/failed \(import_busy\)/);
 });
 
 test('API wrappers send explicit modes and validate domain-qualified responses',async()=>{

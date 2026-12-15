@@ -376,7 +376,8 @@ pub(super) enum Admission {
 }
 /// Claims a ready cleanup only if the file-effect permit is free. Otherwise the command keeps its
 /// status and attempts, counts one deferral and becomes ready again in [`BUSY_RETRY_SECONDS`];
-/// after [`MAX_PERMIT_WAIT_SECONDS`] of continuous waiting it fails `import_busy`. Cancellation
+/// after [`MAX_PERMIT_WAIT_SECONDS`] of continuous waiting it fails `import_busy` without an
+/// attempt, keeping `waiting_since` so clients can tell an expired wait from a failed run. Cancellation
 /// while waiting is the ordinary queued/retry-wait cancellation; restart keeps the durable state.
 pub(super) async fn admit(
     db: &Arc<Database>,
