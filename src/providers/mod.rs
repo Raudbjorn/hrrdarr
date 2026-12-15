@@ -5250,6 +5250,11 @@ pub(crate) async fn import_configuration(
             movies: None,
             ..
         }
+        | ProviderSettings::NzbVortex {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
         | ProviderSettings::Torrentrss {
             tv: Some(_),
             movies: None,
@@ -5266,6 +5271,11 @@ pub(crate) async fn import_configuration(
             ..
         }
         | ProviderSettings::Qbittorrent {
+            tv: None,
+            movies: Some(_),
+            ..
+        }
+        | ProviderSettings::NzbVortex {
             tv: None,
             movies: Some(_),
             ..
