@@ -599,41 +599,49 @@ async fn wait_candidate(
     request_timeout: Duration,
     wanted: &[&str],
 ) -> Value {
-    let started = std::time::Instant::now();
-    loop {
-        let (_, v) = request_with_timeout(
+    let started = tokio::time::Instant::now();
+    let deadline = started + budget;
+    let mut items = Vec::new();
+    // Keep the last completed response if the overall deadline cuts off a final poll.
+    while tokio::time::Instant::now() < deadline {
+        let request = request_with_timeout(
             &app.base,
             "GET",
             "/api/v1/rss/candidates",
             Value::Null,
-            request_timeout.min(budget.saturating_sub(started.elapsed())),
-        )
-        .await;
-        let items = v["items"].as_array().cloned().unwrap_or_default();
-        if started.elapsed() < budget
-            && let Some(item) = items
-                .iter()
-                .find(|i| wanted.contains(&i["status"].as_str().unwrap_or("")))
+            request_timeout,
+        );
+        let Ok((_, response)) = tokio::time::timeout_at(deadline, request).await else {
+            break;
+        };
+        items = response["items"].as_array().cloned().unwrap_or_default();
+        if started.elapsed() >= budget {
+            break;
+        }
+        if let Some(item) = items
+            .iter()
+            .find(|i| wanted.contains(&i["status"].as_str().unwrap_or("")))
         {
             return item.clone();
         }
-        let remaining = budget.saturating_sub(started.elapsed());
-        tokio::time::sleep(Duration::from_millis(40).min(remaining)).await;
-        if started.elapsed() >= budget {
-            let seen: Vec<_> = items
-                .iter()
-                .map(|i| format!("{}/{}", i["status"], i["error_code"]))
-                .collect();
-            panic!(
-                "{what}: no candidate in {wanted:?} after {} ms; candidates=[{}]; commands={}; adds={}; {}",
-                started.elapsed().as_millis(),
-                seen.join(","),
-                command_states(&app.db).await,
-                app.state.adds.lock().unwrap().len(),
-                stall_watchdog::report()
-            );
-        }
+        tokio::time::sleep(Duration::from_millis(40).min(budget.saturating_sub(started.elapsed())))
+            .await;
     }
+    let seen: Vec<_> = items
+        .iter()
+        .map(|i| format!("{}/{}", i["status"], i["error_code"]))
+        .collect();
+    let elapsed = started.elapsed();
+    let commands = tokio::time::timeout(REQUEST_TIMEOUT, command_states(&app.db))
+        .await
+        .unwrap_or_else(|_| "state read timed out".into());
+    panic!(
+        "{what}: no candidate in {wanted:?} after {} ms; candidates=[{}]; commands={commands}; adds={}; {}",
+        elapsed.as_millis(),
+        seen.join(","),
+        app.state.adds.lock().unwrap().len(),
+        stall_watchdog::report()
+    );
 }
 async fn wait_command(base: &str, id: &Value, status: &str) -> Value {
     tokio::time::timeout(hang(30), async {

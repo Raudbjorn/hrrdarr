@@ -539,7 +539,13 @@ async fn oversized_search_capture_is_admitted_in_bounded_durable_chunks() {
     assert_eq!(h.count("SELECT count(*) FROM search_commands").await, 512);
     no_duplicate_searches(&h).await;
     // The oversized capture never holds more than half of the shared pool.
-    // A second chunk in the same second can defer the next pass. Make it due at the share limit.
+    // Either concurrent tick can already have seen the limit. Start a fresh retry window
+    // to distinguish a skipped pass from an actual capacity refusal, even within one second.
+    h.sql("UPDATE import_list_search_requests SET next_attempt_at=unixepoch()+3600,error_code=NULL WHERE status='pending'").await;
+    restarted(&h).tick(0).await.unwrap();
+    let items = h.items(&tv, "added").await;
+    assert_eq!(items[0]["search_progress"], "partial");
+    assert_eq!(items[0]["search_error_code"], Value::Null);
     h.sql("UPDATE import_list_search_requests SET next_attempt_at=0 WHERE status='pending'")
         .await;
     restarted(&h).tick(0).await.unwrap();
