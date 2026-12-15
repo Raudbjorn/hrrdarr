@@ -417,4 +417,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "usenet_downloadstation",
         include_str!("../../migrations/0105_usenet_downloadstation.sql"),
     ),
+    (
+        "collection_member_status",
+        include_str!("../../migrations/0106_collection_member_status.sql"),
+    ),
 ];

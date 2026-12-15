@@ -225,8 +225,8 @@ async fn adoption_policy_validation_and_refresh_command() -> Result<(), Error> {
         p["movie"]["101"] = film(101, "Saga One", 2001, saga.clone());
         p["collection"]["900"] = json!({"tmdbId":900,"name":"Saga","overview":"Three films","parts":[
             {"tmdbId":101,"title":"Saga One","year":2001},
-            {"tmdbId":102,"title":"Saga: Two?","year":2003,"imdbId":"tt0000102"},
-            {"tmdbId":103,"title":"Saga Three","year":2005}]});
+            {"tmdbId":102,"title":"Saga: Two?","digitalRelease":"2018-01-01T00:00:00Z","year":2003,"imdbId":"tt0000102"},
+            {"tmdbId":103,"title":"Saga Three","digitalRelease":"2018-01-01T00:00:00Z","year":2005}]});
     }
     let c = h.db.connect().await?;
     c.execute(
@@ -398,6 +398,7 @@ async fn adoption_policy_validation_and_refresh_command() -> Result<(), Error> {
     assert!(detail["last_info_sync"].is_string());
     assert_eq!(h.scalar("SELECT count(*) FROM movies").await, 1);
 
+    // Past release dates on the graph distinguish eligible missing films from announcements.
     // Monitoring adopts the already-known missing members with the configured policy, and
     // search-on-add commits one durable intent per addition in the same transaction.
     let (s, mon) = h.call("PUT", &path, Some(json!({"monitored":true}))).await;
@@ -426,7 +427,7 @@ async fn adoption_policy_validation_and_refresh_command() -> Result<(), Error> {
     // A later refresh that removes a member from the graph removes it from the collection only.
     {
         let mut p = h.peer.lock().unwrap();
-        p["collection"]["900"]["parts"] = json!([{"tmdbId":101,"title":"Saga One","year":2001},{"tmdbId":102,"title":"Saga: Two?","year":2003},{"tmdbId":104,"title":"Saga Four","year":2010}]);
+        p["collection"]["900"]["parts"] = json!([{"tmdbId":101,"title":"Saga One","year":2001},{"tmdbId":102,"title":"Saga: Two?","digitalRelease":"2018-01-01T00:00:00Z","year":2003},{"tmdbId":104,"title":"Saga Four","digitalRelease":"2018-01-01T00:00:00Z","year":2010}]);
     }
     let (_, cmd) = h
         .call(
@@ -856,7 +857,7 @@ async fn partial_refresh_does_not_replay_additions_or_searches_and_exhausted_429
         {
             let mut p = h.peer.lock().unwrap();
             p["collection"]["1001"] = json!({"tmdbId":1001,"name":"Saga","parts":[
-                {"tmdbId":204,"title":"Delta Film","year":2010}]});
+                {"tmdbId":204,"title":"Delta Film","digitalRelease":"2018-01-01T00:00:00Z","year":2010}]});
             p["collection"]["1002"] = json!("unavailable");
             p["collection"]["1003"] = json!({"rate_limit":60});
             p["collection"]["1004"] = json!("unavailable");
@@ -867,8 +868,7 @@ async fn partial_refresh_does_not_replay_additions_or_searches_and_exhausted_429
         assert_eq!(first["searches_pending"], 1);
         let h = h.reopen_refresh().await?;
         // A second fetch of the settled prefix would add a different member and intent.
-        h.peer.lock().unwrap()["collection"]["1001"]["parts"] =
-            json!([{"tmdbId":205,"title":"Epsilon Film","year":2012}]);
+        h.peer.lock().unwrap()["collection"]["1001"]["parts"] = json!([{"tmdbId":205,"title":"Epsilon Film","digitalRelease":"2018-01-01T00:00:00Z","year":2012}]);
         let settled = if exhausted {
             // Simulate a seven-hour-old run. A remaining throttle wins even over prior success.
             h.db.connect().await?.execute(
@@ -1105,7 +1105,8 @@ impl H {
             );
             // Members the collection adds only become known through its graph; their full facts
             // come from the metadata refresh search-on-add runs before searching. Beta is
-            // unreleased; Delta was released long ago.
+            // unreleased on the newer independent lookup, despite prior graph evidence.
+            // This keeps the separate background-search availability check covered.
             p["movie"]["202"] = json!({"tmdbId":202,"title":"Beta Film","year":2003,"runtime":100,
                 "digitalRelease":"2998-01-01T00:00:00Z","physicalRelease":"2998-01-01T00:00:00Z",
                 "collection":{"tmdbId":700,"name":"Trilogy"}});
@@ -1114,7 +1115,7 @@ impl H {
                 "collection":{"tmdbId":700,"name":"Trilogy"}});
             p["collection"]["700"] = json!({"tmdbId":700,"name":"Trilogy","parts":[
                 {"tmdbId":201,"title":"Alpha Film","year":2001},
-                {"tmdbId":202,"title":"Beta Film","year":2003}]});
+                {"tmdbId":202,"title":"Beta Film","digitalRelease":"2018-01-01T00:00:00Z","year":2003}]});
         }
         let c = self.db.connect().await.unwrap();
         c.execute_batch("INSERT INTO root_folders(media_type,path) VALUES('movies','/library/movies'); INSERT INTO quality_profiles VALUES(2,'movies','HD');")
@@ -1263,8 +1264,8 @@ async fn monitoring_and_refresh_additions_admit_and_execute_background_searches(
     // Refresh path: a new graph member is added and its intent is attributed to the run.
     h.peer.lock().unwrap()["collection"]["700"]["parts"] = json!([
         {"tmdbId":201,"title":"Alpha Film","year":2001},
-        {"tmdbId":202,"title":"Beta Film","year":2003},
-        {"tmdbId":204,"title":"Delta Film","year":2010}]);
+        {"tmdbId":202,"title":"Beta Film","digitalRelease":"2018-01-01T00:00:00Z","year":2003},
+        {"tmdbId":204,"title":"Delta Film","digitalRelease":"2018-01-01T00:00:00Z","year":2010}]);
     let run = h.refresh_collections().await;
     assert_eq!(run["status"], "succeeded", "{run}");
     assert_eq!(
@@ -1319,7 +1320,7 @@ async fn monitoring_and_refresh_additions_admit_and_execute_background_searches(
     h.peer.lock().unwrap()["collection"]["700"]["parts"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"tmdbId":205,"title":"Epsilon Film","year":2012}));
+        .push(json!({"tmdbId":205,"title":"Epsilon Film","digitalRelease":"2018-01-01T00:00:00Z","year":2012}));
     let replay = h.refresh_collections().await;
     assert_eq!(
         (
@@ -1354,8 +1355,8 @@ async fn disabled_search_on_add_commits_no_intent_on_either_path() -> Result<(),
     assert!(member(&monitored, 202)["search_request"].is_null());
     h.peer.lock().unwrap()["collection"]["700"]["parts"] = json!([
         {"tmdbId":201,"title":"Alpha Film","year":2001},
-        {"tmdbId":202,"title":"Beta Film","year":2003},
-        {"tmdbId":204,"title":"Delta Film","year":2010}]);
+        {"tmdbId":202,"title":"Beta Film","digitalRelease":"2018-01-01T00:00:00Z","year":2003},
+        {"tmdbId":204,"title":"Delta Film","digitalRelease":"2018-01-01T00:00:00Z","year":2010}]);
     let run = h.refresh_collections().await;
     assert_eq!(
         (
@@ -1687,5 +1688,42 @@ async fn repeated_metadata_failures_back_off_and_settle_after_five_refreshes() -
     );
     assert_eq!(detail["searches_pending"], 0);
     drop(driver);
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitoring_waits_for_fresh_released_members() -> Result<(), Error> {
+    let h = harness().await?;
+    let (id, path) = h.trilogy().await;
+    let c = h.db.connect().await?;
+    // Keep the revision current so only the age of an otherwise eligible graph prevents admission.
+    c.execute("UPDATE movie_collections SET last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now','-16 days'), metadata_revision=metadata_revision+1 WHERE id=?", [id]).await?;
+    c.execute("UPDATE movie_collection_members SET metadata_revision=metadata_revision+1 WHERE collection_id=?", [id]).await?;
+    let stale = h.policy(&path, true).await;
+    assert!(member(&stale, 202)["movie_id"].is_null());
+    assert_eq!(stale["searches_pending"], 0);
+    h.peer.lock().unwrap()["collection"]["700"]["parts"] = json!([
+        {"tmdbId":201,"title":"Alpha Film","year":2001},
+        {"tmdbId":202,"title":"Beta Film","year":2003,"status":"released","inCinema":"2998-01-01T00:00:00Z"},
+        {"tmdbId":204,"title":"Delta Film","year":2010}
+    ]);
+    let run = h.refresh_collections().await;
+    assert_eq!(run["movies_added"], 0, "{run}");
+    let pending = h.policy(&path, true).await;
+    assert_eq!(member(&pending, 202)["release_status"], "announced");
+    assert!(member(&pending, 204)["movie_id"].is_null());
+    assert_eq!(pending["searches_pending"], 0);
+    let cinema = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+    h.peer.lock().unwrap()["collection"]["700"]["parts"][1]["inCinema"] = json!(cinema);
+    let run = h.refresh_collections().await;
+    assert_eq!(run["movies_added"], 1, "{run}");
+    assert_eq!(run["searches_requested"], 1);
+    assert_eq!(h.refresh_collections().await["movies_added"], 0);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_search_requests")
+            .await,
+        1
+    );
+    h.finish().await;
     Ok(())
 }

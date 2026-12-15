@@ -210,7 +210,7 @@
 
 <section aria-label="Collections" aria-busy={loading}>
   <h2>Collections</h2>
-  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds the collection's known missing movies to the library, and later refreshes add new ones. There is no artwork. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
+  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds missing movies marked in cinemas or released by a complete refresh from the past 15 days. Refresh again for newer release information. There is no artwork. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
 
   <div role="group" aria-label="Refresh collections">
     <button onclick={startRefresh} disabled={refreshRunning}>Refresh collections</button>
@@ -313,7 +313,7 @@
         </ul>
         <h4>Missing ({missing.length})</h4>
         <ul aria-label="Missing movies">
-          {#each missing as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · not in library</li>{:else}<li>No missing movies.</li>{/each}
+          {#each missing as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · not in library · {m.release_status?.replace('_', ' ') ?? 'release unknown'}</li>{:else}<li>No missing movies.</li>{/each}
         </ul>
       {/if}
     </section>

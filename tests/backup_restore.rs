@@ -1958,6 +1958,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_ownership
             }
+            "collection_member_status" => {
+                "ALTER TABLE movie_collection_members DROP COLUMN release_status;"
+            }
             "library_preferences" => "DROP TABLE library_preferences;",
             "irish_language" => {
                 // Replay the same lossless column and policy rebuild with the pre-Irish bounds.

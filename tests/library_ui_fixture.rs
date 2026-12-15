@@ -936,8 +936,8 @@ async fn collection_detail(Path(id): Path<String>) -> Response {
     }
     Json(json!({"tmdbId":COLLECTION_TMDB_ID,"name":"Fixture Saga","overview":"Fixture collection overview","parts":[
         {"tmdbId":7001,"title":"Fixture Saga One","year":2001},
-        {"tmdbId":7002,"title":"Fixture Saga Two","year":2003},
-        {"tmdbId":7003,"title":"Fixture Saga Three","year":2005}]}))
+        {"tmdbId":7002,"title":"Fixture Saga Two","digitalRelease":"2018-01-01T00:00:00Z","year":2003},
+        {"tmdbId":7003,"title":"Fixture Saga Three","digitalRelease":"2018-01-01T00:00:00Z","year":2005}]}))
     .into_response()
 }
 // This one-use hook has no production route and is inert in existing browser flows.
