@@ -474,6 +474,16 @@ struct CapturedRelease {
     title: String,
     release: indexer::Release,
 }
+// Match migration 0052's expression index through the fingerprint. Default
+// selection keeps its identity even after dispatch resolved a particular client.
+const CANDIDATE_IDENTITY: &str = "SELECT id,status,search_result_id FROM rss_candidates
+    WHERE indexer_id=?1 AND indexer_revision=?2 AND selection_kind=?3
+      AND coalesce(CASE WHEN selection_kind!='default' THEN client_id END,'') =
+          coalesce(CASE WHEN ?3!='default' THEN ?4 END,'')
+      AND coalesce(CASE WHEN selection_kind!='default' THEN client_revision END,0) =
+          coalesce(CASE WHEN ?3!='default' THEN ?5 END,0)
+      AND media_type=?6 AND fingerprint=?7";
+
 async fn insert_captured(
     c: &Connection,
     client: &RefreshClient,
@@ -519,7 +529,22 @@ async fn insert_captured(
         bytes.fill(0);
         Some(sealed.map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.code))?)
     };
-    let existing = c.query("SELECT id,status,search_result_id FROM rss_candidates WHERE indexer_id=? AND indexer_revision=? AND selection_kind=? AND (selection_kind='default' OR (client_id IS ? AND client_revision IS ?)) AND media_type=? AND fingerprint=?",params![t.indexer_id.to_string(),t.indexer_revision,t.selection_kind.text(),t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint.clone()]).await?.next().await?;
+    let existing = c
+        .query(
+            CANDIDATE_IDENTITY,
+            params![
+                t.indexer_id.to_string(),
+                t.indexer_revision,
+                t.selection_kind.text(),
+                t.client_id.map(|v| v.to_string()),
+                t.client_revision,
+                domain(t.media_type),
+                fingerprint.clone()
+            ],
+        )
+        .await?
+        .next()
+        .await?;
     if let Some(row) = existing {
         if row.get::<Option<String>>(2)?.is_some()
             || !matches!(row.get::<String>(1)?.as_str(), "rejected" | "cancelled")

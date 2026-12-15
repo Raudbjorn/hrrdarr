@@ -34,11 +34,16 @@ static SCENARIOS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 struct Server(
     tokio::task::JoinHandle<()>,
     Option<tokio::sync::SemaphorePermit<'static>>,
+    Option<tokio::sync::oneshot::Sender<()>>,
 );
 impl Server {
     async fn stop(mut self) {
-        self.0.abort();
-        let _ = (&mut self.0).await;
+        // Let connection tasks release their routers and DB handles before reopening.
+        self.2.take().unwrap().send(()).unwrap();
+        tokio::time::timeout(hang(6), &mut self.0)
+            .await
+            .expect("HTTP fixture did not drain")
+            .unwrap();
     }
 }
 impl Drop for Server {
@@ -311,13 +316,16 @@ async fn remote(
 async fn serve(app: axum::Router) -> (String, Server) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    (
-        base,
-        Server(
-            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
-            None,
-        ),
-    )
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap()
+    });
+    (base, Server(task, None, Some(stop)))
 }
 async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let response = reqwest::Client::builder()
