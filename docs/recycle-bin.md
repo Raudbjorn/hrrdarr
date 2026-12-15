@@ -80,8 +80,12 @@ keeps its phase and error code, counts one attempt (`recovery_attempts`) and is 
 for 60 s, doubling per attempt up to one hour (`recovery_next_at`). Permanently blocked rows
 cannot fill every pass if their observations return: with 64 older never-attempted rows,
 the next unattempted row is reached within two completed passes. Once its backoff expires a row competes with
-other rows at the same attempt count by age. Attempt counts and retry times are durable, so a
-restart resumes from them. A blocked row recovers on a later pass after the problem is fixed; no
+other rows at the same attempt count by age. Each pass marks up to 64 elapsed deadlines per
+journal ready (`recovery_next_at=0`). If more deadlines have elapsed, the pass still handles
+first visits, but waits to rank retries until the remaining deadlines are ready. For example,
+after downtime with 130 overdue retries, the first two passes prepare 64 each and the third
+starts retrying in fair order. Restart preserves this progress. A blocked row recovers on a
+later pass after the problem is fixed; no
 row is marked complete or aborted because it was skipped. Later passes do not depend on another
 deletion or restart: the command worker checks every step (two indexed reads) whether any deferred
 row's retry time has passed and, if the permit is free, runs a follow-up pass of both deletion and

@@ -534,22 +534,9 @@ async fn retain(c: &Connection, row: &Row, code: &'static str) -> Result<()> {
 pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> {
     let lease = guard._permit.clone();
     let c = db.connect().await?;
-    let mut rows = c
-        .query(
-            &format!(
-                "WITH pending AS NOT MATERIALIZED (
-                    SELECT * FROM upgrade_recycles INDEXED BY upgrade_recycles_due
-                    WHERE phase IN ('admitted','copied')
-                 ), batch AS MATERIALIZED ({})
-                 SELECT r.id,r.operation_id,o.media_type,o.episode_id,o.movie_id
-                 FROM batch b JOIN upgrade_recycles r ON r.id=b.id
-                 JOIN operations o ON o.id=r.operation_id
-                 ORDER BY b.recovery_attempts,b.created_at,b.id",
-                crate::recycle_bin::RECOVERY_SELECTION
-            ),
-            libsql::params![now()?, crate::recycle_bin::RECOVERY_BATCH],
-        )
-        .await?;
+    let mut rows =
+        crate::recycle_bin::recovery_rows(&c, crate::recycle_bin::RecoveryJournal::Upgrade, now()?)
+            .await?;
     let mut pending = Vec::new();
     while let Some(r) = rows.next().await? {
         let target = match r.get::<String>(2)?.as_str() {

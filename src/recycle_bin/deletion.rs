@@ -1055,24 +1055,13 @@ async fn note(db: &Database, id: Uuid, code: &str) -> Result<()> {
 }
 
 /// Reconciles one bounded batch of unfinished deletions whose retry time has come, fewest
-/// recovery attempts first (see [`super::RECOVERY_SELECTION`]). The caller holds the deletion guard,
+/// recovery attempts first (see [`super::recovery_rows`]). The caller holds the deletion guard,
 /// so no unfinished row has a live owner; every filesystem effect below carries a clone of its
 /// permit. Individual rows that cannot be resolved keep their phase and an error code, count one
 /// attempt and back off; only storage failures propagate.
 pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> Result<()> {
     let c = db.connect().await?;
-    let mut rows = c
-        .query(
-            &format!(
-                "WITH pending AS NOT MATERIALIZED (
-                    SELECT * FROM file_deletions INDEXED BY file_deletions_due
-                    WHERE phase IN ('admitted','copied','committed')
-                 ) {}",
-                super::RECOVERY_SELECTION
-            ),
-            params![now()?, super::RECOVERY_BATCH],
-        )
-        .await?;
+    let mut rows = super::recovery_rows(&c, super::RecoveryJournal::Deletion, now()?).await?;
     let mut ids = Vec::new();
     while let Some(r) = rows.next().await? {
         ids.push(Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| internal())?);

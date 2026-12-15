@@ -31,16 +31,65 @@ pub(crate) const RECOVERY_BATCH: i64 = 64;
 /// up to one hour, so blocked paths cannot spend every pass.
 pub(crate) const RECOVERY_BACKOFF_BASE_SECONDS: i64 = 60;
 pub(crate) const RECOVERY_BACKOFF_MAX_SECONDS: i64 = 60 * 60;
-/// Recovery selection order among rows whose retry time has come: fewest attempts, then oldest.
-/// A row never attempted is therefore reached within ceil((older unattempted rows + 1) / 64)
-/// passes, however many attempted rows are still blocked.
-/// Separate range seeks keep deferred rows out of both inputs. The NULL range is already
-/// ordered; only eligible retries with different deadlines need ranking.
-pub(crate) const RECOVERY_SELECTION: &str = "
-    SELECT id,recovery_attempts,created_at FROM pending WHERE recovery_next_at IS NULL
-    UNION ALL
-    SELECT id,recovery_attempts,created_at FROM pending WHERE recovery_next_at<=?1
-    ORDER BY recovery_attempts,created_at,id LIMIT ?2";
+pub(crate) enum RecoveryJournal {
+    Deletion,
+    Upgrade,
+}
+
+/// Move at most one page of elapsed deadlines into durable ready order. If more are due,
+/// first visits can still proceed, but don't rank a partial set of retries: an unpromoted
+/// row could have fewer attempts. The worker sees both zero and elapsed deadlines next tick.
+pub(crate) async fn recovery_rows(
+    c: &Connection,
+    journal: RecoveryJournal,
+    timestamp: i64,
+) -> libsql::Result<libsql::Rows> {
+    let (table, phases) = match journal {
+        RecoveryJournal::Deletion => ("file_deletions", "'admitted','copied','committed'"),
+        RecoveryJournal::Upgrade => ("upgrade_recycles", "'admitted','copied'"),
+    };
+    let due = format!(
+        "SELECT id FROM {table} INDEXED BY {table}_due
+         WHERE phase IN ({phases}) AND recovery_next_at BETWEEN 1 AND ?1
+         ORDER BY recovery_next_at,id LIMIT ?2"
+    );
+    let mut deadlines = c
+        .query(
+            &format!("SELECT count(*) FROM ({due})"),
+            params![timestamp, RECOVERY_BATCH + 1],
+        )
+        .await?;
+    let count = deadlines
+        .next()
+        .await?
+        .expect("count returns one row")
+        .get::<i64>(0)?;
+    drop(deadlines);
+    if count > 0 {
+        c.execute(
+            &format!("UPDATE {table} SET recovery_next_at=0 WHERE id IN ({due})"),
+            params![timestamp, RECOVERY_BATCH],
+        )
+        .await?;
+    }
+    let max_attempts = if count > RECOVERY_BATCH { 0 } else { i64::MAX };
+    let batch = format!(
+        "SELECT id,recovery_attempts,created_at FROM {table} INDEXED BY {table}_ready
+         WHERE phase IN ({phases}) AND coalesce(recovery_next_at,0)=0 AND recovery_attempts<=?1
+         ORDER BY recovery_attempts,created_at,id LIMIT ?2"
+    );
+    let sql = match journal {
+        RecoveryJournal::Deletion => batch,
+        RecoveryJournal::Upgrade => format!(
+            "WITH batch AS MATERIALIZED ({batch})
+             SELECT r.id,r.operation_id,o.media_type,o.episode_id,o.movie_id
+             FROM batch b JOIN upgrade_recycles r ON r.id=b.id
+             JOIN operations o ON o.id=r.operation_id
+             ORDER BY b.recovery_attempts,b.created_at,b.id"
+        ),
+    };
+    c.query(&sql, params![max_attempts, RECOVERY_BATCH]).await
+}
 /// `SET` clause recording one recovery attempt that left a row unfinished; `?1` is now.
 pub(crate) const RECOVERY_DEFER: &str = "recovery_attempts=recovery_attempts+1,recovery_next_at=?1+min(?2,?3*(1<<min(recovery_attempts,12)))";
 

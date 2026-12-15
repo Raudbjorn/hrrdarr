@@ -1771,13 +1771,15 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TRIGGER import_list_oauth_connections_revision; \
                  DROP TABLE import_list_oauth_connections;"
             }
-            // 0097 adds columns, two indexes and replaces one trigger: drop the replacement and the
+            // 0097 adds columns, four indexes and replaces one trigger: drop the replacement and the
             // indexes (they reference the new columns), then the columns (each CHECK is a column constraint); the 0060 trigger
             // is restored from the migration file below and its stored SQL is compared.
             "recovery_fairness" => {
                 "DROP TRIGGER recycle_bin_cleanup_transition; \
                  DROP INDEX file_deletions_due; \
                  DROP INDEX upgrade_recycles_due; \
+                 DROP INDEX file_deletions_ready; \
+                 DROP INDEX upgrade_recycles_ready; \
                  ALTER TABLE file_deletions DROP COLUMN recovery_attempts; \
                  ALTER TABLE file_deletions DROP COLUMN recovery_next_at; \
                  ALTER TABLE upgrade_recycles DROP COLUMN recovery_attempts; \

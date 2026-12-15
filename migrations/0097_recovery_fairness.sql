@@ -12,12 +12,16 @@ ALTER TABLE upgrade_recycles ADD COLUMN recovery_attempts INTEGER NOT NULL DEFAU
  CHECK(typeof(recovery_attempts)='integer' AND recovery_attempts BETWEEN 0 AND 9007199254740991);
 ALTER TABLE upgrade_recycles ADD COLUMN recovery_next_at INTEGER
  CHECK(recovery_next_at IS NULL OR (typeof(recovery_next_at)='integer' AND recovery_next_at BETWEEN 0 AND 9007199254740991));
--- Separate NULL (first visit) and due retry ranges share a covering index. Future retries
--- never enter the fair-order merge. Completed receipts are absent from both indexes.
-CREATE INDEX file_deletions_due ON file_deletions(recovery_next_at,recovery_attempts,created_at,id)
+-- NULL means never attempted; zero means the deadline has elapsed and the retry is ready.
+-- The worker can seek a bounded page of elapsed deadlines, then read ready rows in fair order.
+CREATE INDEX file_deletions_due ON file_deletions(recovery_next_at,id)
  WHERE phase IN ('admitted','copied','committed');
-CREATE INDEX upgrade_recycles_due ON upgrade_recycles(recovery_next_at,recovery_attempts,created_at,id)
+CREATE INDEX upgrade_recycles_due ON upgrade_recycles(recovery_next_at,id)
  WHERE phase IN ('admitted','copied');
+CREATE INDEX file_deletions_ready ON file_deletions(recovery_attempts,created_at,id)
+ WHERE phase IN ('admitted','copied','committed') AND coalesce(recovery_next_at,0)=0;
+CREATE INDEX upgrade_recycles_ready ON upgrade_recycles(recovery_attempts,created_at,id)
+ WHERE phase IN ('admitted','copied') AND coalesce(recovery_next_at,0)=0;
 
 -- A cleanup command that finds the shared file-effect permit busy is deferred before it is
 -- claimed: it keeps its status and execution attempts, counts the deferral, and records when it

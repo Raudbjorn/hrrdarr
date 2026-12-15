@@ -821,6 +821,58 @@ async fn recovery_pass(db: &Arc<Database>) {
     deletion::recover_unfinished(db, &guard).await.unwrap();
 }
 
+#[tokio::test]
+async fn overdue_pages_survive_restart_and_keep_first_visits_ahead_of_retries() {
+    let base = scratch_dir(&std::env::temp_dir(), "overdue");
+    let _scratch = Scratch(vec![base.clone()]);
+    let dbpath = base.join("library.db");
+    let db = Arc::new(Database::open_local(&dbpath).await.unwrap());
+    let locked = base.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let _unlock = Unlock(vec![locked.clone()]);
+    if !lock_blocks(&locked, "overdue_pages") {
+        return;
+    }
+    let c = db.connect().await.unwrap();
+    blocked_deletions(&c, &locked, 132).await;
+    // After downtime the least-attempted retry is at the end of the deadline index.
+    // The first visit and the future retry must not be swallowed by the elapsed pages.
+    c.execute_batch(
+        "UPDATE file_deletions SET recovery_attempts=3,recovery_next_at=created_at WHERE created_at<=130;
+         UPDATE file_deletions SET recovery_attempts=1 WHERE created_at=130;
+         UPDATE file_deletions SET recovery_attempts=1,recovery_next_at=9007199254740991 WHERE created_at=131;",
+    ).await.unwrap();
+    let ready = "SELECT count(*) FROM file_deletions WHERE recovery_next_at=0";
+    recovery_pass(&db).await;
+    assert_eq!(scalar(&c, ready).await, 64);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM file_deletions WHERE created_at=132 AND recovery_attempts=1 AND error_code IS NOT NULL").await, 1);
+    drop(c);
+    drop(db);
+    let db = Arc::new(Database::open_local(&dbpath).await.unwrap());
+    let c = db.connect().await.unwrap();
+    assert!(deletion::recover_due(&db).await.unwrap());
+    assert_eq!(scalar(&c, ready).await, 128);
+    assert!(deletion::recover_due(&db).await.unwrap());
+    assert_eq!(scalar(&c, ready).await, 66);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM file_deletions WHERE created_at=130 AND recovery_attempts=2 AND error_code IS NOT NULL").await, 1);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletions WHERE created_at<=63 AND recovery_attempts=4"
+        )
+        .await,
+        63
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT recovery_next_at FROM file_deletions WHERE created_at=131"
+        )
+        .await,
+        9007199254740991
+    );
+}
+
 // #52: 70 permanently blocked journals older than a TV and a movie crash. Each bounded pass takes
 // 64 rows; attempted rows count an attempt and back off, so the later journals are reached within
 // two passes, across a restart, and a blocked real journal recovers once repaired. Time is
@@ -1070,6 +1122,39 @@ async fn upgrade_recycle_recovery_visits_rows_past_a_blocked_prefix() {
         .await,
         65,
         "unsettled rows keep their phase"
+    );
+
+    // An overdue prefix is paged before retrying in attempt order, not deadline order.
+    c.execute_batch(
+        "UPDATE upgrade_recycles SET recovery_next_at=created_at,recovery_attempts=3;
+         UPDATE upgrade_recycles SET recovery_attempts=1 WHERE created_at=65;",
+    )
+    .await
+    .unwrap();
+    crate::import::recover_upgrade_recycles(&db, &guard)
+        .await
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM upgrade_recycles WHERE recovery_next_at=0 AND recovery_attempts=3"
+        )
+        .await,
+        64
+    );
+    assert_eq!(scalar(&c, last).await, 1);
+    crate::import::recover_upgrade_recycles(&db, &guard)
+        .await
+        .unwrap();
+    assert_eq!(scalar(&c, last).await, 2);
+    assert_eq!(scalar(&c, &attempted(4)).await, 63);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT recovery_next_at FROM upgrade_recycles WHERE created_at=64"
+        )
+        .await,
+        0
     );
 }
 
