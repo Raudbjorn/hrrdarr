@@ -208,13 +208,15 @@ export function parseParameters(text:string,allowNumericNames=false):IndexerPara
 }
 export type TrackerSecrets={apiKey:string;username:string;password:string;cookie:string;tvParameters:string;movieParameters:string};
 /** The replacement credential bundle for a tracker, or an explanation when required fields are missing. */
-export function trackerCredentials(info:TrackerInfo,secrets:TrackerSecrets):{credentials:ProviderCredentials|null}|{problem:string}{
+export function trackerCredentials(info:TrackerInfo,secrets:TrackerSecrets,enabled:Pick<TrackerInfo,'tv'|'movies'>=info):{credentials:ProviderCredentials|null}|{problem:string}{
   switch(info.credential){
     case 'none':return {credentials:null};
     case 'api_key':return secrets.apiKey.trim()?{credentials:{kind:'api_key',api_key:secrets.apiKey.trim()}}:{problem:`${info.secretLabels[0]} is required.`};
     case 'account':return secrets.username.trim()&&secrets.password.trim()?{credentials:{kind:'username_password',username:secrets.username.trim(),password:secrets.password.trim()}}:{problem:`${info.secretLabels[0]} and ${info.secretLabels[1]} are required.`};
     case 'feed':{
-      const tv=parseParameters(secrets.tvParameters,info.numericParameterNames),movies=parseParameters(secrets.movieParameters,info.numericParameterNames),cookie=secrets.cookie.trim();
+      const tv=enabled.tv?parseParameters(secrets.tvParameters,info.numericParameterNames):[];
+      const movies=enabled.movies?parseParameters(secrets.movieParameters,info.numericParameterNames):[];
+      const cookie=secrets.cookie.trim();
       if(tv===null||movies===null)return {problem:'Feed parameters are name=value lines (at most 16, distinct names).'};
       if(cookie&&!/^[\u0020-\u007e]{1,4096}$/.test(cookie))return {problem:'The cookie must be printable ASCII.'};
       if(!cookie&&!tv.length&&!movies.length)return {credentials:null};

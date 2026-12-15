@@ -233,7 +233,7 @@
       for (const result of [tvScope,movieScope]) if (result && 'problem' in result) {error = result.problem; return null;}
       settings = {implementation, endpoint, tv:tvScope&&'scope' in tvScope?tvScope.scope:null, movies:movieScope&&'scope' in movieScope?movieScope.scope:null} as ProviderSettings;
       if(credentialAction==='replace'){
-        const result=trackerCredentials(info,trkSecrets);
+        const result=trackerCredentials(info,trkSecrets,{tv,movies});
         if('problem' in result){error=result.problem;return null;}
         if(!result.credentials&&selected?.has_credentials){error='Enter replacement credentials or choose Clear entire credential bundle.';return null;}
         trackerCreds=result.credentials;

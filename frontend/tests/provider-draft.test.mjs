@@ -308,3 +308,18 @@ test('feed parameters require equals except for IPTorrents numeric category flag
  const secrets={apiKey:'',username:'',password:'',cookie:'',tvParameters:'token',movieParameters:''};
  for(const kind of ['nyaa','fanzub','iptorrents'])assert.ok('problem' in trackerCredentials(TRACKERS[kind],secrets));
 });
+
+test('replacement credentials skip disabled feed drafts without clearing them',()=>{
+ const retained={apiKey:'',username:'',password:'',cookie:'',tvParameters:'token',movieParameters:'key=x'};
+ for(const tv of [false,true]){
+  const draft=tv?{...retained,tvParameters:'key=x',movieParameters:'token'}:retained;
+  const enabled={tv,movies:!tv};
+  const active=[{name:'key',value:'x'}];
+  // Hidden invalid lines do not block replacement. Hidden valid lines cannot leak into it either.
+  for(const hidden of ['token','other=secret']){
+   const input={...draft,[tv?'movieParameters':'tvParameters']:hidden};
+   assert.deepEqual(trackerCredentials(FEED_INFO,input,enabled),{credentials:{kind:'feed',tv_parameters:tv?active:[],movie_parameters:tv?[]:active}});
+  }
+  assert.ok('problem' in trackerCredentials(FEED_INFO,draft,{tv:true,movies:true}));
+ }
+});

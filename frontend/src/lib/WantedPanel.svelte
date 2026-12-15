@@ -35,8 +35,8 @@
   const indexers = $derived(knownProviders.filter((p) => p.enabled && isIndexer(p) && indexerScope(p, domain)?.enable_automatic_search !== false && indexerScope(p, domain) !== null));
   const clients = $derived(knownProviders.filter((p) => eligibleDownloadClient(p, domain, indexer)));
   const currentQuery = $derived(wantedQuery(domain, kind, options));
-  const searchReady = $derived(!!indexer && (!clientId || !!client) && !searching && !uncertain && pending === null && loadedQuery === currentQuery);
   const busy = $derived(loading || searching || monitoring);
+  const searchReady = $derived(!!indexer && (!clientId || !!client) && !busy && !uncertain && pending === null && loadedQuery === currentQuery);
 
   async function load() {
     const version = ++readVersion, scope = domain, list = kind, query = wantedQuery(scope, list, options);

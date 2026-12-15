@@ -39,10 +39,13 @@
             const snapshot = response.data;
             if (snapshot.provider_revision !== client.revision || snapshot.target.provider_id !== client.id || snapshot.target.media_type !== domain)
               return { ...scope, error: 'The client or scope changed. Refresh downloads for the current settings.' };
-            if (snapshot.offset && !snapshot.items.length) positions.delete(key);
             return { ...scope, snapshot };
           })));
         if (stopped) return;
+        // Only a live effect can change the position shared with future polls.
+        for (const { key, snapshot } of observations) {
+          if (snapshot?.offset && !snapshot.items.length) positions.delete(key);
+        }
         scopes = observations;
       }
       reading = busy = false;
