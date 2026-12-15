@@ -519,7 +519,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | api.007 | Saved filters | 5 | Missing | Missing | No native route | [#131][i131] |
 | api.008 | Custom formats and bulk edits | 3 | Partial | Partial | `{domain}/custom-formats` | [#113][i113] |
 | api.009 | Disk usage | 5 | Partial | Partial | `{domain}/root-folders` observations | [#128][i128] |
-| api.010 | Download client configuration and tests | 1 | Partial | Partial | `providers` | [#118][i118] |
+| api.010 | Download client configuration and tests | 1 | Partial | Partial | `providers` · `frontend/tests/label-client-observations.test.mjs` · `frontend/tests/downloadstation-provider-browser.mjs` · `frontend/tests/deluge-provider-browser.mjs` | [#118][i118] |
 | api.011 | Filesystem browsing and media discovery | 1 | Partial | Partial | `filesystem` | [#116][i116] |
 | api.012 | Health status | 5 | Partial | Partial | `health` | [#130][i130] |
 | api.013 | Filtered and per-item history | 2 | Partial | Partial | `history` | [#115][i115] |
