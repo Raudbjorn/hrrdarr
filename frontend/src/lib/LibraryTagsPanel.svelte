@@ -9,6 +9,22 @@
   const stale=$derived(loaded&&version!==catalogVersion);
   const blocked=$derived(busy||loading||uncertain||stale||relatedWrite!=='idle');
   $effect(()=>{if(domain!==scope){scope=domain;++epoch;loading=false;loaded=false;catalog=[];targets=[];ids=[];mode='add';readback=[];error='';notice='';}});
+  function matchingOwners(rows:LibraryItem[], owners:number[], media:MediaDomain) {
+    return Array.isArray(rows) && rows.length===owners.length &&
+      owners.every(id=>rows.some(item=>item?.id===id && item.media_type===media && Array.isArray(item.tag_ids)));
+  }
+  let panel: HTMLElement;
+  export async function useSelection(owners: number[]) {
+    panel.focus();
+    if (busy || loading || uncertain || relatedWrite!=='idle') return;
+    if (!owners.length || owners.length>25 || owners.some(id=>!items.some(item=>item.id===id && item.media_type===domain))) {
+      error='The library selection changed. Select titles again.';
+      return;
+    }
+    if ((targets.length || ids.length) && !window.confirm('Replace the current tag draft with the selected titles?')) return;
+    targets=[...owners]; ids=[]; mode='add'; readback=[]; loaded=false; notice='';
+    await reload();
+  }
   async function reload(){
     if(busy||relatedWrite!=='idle')return;const token=++epoch, media=domain, revision=catalogVersion, ownerIds=[...targets];loading=true;error='';
     const result=await listTags(media);
@@ -16,18 +32,31 @@
     const owners=result.ok?await Promise.all(ownerIds.map(id=>getLibrary(media,id))):[];
     if(token!==epoch||media!==domain)return;loading=false;
     if(!result.ok){error=result.error;return;}const failure=owners.find(result=>!result.ok);if(failure&&!failure.ok){error=failure.error;return;}
-    const changed=loaded&&version!==revision;if(changed)ids=[];catalog=result.data;readback=owners.flatMap(result=>result.ok?[result.data]:[]);loaded=true;version=revision;uncertain=false;onwrite(media,'idle');onsaved(readback);notice=changed?'Catalog changed: tag selection cleared. Choose current labels before applying.':'Current assignments loaded below. Your selection is retained; review before applying.';
+    const current=owners.flatMap(result=>result.ok?[result.data]:[]);
+    if (!Array.isArray(result.data) || result.data.some(tag=>tag?.media_type!==media) ||
+        !matchingOwners(current,ownerIds,media)) {
+      loaded=false;
+      error='Tag assignments did not match the selected titles. Reload and review the selection.';
+      return;
+    }
+    const changed=loaded&&version!==revision;if(changed)ids=[];catalog=result.data;readback=current;loaded=true;version=revision;uncertain=false;onwrite(media,'idle');onsaved(readback);notice=changed?'Catalog changed: tag selection cleared. Choose current labels before applying.':'Current assignments loaded below. Your selection is retained; review before applying.';
   }
   async function save(){
     if(blocked||!loaded||!targets.length||targets.length>25)return;error=assignmentError(ids,catalog,mode);if(error)return;
     busy=true;notice='';onwrite(domain,'busy');const media=domain;
     const result=await assignLibraryTags(media,[...targets],{mode,ids:[...ids]});busy=false;
     if(!result.ok){error=result.error;uncertain=unknownTagWrite(result);onwrite(media,uncertain?'uncertain':'idle');return;}
+    if (!matchingOwners(result.data,targets,media)) {
+      error='The tag response did not match the selected titles.';
+      uncertain=true;
+      onwrite(media,'uncertain');
+      return;
+    }
     readback=result.data;onsaved(result.data);onwrite(media,'idle');notice=`Tags saved for ${result.data.length} library items.`;
   }
   const labels=(item:LibraryItem)=>item.tag_ids.map(id=>catalog.find(tag=>tag.id===id)?.label??`Unknown tag ${id}`).join(', ')||'No tags';
 </script>
-<section aria-label="Library tags">
+<section bind:this={panel} tabindex="-1" aria-label="Library tags">
   <h2>Library tags</h2><p>Choose owners from this library page, then add, remove or replace their tags. Other library settings are preserved.</p>
   {#if error}<p role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
   {#if uncertain}<p role="alert">Assignment outcome unknown. Reload tags and assignments before another write.</p>{/if}
