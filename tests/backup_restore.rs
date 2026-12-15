@@ -1889,7 +1889,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_ownership = format!(
                     "DROP TRIGGER failed_receipt_no_import;
                     DROP TRIGGER rss_movie_target_owned;
-                    DROP INDEX failed_release_lookup;
+                    DROP INDEX failed_release_series;
+                    DROP INDEX failed_release_movie;
                     DROP TABLE download_failures;
                     DROP TABLE search_release_identities;
                     DROP TABLE download_failure_policies;

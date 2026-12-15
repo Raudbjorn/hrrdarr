@@ -35,7 +35,8 @@ CREATE TABLE download_failures (
  CHECK(command_id IS NULL OR replacement='admitted')
 ) STRICT;
 CREATE INDEX download_failures_pending ON download_failures(failed_at,candidate_id) WHERE replacement='pending';
-CREATE INDEX failed_release_lookup ON rss_candidates(media_type,indexer_id,series_id,movie_id);
+CREATE INDEX failed_release_series ON rss_candidates(series_id) WHERE series_id IS NOT NULL;
+CREATE INDEX failed_release_movie ON rss_candidates(movie_id) WHERE movie_id IS NOT NULL;
 CREATE TRIGGER failed_receipt_only BEFORE INSERT ON download_failures
 WHEN NOT EXISTS (SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND r.status='observed'
  AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id)

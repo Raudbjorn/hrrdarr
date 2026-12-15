@@ -429,14 +429,7 @@ pub(crate) async fn evaluate_with_pending(
             .as_bytes(),
     );
     if c.query(
-        &format!(
-            "SELECT 1 FROM blocklist_entries WHERE {column}=?1 AND source_title=?2
-         UNION ALL SELECT 1 FROM rss_candidates r JOIN download_failures f ON f.candidate_id=r.id
-         LEFT JOIN search_release_identities i ON i.candidate_id=r.id
-         WHERE r.{column}=?1 AND r.media_type=?3 AND
-           ((f.blocklisted=1 AND r.title=?2) OR
-            (r.indexer_id=?4 AND coalesce(i.digest,r.fingerprint)=?5)) LIMIT 1"
-        ),
+        &blocklist_query(column),
         params![
             id,
             title,
@@ -1175,4 +1168,46 @@ pub(crate) async fn target_ranks(
         .filter(|(_, _, allowed, ..)| *allowed)
         .map(|(id, rank, ..)| (id, rank))
         .collect())
+}
+
+fn blocklist_query(column: &str) -> String {
+    format!(
+        "SELECT 1 FROM blocklist_entries WHERE {column}=?1 AND source_title=?2
+         UNION ALL SELECT 1 FROM rss_candidates r JOIN download_failures f ON f.candidate_id=r.id
+         LEFT JOIN search_release_identities i ON i.candidate_id=r.id
+         WHERE r.{column}=?1 AND r.media_type=?3 AND
+           ((f.blocklisted=1 AND r.title=?2) OR
+            (r.indexer_id=?4 AND coalesce(i.digest,r.fingerprint)=?5)) LIMIT 1"
+    )
+}
+
+#[tokio::test]
+async fn failed_releases_seek_the_library_target_in_both_domains() {
+    let dir = std::env::temp_dir().join(format!("hrrdarr-release-plan-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    {
+        let db = crate::db::Database::open_local(dir.join("db"))
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        for (column, media) in [("series_id", "tv"), ("movie_id", "movies")] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", blocklist_query(column));
+            let mut rows = c
+                .query(&sql, params![1, "title", media, "indexer", "digest"])
+                .await
+                .unwrap();
+            let mut plan = Vec::new();
+            while let Some(row) = rows.next().await.unwrap() {
+                plan.push(row.get::<String>(3).unwrap());
+            }
+            // A seek by domain alone still visits every historical candidate on every release.
+            assert!(
+                plan.iter()
+                    .any(|step| step.starts_with("SEARCH r ")
+                        && step.contains(&format!("{column}=?"))),
+                "{media}: {plan:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
