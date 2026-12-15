@@ -1,6 +1,6 @@
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
-import type { LibraryTotals, LibraryTotalsQuery } from './api.generated';
+import type { LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
 import type { FilesystemType, LibraryEditor, LibraryQuery, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
@@ -103,6 +103,24 @@ export const previewImport = (body: ImportRequest) =>
 const collection = (domain: MediaDomain) => domain === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies';
 const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
 const invalid = <T>(): Promise<Result<T>> => Promise.resolve({ ok: false, error: 'ID must be a positive safe integer.' });
+export async function getSystemStatus(): Promise<Result<SystemStatus>> {
+  const result = await send<SystemStatus>('/api/v1/system/status', { cache: 'no-store' }, undefined, true, REQUEST_TIMEOUT_MS);
+  if (!result.ok) return result;
+  const data = result.data;
+  const root = (r: SystemRoot) => r && ['tv','movies'].includes(r.media_type) && validId(r.id)
+    && typeof r.path === 'string' && r.path.length > 0;
+  const bytes = (n: number | null) => n === null || (Number.isSafeInteger(n) && n >= 0);
+  if (!data || ![data.version,data.os,data.architecture].every(v => typeof v === 'string' && v.length > 0)
+      || !['local','remote'].includes(data.database) || !Number.isSafeInteger(data.uptime_seconds)
+      || data.uptime_seconds < 0 || typeof data.truncated !== 'boolean'
+      || !Array.isArray(data.unavailable) || !data.unavailable.every(root)
+      || !Array.isArray(data.disks) || !data.disks.every(d => d && Array.isArray(d.roots)
+        && d.roots.length && d.roots.every(root) && bytes(d.free_bytes) && bytes(d.total_bytes))) {
+    return {ok:false, error:'Invalid system status response.'};
+  }
+  return result;
+}
+
 export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'sort'|'descending'|'path'> = {}) {
   const params = new URLSearchParams({limit:'25',offset:String(offset)});
   if (filter.q) params.set('q',filter.q);

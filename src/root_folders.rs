@@ -1,4 +1,5 @@
 //! Scoped root declarations and bounded, transient local filesystem observations.
+mod status;
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
     db::Database,
@@ -16,6 +17,7 @@ use axum::{
 use libsql::params;
 use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
+pub use status::SystemStatus;
 use std::{
     collections::HashSet,
     path::Path as FsPath,
@@ -125,7 +127,9 @@ impl RootFolder {
     }
 }
 pub fn router(db: Arc<Database>) -> Router {
-    let mut router = Router::new();
+    let mut router = Router::new()
+        .route("/api/v1/system/status", get(status::read))
+        .with_state((db.clone(), Instant::now()));
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         // Explicit prefixes coexist with the library's /tv/{id} and /movies/{id} routes.
         let prefix = format!("/api/v1/{}/root-folders", domain_name(media));
@@ -184,6 +188,18 @@ async fn mapped(db: &Database, media: MediaDomain) -> Result<HashSet<String>> {
     }
     Ok(paths)
 }
+fn space(fd: &std::fs::File) -> (Option<u64>, Option<u64>) {
+    let Ok(stat) = fs::fstatvfs(fd) else {
+        return (None, None);
+    };
+    let bytes = |blocks: u64| {
+        blocks
+            .checked_mul(stat.f_frsize)
+            .filter(|v| *v <= 9007199254740991)
+    };
+    (bytes(stat.f_bavail), bytes(stat.f_blocks))
+}
+
 fn observe_one(
     root: &mut RootFolder,
     mapped: &HashSet<String>,
@@ -235,16 +251,7 @@ fn observe_one(
             }
         }
     }
-    if let Ok(stat) = fs::fstatvfs(&fd) {
-        root.free_space = stat
-            .f_bavail
-            .checked_mul(stat.f_frsize)
-            .filter(|v| *v <= 9007199254740991);
-        root.total_space = stat
-            .f_blocks
-            .checked_mul(stat.f_frsize)
-            .filter(|v| *v <= 9007199254740991);
-    }
+    (root.free_space, root.total_space) = space(&fd);
     let entries = fs::Dir::read_from(&fd)
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "root_scan_failed"))?;
     let mut unmapped = Vec::new();

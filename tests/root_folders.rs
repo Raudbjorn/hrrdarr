@@ -172,6 +172,39 @@ async fn scoped_root_http_observations_and_config_only_deletion() -> Result<(), 
         }
     }
     assert_ne!(ids[0], ids[1]);
+    // Both domains share one device. A missing root must remain visible without
+    // inflating capacity or concealing valid observations for either library.
+    let missing = s.0.join("offline");
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('tv',?)",
+        [missing.to_str().unwrap()],
+    )
+    .await?;
+    let (status, report) = request(&client, &base, "GET", "/system/status", Value::Null).await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(report["database"], "local");
+    assert_eq!(report["os"], std::env::consts::OS);
+    assert_eq!(report["architecture"], std::env::consts::ARCH);
+    assert!(report["uptime_seconds"].is_u64());
+    assert_eq!(report["truncated"], false);
+    assert_eq!(report["disks"].as_array().unwrap().len(), 1);
+    let disk = &report["disks"][0];
+    assert_eq!(
+        disk["roots"],
+        json!([
+            {"media_type":"tv","id":ids[0],"path":root},
+            {"media_type":"movies","id":ids[1],"path":root}
+        ])
+    );
+    assert!(disk["total_bytes"].as_u64().unwrap() >= disk["free_bytes"].as_u64().unwrap());
+    assert_eq!(report["unavailable"].as_array().unwrap().len(), 1);
+    assert_eq!(report["unavailable"][0]["path"], missing.to_str().unwrap());
+    c.execute(
+        "DELETE FROM root_folders WHERE path=?",
+        [missing.to_str().unwrap()],
+    )
+    .await?;
     assert_eq!(
         request(
             &client,

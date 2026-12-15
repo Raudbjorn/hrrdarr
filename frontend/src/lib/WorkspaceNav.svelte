@@ -64,6 +64,7 @@
       </div>
       <div class="section">
         <strong>System</strong>
+        {@render link('Status', hashFor('status'))}
         {@render link('Health', hashFor('health'))}
         {@render link('Backup', hashFor('backup'))}
         {@render link('RSS', hashFor('rss'))}
