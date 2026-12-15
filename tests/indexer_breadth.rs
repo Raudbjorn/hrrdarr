@@ -66,6 +66,7 @@ const GARBAGE: u8 = 5;
 const OVERSIZED: u8 = 6;
 const EMPTY: u8 = 7;
 const PAGED: u8 = 8;
+const BTN_WINDOWS: u8 = 9;
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -375,12 +376,15 @@ async fn remote(
             if empty {
                 return axum::Json(json!({"result":{"results":"0","torrents":[]}})).into_response();
             }
-            if s.mode.load(Ordering::SeqCst) == PAGED {
+            let mode = s.mode.load(Ordering::SeqCst);
+            if matches!(mode, PAGED | BTN_WINDOWS) {
                 let template = btn_doc(&base)["result"]["torrents"]["4001"].clone();
                 let mut torrents = serde_json::Map::new();
-                for (index, id) in (70..=100)
+                let count = if mode == BTN_WINDOWS { 102 } else { 31 };
+                for (index, id) in (70..70 + count)
                     .rev()
                     .enumerate()
+                    .skip(json_body["params"][3].as_u64().unwrap() as usize)
                     .take(json_body["params"][2].as_u64().unwrap() as usize)
                 {
                     let mut row = template.clone();
@@ -389,7 +393,10 @@ async fn remote(
                     row["Seeders"] = json!(if index < 2 { 0 } else { 20 });
                     torrents.insert(id.to_string(), row);
                 }
-                return axum::Json(json!({"result":{"torrents":torrents}})).into_response();
+                return axum::Json(
+                    json!({"result":{"results":count.to_string(),"torrents":torrents}}),
+                )
+                .into_response();
             }
             axum::Json(btn_doc(&base)).into_response()
         }
@@ -1955,4 +1962,61 @@ async fn account_tracker_search_metadata_redacts_echoed_usernames() {
             "unrelated quality survives: {title}"
         );
     }
+}
+
+#[tokio::test]
+async fn btn_advances_remote_windows_after_filtering_and_paces_requests() {
+    let h = harness().await;
+    h.state.mode(BTN_WINDOWS);
+    let spec = specs()
+        .into_iter()
+        .find(|s| s.kind == "broadcasthenet")
+        .unwrap();
+    let mut input = body(&h, &spec);
+    input["settings"]["tv"]["minimum_seeders"] = json!(10);
+    let (code, created) = request(&h.base, "POST", "/api/v1/providers", input).await;
+    assert_eq!(code, 201, "{created}");
+    let path = format!(
+        "/api/v1/providers/{}/search",
+        created["id"].as_str().unwrap()
+    );
+    let started = std::time::Instant::now();
+    let (code, first) = request(
+        &h.base,
+        "POST",
+        &path,
+        json!({"kind":"rss","media_type":"tv","limit":100}),
+    )
+    .await;
+    assert_eq!(code, 200, "{first}");
+    let page = &first["page"];
+    // Two dropped seeders must not shift the next remote boundary back to 98.
+    assert_eq!(page["items"].as_array().unwrap().len(), 98);
+    assert_eq!(page["next_offset"], 100);
+    assert_eq!(page["next_query"]["offset"], 100);
+    assert!(page["total"].is_null());
+    let (code, last) = request(
+        &h.base,
+        "POST",
+        &path,
+        json!({"kind":"rss","media_type":"tv","limit":100,"offset":100}),
+    )
+    .await;
+    assert_eq!(code, 200, "{last}");
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    let last = &last["page"];
+    assert_eq!(last["offset"], 100);
+    assert_eq!(last["items"].as_array().unwrap().len(), 2);
+    assert!(last["next_query"].is_null() && last["next_offset"].is_null());
+    let offsets: Vec<_> = h
+        .state
+        .hits("/btn/")
+        .iter()
+        .map(|hit| {
+            serde_json::from_str::<Value>(&hit.body).unwrap()["params"][3]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(offsets, [0, 100]);
 }

@@ -29,7 +29,7 @@ Nine tracker-specific indexers share one registry family, one settings shape (`T
 
 ## Behaviour shared by all nine
 
-- One request per operation through the shared transport (SSRF policy, 1 MiB body cap, timeouts, redirects). Each tracker answers a single document that is paged locally; BTN and HDBits always request the same bounded 100-row document before filtering and local pagination.
+- One request per operation through the shared transport (SSRF policy, 1 MiB body cap, timeouts, redirects). HDBits requests a single 100-row document. BroadcastheNet uses 100-row remote windows with at least five seconds between scheduled calls per provider. Smaller pages select filtered rows within the current window. Follow the returned cursor even when a page is short or empty. Filtered totals are unknown across multiple windows.
 - Durable back-off: saved-provider search and RSS call `indexer_backoff::admit`; a 429 `Retry-After` is stored as `disabled_until` in `indexer_status`. The explicit test probe does not honour the cool-down but records its outcome.
 - Public Nyaa selectors (`page=rss`, numeric `c=<category>_<subcategory>`, `f=0/1/2`) and Fanzub selectors (`cat=anime`, numeric `max`) preserve release titles. Other feed parameters, cookies, API keys and passwords remain redacted.
 - Fanzub forwards its optional configured cookie on feed requests and prefers an NZB enclosure over other media. HDBits and PTP download credentials are encoded as query values.
