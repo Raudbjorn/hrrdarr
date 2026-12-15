@@ -26,8 +26,8 @@ const FOLDER_API: &str = "SYNO.FileStation.CreateFolder";
 const FOLDER_API_VERSION: u32 = 2;
 const MAX_SEGMENT_BYTES: usize = 255;
 const MAX_SID_BYTES: usize = 256;
-const VISIBLE_ATTEMPTS: u32 = 15;
-const VISIBLE_INTERVAL: Duration = Duration::from_millis(200);
+pub(crate) const VISIBLE_ATTEMPTS: u32 = 15;
+pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(200);
 // Synology API error codes (common and task APIs).
 const SESSION_ERRORS: [i64; 5] = [105, 106, 107, 119, 120];
 const NO_SUCH_TASK: i64 = 404;
@@ -343,6 +343,13 @@ fn status_state(status: &str, size: u64, done: u64) -> RawState {
 }
 /// `Some((task id, torrent))` for BitTorrent tasks whose hash can be determined.
 fn task(row: &Value, root: &str) -> Result<Option<(String, RawTorrent)>> {
+    // NZB destinations also end in a 40-digit hex marker. Only BT tasks own torrent hashes.
+    if !row["type"]
+        .as_str()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("bt"))
+    {
+        return Ok(None);
+    }
     let text = |v: Option<&Value>, limit: usize| -> Result<String> {
         let s = v
             .and_then(Value::as_str)

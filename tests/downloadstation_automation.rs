@@ -150,7 +150,7 @@ fn view(t: &Item, additional: &str) -> Value {
     if additional.contains("file") {
         add.insert("file".into(), json!(t.files.iter().map(|(n, s)| json!({"filename":n,"size":s,"size_downloaded":s,"priority":"normal"})).collect::<Vec<_>>()));
     }
-    json!({"id":t.id,"title":t.title,"size":FILE_BYTES,"status":if t.complete {"finished"} else {"downloading"},"additional":add})
+    json!({"type":"bt","id":t.id,"title":t.title,"size":FILE_BYTES,"status":if t.complete {"finished"} else {"downloading"},"additional":add})
 }
 fn nas(s: &Remote, path: &str, headers: &HeaderMap, body: &[u8]) -> Response {
     let multipart = headers

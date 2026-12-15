@@ -42,6 +42,7 @@ struct Remote {
     history: Mutex<Vec<Value>>,
     adds: Mutex<Vec<HashMap<String, String>>>,
     lose_add_response: AtomicBool,
+    pending_visibility: AtomicBool,
     next_id: AtomicU32,
     fail_original: AtomicBool,
 }
@@ -682,6 +683,8 @@ fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {
         if s.lose_add_response.load(Ordering::SeqCst) {
             return StatusCode::BAD_GATEWAY.into_response();
         }
+        // DSM may acknowledge a create before the task becomes visible. Hide it for one read.
+        s.pending_visibility.store(true, Ordering::SeqCst);
         return ok(json!({}));
     }
     match form["method"].as_str() {
@@ -692,7 +695,10 @@ fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {
         "getinfo" => ok(json!({"version_string":"DSM owned v1"})),
         "getconfig" => ok(json!({"default_destination":"remote"})),
         "list" => {
-            let tasks = s.history.lock().unwrap().clone();
+            let mut tasks = s.history.lock().unwrap().clone();
+            if s.pending_visibility.swap(false, Ordering::SeqCst) {
+                tasks.pop();
+            }
             ok(json!({"total":tasks.len(),"tasks":tasks}))
         }
         "create" => {

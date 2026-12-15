@@ -6,7 +6,9 @@ use super::{
     http::{HttpError, HttpOperation},
     label_client::{
         LabelClientTest, LabelTestFailure, Wire, WireInfo,
-        downloadstation::{DownloadStationWire, bytes, safe_segment},
+        downloadstation::{
+            DownloadStationWire, VISIBLE_ATTEMPTS, VISIBLE_INTERVAL, bytes, safe_segment,
+        },
     },
     qbittorrent::{
         AddOutcome, ClientStatus, ClientStatusSnapshot, DownloadDiagnostic, DownloadItem,
@@ -386,15 +388,25 @@ pub(super) async fn submit_inner(
         wire.upload(destination, filename(&prepared.job_name, &token), bytes)
             .await
             .map_err(|_| QbitError::MutationUnknown)?;
-        let observed = jobs(&mut wire, &info, settings, domain, Some(&token))
-            .await
-            .map_err(|_| QbitError::MutationUnknown)?;
-        match observed.into_iter().next() {
-            Some(job) => Ok(AddOutcome::Observed {
-                hash: job.item.hash,
-            }),
-            None => Err(QbitError::MutationUnknown),
+        // DSM can acknowledge the upload before publishing the task. Retry only the listing.
+        for attempt in 0..VISIBLE_ATTEMPTS {
+            if attempt > 0 {
+                if tokio::time::Instant::now() + VISIBLE_INTERVAL >= op.deadline() {
+                    break;
+                }
+                tokio::time::sleep(VISIBLE_INTERVAL).await;
+            }
+            if let Some(job) = jobs(&mut wire, &info, settings, domain, Some(&token))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?
+                .pop()
+            {
+                return Ok(AddOutcome::Observed {
+                    hash: job.item.hash,
+                });
+            }
         }
+        Err(QbitError::MutationUnknown)
     }
     .await;
     wire.finish().await;

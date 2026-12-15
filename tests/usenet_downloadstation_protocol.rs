@@ -7,6 +7,7 @@ use hrrdarr::{
     providers::{
         Credentials, ProviderSettings,
         http::HttpClient,
+        label_client,
         qbittorrent::{QbitError, Reconciliation},
         sabnzbd, usenet_downloadstation as dsm,
     },
@@ -45,9 +46,9 @@ async fn scoped_nzb_identity_never_adopts_moved_or_duplicate_tasks() {
     let uri = format!("Show.hrrdarr-{token}.nzb");
     let destination = format!("remote/tv/{token}");
     let task = json!({"id":"n-1","type":"NZB","title":"Show","size":"8","status":"finished","additional":{"detail":{"destination":destination,"uri":uri},"transfer":{"size_downloaded":"8"}}});
-    let state = Arc::new(Mutex::new(
-        json!({"total":2,"tasks":[task,{"id":"t-1","type":"bt","title":"Show"}]}),
-    ));
+    let torrent_hash = "1".repeat(40);
+    let torrent = json!({"id":"t-1","type":"bt","title":"Show","status":"downloading","additional":{"detail":{"destination":format!("remote/tv/{torrent_hash}")}}});
+    let state = Arc::new(Mutex::new(json!({"total":2,"tasks":[task,torrent]})));
     let shared = state.clone();
     let router = Router::new().fallback(post(move |body: Bytes| {
         let shared = shared.clone();
@@ -82,6 +83,17 @@ async fn scoped_nzb_identity_never_adopts_moved_or_duplicate_tasks() {
     else {
         panic!("expected matching NZB")
     };
+    // The torrent client maps this same category to movies. A hex NZB marker is not a torrent.
+    let torrents: ProviderSettings = serde_json::from_value(
+        json!({"implementation":"downloadstation","endpoint":endpoint,"tv":null,
+        "movies":{"category":"tv","recent_priority":"last","older_priority":"last"}}),
+    )
+    .unwrap();
+    let rows = label_client::refresh_pages(&op, &torrents, creds, MediaDomain::Movies)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].hash, torrent_hash);
     let job = dsm::job(&op, &settings, creds, &target, &hash)
         .await
         .unwrap();
