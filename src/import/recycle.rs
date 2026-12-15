@@ -538,14 +538,14 @@ pub(crate) async fn recover(db: &Database, guard: &DeletionGuard) -> Result<()> 
         .query(
             &format!(
                 "WITH pending AS NOT MATERIALIZED (
-                    SELECT * FROM upgrade_recycles WHERE phase IN ('admitted','copied')
-                 )
+                    SELECT * FROM upgrade_recycles INDEXED BY upgrade_recycles_due
+                    WHERE phase IN ('admitted','copied')
+                 ), batch AS MATERIALIZED ({})
                  SELECT r.id,r.operation_id,o.media_type,o.episode_id,o.movie_id
-                 FROM pending r JOIN operations o ON o.id=r.operation_id
-                 WHERE r.recovery_next_at IS NULL OR r.recovery_next_at<=?1
-                 ORDER BY r.{} {}",
-                crate::recycle_bin::RECOVERY_ORDER.replace(',', ",r."),
-                crate::recycle_bin::RECOVERY_LIMIT
+                 FROM batch b JOIN upgrade_recycles r ON r.id=b.id
+                 JOIN operations o ON o.id=r.operation_id
+                 ORDER BY b.recovery_attempts,b.created_at,b.id",
+                crate::recycle_bin::RECOVERY_SELECTION
             ),
             libsql::params![now()?, crate::recycle_bin::RECOVERY_BATCH],
         )

@@ -1055,7 +1055,7 @@ async fn note(db: &Database, id: Uuid, code: &str) -> Result<()> {
 }
 
 /// Reconciles one bounded batch of unfinished deletions whose retry time has come, fewest
-/// recovery attempts first (see [`super::RECOVERY_ORDER`]). The caller holds the deletion guard,
+/// recovery attempts first (see [`super::RECOVERY_SELECTION`]). The caller holds the deletion guard,
 /// so no unfinished row has a live owner; every filesystem effect below carries a clone of its
 /// permit. Individual rows that cannot be resolved keep their phase and an error code, count one
 /// attempt and back off; only storage failures propagate.
@@ -1065,12 +1065,10 @@ pub(crate) async fn recover_unfinished(db: &Database, guard: &DeletionGuard) -> 
         .query(
             &format!(
                 "WITH pending AS NOT MATERIALIZED (
-                    SELECT * FROM file_deletions WHERE phase IN ('admitted','copied','committed')
-                 )
-                 SELECT id FROM pending WHERE recovery_next_at IS NULL OR recovery_next_at<=?1
-                 ORDER BY {} {}",
-                super::RECOVERY_ORDER,
-                super::RECOVERY_LIMIT
+                    SELECT * FROM file_deletions INDEXED BY file_deletions_due
+                    WHERE phase IN ('admitted','copied','committed')
+                 ) {}",
+                super::RECOVERY_SELECTION
             ),
             params![now()?, super::RECOVERY_BATCH],
         )

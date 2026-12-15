@@ -12,15 +12,11 @@ ALTER TABLE upgrade_recycles ADD COLUMN recovery_attempts INTEGER NOT NULL DEFAU
  CHECK(typeof(recovery_attempts)='integer' AND recovery_attempts BETWEEN 0 AND 9007199254740991);
 ALTER TABLE upgrade_recycles ADD COLUMN recovery_next_at INTEGER
  CHECK(recovery_next_at IS NULL OR (typeof(recovery_next_at)='integer' AND recovery_next_at BETWEEN 0 AND 9007199254740991));
--- Fair batch order and earliest retry are different access paths. Keep both partial: completed
--- receipts should cost nothing on a worker tick or when checking an empty batch.
-CREATE INDEX file_deletions_recovery ON file_deletions(recovery_attempts,created_at,id,recovery_next_at)
+-- Separate NULL (first visit) and due retry ranges share a covering index. Future retries
+-- never enter the fair-order merge. Completed receipts are absent from both indexes.
+CREATE INDEX file_deletions_due ON file_deletions(recovery_next_at,recovery_attempts,created_at,id)
  WHERE phase IN ('admitted','copied','committed');
-CREATE INDEX upgrade_recycles_recovery ON upgrade_recycles(recovery_attempts,created_at,id,recovery_next_at)
- WHERE phase IN ('admitted','copied');
-CREATE INDEX file_deletions_due ON file_deletions(recovery_next_at)
- WHERE phase IN ('admitted','copied','committed');
-CREATE INDEX upgrade_recycles_due ON upgrade_recycles(recovery_next_at)
+CREATE INDEX upgrade_recycles_due ON upgrade_recycles(recovery_next_at,recovery_attempts,created_at,id)
  WHERE phase IN ('admitted','copied');
 
 -- A cleanup command that finds the shared file-effect permit busy is deferred before it is
