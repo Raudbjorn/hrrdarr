@@ -6,7 +6,7 @@
   import type { ApiPage, ClientSelection, MediaDomain, MovieWantedItem, Provider, SearchCommand, TvWantedItem, WantedKind, WantedPage, WantedSearchInput, WantedSearchReceipt } from './api.generated';
   import { createWantedSearch, getSearchCommand, listProviders, listWanted, monitorEpisodes, monitorMovies } from './api';
   import { eligibleDownloadClient, indexerScope, isIndexer, mergeProviderPages } from './provider-draft';
-  import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, wantedQuery, type WantedOptions } from './wanted-view';
+  import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, savedWantedOptions, wantedQuery, type WantedOptions } from './wanted-view';
   type Item = TvWantedItem | MovieWantedItem;
   let { kind, onkind }: { kind: WantedKind; onkind: (kind: WantedKind) => void } = $props();
 
@@ -78,8 +78,32 @@
     if (busy) return;
     options = { ...options, ...patch, ...(keepOffset ? {} : { offset: 0 }) };
     if (!keepOffset) selection = new Set();
+    confirmAll = false;
     void load();
   }
+  let presetNotice = $state(''), presetError = $state('');
+  const presetKey = $derived(`hrrdarr.wanted.v1.${domain}.${kind}`);
+  function preset(action:'save'|'apply'|'forget') {
+    if (busy || pending || uncertain) return;
+    presetNotice = presetError = '';
+    try {
+      if (action === 'save') {
+        localStorage.setItem(presetKey, JSON.stringify({...options,offset:0}));
+        presetNotice = 'Filters saved in this browser.';
+      } else if (action === 'forget') {
+        localStorage.removeItem(presetKey);
+        presetNotice = 'Saved filters removed.';
+      } else {
+        const raw = localStorage.getItem(presetKey);
+        if (!raw) {presetNotice = 'No saved filters for this list.';return;}
+        const saved = savedWantedOptions(raw,domain,kind);
+        if (!saved) {presetError = 'Saved filters are invalid. Save a new set or remove them.';return;}
+        update(saved);
+        presetNotice = 'Saved filters applied.';
+      }
+    } catch {presetError = 'Browser storage unavailable. You can still filter this list.';}
+  }
+  $effect(() => { presetKey; presetNotice = presetError = ''; });
   function toggle(id: number) {
     const next = new Set(selection);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -179,6 +203,18 @@
     <button type="button" disabled={busy} onclick={() => load()}>Reload list</button>
   </form>
 
+  <details class="saved">
+    <summary>Saved Wanted filters</summary>
+    <p>Save one set per library and list in this browser. Saving replaces the previous set.</p>
+    <div class="actions">
+      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('save')}>Save filters</button>
+      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('apply')}>Apply saved filters</button>
+      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('forget')}>Remove saved filters</button>
+      <button disabled={busy || uncertain || !!pending} onclick={()=>update(defaultOptions(domain))}>Reset filters</button>
+    </div>
+    {#if presetNotice}<p role="status">{presetNotice}</p>{/if}
+    {#if presetError}<p role="alert">{presetError}</p>{/if}
+  </details>
   {#if loading}<p role="status">Loading {listName.toLowerCase()}…</p>{/if}
   {#if loadError}<p role="alert" class="error">{loadError}</p><button disabled={busy} onclick={() => load()}>Retry loading list</button>{/if}
   {#if diagnostics.length}<p role="note">Not listed because a required fact is unknown: {diagnostics.map(([count, label]) => `${count} with ${label}`).join('; ')}.</p>{/if}
@@ -273,6 +309,7 @@
   .filters button{justify-self:stretch;min-height:2.75rem}
   .filters label,.search label{min-width:0;grid-template-columns:minmax(0,1fr)}
   select{min-width:0}
+  .saved summary{cursor:pointer;padding-block:.7rem}
   .table-scroll{overflow-x:auto}
   table{border-collapse:collapse;width:100%;min-width:44rem;text-align:left}
   table label{display:grid;place-items:center;min-width:2.75rem;min-height:2.75rem}

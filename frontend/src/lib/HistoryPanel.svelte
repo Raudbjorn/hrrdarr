@@ -6,6 +6,17 @@
   let form=$state(emptyHistoryForm()),formErrors=$state<string[]>([]);
   let applied=$state<HistoryQuery|null>(null),page=$state<HistoryPageView|null>(null),failure=$state<HistoryErrorView|null>(null),loading=$state(false);
   let alive=true,epoch=0;
+  let eventType=$state(''), quality=$state(''), languages=$state('');
+  const events=$derived(page?.events ?? []);
+  const types=$derived([...new Set(events.map(event=>event.eventLabel))].sort());
+  const visible=$derived(events.filter(event=>{
+    if(eventType && event.eventLabel!==eventType)return false;
+    return [quality,languages].every((value,index)=>{
+      const term=value.trim().toLocaleLowerCase();
+      return !term || event.facts.some(fact=>fact.recorded && fact.label===(index===0?'Quality':'Languages') && fact.value.toLocaleLowerCase().includes(term));
+    });
+  }));
+  function clearPageFilters(){eventType=quality=languages='';}
   async function run(query:HistoryQuery){
     const version=++epoch;
     loading=true;failure=null;
@@ -15,7 +26,7 @@
     if(!result.ok){failure=describeHistoryFailure(result);return;}
     const described=describeHistoryPage(result.data);
     if(described.kind==='error'){page=null;failure={code:'invalid_response',status:null,title:'Unrecognised response',advice:'The response did not match the history contract and was not displayed.',retryable:true,message:described.message};return;}
-    applied=query;page=described.view;
+    applied=query;page=described.view;clearPageFilters();
   }
   function apply(event:SubmitEvent){
     event.preventDefault();
@@ -32,7 +43,7 @@
 </script>
 <section class="history" aria-label="History" aria-busy={loading}>
   <h2>History</h2>
-  <p>Read-only list of imported-file events: native imports and events from uploaded Sonarr/Radarr snapshots. Nothing here can be changed.</p>
+  <p>Read-only history of native imports, deletions and events from uploaded Sonarr/Radarr snapshots. Nothing here can be changed.</p>
   <ul>{#each HISTORY_NOTES as note (note)}<li>{note}</li>{/each}</ul>
   <form onsubmit={apply} aria-label="History filters">
     <label>Media type
@@ -65,8 +76,18 @@
     {#if page.events.length===0}
       <p>No history events match these filters.</p>
     {:else}
+      <fieldset disabled={loading}>
+        <legend>Filter this history page</legend>
+        <label>Event type<select bind:value={eventType}><option value="">All events</option>
+          {#each types as type}<option value={type}>{type}</option>{/each}
+        </select></label>
+        <label>Recorded quality contains<input type="search" maxlength="80" bind:value={quality} /></label>
+        <label>Recorded languages contain<input type="search" maxlength="80" bind:value={languages} /></label>
+        <button onclick={clearPageFilters}>Clear page filters</button>
+      </fieldset>
+      <p role="status">{visible.length} of {events.length} events on this page match.</p>
       <ol class="history-list" aria-label="History events">
-        {#each page.events as event (event.key)}
+        {#each visible as event (event.key)}
           <li>
             <h3>{event.eventLabel} <small>({event.domain}: {event.target})</small></h3>
             <p><strong>{event.originLabel}</strong></p>
@@ -87,3 +108,10 @@
     <p role="status">History has not been loaded.</p>
   {/if}
 </section>
+
+<style>
+  fieldset{display:flex;flex-wrap:wrap;gap:.7rem;align-items:end;min-width:0;margin:1rem 0}
+  fieldset label{flex:1 1 12rem;min-width:0;grid-template-columns:minmax(0,1fr)}
+  fieldset input,fieldset select{min-width:0;width:100%}
+  .history{overflow-wrap:anywhere}
+</style>

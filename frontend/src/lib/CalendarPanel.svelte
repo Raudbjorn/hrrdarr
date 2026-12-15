@@ -3,8 +3,8 @@
   // Nothing here writes or searches. Responses for a superseded range or filter are ignored,
   // and polling never overlaps a running read.
   import { onMount, tick } from 'svelte';
-  import type { CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
-  import { listCalendar } from './api';
+  import type { Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
+  import { listCalendar, listTags } from './api';
   import {
     POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, feedPath, focusInRange,
     groupByDate, inRange, localDateOf, moveDate, movieItem, movieQuery, rangeFor, rangeTitle, step, tvItem, tvQuery, webcalUrl, weeksOf,
@@ -33,10 +33,31 @@
   const unit = $derived(mode === 'week' ? 'week' : 'month');
   const showsTv = $derived(scope !== 'movies'), showsMovies = $derived(scope !== 'tv');
   const noReleaseTypes = $derived(showsMovies && options.releaseTypes.length === 0);
+  const domains: MediaDomain[] = ['tv','movies'];
+  let search = $state('');
+  const term = $derived(search.trim().toLocaleLowerCase());
+  let choices = $state<Record<MediaDomain, Tag[] | null>>({tv:null,movies:null});
+  let tagErrors = $state({tv:'',movies:''}), readingTags = $state({tv:false,movies:false});
+  async function readTags(domain:MediaDomain) {
+    if (readingTags[domain]) return;
+    readingTags[domain] = true;
+    tagErrors[domain] = '';
+    const result = await listTags(domain);
+    if (!alive) return;
+    readingTags[domain] = false;
+    if (!result.ok) tagErrors[domain] = result.error;
+    else if (!Array.isArray(result.data) || !result.data.every(tag => tag?.media_type === domain && Number.isSafeInteger(tag.id) && tag.id > 0))
+      tagErrors[domain] = 'Unexpected tag response.';
+    else choices[domain] = result.data;
+  }
+  function toggleTag(domain:MediaDomain, id:number, checked:boolean) {
+    const tags = options.tags[domain];
+    setOption({tags:{...options.tags,[domain]:checked ? [...tags,id] : tags.filter(tag => tag !== id)}});
+  }
   const items = $derived<CalendarItem[]>([
     ...(showsTv && tvPage ? tvPage.items.map((entry) => tvItem(entry, clockMs)) : []),
     ...(showsMovies && moviePage ? moviePage.items.map((entry) => movieItem(entry, today)) : []),
-  ]);
+  ].filter(item => !term || (item.title + ' ' + item.detail).toLocaleLowerCase().includes(term)));
   const groups = $derived(groupByDate(items, range));
   const weeks = $derived(mode === 'agenda' ? [] : weeksOf(range));
   const visibleCount = $derived([...groups.values()].reduce((total, day) => total + day.length, 0));
@@ -159,6 +180,7 @@
   </div>
 
   <form class="filters" aria-label="Calendar filters" onsubmit={(event) => event.preventDefault()}>
+    <label class="calendar-search">Search visible titles<input type="search" maxlength="120" bind:value={search} /></label>
     <label class="check"><input type="checkbox" checked={options.unmonitored} onchange={(e) => setOption({ unmonitored: e.currentTarget.checked })} /> Include unmonitored</label>
     {#if showsTv}<label class="check"><input type="checkbox" checked={options.specials} onchange={(e) => setOption({ specials: e.currentTarget.checked })} /> Include specials</label>{/if}
     {#if showsMovies}
@@ -166,6 +188,23 @@
         {#each RELEASE_TYPES as type (type)}<label class="check"><input type="checkbox" checked={options.releaseTypes.includes(type)} onchange={(e) => toggleRelease(type, e.currentTarget.checked)} /> <span class={`swatch type-${type}`} aria-hidden="true"></span>{RELEASE_LABELS[type]}</label>{/each}
       </fieldset>
     {/if}
+    {#each domains as domain}
+      {#if scope === 'both' || scope === domain}
+        <details ontoggle={e=>{if(e.currentTarget.open && !choices[domain])void readTags(domain);}}>
+          <summary>{DOMAIN_NAMES[domain]} tags ({options.tags[domain].length || 'all'})</summary>
+          {#if readingTags[domain]}<p role="status">Loading tags…</p>
+          {:else if tagErrors[domain]}<p role="alert">{tagErrors[domain]}</p><button type="button" onclick={()=>readTags(domain)}>Retry tags</button>
+          {:else if choices[domain]?.length}
+            <fieldset><legend>Match any {DOMAIN_NAMES[domain]} tag (up to 64)</legend>
+            {#each choices[domain] ?? [] as tag (tag.id)}
+              {@const checked = options.tags[domain].includes(tag.id)}
+              <label class="check"><input type="checkbox" {checked} disabled={!checked && options.tags[domain].length>=64} onchange={e=>toggleTag(domain,tag.id,e.currentTarget.checked)} />{tag.label}</label>
+            {/each}
+            </fieldset>
+          {:else}<p>No tags configured.</p>{/if}
+        </details>
+      {/if}
+    {/each}
     <button type="button" disabled={loading} onclick={() => load()}>Refresh calendar</button>
   </form>
 
@@ -234,7 +273,7 @@
 
   <section class="feeds" aria-labelledby="calendar-feeds-heading">
     <h2 id="calendar-feeds-heading">iCalendar feeds</h2>
-    <p class="muted">Subscriptions use the current filters, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
+    <p class="muted">Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
     {#each feeds as feed (feed.domain)}
       <div class="feed">
         {#if feed.url}
@@ -254,6 +293,8 @@
   .toolbar nav,.toolbar [role="group"]{display:flex;flex-wrap:wrap;gap:.5rem}
   .toolbar h2{margin:0;font-size:1.25rem}
   .filters{display:flex;flex-wrap:wrap;gap:.8rem;align-items:end;max-width:none;margin:1rem 0}
+  .calendar-search,.filters details{grid-column:1 / -1;min-width:0;max-width:100%;overflow-wrap:anywhere}
+  .filters summary{cursor:pointer;padding-block:.6rem}
   .filters fieldset{display:flex;flex-wrap:wrap;gap:0 .8rem;min-width:0;margin:0;border:1px solid #dce3e9;padding:0 .7rem}
   .check{display:inline-flex;align-items:center;gap:.35rem;min-height:2.75rem;font-weight:600;cursor:pointer}
   .check input{flex:none;width:1.15rem;height:1.15rem;margin:0;padding:0}

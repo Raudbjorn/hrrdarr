@@ -14,6 +14,7 @@ export type CalendarScope = MediaDomain | "both";
 export type LocalDate = string;
 export type DateRange = { first: LocalDate; end: LocalDate };
 export type CalendarOptions = {
+	tags: Record<MediaDomain, number[]>;
 	unmonitored: boolean;
 	specials: boolean;
 	releaseTypes: MovieReleaseType[];
@@ -92,7 +93,8 @@ const pad = (value: number, width = 2) =>
 
 export function defaultOptions(): CalendarOptions {
 	return {
-		unmonitored: false,
+		tags: { tv: [], movies: [] },
+	unmonitored: false,
 		specials: true,
 		releaseTypes: [...RELEASE_TYPES],
 	};
@@ -234,6 +236,8 @@ export function tvQuery(range: DateRange, options: CalendarOptions): string {
 		start: localMidnight(range.first),
 		end: localMidnight(range.end),
 	});
+	const tags = options.tags["tv"];
+	if (tags.length) params.set("tags", tags.join(","));
 	if (options.unmonitored) params.set("unmonitored", "true");
 	if (!options.specials) params.set("specials", "false");
 	return params.toString();
@@ -249,6 +253,8 @@ export function movieQuery(
 	);
 	if (!types.length) return null;
 	const params = new URLSearchParams({ start: range.first, end: range.end });
+	const tags = options.tags["movies"];
+	if (tags.length) params.set("tags", tags.join(","));
 	if (options.unmonitored) params.set("unmonitored", "true");
 	if (types.length < RELEASE_TYPES.length)
 		params.set("release_types", types.join(","));
@@ -262,6 +268,8 @@ export function feedPath(
 		past_days: String(FEED_PAST_DAYS),
 		future_days: String(FEED_FUTURE_DAYS),
 	});
+	const tags = options.tags[domain];
+	if (tags.length) params.set("tags", tags.join(","));
 	if (options.unmonitored) params.set("unmonitored", "true");
 	if (domain === "tv" && !options.specials) params.set("specials", "false");
 	if (domain === "movies") {

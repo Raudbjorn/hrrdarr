@@ -36,3 +36,19 @@ The settings index links only sections that exist (`SETTINGS_SECTIONS`). Metadat
 ## Verification status
 
 `npm --prefix frontend run test` covers the pure route table. Browser behavior (back/forward, deep-link focus, panel regressions) was not verified when Playwright Chromium is unavailable; no browser evidence is claimed here.
+
+## Filtering workspace views
+
+| View | Scope |
+| --- | --- |
+| Calendar | Expand TV tags or Movies tags. Choose up to 64 per library. An entry can match any selected tag in its own library. Feed URLs include these filters. Search visible titles filters the current range on screen only. |
+| Activity queue | Filter the current client page by media. Search the displayed observation pages by download, client, category or status. Changing filters performs no download actions. |
+| Activity history | Apply media, ID and date filters to the server query. Event type, quality and language searches narrow the returned page and reset when another page loads. Quality and languages use the recorded text and IDs. |
+| Wanted | Save one set of filters, sorting and page size for each combination of TV or movies and Missing or Cutoff unmet. These preferences use local browser storage. Apply saved filters explicitly to start on page one with no selection. |
+
+The filter controls leave route fragments unchanged. The mocked Chromium
+scenario in `frontend/tests/workspace-filters-browser.mjs` exercises the four
+views at 390 CSS pixels, checks keyboard selection and Back navigation, and
+fails if a filter issues a write. Run against a local Vite server with
+`UI_URL=http://127.0.0.1:<port>`. It intercepts API requests and does not
+verify provider behavior.

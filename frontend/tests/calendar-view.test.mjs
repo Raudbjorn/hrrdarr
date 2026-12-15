@@ -394,3 +394,12 @@ test("a view switch keeps the focused day inside the newly rendered range", () =
 		}
 	}
 });
+
+test("tag selections stay scoped in both the visible range and feed", () => {
+  const options = { ...defaultOptions(), tags: { tv: [7, 9], movies: [7, 8] } };
+  const range = { first: "2026-10-01", end: "2026-10-08" };
+  for (const [domain, query, ids] of [["tv", tvQuery(range, options), "7,9"], ["movies", movieQuery(range, options), "7,8"]]) {
+    assert.equal(new URLSearchParams(query).get("tags"), ids);
+    assert.equal(new URL(feedPath(domain, options), "http://localhost").searchParams.get("tags"), ids);
+  }
+});
