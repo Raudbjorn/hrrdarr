@@ -141,8 +141,8 @@ reports (specials are never monitored by `first_season` / `last_season`).
 For a monitored add with `search_on_add=true`, the library transaction also records a durable
 search request. The list scheduler visits at most four requests per tick and admits them into the
 existing command worker: one automatic search per monitored episode/movie and enabled automatic-search indexer,
-using the normal download-client selection rules. A TV request includes only currently monitored
-series, seasons and episodes. An unmonitored add or a disabled search flag creates no request.
+using the normal download-client selection rules. TV requests include monitored episodes of monitored
+series. An episode can be selected individually even when its season is off. An unmonitored add or a disabled search flag creates no request.
 
 Admission of a capture of at most the shared **1024 command** bound is atomic for the whole
 target/indexer capture, as before. A missing provider key, no eligible indexer, or a full command

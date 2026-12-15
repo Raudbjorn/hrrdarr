@@ -8,10 +8,12 @@ hyphens, normalized to lowercase. Each domain supports at most 1,024 tags.
 Renaming to an occupied label returns 409; deleting an assigned tag returns 409
 `tag_in_use`. IDs are positive JavaScript-safe integers and scoped to the route.
 
-GET `/detail` and `/detail/{id}` return `{tag, in_use, owner_count}`. GET
+GET `/detail` and `/detail/{id}` report `in_use`, library `owner_count` and
+settings references. `provider_ids`, `notification_ids` and `import_list_ids`
+identify scoped assignments, including disabled configurations. Remove these
+references explicitly before deleting a tag. GET
 `/{id}/owners?limit=100&offset=0` returns `{ids,total,limit,offset}`, where IDs
-identify series or movies according to the route. Limits are 1–200. Only actual
-implemented library references contribute to usage today. Eligibility-tag
+identify series or movies according to the route. Limits are 1–200. Eligibility-tag
 details can reference at most 128 download clients per media domain (matching
 the download-client scope write bound in migration `0092_download_client_capacity.sql`),
 so every accepted configuration up to 128 clients stays readable instead of

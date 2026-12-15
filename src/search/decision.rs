@@ -148,7 +148,7 @@ pub(crate) async fn evaluate_with_pending(
             if resolved.as_ref().is_some_and(|ids| ids.len() != 1) {
                 continue;
             }
-            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,s.monitored,e.air_date_utc FROM episodes e JOIN seasons s ON s.series_id=e.series_id AND s.number=e.season WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
+            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
             let mut ids = Vec::new();
             let mut matched_numbers = std::collections::BTreeSet::new();
             let mut air_dates = Vec::new();
@@ -190,12 +190,13 @@ pub(crate) async fn evaluate_with_pending(
                         matched_numbers.insert(n);
                     }
                     air_dates.push(
-                        e.get::<Option<String>>(12)?
+                        e.get::<Option<String>>(11)?
                             .as_deref()
                             .and_then(super::restrictions::stored_instant),
                     );
                     files.push(e.get(7)?);
-                    monitored &= e.get::<i64>(5)? == 1 && e.get::<i64>(11)? == 1;
+                    // Season settings seed new episodes. An individual choice can override them.
+                    monitored &= e.get::<i64>(5)? == 1;
                     runtime = runtime
                         .zip(e.get::<Option<i64>>(6)?)
                         .and_then(|(a, b)| a.checked_add(b));
@@ -412,7 +413,6 @@ fn available(c: &Candidate, now: i64, delay_days: i64) -> bool {
     movie_available(
         &MovieReleaseFacts {
             minimum: c.minimum.as_deref(),
-            status: c.status.as_deref(),
             cinema: c.cinema.as_deref(),
             digital: c.digital.as_deref(),
             physical: c.physical.as_deref(),
@@ -424,7 +424,6 @@ fn available(c: &Candidate, now: i64, delay_days: i64) -> bool {
 /// Persisted movie facts read by the background minimum-availability rule.
 pub(crate) struct MovieReleaseFacts<'a> {
     pub minimum: Option<&'a str>,
-    pub status: Option<&'a str>,
     pub cinema: Option<&'a str>,
     pub digital: Option<&'a str>,
     pub physical: Option<&'a str>,
@@ -432,32 +431,23 @@ pub(crate) struct MovieReleaseFacts<'a> {
 /// The single background movie availability rule. Release decisions apply it only to RSS;
 /// Wanted reports it as a display fact and never uses it to bypass user-search semantics.
 pub(crate) fn movie_available(c: &MovieReleaseFacts<'_>, now: i64, delay_days: i64) -> bool {
-    let reached = |value: Option<&str>| {
-        value
-            .and_then(timestamp)
-            .is_some_and(|t| t.saturating_add(delay_days * 86400) <= now)
+    let threshold = match c.minimum {
+        Some("tba" | "announced") => return true,
+        Some("in_cinemas") if c.cinema.is_some() => c.cinema.and_then(timestamp),
+        Some("released" | "in_cinemas") => {
+            if c.digital.is_none() && c.physical.is_none() {
+                c.cinema.and_then(timestamp).map(|t| t + 90 * 86400)
+            } else {
+                [c.digital, c.physical]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(timestamp)
+                    .min()
+            }
+        }
+        _ => return false,
     };
-    match c.minimum {
-        Some("tba") => true,
-        Some("announced") => {
-            c.status
-                .is_some_and(|s| matches!(s, "announced" | "in_cinemas" | "released"))
-                || c.cinema.is_some()
-                || c.digital.is_some()
-                || c.physical.is_some()
-        }
-        Some("in_cinemas") => reached(c.cinema) || reached(c.digital) || reached(c.physical),
-        Some("released") => {
-            reached(c.digital)
-                || reached(c.physical)
-                || (c.digital.is_none()
-                    && c.physical.is_none()
-                    && c.cinema
-                        .and_then(timestamp)
-                        .is_some_and(|t| t.saturating_add((90 + delay_days) * 86400) <= now))
-        }
-        _ => false,
-    }
+    threshold.is_some_and(|t| t.saturating_add(delay_days * 86400) <= now)
 }
 /// Background availability delay in days; `None` means no movie availability policy is
 /// persisted, in which case background decisions apply no availability gate.

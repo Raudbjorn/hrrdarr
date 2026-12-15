@@ -965,6 +965,16 @@ try {
   const escapedRoot = await page.request.post(`${origin}/api/v1/tv/root-folders`,{data:{path:`${scratch}/tv/../movies`}});
   assert.equal(escapedRoot.status(),403,'Reject traversal before a root write probe');
   const tv = await add('tv', 'Fixture series', `${scratch}/tv`);
+  const collection=page.getByRole('complementary',{name:'Library collection'});
+  for(const preset of ['pilot','all']){
+    await collection.getByLabel('Select Fixture series',{exact:true}).check();
+    await collection.getByLabel('Episode monitoring').selectOption(preset);
+    await collection.getByRole('button',{name:'Apply episode monitoring'}).click();
+    // Pilot must remain a per-episode choice when metadata adds new siblings.
+    await page.getByRole('button',{name:preset==='pilot'?'Season 1: unmonitored':'Season 1: monitored',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Unmonitor Pilot',exact:true}).waitFor();
+    await page.getByRole('button',{name:preset==='pilot'?'Monitor Second episode':'Unmonitor Second episode',exact:true}).waitFor();
+  }
   await page.getByRole('button', {name:'Unmonitor series', exact:true}).click();
   await page.getByRole('button', {name:'Monitor series', exact:true}).waitFor();
   await page.getByRole('button', {name:'Season 1: monitored', exact:true}).click();

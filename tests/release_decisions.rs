@@ -164,24 +164,29 @@ async fn both_domain_decisions_and_real_search_consumer() {
             );
         }
     }
-    c.execute("UPDATE seasons SET monitored=0", ())
+    // Pilot opts in one episode without subscribing to the season or later discoveries.
+    c.execute_batch("UPDATE seasons SET monitored=0; UPDATE episodes SET monitored=0 WHERE id=2")
         .await
         .unwrap();
-    assert!(
-        search::evaluate(
+    let second = release("Harbor.S01E02.1080p.WEB-DL", true);
+    for (item, eligible) in [(&tv, true), (&second, false)] {
+        let decision = search::evaluate(
             &c,
             MediaDomain::Tv,
             fixture_indexer_id,
-            &tv,
+            item,
             SearchContext::Rss,
-            now
+            now + 172800,
         )
         .await
-        .unwrap()
-        .reasons
-        .contains(&"not_monitored".into())
-    );
-    c.execute("UPDATE seasons SET monitored=1", ())
+        .unwrap();
+        assert_eq!(decision.disposition == Disposition::Accept, eligible);
+        assert_eq!(
+            decision.reasons.contains(&"not_monitored".into()),
+            !eligible
+        );
+    }
+    c.execute_batch("UPDATE seasons SET monitored=1; UPDATE episodes SET monitored=1")
         .await
         .unwrap();
     let remake = release("Harbor.1982.1080p.WEB-DL", false);

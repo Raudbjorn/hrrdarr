@@ -503,6 +503,8 @@ async fn oversized_search_capture_is_admitted_in_bounded_durable_chunks() {
     let tv = list(&h, "tv", true, "first_season").await;
     h.sync(&tv).await;
     extra_episodes(&h, 1025).await;
+    // Both the capture count and its pages must include individually monitored episodes.
+    h.sql("UPDATE seasons SET monitored=0 WHERE number=1").await;
     h.sql("UPDATE import_list_search_requests SET next_attempt_at=0")
         .await;
     let (base, _api, _client) = provider_api(&h).await;

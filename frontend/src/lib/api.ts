@@ -1,4 +1,5 @@
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
+import type { LibraryTotals, LibraryTotalsQuery } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
 import type { FilesystemType, LibraryEditor, LibraryQuery, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
@@ -93,6 +94,8 @@ export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<Librar
   if (filter.path) params.set('path',filter.path);
   return request<LibraryPage>(`${collection(domain)}?${params}`, undefined, undefined, true);
 }
+export const libraryTotals = (domain:MediaDomain, {q}: LibraryTotalsQuery) =>
+  request<LibraryTotals>(`/api/v1/${domain}/statistics${q?'?'+new URLSearchParams({q}):''}`,undefined,undefined,true);
 export const editLibrary = (domain:MediaDomain, input: LibraryEditor) =>
   request<LibraryItem[]>(`${collection(domain)}/editor`,input,'PUT',true);
 export const libraryDirectoryType = (path:string) =>

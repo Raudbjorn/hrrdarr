@@ -57,6 +57,83 @@ async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16
     .unwrap()
 }
 #[tokio::test]
+async fn presets_distinguish_episode_selection_from_future_season_monitoring() -> Result<(), Error>
+{
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    let c = db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO series(id,title,path,status) VALUES(1,'One','/one','continuing'),(2,'Two','/two','ended'),(3,'Three','/three','upcoming');
+         INSERT INTO seasons(series_id,number) SELECT id,number FROM series CROSS JOIN (SELECT 0 number UNION ALL SELECT 2 UNION ALL SELECT 3);
+         INSERT INTO episodes(series_id,season,number,title,air_date_utc) VALUES
+         (1,0,1,'Special',NULL),(1,2,1,'Pilot','2001-01-01 00:00:00'),(1,2,2,'TBA',NULL),
+         (1,2,3,'Next','2999-01-01 00:00:00'),(2,3,1,'Final','2001-01-01 00:00:00');"
+    ).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = library::router(db.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let route = "/api/v1/tv/series/editor";
+    for (preset, episode_ids, seasons) in [
+        ("future", "3,4", "1:2,1:3,3:3"),
+        // Pilot is an episode override. Refresh must leave new siblings off.
+        ("pilot", "2", ""),
+        ("monitor_specials", "1,2", "1:0,2:0,3:0"),
+        ("unmonitor_specials", "2", ""),
+        ("all", "2,3,4,5", "1:2,1:3,2:3,3:3"),
+        // A specials-only edit must preserve empty regular seasons reserved by All.
+        (
+            "monitor_specials",
+            "1,2,3,4,5",
+            "1:0,1:2,1:3,2:0,2:3,3:0,3:3",
+        ),
+        ("unmonitor_specials", "2,3,4,5", "1:2,1:3,2:3,3:3"),
+        ("none", "", ""),
+        ("monitor_specials", "1", "1:0,2:0,3:0"),
+        ("unmonitor_specials", "", ""),
+        ("first_season", "2,3,4", "1:2"),
+        ("last_season", "5", "2:3"),
+        ("recent", "3,4", "1:2"),
+        ("missing", "2,3,4,5", "1:2,2:3"),
+        ("existing", "", ""),
+    ] {
+        let input = json!({"ids":[1,2,3],"patch":{"episode_monitor":preset}}).to_string();
+        let (status, result) = request(addr, "PUT", route, &input).await;
+        assert_eq!(status, 200, "{preset}: {result}");
+        for (sql, expected) in [
+            (
+                "SELECT coalesce(group_concat(id),'') FROM (SELECT id FROM episodes WHERE monitored=1 ORDER BY id)",
+                episode_ids,
+            ),
+            (
+                "SELECT coalesce(group_concat(series_id||':'||number),'') FROM (SELECT series_id,number FROM seasons WHERE monitored=1 ORDER BY series_id,number)",
+                seasons,
+            ),
+        ] {
+            let actual = c
+                .query(sql, ())
+                .await?
+                .next()
+                .await?
+                .unwrap()
+                .get::<String>(0)?;
+            assert_eq!(actual, expected, "{preset}");
+        }
+    }
+    for (path, body) in [
+        ("/api/v1/movies/1", json!({"episode_monitor":"pilot"})),
+        (
+            "/api/v1/tv/series/1",
+            json!({"episode_monitor":"missing","seasons":[]}),
+        ),
+    ] {
+        assert_eq!(request(addr, "PUT", path, &body.to_string()).await.0, 400);
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path()
 -> Result<(), Error> {
     let files = Sandbox::new();
@@ -69,6 +146,8 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
          INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES
            (41,91,'Beta 100%_Match',2020),(42,92,'Alpha match',2010),
            (43,93,'alpha MATCH',2010),(44,94,'Other',NULL);
+         INSERT INTO movie_alternative_titles(metadata_id,title) VALUES
+           (41,'Harbor 100%_'),(41,'Harbor 100%_ extended'),(42,'Harbor'),(43,'Alpha match');
          INSERT INTO movies(id,metadata_id,path) VALUES
            (1,41,'/movies/beta/'),(2,42,'/movies/alpha'),
            (3,43,'/movies/third'),(4,44,'/movies/beta-plus');
@@ -89,6 +168,13 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
             ("q=match&sort=title&offset=3", 3, vec![]),
             ("q=100%25_", 1, vec![1]),
             ("q=not-found", 0, vec![]),
+            // Two matching names for one movie must not shift the next page or leak into TV.
+            (
+                "q=harbor&limit=1&offset=1",
+                if domain == "movies" { 2 } else { 0 },
+                if domain == "movies" { vec![2] } else { vec![] },
+            ),
+            ("q=harbor&ids=4", 0, vec![]),
             ("sort=year", 4, vec![2, 3, 1, 4]),
             ("sort=year&descending=true", 4, vec![1, 2, 3, 4]),
             ("sort=added", 4, vec![2, 1, 3, 4]),
@@ -201,6 +287,11 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     assert_eq!(stats["file_count"], 2);
     assert_eq!(stats["size_on_disk"], 150);
     assert_eq!(stats["season_count"], 1);
+    let (status, totals) = request(address, "GET", "/api/v1/tv/statistics", "").await;
+    assert_eq!(status, 200, "{totals}");
+    assert_eq!(totals["episodes"], 3);
+    assert_eq!(totals["files"], 2, "shared files are counted only once");
+    assert_eq!(totals["bytes"], 150);
     // Setting an unchanged season flag preserves the individual episode override.
     for patch in [
         json!({"monitored":false}),
@@ -380,6 +471,14 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     let (_, item) = request(address, "GET", &format!("{movies}/{mid}"), "").await;
     assert!(item["statistics"]["size_on_disk"].is_null());
     assert_eq!(item["statistics"]["known_size_file_count"], 0);
+    let (status, totals) = request(address, "GET", "/api/v1/movies/statistics", "").await;
+    assert_eq!(status, 200, "{totals}");
+    assert_eq!(totals["files"], 1);
+    assert!(totals["bytes"].is_null());
+    assert!(totals["episodes"].is_null());
+    let (_, empty) = request(address, "GET", "/api/v1/movies/statistics?q=absent-919", "").await;
+    assert_eq!(empty["titles"], 0);
+    assert_eq!(empty["bytes"], 0);
     let (status, updated) = request(address,"PUT",&format!("{movies}/bulk"),&json!({"items":[{"id":mid,"patch":{"minimum_availability":null}},{"id":second_id,"patch":{"minimum_availability":"in_cinemas"}}]}).to_string()).await;
     assert_eq!(status, 200, "{updated}");
     assert!(updated[0]["settings"]["minimum_availability"].is_null());

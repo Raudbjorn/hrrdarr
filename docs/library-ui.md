@@ -11,6 +11,24 @@ Use **Workspace → TV** or **Movies** to filter and sort titles, switch between
 table and posters, or monitor the selected titles. The detail links
 `#/tv/series/{id}` and `#/movies/{id}` address different libraries. A missing
 record never falls back to a same-number title in the other library.
+Movie filters also match stored alternative titles. A movie appears only once,
+even if several of its names match, and sorts by its main title.
+
+Open **Statistics** (`#/statistics`) for title, monitoring, episode, active
+file and recorded size totals across all matching pages. TV and movies load
+independently. If any file has no recorded size, its library total is unknown.
+A shared episode file contributes one file and one size, not one per episode.
+
+For TV, choose **Episode monitoring** when adding a title or select series in
+the library and apply a preset. Pilot selects episode one of the first regular
+season. RSS can acquire that episode if the series is monitored. When adding a
+series here, you can open release search for review. Import lists can search
+automatically on add, but their monitoring options do not include Pilot.
+The season stays off, so refresh leaves newly discovered siblings off too.
+Future includes undated episodes and
+keeps the last regular season open for continuing or upcoming shows. Recent
+includes the past 90 days. Specials controls leave regular episode choices alone.
+A preset does not change the series switch or the policy for newly added seasons.
 
 **Add** opens `#/add/tv` or `#/add/movies`. Choose a catalog match and either
 save the path without checking it (catalog only), or select a library root to

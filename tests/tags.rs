@@ -633,6 +633,52 @@ async fn provider_scope_tags_are_in_use_until_unassigned_in_both_domains() {
         c.execute("DELETE FROM provider_scope_tags WHERE tag_id=?", [id])
             .await
             .unwrap();
+        assert_eq!(detail["provider_ids"], json!([provider]));
+        // Disabled lists still own their defaults. A public tag deletion must
+        // not let the SQL cascade silently rewrite future additions.
+        let list = uuid::Uuid::new_v4().to_string();
+        let notification = uuid::Uuid::new_v4().to_string();
+        c.execute("INSERT INTO import_lists(id,media_type,name,implementation,enabled,enable_automatic_add,minimum_availability,series_type,season_folder,settings_json,created_at,updated_at)
+            VALUES(?1,?2,'List','custom',0,0,CASE WHEN ?2='movies' THEN 'released' END,CASE WHEN ?2='tv' THEN 'standard' END,CASE WHEN ?2='tv' THEN 1 END,'{}',1,1)",libsql::params![list.as_str(),media]).await.unwrap();
+        c.execute(
+            "INSERT INTO import_list_tags VALUES(?,?,?)",
+            libsql::params![list.as_str(), media, id],
+        )
+        .await
+        .unwrap();
+        let (_, linked) = request(&base, "GET", &detail_path, Value::Null).await;
+        assert_eq!(linked["import_list_ids"], json!([list]));
+        assert_eq!(linked["in_use"], true);
+        assert_eq!(
+            request(&base, "DELETE", &tag_path, Value::Null).await.0,
+            409
+        );
+        c.execute("INSERT INTO notifications(id,name,implementation,enabled,settings_json,created_at,updated_at) VALUES(?1,?1,'webhook',0,'{}',1,1)",[notification.as_str()]).await.unwrap();
+        c.execute(
+            "INSERT INTO notification_scopes(notification_id,media_type) VALUES(?,?)",
+            libsql::params![notification.as_str(), media],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO notification_tags VALUES(?,?,?)",
+            libsql::params![notification.as_str(), media, id],
+        )
+        .await
+        .unwrap();
+        let (_, linked) = request(&base, "GET", &detail_path, Value::Null).await;
+        assert_eq!(linked["notification_ids"], json!([notification]));
+        assert_eq!(linked["import_list_ids"], json!([list]));
+        c.execute("DELETE FROM import_list_tags WHERE tag_id=?", [id])
+            .await
+            .unwrap();
+        assert_eq!(
+            request(&base, "DELETE", &tag_path, Value::Null).await.0,
+            409
+        );
+        c.execute("DELETE FROM notification_tags WHERE tag_id=?", [id])
+            .await
+            .unwrap();
         assert_eq!(
             request(&base, "GET", &detail_path, Value::Null).await.1["in_use"],
             false

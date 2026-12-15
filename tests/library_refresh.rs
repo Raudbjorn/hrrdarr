@@ -321,7 +321,17 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
     incoming.seasons.push(3);
     incoming.episodes.push(episode(508, 3, 1, "New monitored"));
     incoming.episodes.push(episode(509, 3, 0, "New zero"));
-    assert_eq!(apply(&c, &tv, Details::Series(incoming.clone())).await?, 3);
+    // New-season opt-in must not subscribe a pilot-only season to newly discovered siblings.
+    incoming.episodes.push(episode(510, 1, 4, "Later sibling"));
+    assert_eq!(apply(&c, &tv, Details::Series(incoming.clone())).await?, 4);
+    assert_eq!(
+        scalar(&c, "SELECT monitored FROM episodes WHERE tvdb_id=510").await,
+        0
+    );
+    assert_eq!(
+        scalar(&c, "SELECT monitored FROM episodes WHERE tvdb_id=501").await,
+        1
+    );
     assert_eq!(
         scalar(&c, "SELECT monitored FROM episodes WHERE tvdb_id=508").await,
         1

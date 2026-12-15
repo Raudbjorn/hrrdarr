@@ -132,10 +132,89 @@ pub enum Availability {
     InCinemas,
     Released,
 }
+#[derive(Clone, Copy, Deserialize, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "EpisodeMonitoringPreset")]
+pub enum EpisodeMonitor {
+    All,
+    None,
+    Future,
+    Recent,
+    Missing,
+    Existing,
+    Pilot,
+    FirstSeason,
+    LastSeason,
+    MonitorSpecials,
+    UnmonitorSpecials,
+}
+
+async fn apply_episode_monitor(c: &Connection, id: i64, mode: EpisodeMonitor) -> Result<()> {
+    use EpisodeMonitor::*;
+    let predicate = match mode {
+        All => "1",
+        None => "0",
+        Future => "air_date_utc IS NULL OR julianday(air_date_utc)>=julianday('now')",
+        Recent => "air_date_utc IS NULL OR julianday(air_date_utc)>=julianday('now','-90 days')",
+        Missing => "episode_file_id IS NULL",
+        Existing => "episode_file_id IS NOT NULL",
+        Pilot => {
+            "number=1 AND season=(SELECT min(number) FROM seasons WHERE series_id=?1 AND number>0)"
+        }
+        FirstSeason => "season=(SELECT min(number) FROM seasons WHERE series_id=?1 AND number>0)",
+        LastSeason => "season=(SELECT max(number) FROM seasons WHERE series_id=?1)",
+        MonitorSpecials | UnmonitorSpecials => {
+            let enabled = i64::from(matches!(mode, MonitorSpecials));
+            c.execute(
+                "UPDATE episodes SET monitored=? WHERE series_id=? AND season=0",
+                params![enabled, id],
+            )
+            .await?;
+            c.execute(
+                "UPDATE seasons SET monitored=? WHERE series_id=? AND number=0",
+                params![enabled, id],
+            )
+            .await?;
+            return Ok(());
+        }
+    };
+    c.execute(&format!("UPDATE episodes SET monitored=CASE WHEN season>0 AND ({predicate}) THEN 1 ELSE 0 END WHERE series_id=?1"),[id]).await?;
+    // Pilot opts in one episode without subscribing to newly discovered siblings.
+    let reserve_latest = match mode {
+        All => true,
+        Future => c
+            .query(
+                "SELECT 1 FROM series WHERE id=? AND status IN ('continuing','upcoming')",
+                [id],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some(),
+        _ => false,
+    };
+    c.execute(
+        "UPDATE seasons SET monitored=(
+        (?2 AND number>0 AND number=(SELECT max(number) FROM seasons WHERE series_id=?1))
+        OR (?3 AND number IN (SELECT season FROM episodes WHERE series_id=?1 AND monitored=1))
+    ) WHERE series_id=?1",
+        params![
+            id,
+            i64::from(reserve_latest),
+            i64::from(!matches!(mode, Pilot))
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "LibraryPatch")]
 pub struct Patch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional=nullable)]
+    pub episode_monitor: Option<EpisodeMonitor>,
     #[serde(
         default,
         deserialize_with = "change",
@@ -346,6 +425,7 @@ pub struct LegacySeries {
 
 pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
+        .route("/api/v1/tv/statistics", get(statistics))
         .route("/api/v1/tv/series", get(list).post(create))
         .route("/api/v1/tv/series/bulk", put(bulk))
         .route("/api/v1/tv/series/editor", put(editor))
@@ -356,6 +436,7 @@ pub fn router(db: Arc<Database>) -> Router {
             domain: Domain::Tv,
         });
     let movies = Router::new()
+        .route("/api/v1/movies/statistics", get(statistics))
         .route("/api/v1/movies", get(list).post(create))
         .route("/api/v1/movies/bulk", put(bulk))
         .route("/api/v1/movies/editor", put(editor))
@@ -425,6 +506,86 @@ fn budget<T: Serialize>(value: &T) -> Result<()> {
 const STORED_PATH: &str = "CASE WHEN instr(r.path,'//')=0 THEN rtrim(r.path,'/')
     ELSE rtrim(replace(replace(replace(r.path,'/','/'||char(1)),char(1)||'/',''),char(1),''),'/') END";
 
+#[derive(Serialize, ts_rs::TS)]
+pub struct LibraryTotals {
+    media_type: Domain,
+    titles: i64,
+    monitored: i64,
+    episodes: Option<i64>,
+    files: i64,
+    bytes: Option<i64>,
+}
+
+#[derive(Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryTotalsQuery {
+    #[ts(optional)]
+    q: Option<String>,
+}
+
+fn title_filter(domain: Domain, parameter: usize) -> String {
+    match domain {
+        Domain::Tv => format!("instr(lower(r.title),lower(?{parameter}))>0"),
+        Domain::Movies => format!(
+            "(instr(lower(m.title),lower(?{parameter}))>0 OR EXISTS(
+            SELECT 1 FROM movie_alternative_titles a WHERE a.metadata_id=m.id
+            AND instr(lower(a.title),lower(?{parameter}))>0))"
+        ),
+    }
+}
+
+async fn statistics(
+    State(ctx): State<Context>,
+    q: std::result::Result<Query<LibraryTotalsQuery>, QueryRejection>,
+) -> Result<Json<LibraryTotals>> {
+    let term = q.map_err(|_| bad("Invalid statistics query"))?.0.q;
+    if let Some(value) = &term {
+        title(Some(value))?;
+    }
+    let d = ctx.domain;
+    let (join, episodes, files, key) = match d {
+        Domain::Tv => (
+            "",
+            "(SELECT count(*) FROM episodes JOIN owners ON owners.id=episodes.series_id)",
+            "episode_files",
+            "episode_file_id",
+        ),
+        Domain::Movies => (
+            "JOIN movie_metadata m ON m.id=r.metadata_id",
+            "NULL",
+            "movie_files",
+            "movie_file_id",
+        ),
+    };
+    let sql = format!(
+        "WITH owners AS (
+        SELECT r.id,r.monitored FROM {} r {join} WHERE ?1 IS NULL OR {}
+    ) SELECT (SELECT count(*) FROM owners),(SELECT count(*) FROM owners WHERE monitored=1),
+        {episodes},count(*),CASE WHEN count(*)=count(meta.size) THEN coalesce(sum(meta.size),0) END
+        FROM {files} f JOIN owners ON owners.id=f.{}
+        LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2 WHERE {}",
+        d.table(),
+        title_filter(d, 1),
+        d.target(),
+        crate::media_files::active_file_sql(d.name())
+    );
+    let c = ctx.db.connect().await?;
+    let row = c
+        .query(&sql, params![term, d.name()])
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?;
+    Ok(Json(LibraryTotals {
+        media_type: d,
+        titles: row.get(0)?,
+        monitored: row.get(1)?,
+        episodes: row.get(2)?,
+        files: row.get(3)?,
+        bytes: row.get(4)?,
+    }))
+}
+
 async fn list(
     State(ctx): State<Context>,
     q: std::result::Result<Query<Page>, QueryRejection>,
@@ -471,7 +632,8 @@ async fn list(
     let facts = if ctx.domain == Domain::Tv { "r" } else { "m" };
     if let Some(term) = q.q {
         title(Some(&term))?;
-        filter.push_str(&format!(" AND instr(lower({facts}.title),lower(?))>0"));
+        filter.push_str(" AND ");
+        filter.push_str(&title_filter(ctx.domain, values.len() + 1));
         values.push(Value::Text(term));
     }
     let direction = if q.descending.unwrap_or(false) {
@@ -803,6 +965,11 @@ fn tag_error(e: crate::qualities::Error) -> Error {
     Error(e.0, e.1, e.2)
 }
 fn patch_fields(d: Domain, p: &Patch) -> Result<Vec<(&'static str, Value)>> {
+    if p.episode_monitor.is_some() && (d != Domain::Tv || p.seasons.is_some()) {
+        return Err(bad(
+            "An episode preset requires TV and cannot override explicit seasons",
+        ));
+    }
     match &p.tags {
         Change::Null => {
             return Err(bad(
@@ -886,6 +1053,7 @@ async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) ->
     if !creating
         && fields.is_empty()
         && !changed(&p.monitored)
+        && p.episode_monitor.is_none()
         && !changed(&p.tags)
         && p.seasons.as_ref().is_none_or(Vec::is_empty)
     {
@@ -916,6 +1084,9 @@ async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) ->
             params![i64::from(monitored), id],
         )
         .await?;
+    }
+    if let Some(mode) = p.episode_monitor {
+        apply_episode_monitor(c, id, mode).await?;
     }
     if let Some(seasons) = &p.seasons {
         for season in seasons {
@@ -1629,6 +1800,7 @@ async fn add_inner(
     // Every external request completes before opening the write transaction.
     let mut episodes = Vec::new();
     let mut monitoring = BTreeMap::new();
+    let preset = req.settings.episode_monitor.take();
     let mut movie_facts = None;
     let mut collection = crate::metadata::CollectionAssociation::Absent;
     let mut tv_facts = None;
@@ -1806,6 +1978,9 @@ async fn add_inner(
         for episode in episodes {
             let monitored=monitoring.get(&episode.season).ok_or_else(||bad("Episode season is absent from selected catalog"))?;
             tx.execute("INSERT INTO episodes(series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type]).await?;
+        }
+        if let Some(mode) = preset {
+            apply_episode_monitor(&tx,item.id,mode).await?;
         }
         // Refresh association-based counts only after every episode has been inserted.
         fetch(&tx,domain,"r.id=?",vec![item.id.into()],"r.id",1,0,true).await?.pop().ok_or_else(missing)
