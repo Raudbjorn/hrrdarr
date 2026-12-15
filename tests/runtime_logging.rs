@@ -149,11 +149,11 @@ impl Process {
         assert!(bytes.len() <= 65536, "process log exceeded bound");
         String::from_utf8(bytes).unwrap()
     }
-    async fn start(directory: PathBuf) -> (Self, String) {
+    async fn start(directory: PathBuf, database: &str) -> (Self, String) {
         let output = std::fs::File::create(directory.join("output")).unwrap();
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
             .env_clear()
-            .env("HRRDARR_DATABASE_PATH", directory.join("db"))
+            .env("HRRDARR_DATABASE_PATH", directory.join(database))
             .env("HRRDARR_PROVIDER_KEY", "11".repeat(32))
             .env("HRRDARR_BIND", "127.0.0.1:0")
             .current_dir(&directory)
@@ -164,11 +164,14 @@ impl Process {
         let mut process = Self { child, directory };
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            assert!(
-                process.child.try_wait().unwrap().is_none(),
-                "server exited: {}",
-                process.output()
-            );
+            if let Some(status) = process.child.try_wait().unwrap() {
+                let failed_open = process.output().lines().any(|line| {
+                    serde_json::from_str::<Value>(line).is_ok_and(|event| {
+                        event["event"] == "process_failed" && event["phase"] == "database_open"
+                    })
+                });
+                panic!("{database} startup exited ({status}), database_open failed={failed_open}");
+            }
             if let Some(base) = process
                 .output()
                 .lines()
@@ -176,7 +179,7 @@ impl Process {
             {
                 return (process, base);
             }
-            assert!(Instant::now() < deadline, "server startup timeout");
+            assert!(Instant::now() < deadline, "{database} startup timeout");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -289,6 +292,31 @@ async fn exercise() {
     let _scratch = Scratch(directory.clone());
     let db = Database::open_local(directory.join("db")).await.unwrap();
     let c = db.connect().await.unwrap();
+    // A shared Cargo target can pair this test with a server built from a different migration set.
+    drop(Process::start(directory.clone(), "fresh").await);
+    let fresh = libsql::Builder::new_local(directory.join("fresh"))
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await
+        .unwrap();
+    async fn history(c: &libsql::Connection) -> String {
+        c.query(
+            "SELECT group_concat(checksum, ',' ORDER BY version) FROM schema_migrations",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap()
+    }
+    assert!(
+        history(&fresh.connect().unwrap()).await == history(&c).await,
+        "fresh server and fixture migrations differ, use a checkout-specific CARGO_TARGET_DIR"
+    );
     c.execute_batch("INSERT INTO series(id,tvdb_id,title,path)VALUES(1,101,'Harbor','/fixture');INSERT INTO seasons(series_id,number)VALUES(1,1);INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)VALUES(1,1,1,1,'Pilot',45,'2020-01-01 00:00:00');INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,digital_release)VALUES(1,201,'Harbor',2020,100,'2020-01-01 00:00:00');INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/fixture');UPDATE quality_definitions SET min_size=0;INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD');INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',3,0,1),(2,'movies',3,0,1);INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1);INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)VALUES('tv',1,1,'standard',0);INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)VALUES('movies',1,2,'released');INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);").await.unwrap();
     for (media, table, name) in [
         ("tv", "series", "Harbor.S01E01.1080p.WEB-DL.mkv"),
@@ -329,7 +357,7 @@ async fn exercise() {
     }));
     drop(c);
     drop(db);
-    let (process, base) = Process::start(directory.clone()).await;
+    let (process, base) = Process::start(directory.clone(), "db").await;
     // Saved Test deliberately supports disabled providers. Keep these fixtures disabled
     // while asserting four exact network-test diagnostics: enabled scopes provision
     // immediate polling and health probes which legitimately contend for the same lane.
