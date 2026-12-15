@@ -1042,7 +1042,7 @@ export type QualityResetCommand = { id: string, media_type: MediaDomain, reset_t
 
 export type QualityResetInput = { media_type: MediaDomain, reset_titles: boolean, priority: CommandPriority, };
 
-export type QueueObservation = { association: MediaTarget | null, download: DownloadItem, };
+export type QueueObservation = { association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, download: DownloadItem, };
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, limit?: number, offset?: number, };
 
