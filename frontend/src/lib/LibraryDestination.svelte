@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {createRootFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
+  import {checkRootPage, matchesRoot, type RootCursor} from './root-readback';
+  import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
   let {domain, disabled, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
@@ -11,6 +12,7 @@
   let profiles=$state<QualityProfilePage|null>(null), newRoot=$state('');
   let rootError=$state(''), profileError=$state(''), check=$state(''), reading=$state(false), checking=$state(false);
   let saving=$state(false), uncertain=$state(false);
+  let cursor=$state<RootCursor>(), rootStatus=$state('');
   const current=$derived(roots?.items.find(r=>r.id===rootId)??chosen);
   function selectRoot(root:RootFolder|null) {
     chosen=root; rootId=root?.id??null; createFolder=false; check='';
@@ -22,21 +24,41 @@
     const result=await listRootFolders(domain,offset);
     reading=false;
     if(!result.ok){rootError=result.error;return;}
-    roots=result.data;
     if(uncertain) {
-      const found=roots.items.find(r=>r.path===newRoot);
-      if(found){selectRoot(found);uncertain=false;rootLocked=false;newRoot='';}
+      const resultPage=checkRootPage(result.data,domain,newRoot,ROOT_FOLDER_PAGE_SIZE,cursor);
+      cursor=undefined;
+      if(resultPage.kind==='incomplete'){
+        rootStatus='';
+        rootError='Root list changed or incomplete. Check again from the first page.';
+        return;
+      }
+      if(resultPage.kind==='more'){
+        cursor=resultPage.next;
+        rootStatus=`Checked ${cursor.offset} of ${cursor.total} saved roots.`;
+        return;
+      }
+      uncertain=false;
+      rootLocked=false;
+      if(resultPage.kind==='found'){
+        selectRoot(resultPage.root);
+        newRoot='';
+        rootStatus='Matching library root selected.';
+      }else{
+        rootStatus='No matching saved root. Review the path before saving again.';
+      }
     }
+    roots=result.data;
   }
   async function saveRoot(){
     if(disabled||reading||saving||uncertain||!newRoot.trim())return;
-    saving=true;rootLocked=true;rootError='';
+    saving=true;rootLocked=true;rootError=rootStatus='';cursor=undefined;
     const result=await createRootFolder(domain,newRoot.trim());
     saving=false;
     if(!result.ok){
-      uncertain=result.status===undefined||result.status>=500;
+      uncertain=result.status===undefined||result.status===408||result.status>=500;
       rootLocked=uncertain;rootError=result.error;return;
     }
+    if(!matchesRoot(result.data,domain,newRoot)){uncertain=true;return;}
     rootLocked=false;selectRoot(result.data);newRoot='';await loadRoots();
   }
   async function loadProfiles(offset=0){
@@ -65,16 +87,20 @@
     </select>
   </label>
   {#if reading}<p role="status">Reading library roots…</p>{/if}
-  {#if rootError}<p role="alert">{rootError}</p><button type="button" onclick={()=>loadRoots(roots?.offset)}>Retry roots</button>{/if}
-  {#if roots && roots.total>roots.limit}
+  {#if rootError}<p role="alert">{rootError}</p>{#if !uncertain}<button type="button" onclick={()=>loadRoots(roots?.offset)}>Retry roots</button>{/if}{/if}
+  {#if rootStatus}<p role="status">{rootStatus}</p>{/if}
+  {#if uncertain}
+    <p role="alert">Root save outcome unknown. Check the saved roots before another write.</p>
+    <button type="button" disabled={reading} onclick={()=>loadRoots(cursor?.offset)}>{cursor?'Check next root page':'Check saved roots'}</button>
+  {/if}
+  {#if !uncertain && roots && roots.total>roots.limit}
     <div class="actions"><button type="button" disabled={reading||!roots.offset} onclick={()=>loadRoots(Math.max(0,roots!.offset-roots!.limit))}>Previous roots</button>
     <button type="button" disabled={reading||roots.offset+roots.limit>=roots.total} onclick={()=>loadRoots(roots!.offset+roots!.limit)}>Next roots</button></div>
   {/if}
   <details open={!!roots&&!roots.total}>
     <summary>Add a library root</summary>
-    <label>Library root path<input bind:value={newRoot} maxlength="4096" disabled={uncertain} placeholder="/library" /></label>
+    <label>Library root path<input bind:value={newRoot} oninput={()=>rootStatus=''} maxlength="4096" disabled={uncertain} placeholder="/library" /></label>
     <button type="button" disabled={!newRoot.trim()||uncertain||reading} onclick={saveRoot}>Save library root</button>
-    {#if uncertain}<p role="alert">Root save outcome unknown. Check the saved roots before another write.</p><button type="button" onclick={()=>loadRoots()}>Check saved roots</button>{/if}
   </details>
   <label>Existing library directory<input bind:value={path} required maxlength="4096" oninput={()=>check=''} placeholder="/library/title" /></label>
   {#if current}

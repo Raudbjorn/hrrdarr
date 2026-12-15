@@ -230,7 +230,7 @@
   function fields(item: LibraryItem) { profileId = item.settings.quality_profile_id; seriesType = item.settings.series_type ?? ''; seasonFolder = item.settings.season_folder === null ? '' : String(item.settings.season_folder); sceneNumbering = item.settings.use_scene_numbering === null ? '' : String(item.settings.use_scene_numbering); newItems = item.settings.monitor_new_items ?? ''; availability = item.settings.minimum_availability ?? ''; }
   async function load(offset = 0) {
     const version = ++listVersion, scope = domain; loading = true; error = '';
-    const result = await listLibrary(scope, offset, {q:filter,sort:sort==='title'?undefined:sort,descending});
+    const result = await listLibrary(scope, offset, {q:filter,sort,descending});
     if (!alive || version !== listVersion) return;
     loading = false; if (result.ok) page = result.data; else error = result.error;
   }
@@ -255,7 +255,8 @@
     if(scope!==domain)return false;
     const updated=new Map(result.data.map(item=>[item.id,item]));
     if(page)page={...page,items:page.items.map(item=>updated.get(item.id)??item)};
-    if(selected)selected=updated.get(selected.id)??selected;
+    // The editor returns summaries for a bulk patch. Only monitoring changed.
+    if(selected && updated.has(selected.id))selected={...selected,monitored:updated.get(selected.id)!.monitored};
     notice=`Updated monitoring for ${result.data.length} selected titles.`;
     return true;
   }
@@ -387,7 +388,7 @@
     const owner=importDetailOwner?.domain===scope && selected?.id===importDetailOwner.id?selected.id:null;
     const offset=episodeOffset; importRefreshing=true; importRefreshError='';
     const [collection,item,rows]=await Promise.all([
-      listLibrary(scope,page?.offset??0), owner===null?null:getLibrary(scope,owner),
+      listLibrary(scope,page?.offset??0,{q:filter,sort,descending}), owner===null?null:getLibrary(scope,owner),
       owner===null || scope!=='tv'?null:listEpisodes(owner,offset),
     ]);
     if(!alive)return;
