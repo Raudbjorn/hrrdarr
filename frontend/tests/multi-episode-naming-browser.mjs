@@ -1,5 +1,6 @@
 // Real naming APIs in an owned library fixture. One held GET tests stale-preview rejection.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {realpath} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
@@ -54,7 +55,7 @@ async function checkFilenames(examples) {
 }
 try {
   await page.goto(origin);
-  await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Naming', exact: true}).click();
+  await navigate(page, 'Naming');
   await style.waitFor();
   await rename.check();
   await panel.getByLabel('Standard episode format', {exact: true}).fill('{Series Title} - S{season:00}E{episode:00} - {Episode Title}');
@@ -72,7 +73,7 @@ try {
   assert.equal((await saved).status(), 200);
   await until(() => save.isDisabled(), Boolean, 'Save complete');
   await page.reload();
-  await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Naming', exact: true}).click();
+  await navigate(page, 'Naming');
   await until(() => style.inputValue(), value => value === '5', 'Saved style restored');
   const unset = await preview(() => style.selectOption(''), null);
   assert.ok(unset.every(example => example.status === 'needs_policy'), 'Explicit empty draft cannot fall back to saved style5');

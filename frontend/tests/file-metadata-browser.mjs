@@ -2,6 +2,7 @@
 // Explicit overlays cover a missing bulk target, lost accepted response, malformed readback,
 // and delayed reads. Pagination and shared-TV associations use the opt-in actual fixture seed.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {readFile, realpath, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
@@ -37,7 +38,6 @@ await page.route('**/*', route => {
 const panel = page.getByRole('region', {name: 'File metadata', exact: true});
 const form = panel.getByRole('form', {name: 'Edit file metadata', exact: true});
 const domains = page.getByRole('navigation', {name: 'Library type'});
-const workspace = page.getByRole('navigation', {name: 'Workspace'});
 const button = name => panel.getByRole('button', {name, exact: true});
 const filePath = (domain, id) => `/api/v1/${domain}/files/${id}`;
 async function get(path) {
@@ -194,8 +194,8 @@ try {
 
   // Dirty workspace navigation keeps the draft; owner changes require explicit keep/discard.
   await begin(tvFiles[0].id); await action('Release group', 'set'); await form.getByLabel('Release group', {exact: true}).fill('retained draft');
-  await workspace.getByRole('button', {name: 'Health', exact: true}).click();
-  await workspace.getByRole('button', {name: 'Library', exact: true}).click();
+  await navigate(page, 'Health');
+  await navigate(page, 'Library');
   assert.equal(await form.getByLabel('Release group', {exact: true}).inputValue(), 'retained draft');
   expectedDialog = 'keep'; await domains.getByRole('button', {name: 'Movies', exact: true}).click();
   assert.equal(expectedDialog, null); assert.equal(await form.getByLabel('Release group', {exact: true}).inputValue(), 'retained draft');
@@ -239,7 +239,7 @@ try {
     assert.equal(await button('Finish readback review').count(), 0);
     await page.unroute(readbackRoute);
   }
-  await workspace.getByRole('button', {name: 'Health', exact: true}).click(); await workspace.getByRole('button', {name: 'Library', exact: true}).click();
+  await navigate(page, 'Health'); await navigate(page, 'Library');
   await button('Read back attempted files').click(); await button('Finish readback review').waitFor();
   assert.equal(await form.getByLabel('Release group', {exact: true}).inputValue(), 'accepted response lost');
   await panel.getByRole('region', {name: 'Current file metadata readback'}).getByText('accepted response lost', {exact: true}).first().waitFor();

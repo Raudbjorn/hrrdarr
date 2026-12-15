@@ -1,24 +1,61 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import SearchGrabPanel from './SearchGrabPanel.svelte';
-  import type { ApiPage, Provider, MediaTarget, ReleaseSearchPage, IndexerContinuation, MediaDomain } from './api.generated';
-  import { listProviders, searchReleases } from './api';
-  import { eligibleInteractiveIndexer } from './provider-draft';
+  import type { ApiPage, EvaluatedRelease, Provider, MediaTarget, ReleaseSearchPage, IndexerContinuation, MediaDomain } from './api.generated';
+  import { getProvider, listProviders, searchReleases } from './api';
+  import { formatBytes } from './backup-view';
+  import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
+  import { hashFor } from './routes';
   let {target,onsettings}: {target:MediaTarget;onsettings:(domain:MediaDomain)=>void} = $props();
   const domain = $derived(target.media_type === 'episode' ? 'tv' : 'movies');
-  let providers: ApiPage<Provider> | null = $state(null), chosen: Provider | null = $state(null), providerId = $state('');
+  let providers: ApiPage<Provider> | null = $state(null), chosen: Provider | null = $state(null);
   let result: ReleaseSearchPage | null = $state(null), busy = $state(false), loading = $state(false), error = $state('');
   let alive = true;
   const eligible = (provider:Provider) => eligibleInteractiveIndexer(provider,domain);
-  async function loadProviders(offset=0) {
-    loading=true; error=''; chosen=null; providerId=''; result=null;
+  const indexers = $derived.by(() => providers?.items.filter(isIndexer) ?? []);
+  const available = $derived(indexers.filter(eligible));
+  async function loadProviders(offset=0, reload=false) {
+    if(loading || busy)return;
+    loading=true; error='';
     const response=await listProviders(offset);
     if(!alive)return;
+    if(response.ok) {
+      providers=response.data;
+      if(chosen) {
+        let current=providers.items.find(item=>item.id===chosen?.id);
+        if(!current && reload) {
+          const detail=await getProvider(chosen.id);
+          if(!alive)return;
+          if(detail.ok)current=detail.data;else error=detail.error;
+        }
+        if((current || reload) && (!current || !eligible(current) || current.revision!==chosen.revision)) {
+          chosen=null; result=null; error ||= 'The selected indexer changed. Choose an eligible indexer again.';
+        }
+      }
+    }else error=response.error;
     loading=false;
-    if(response.ok)providers=response.data;else error=response.error;
   }
+  const reasonText:Record<string,string>={
+    wrong_media_category:'The indexer category does not match this target',
+    wrong_media_identifiers:'The release identifies a different title',
+    quality_not_allowed:'The profile excludes this quality',
+    quality_profile_unconfigured:'Choose a quality profile for this title',
+    size_outside_profile:'The size is outside the profile limits',
+    cutoff_met:'The existing file meets the cutoff',
+    custom_format_minimum_score:'The custom format score is too low',
+    not_quality_upgrade:'This release would not improve quality',
+  };
+  function age(published:string) {
+    const minutes=Math.floor((Date.now()-Date.parse(published))/60000);
+    if(!Number.isFinite(minutes))return 'Publication date unknown';
+    if(minutes<0)return `Published ${new Date(published).toLocaleString()}`;
+    if(minutes<60)return `${minutes} min ago`;
+    if(minutes<1440)return `${Math.floor(minutes/60)} h ago`;
+    return `${Math.floor(minutes/1440)} d ago`;
+  }
+  function choose(id:string) { chosen=available.find(provider=>provider.id===id)??null;result=null; }
   async function search(next:IndexerContinuation|null=null) {
-    if(!chosen||busy)return;
+    if(!chosen||busy||loading)return;
     busy=true;error='';result=null;
     const response=await searchReleases({provider_id:chosen.id,provider_revision:chosen.revision,target,offset:next?.offset??0,query_index:next?.query_index??0,limit:25});
     if(!alive)return;
@@ -26,15 +63,59 @@
   }
   onMount(()=>{alive=true;void loadProviders();return()=>{alive=false;};});
 </script>
+{#snippet releaseSummary(item:EvaluatedRelease, indexer:string)}
+  {@const decision=item.decision}
+  {@const release=item.metadata}
+  <strong>{release.title??'Untitled release'}</strong>
+  <p class="facts">{indexer} · {decision.parsed?.quality_name??(decision.quality_id===null?'Quality unknown':`Quality ${decision.quality_id}`)}
+    {#if decision.custom_formats} · Score {decision.custom_formats.score}{/if}
+    · {age(release.published_at)}{#if release.size_bytes!==null} · {formatBytes(release.size_bytes)}{/if}
+    {#if release.seeders!==null} · {release.seeders} seeders{/if}{#if release.leechers!==null} · {release.leechers} leechers{/if}{#if release.peers!==null} · {release.peers} peers{/if}
+  </p>
+  {#if decision.reasons.length}
+    <p>{decision.disposition==='reject'?'Rejected':decision.disposition==='delay'?'Delayed':'Eligible'}: {decision.reasons.map(code=>reasonText[code]??code.replaceAll('_',' ')).join('; ')}.</p>
+    <details><summary>Decision codes · {decision.disposition}: {decision.reasons.join(', ')}</summary>
+      <p>Indexer categories: {release.categories.join(', ')||'Not supplied'}. Quality ID: {decision.quality_id??'Unknown'}.</p>
+    </details>
+  {:else}<p>{decision.disposition==='accept'?'Eligible for this target.':decision.disposition==='reject'?'Rejected.':'Delayed.'}</p>{/if}
+  {#if decision.not_before}<p>Eligible after {new Date(decision.not_before*1000).toLocaleString()}</p>{/if}
+{/snippet}
 <section aria-label="Release search" class="release-search">
-  <h2>Release search</h2><p>Review releases for {target.media_type} {target.id}. Find releases only reviews results. Use Search and download below to choose or automatically download a release. User searches bypass background availability and delay rules.</p>
-  <label>Search indexer<select bind:value={providerId} disabled={busy||loading} onchange={()=>{chosen=providers?.items.find(p=>p.id===providerId)??null;result=null;}}><option value="">Choose an indexer</option>{#if chosen&&!providers?.items.some(p=>p.id===chosen!.id)}<option value={chosen.id}>{chosen.name}</option>{/if}{#each providers?.items.filter(eligible)??[] as provider (provider.id)}<option value={provider.id}>{provider.name} · revision {provider.revision}</option>{/each}</select></label>
-  {#if loading}<p role="status">Loading indexers…</p>{/if}
-  {#if providers}<div class="actions"><button disabled={loading||busy||providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-25))}>Previous search providers</button><button disabled={loading||busy||providers.offset+providers.limit>=providers.total} onclick={()=>loadProviders(providers!.offset+providers!.limit)}>Next search providers</button><button disabled={loading||busy} onclick={()=>loadProviders(providers!.offset)}>Reload search providers</button></div>{/if}
+  <h2>Release search</h2>
+  <p>Direct searches for {target.media_type} {target.id} bypass background availability and delay rules.</p>
+  <h3>Review only</h3>
+  <p>Use Find releases to review matches without sending anything to a download client. To choose a download, use Search and download below.</p>
+  <label>Search indexer<select value={chosen?.id??''} disabled={busy||loading} onchange={(event)=>choose(event.currentTarget.value)}>
+    <option value="">Choose an indexer</option>
+    {#if chosen&&!available.some(p=>p.id===chosen!.id)}<option value={chosen.id}>{chosen.name} · revision {chosen.revision}</option>{/if}
+    {#each available as provider (provider.id)}<option value={provider.id}>{provider.name} · revision {provider.revision}</option>{/each}
+  </select></label>
+  {#if loading}<p role="status">Loading indexers…</p>
+  {:else if providers&&!available.length&&!chosen}
+    <p>{!providers.total?'No providers configured.':!indexers.length?'No indexers on this page.':!indexers.some(p=>p.enabled)?'Indexers on this page are disabled.':!indexers.some(p=>p.enabled&&p.settings[domain])?`No enabled indexer on this page covers ${domain}.`:'Interactive search is disabled for these indexers.'} <a href={hashFor('providers')}>Manage providers</a></p>
+  {/if}
+  <div class="actions">
+    {#if providers && providers.total>providers.limit}
+      <button disabled={loading||busy||providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-providers!.limit))}>Previous search providers</button>
+      <button disabled={loading||busy||providers.offset+providers.limit>=providers.total} onclick={()=>loadProviders(providers!.offset+providers!.limit)}>Next search providers</button>
+    {/if}
+    <button disabled={loading||busy} onclick={()=>loadProviders(providers?.offset??0,true)}>Reload search providers</button>
+  </div>
   <button disabled={!chosen||busy||loading} onclick={()=>search()}>Find releases</button>
   {#if busy}<p role="status">Searching releases…</p>{/if}{#if error}<p role="alert" class="error">{error}</p>{/if}
-  {#if result}<p>{result.items.length} releases on this page.</p><ul>{#each result.items as item}<li><strong>{item.metadata.title??'Untitled release'}</strong><p>{item.decision.disposition}: {item.decision.reasons.join(', ')||'No rejection reasons'}</p>{#if item.decision.not_before}<p>Eligible after {new Date(item.decision.not_before*1000).toLocaleString()}</p>{/if}<p>Matched {item.decision.target ? item.decision.target.media_type==='tv' ? `series ${item.decision.target.series_id}, episodes ${item.decision.target.episode_ids.join(', ')}` : `movie ${item.decision.target.movie_id}` : 'no library target'}</p></li>{/each}</ul>{#if result.next_query}<button disabled={busy} onclick={()=>search(result!.next_query)}>Next release results</button>{/if}{/if}
+  {#if result&&chosen}
+    <p role="status">{result.items.length?`${result.items.length} releases on this page.`:'No matching releases on this page.'}</p>
+    <ul>{#each result.items as item}<li>
+      {@render releaseSummary(item,chosen.name)}
+      <p>Matched {item.decision.target ? item.decision.target.media_type==='tv' ? `series ${item.decision.target.series_id}, episodes ${item.decision.target.episode_ids.join(', ')}` : `movie ${item.decision.target.movie_id}` : 'no library target'}</p>
+    </li>{/each}</ul>
+    {#if result.next_query}<button disabled={busy||loading} onclick={()=>search(result!.next_query)}>Next release results</button>{/if}
+  {/if}
   <button onclick={()=>onsettings(domain)}>Open background delay settings</button>
-  <SearchGrabPanel {target}/>
+  <SearchGrabPanel {target} {releaseSummary}/>
 </section>
-<style>.release-search{border-top:2px solid #245ba8;margin-top:1.5rem;padding-top:1rem}ul{padding-left:1.25rem}li{border-bottom:1px solid #cbd5de;padding:.5rem 0;overflow-wrap:anywhere}.actions{margin:.8rem 0}</style>
+<style>
+  .release-search{border-top:2px solid #245ba8;margin-top:1.5rem;padding-top:1rem;overflow-wrap:anywhere}
+  ul{padding-left:1.25rem}li{border-bottom:1px solid #cbd5de;padding:.5rem 0}.actions{margin:.8rem 0}
+  select,label{min-width:0;max-width:100%}summary{cursor:pointer}.facts,summary{color:#435c72;font-variant-numeric:tabular-nums}
+</style>

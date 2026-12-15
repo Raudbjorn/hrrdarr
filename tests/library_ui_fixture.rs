@@ -2,9 +2,9 @@
 //! seed hook adds owned pagination/shared-file records after a real import.
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{OriginalUri, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    body::{Bytes, to_bytes},
+    extract::{OriginalUri, Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -1492,6 +1492,43 @@ INSERT INTO ReleaseProfiles VALUES(77,'Historical unresolved',0,'["WEB"]','[]',7
     })
 }
 
+// The production routers already reject symlink traversal. Confine their starting paths too:
+// a bare directory lookup can enumerate its parent, and an omitted path defaults to "/".
+async fn scratch_paths(
+    State(root): State<PathBuf>,
+    request: Request,
+) -> Result<Request, StatusCode> {
+    let (path, request) = if request.method() == Method::POST {
+        let (parts, body) = request.into_parts();
+        let bytes = to_bytes(body, 8192)
+            .await
+            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        let input: hrrdarr::root_folders::RootInput =
+            serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+        (input.path, Request::from_parts(parts, bytes.into()))
+    } else if request.uri().path().starts_with("/api/v1/filesystem") {
+        let Query(mut fields) = Query::<HashMap<String, String>>::try_from_uri(request.uri())
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let path = fields.remove("path").ok_or(StatusCode::FORBIDDEN)?;
+        if std::path::Path::new(&path) == root && !path.ends_with('/') {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        (path, request)
+    } else {
+        return Ok(request);
+    };
+    let relative = std::path::Path::new(&path)
+        .strip_prefix(&root)
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    if relative
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(request)
+}
+
 #[tokio::test]
 #[ignore = "manual browser fixture; owned loopback servers, max 15 minutes"]
 async fn library_ui_fixture() {
@@ -1639,6 +1676,7 @@ async fn library_ui_fixture() {
             .merge(releases::router(db.clone(), refresh.clone()))
             .merge(hrrdarr::wanted::router(db.clone(), refresh))
             .merge(hrrdarr::calendar::router(db.clone()))
+            .merge(hrrdarr::history::router(db.clone()))
             .merge(quality_profiles::router(db.clone()))
             .merge(hrrdarr::qualities::router(db.clone()))
             .merge(hrrdarr::tags::router(db.clone()))
@@ -1661,7 +1699,14 @@ async fn library_ui_fixture() {
             .merge(hrrdarr::recycle_bin::router(db.clone()))
             .merge(hrrdarr::naming::router(db.clone()))
             .merge(hrrdarr::custom_formats::router(db.clone()))
-            .merge(hrrdarr::root_folders::router(db.clone()))
+            .merge(
+                hrrdarr::root_folders::router(db.clone())
+                    .merge(hrrdarr::filesystem::router())
+                    .route_layer(axum::middleware::map_request_with_state(
+                        scratch.0.clone(),
+                        scratch_paths,
+                    )),
+            )
             .merge(
                 Router::new()
                     .route("/api/fixture/fail-import-history", post(import_failure))

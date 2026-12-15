@@ -1,4 +1,6 @@
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
+import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
+import type { FilesystemType, LibraryEditor, LibraryQuery, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
 import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
@@ -83,10 +85,27 @@ export const previewImport = (body: ImportRequest) =>
 const collection = (domain: MediaDomain) => domain === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies';
 const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
 const invalid = <T>(): Promise<Result<T>> => Promise.resolve({ ok: false, error: 'ID must be a positive safe integer.' });
-export const listLibrary = (domain: MediaDomain, offset = 0) => request<LibraryPage>(`${collection(domain)}?limit=25&offset=${offset}`, undefined, undefined, true);
+export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'sort'|'descending'|'path'> = {}) {
+  const params = new URLSearchParams({limit:'25',offset:String(offset)});
+  if (filter.q) params.set('q',filter.q);
+  if (filter.sort) params.set('sort',filter.sort);
+  if (filter.descending) params.set('descending','true');
+  if (filter.path) params.set('path',filter.path);
+  return request<LibraryPage>(`${collection(domain)}?${params}`, undefined, undefined, true);
+}
+export const editLibrary = (domain:MediaDomain, input: LibraryEditor) =>
+  request<LibraryItem[]>(`${collection(domain)}/editor`,input,'PUT',true);
+export const libraryDirectoryType = (path:string) =>
+  request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();
 export const lookupLibrary = (domain: MediaDomain, term: string) => request<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, undefined, undefined, true, 35_000);
-export const addLibrary = (domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}) => validId(id) ? request<LibraryItem>(`${collection(domain)}/lookup`, { [domain === 'tv' ? 'tvdb_id' : 'tmdb_id']: id, path, settings }, 'POST', true, 35_000) : invalid<LibraryItem>();
+export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}) {
+  if (!validId(id)) return invalid<LibraryItem>();
+  const body: SeriesLookupAdd | MovieLookupAdd = domain === 'tv'
+    ? {tvdb_id:id,path,settings,...destination}
+    : {tmdb_id:id,path,settings,...destination};
+  return request<LibraryItem>(`${collection(domain)}/lookup`, body, 'POST', true, 35_000);
+}
 export const findLibraryByExternalId = (domain: MediaDomain, externalId: number) => validId(externalId) ? request<LibraryPage>(`${collection(domain)}?limit=1&${domain === 'tv' ? 'tvdb_id' : 'tmdb_id'}=${externalId}`, undefined, undefined, true) : invalid<LibraryPage>();
 export const updateLibrary = (domain: MediaDomain, id: number, patch: LibraryPatch) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, patch, 'PUT', true) : invalid<LibraryItem>();
 export const listEpisodes = (seriesId: number, offset = 0) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=25&offset=${offset}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
@@ -115,6 +134,7 @@ export const reconcileManualImports = (operationIds: string[]) => validManualImp
   : Promise.resolve<Result<ManualImportReconciliation[]>>({ok: false, error: 'Choose 1–100 distinct operation IDs.'});
 
 export const listProviders = (offset = 0) => request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}`, undefined, undefined, true);
+export const listQueueClients = (offset: number) => request<ApiPage<Provider>>(`/api/v1/providers?enabled_clients=true&limit=4&offset=${offset}`, undefined, undefined, true);
 export const getProviderSchema = (media: MediaDomain, kind: ProviderKind) => request<ProviderSchema>(`/api/v1/providers/schema?${new URLSearchParams({media_type: media, kind})}`, undefined, undefined, true);
 // Downloaded-folder scan (phase A discovery): one POST authorizes bounded discovery of exactly one
 // named file or folder. Nothing here retries; a lost response is reconciled by GET with the SAME id.
@@ -184,6 +204,8 @@ export const getProvider = (id: string) => validOperation(id) ? request<Provider
 export const createProvider = (input: ProviderInput) => request<Provider>('/api/v1/providers', input, 'POST', true);
 export const updateProvider = (id: string, input: ProviderUpdate) => validOperation(id) && validId(input.revision) ? request<Provider>(`/api/v1/providers/${id}`, input, 'PUT', true) : invalidProvider<Provider>();
 export const deleteProvider = (id: string, revision: number) => validOperation(id) && validId(revision) ? request<void>(`/api/v1/providers/${id}?revision=${revision}`, undefined, 'DELETE', true) : invalidProvider<void>();
+export const testProviderDraft = (input: ProviderDraftInput) =>
+  request<ProviderDraftResult>('/api/v1/providers/test-draft', input, 'POST', true, 40_000);
 export const testProvider = (id: string) => validOperation(id) ? request<ProviderTestResult>(`/api/v1/providers/${id}/test`, undefined, 'POST', true, 35_000) : invalidProvider<ProviderTestResult>();
 
 export const listCommands = (query: CommandQuery = {}) => {
@@ -253,6 +275,8 @@ export const listRssCommands = (domain:MediaDomain, offset=0) => request<ApiPage
 export const createRssCommand = (input:RssInput) => validRssTarget(input.target)?request<RssCommand>('/api/v1/rss/commands',input,'POST',true):invalidProvider<RssCommand>();
 export const cancelRssCommand = (id:string) => validOperation(id)?request<RssCommand>(`/api/v1/rss/commands/${id}/cancel`,undefined,'POST',true):invalidProvider<RssCommand>();
 export const listRssCandidates = (domain:MediaDomain,offset=0) => request<ApiPage<RssCandidate>>(`/api/v1/rss/candidates?media_type=${domain}&limit=25&offset=${offset}`,undefined,undefined,true);
+export const getRssCandidate = (id:string) => validOperation(id) ? request<RssCandidate>(`/api/v1/rss/candidates/${id}`,undefined,undefined,true) : invalidProvider<RssCandidate>();
+export const getDownloadProcessing = (id:string) => validOperation(id) ? request<DownloadProcessing>(`/api/v1/download-processing/${id}`,undefined,undefined,true) : invalidProvider<DownloadProcessing>();
 export const listRssSchedules = () => request<RssSchedule[]>('/api/v1/rss/schedules',undefined,undefined,true);
 export const saveRssSchedule = (input:RssScheduleInput) => validRssTarget(input.target)?request<RssSchedule>('/api/v1/rss/schedules',input,'POST',true):invalidProvider<RssSchedule>();
 

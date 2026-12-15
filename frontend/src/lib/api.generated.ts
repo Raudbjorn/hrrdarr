@@ -695,13 +695,15 @@ export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: num
 
 export type LibraryPatch = { tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
 
-export type LibraryQuery = { limit?: number, offset?: number, ids?: string, tvdb_id?: number, tmdb_id?: number, };
+export type LibraryQuery = { limit?: number, offset?: number, ids?: string, tvdb_id?: number, tmdb_id?: number, q?: string, path?: string, sort?: LibrarySort, descending?: boolean, };
 
 export type LibrarySeason = { number: number, monitored: boolean, statistics: LibraryStatistics, };
 
 export type LibrarySeasonInput = { number: number, monitored: boolean, };
 
 export type LibrarySettings = { quality_profile_id: number | null, profile_name: string | null, series_type: string | null, season_folder: boolean | null, use_scene_numbering: boolean | null, monitor_new_items: string | null, minimum_availability: string | null, added: string | null, };
+
+export type LibrarySort = "title" | "year" | "added";
 
 export type LibraryStatistics = { total_episode_count: number | null, episode_count: number | null, episode_file_count: number | null, file_count: number, known_size_file_count: number, size_on_disk: number | null, season_count: number | null, };
 
@@ -794,7 +796,7 @@ export type MovieFileResource = { movie_id: number, edition: string | null, orig
 
 export type MovieIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, remove_year?: boolean, };
 
-export type MovieLookupAdd = { tmdb_id: number, path: string, settings?: LibraryPatch, monitor?: CollectionMonitoring, collection_expected_revision?: number | null, };
+export type MovieLookupAdd = { tmdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, monitor?: CollectionMonitoring, collection_expected_revision?: number | null, };
 
 export type MovieNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_movie_format: string | null, movie_folder_format: string | null, };
 
@@ -980,7 +982,7 @@ export type ProviderPathPreview = { provider_id: string, provider_revision: numb
 
 export type ProviderPreset = { key: string, name: string, implementation: ProviderImplementation, enabled: boolean, endpoint: string | null, endpoint_hint: string | null, defaults: PresetScope, };
 
-export type ProviderQuery = { limit?: number, offset?: number, media_type?: MediaDomain, };
+export type ProviderQuery = { enabled_clients?: boolean, limit?: number, offset?: number, media_type?: MediaDomain, };
 
 export type ProviderRevision = { revision: number, };
 
@@ -1263,7 +1265,7 @@ export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
 export type SeriesDetails = { runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
 
-export type SeriesLookupAdd = { tvdb_id: number, path: string, settings?: LibraryPatch, };
+export type SeriesLookupAdd = { tvdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, };
 
 export type SeriesType = "standard" | "daily" | "anime";
 

@@ -3,6 +3,7 @@
 // non-UTC zone so TV air times must move to the viewer's local day while all-day movie release
 // dates must not; every visible claim is read back through the production calendar/feed APIs.
 import assert from 'node:assert/strict';
+import { workspaceLink } from './workspace.mjs';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
@@ -76,7 +77,7 @@ try{
 
  await page.goto(`${origin}/#/calendar`);
  await cal.getByRole('heading',{name:'Calendar',exact:true}).waitFor();
- assert.equal(await page.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Calendar',exact:true}).getAttribute('aria-pressed'),'true');
+ assert.equal(await workspaceLink(page, 'Calendar').getAttribute('aria-current'),'page');
  assert.equal(await cal.getByRole('navigation',{name:'Calendar media'}).getByRole('button',{name:'Both',exact:true}).getAttribute('aria-pressed'),'true');
  await cal.getByRole('region',{name:'Legend'}).getByText('Movie: Digital release (all day)',{exact:true}).waitFor();
 
@@ -204,8 +205,22 @@ try{
  assert.equal(invalid.status(),400);assert.equal((await invalid.json()).error.code,'invalid_calendar_query');
 
  await page.setViewportSize({width:390,height:844});
- await cal.getByRole('navigation',{name:'Calendar view'}).getByRole('button',{name:'Month',exact:true}).click();
- await busy();
+ await page.reload();
+ await agenda.waitFor();await busy();
+ const views=cal.getByRole('navigation',{name:'Calendar view'});
+ assert.equal(await views.getByRole('button',{name:'Agenda',exact:true}).getAttribute('aria-pressed'),'true');
+ await cal.getByRole('region',{name:'Legend'}).getByText('Movie: Digital release (all day)',{exact:true}).waitFor();
+ assert.ok(await page.evaluate(()=>innerWidth===390&&document.documentElement.scrollWidth<=innerWidth),'Mobile Agenda must fit the viewport');
+ await views.getByRole('button',{name:'Month',exact:true}).click();
+ const scrollRegion=cal.getByRole('region',{name:'Calendar grid',exact:true});
+ await scrollRegion.waitFor();await busy();
+ assert.equal(await scrollRegion.getAttribute('tabindex'),'0');
+ const tabbable=grid().locator('button[data-date][tabindex="0"]');
+ assert.equal(await tabbable.count(),1,'Only one day is in the grid tab order');
+ const nextDay=addDays(await tabbable.getAttribute('data-date'),1);
+ await tabbable.press('ArrowRight');
+ await until(()=>page.evaluate(()=>document.activeElement?.getAttribute('data-date')),d=>d===nextDay,'Mobile grid arrow navigation');
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Month scrolling must stay inside the grid');
  if(artifacts)await page.screenshot({path:join(artifacts,'calendar-month-mobile.png'),fullPage:true});
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({calendar_browser:'passed',zone:ZONE,tv_events:uids(tvFeed),movie_events:movieApi.items.map(i=>i.event_id)}));

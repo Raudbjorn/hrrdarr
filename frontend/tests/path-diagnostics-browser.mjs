@@ -2,6 +2,7 @@
 // Explicit read-only reconciliation/GET overlays exercise lease projections and malformed completion rejection.
 // Run against a fresh owned library_ui_fixture, separate from library-browser.mjs.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {copyFile,mkdir,readFile,realpath,rename,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join,resolve} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -38,7 +39,6 @@ await page.route('**/*',route=>{
  if(['http:','https:'].includes(url.protocol)&&url.hostname!=='127.0.0.1'){external.push(url.href);return route.abort();}
  return route.continue();
 });
-const nav=page.getByRole('navigation',{name:'Workspace'});
 const manual=page.getByRole('region',{name:'Manual import',exact:true});
 const health=page.getByRole('region',{name:'Health',exact:true});
 const activity=page.getByRole('region',{name:'Activity',exact:true});
@@ -78,7 +78,7 @@ async function enableCdh(domain){
  const response=await page.request.put(origin+path,{data:{revision:settings.revision,enabled:true},timeout:10000});assert.equal(response.status(),200,await response.text());
 }
 async function healthRun(domain,expectedReason){
- await nav.getByRole('button',{name:'Health',exact:true}).click();
+ await navigate(page, 'Health');
  await until(()=>health.getAttribute('aria-busy'),value=>value==='false','Health panel did not settle');
  await health.getByLabel('Health scope').selectOption(domain);
  await until(()=>health.getAttribute('aria-busy'),value=>value==='false','Scoped health read did not settle');
@@ -138,7 +138,7 @@ async function oldReceiptRefresh(operation){
  try{
   // The retained authorized entry deliberately warns before this explicit migration reload.
   expectedLegacyBeforeUnload=true;
-  try{await page.reload();}finally{expectedLegacyBeforeUnload=false;}
+  try{await page.reload();await page.locator('details > summary').filter({hasText:/^Manual import$/}).click();}finally{expectedLegacyBeforeUnload=false;}
   await Promise.race([held,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error('Saved receipt reconciliation did not enter gate')),10000);})]);
   await row.getByText('Check status before authorizing this operation. Saved receipts never restore action freshness.',{exact:true}).waitFor();
   assert.equal(await row.getByRole('button',{name:'Resume import',exact:true}).count(),0);
@@ -178,7 +178,7 @@ async function processingProjectionOverlays(owners,operations){
  for(const domain of ['tv','movies'])rows.set(domain,{receipt_id:domain==='tv'?'11111111-1111-4111-8111-111111111111':'22222222-2222-4222-8222-222222222222',target:domain==='tv'?{media_type:'tv',series_id:owners.tv.id,episode_ids:[operations.tv.target.id]}:{media_type:'movies',movie_id:owners.movies.id},provider_id:provider.id,provider_revision:provider.revision,remote_id:'a'.repeat(40),policy_revision:1,status:'importing',preflight_attempts:1,total_preflight_attempts:1,next_attempt_at:1,operation_id:operations[domain].id,import_phase:'staging',resume_requested:false,retirement_state:null,recycle_state:null,recovery_bytes_retained:false,error_code:null,reasons:['hc021_unresolved_attempt'],created_at:1,updated_at:1,path_failure_code:'unresolved_attempt',recovery_required:false});
  const match=url=>url.pathname==='/api/v1/download-processing'&&url.searchParams.get('provider_id')===provider.id;
  await page.route(match,route=>{assert.equal(route.request().method(),'GET');const domain=new URL(route.request().url()).searchParams.get('media_type');return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:[rows.get(domain)],total:1,limit:25,offset:0})});});
- await nav.getByRole('button',{name:'Activity',exact:true}).click();
+ await navigate(page, 'Queue');
  await ready(activity.getByLabel('Download client'));await activity.getByLabel('Download client').selectOption(provider.id);
  const count=writes.length;
  async function read(){const button=processing.getByRole('button',{name:'Check processing status',exact:true});await ready(button);await button.click();await until(()=>button.isEnabled(),Boolean,'Processing projection readback did not settle');}
@@ -202,10 +202,10 @@ async function processingProjectionOverlays(owners,operations){
  overlays.push('Processing GET pages for both domains: active/abandoned NULL-error sentinel, pending resume, completed suppression; synthetic receipts never submitted');
 }
 try{
- await page.goto(origin);
+ await page.goto(origin);await page.locator('details > summary').filter({hasText:/^Manual import$/}).click();
  const owners={},operations={};
  for(const domain of ['tv','movies']){
-  await nav.getByRole('button',{name:'Library',exact:true}).click();
+  await navigate(page, 'Library');
   if(domain==='movies'){await manualRow(operations.tv.id).getByRole('button',{name:'Prepare another import',exact:true}).click();assert.equal(await manualRow(operations.tv.id).count(),0);}
   owners[domain]=await add(domain);await enableCdh(domain);
   if(domain==='tv')await page.getByRole('button',{name:'Import Pilot',exact:true}).click();
@@ -237,7 +237,7 @@ try{
   const restored=await stat(source,{bigint:true});for(const field of ['dev','ino','size','mtimeNs','ctimeNs'])assert.equal(restored[field],identity[field],`Source ${field} changed during parent restoration`);
   assert.deepEqual(await readFile(source),original);
   await healthRun(domain,'path_source_removed'); // Restored accessibility is not operation completion.
-  await nav.getByRole('button',{name:'Library',exact:true}).click();await ready(row.getByRole('button',{name:'Resume import',exact:true}));
+  await navigate(page, 'Library');await ready(row.getByRole('button',{name:'Resume import',exact:true}));
   if(domain==='tv'){
    await page.setViewportSize({width:390,height:844});await manual.scrollIntoViewIfNeeded();
    assert.equal(await manual.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,'Manual recovery panel overflows mobile width');
@@ -253,7 +253,7 @@ try{
   await healthRun(domain,null);
  }
  // Retire the final completed browser identity before unrelated processing projections.
- await nav.getByRole('button',{name:'Library',exact:true}).click();
+ await navigate(page, 'Library');
  await ready(manualRow(operations.movies.id).getByRole('button',{name:'Prepare another import',exact:true}));
  await manualRow(operations.movies.id).getByRole('button',{name:'Prepare another import',exact:true}).click();
  assert.equal(await manualRow(operations.movies.id).count(),0);

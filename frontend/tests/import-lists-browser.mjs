@@ -2,6 +2,7 @@
 // scheduler. The fixture serves JSON feeds at ${list_origin}/feed/{tv,movies,broken}; every claim is
 // read back through the production library and import-list APIs.
 import assert from 'node:assert/strict';
+import { navigate, workspaceLink } from './workspace.mjs';
 import {join} from 'node:path';
 import { lostWrite } from './lost-write.mjs';
 import {screenshotDir} from './screenshots.mjs';
@@ -62,9 +63,10 @@ try{
  await panel.getByText('No import lists are configured.').waitFor();
  await panel.getByText('No exclusions.').waitFor();
  // Navigation entries: settings index and workspace nav.
- await page.goto(`${origin}/#/settings`);
- await page.getByRole('navigation',{name:'Settings sections'}).getByRole('link',{name:'Import lists',exact:true}).click();
+ await navigate(page, 'Settings');
+ await page.getByRole('navigation',{name:'Settings sections',exact:true}).getByRole('link',{name:'Import lists',exact:true}).click();
  await panel.waitFor();
+ assert.equal(await workspaceLink(page, 'Import lists').getAttribute('aria-current'),'page');
  await page.screenshot({path:join(artifacts,'import-lists-empty.png'),fullPage:true});
 
  // --- TV list: schema-driven form, write-only token, test from the draft, save.

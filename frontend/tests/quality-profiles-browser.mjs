@@ -1,6 +1,7 @@
 // Run against an owned library_ui_fixture with profile schema/delete routes and the Vite proxy.
 // UI_URL must be the printed loopback Vite URL. No real providers or media are used.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).hostname,'127.0.0.1');
 const browser=await launchChromium();
@@ -10,7 +11,7 @@ const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',
 const panel=page.getByRole('region',{name:'Quality profiles',exact:true});
 async function read(path) {const r=await page.request.get(`${origin}/api/v1/${path}`);assert.equal(r.status(),200);return r.json();}
 try {
- await page.goto(origin);await page.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Profiles',exact:true}).click();
+ await page.goto(origin);await navigate(page, 'Profiles');
  for(const domain of ['tv','movies']) {
   if(domain==='movies') await panel.getByRole('button',{name:'Movies',exact:true}).click();
   for(const name of ['Browser positive','Browser zero']) {
@@ -48,7 +49,7 @@ try {
   assert.deepEqual(saved.policy.format_items.map(f=>f.score).sort((a,b)=>a-b),[0,25]);
   // Workspace navigation retains the current draft and stable group selection.
   await panel.getByLabel('Profile name',{exact:true}).fill(`${name} draft`);
-  await page.getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Profiles',exact:true}).click();
+  await navigate(page, 'Library');await navigate(page, 'Profiles');
   assert.equal(await panel.getByLabel('Profile name',{exact:true}).inputValue(),`${name} draft`);
   // A lost write response blocks retry and preserves input until explicit reconciliation.
   await page.route(`**/api/v1/${domain}/quality-profiles/${created.id}`,route=>route.request().method()==='PUT'?route.abort('failed'):route.continue());

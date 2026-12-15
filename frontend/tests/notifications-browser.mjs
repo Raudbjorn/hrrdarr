@@ -1,6 +1,7 @@
 // Real endpoints on the owned library_ui_fixture; a local node receiver stands in for the remote
 // webhook so delivery through the real outbox worker is observable.
 import assert from "node:assert/strict";
+import { navigate } from "./workspace.mjs";
 import http from "node:http";
 import { mkdir } from "node:fs/promises";
 import { lostWrite } from './lost-write.mjs';
@@ -134,7 +135,6 @@ try {
 	assert.equal((await api("/api/v1/notifications")).items.length, 0);
 	// A tag created in Settings -> Tags reaches the scope choices without a page reload, and the
 	// draft in progress survives that catalog refresh.
-	const nav = page.getByRole("navigation", { name: "Workspace", exact: true });
 	await panel.getByLabel("Add notification").selectOption({ label: "Webhook" });
 	await panel.getByLabel("Name", { exact: true }).fill("Draft in progress");
 	const tvScope = panel.getByRole("group", { name: "TV scope", exact: true });
@@ -145,7 +145,7 @@ try {
 		0,
 		"The tag does not exist yet",
 	);
-	await nav.getByRole("button", { name: "Tags", exact: true }).click();
+	await navigate(page, "Tags");
 	const tagSettings = page.getByRole("region", {
 		name: "Tags settings",
 		exact: true,
@@ -161,7 +161,7 @@ try {
 		.getByRole("button", { name: "Create tag", exact: true })
 		.click();
 	await tagSettings.getByText("Tag saved.", { exact: true }).waitFor();
-	await nav.getByRole("button", { name: "Connect", exact: true }).click();
+	await navigate(page, "Connect");
 	assert.equal(
 		await panel.getByLabel("Name", { exact: true }).inputValue(),
 		"Draft in progress",

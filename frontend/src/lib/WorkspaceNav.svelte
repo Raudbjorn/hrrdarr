@@ -1,0 +1,93 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { MediaDomain } from './api.generated';
+  import { hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
+
+  let { route, domain }: { route: Route; domain: MediaDomain } = $props();
+  let expanded = $state(true);
+  let compact = $state(false);
+  onMount(() => {
+    const breakpoint = matchMedia('(max-width: 800px)');
+    const resize = () => { compact = breakpoint.matches; expanded = !compact; };
+    resize();
+    breakpoint.addEventListener('change', resize);
+    return () => breakpoint.removeEventListener('change', resize);
+  });
+  const current = $derived.by(() => {
+    switch (route.kind) {
+      case 'view': return hashFor(route.view);
+      case 'settings-index': return SETTINGS_INDEX_HASH;
+      case 'add': return `#/add/${route.domain}`;
+      case 'collection': case 'detail': return libraryHash(route.domain);
+      case 'receipt': return hashFor('activity');
+      default: return '';
+    }
+  });
+</script>
+
+{#snippet link(label: string, href: string)}
+  <a {href} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) expanded = false; }}>{label}</a>
+{/snippet}
+
+<nav aria-label="Workspace">
+  <details bind:open={expanded}>
+    <summary>Workspace</summary>
+    <div class="links">
+      <div class="section">
+        {@render link('Library', hashFor('library'))}
+        {@render link('TV', libraryHash('tv'))}
+        {@render link('Movies', libraryHash('movies'))}
+        {@render link('Add', `#/add/${domain}`)}
+        {@render link('Import existing', hashFor('import-existing'))}
+        {@render link('Collections', hashFor('collections'))}
+      </div>
+      <div class="section">
+        {@render link('Calendar', hashFor('calendar'))}
+      </div>
+      <div class="section">
+        <strong>Wanted</strong>
+        {@render link('Missing', hashFor('wanted-missing'))}
+        {@render link('Cutoff', hashFor('wanted-cutoff'))}
+      </div>
+      <div class="section">
+        <strong>Activity</strong>
+        {@render link('Queue', hashFor('activity'))}
+        {@render link('History', hashFor('history'))}
+        {@render link('Blocklist', hashFor('blocklist'))}
+      </div>
+      <div class="section">
+        {@render link('Settings', SETTINGS_INDEX_HASH)}
+        {#each SETTINGS_SECTIONS as section (section.view)}
+          {@render link(section.label, hashFor(section.view))}
+        {/each}
+      </div>
+      <div class="section">
+        <strong>System</strong>
+        {@render link('Health', hashFor('health'))}
+        {@render link('Backup', hashFor('backup'))}
+        {@render link('RSS', hashFor('rss'))}
+      </div>
+    </div>
+  </details>
+</nav>
+
+<style>
+  nav { background:#fff; border-right:1px solid #d7e0e7; min-width:0; }
+  details { position:sticky; top:0; max-height:100dvh; overflow:auto; padding:1rem .75rem; }
+  summary { display:none; font-weight:650; padding:.65rem; cursor:pointer; }
+  .section + .section { border-top:1px solid #e2e9ee; padding-top:.55rem; margin-top:.55rem; }
+  strong, a { display:block; padding:.38rem .8rem; line-height:1.35; }
+  strong, a:first-child { color:#233747; font-weight:700; }
+  a { color:#425768; text-decoration:none; border-radius:4px; }
+  a:not(:first-child) { padding-inline-start:1.35rem; }
+  a:hover { background:#eff4f9; color:#183e76; text-decoration:underline; }
+  a[aria-current] { background:#dfebfa; box-shadow:inset 3px 0 #245ba8; color:#143f79; font-weight:650; }
+  @media(max-width:800px) {
+    nav { border:0; border-bottom:1px solid #cbd5de; }
+    details { padding:.2rem .6rem; max-height:none; position:static; }
+    summary { display:list-item; }
+    .links { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.6rem; padding-bottom:1rem; }
+    .section + .section { border-top:0; margin:0; padding:0; }
+    strong, a, a:not(:first-child) { padding:.65rem .45rem; overflow-wrap:anywhere; }
+  }
+</style>

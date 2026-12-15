@@ -3,6 +3,19 @@
 Activity consumes the existing native command, schedule and queue contracts using
 Rust-generated DTOs. Refresh commands read client state. Completed-download handling defaults on for each domain and authorizes eligible confirmed owned receipts; client removal is not offered.
 
+**Workspace → Queue** shows the latest observations for up to four enabled
+download clients at a time, with separate TV and movie results. A failed or
+missing observation in one scope does not hide the others. A download is linked
+only when the client, revision, media scope and claimed hash match an observed
+receipt. Unassociated downloads carry no inferred library target.
+
+Open a receipt at `#/activity/queue/receipts/{uuid}` from the queue or search
+history to distinguish an uncertain submission from a confirmed observation,
+an import in progress, a blocked operation and a completed import. Reloading
+the receipt only reads state. For a completed import, inspect the recorded
+operation, matching history event and typed library item. Use the selected
+client's processing controls for an explicit retry, not a second grab.
+
 The command history is paged and filtered by media type and status. Details show
 the immutable provider/domain target, provider revision, priority, attempts, state,
 recorded timestamps and static error code. Successful item counts are not displayed
@@ -10,7 +23,7 @@ as percentage progress. Cancel command cancels refresh work, not a client downlo
 Only terminal history offers deletion, with explicit confirmation that client
 items and media remain. No terminal work is automatically resubmitted by the UI.
 
-A paged provider picker exposes qBittorrent clients while retaining disabled clients
+A paged provider picker exposes download clients while retaining disabled clients
 for inspection. Refresh downloads requires an enabled provider and the chosen TV or
 movie scope. Queue reads show the latest successful snapshot's observation time,
 provider revision and optional originating command ID. A missing snapshot (404) is
@@ -28,7 +41,8 @@ settings. Enabled schedules become due immediately. Last accepted run is enqueue
 or coalescing time, not successful completion. Deleting a schedule is explicitly
 confirmed and does not cancel existing commands or delete snapshots.
 
-Visible Activity uses one sequential read cycle at a time, with a five-second pause
+The overview, search history and selected client poll independently. The overview
+reads up to eight scopes per page in parallel, with a five-second pause
 between cycles. Polling stops when the document is hidden or the component unmounts;
 responses cannot repopulate disposed or changed selections. Actions are disabled
 while a cycle or mutation runs. All requests reuse the existing bounded transport.

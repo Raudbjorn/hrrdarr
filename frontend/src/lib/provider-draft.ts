@@ -1,4 +1,4 @@
-import type {IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,TorrentPlacement,TrackerScope,TvIndexerScope} from './api.generated';
+import type {FeedScope,HealthSnapshot,IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,TorrentPlacement,TrackerScope,TvIndexerScope} from './api.generated';
 export type PendingProvider = Omit<ProviderInput,'credentials'>;
 // Compare structured public settings regardless of JSON object key order; arrays retain order.
 function canonical(value:unknown):unknown {
@@ -21,6 +21,7 @@ export type IndexerImplementation='torznab'|'newznab'|'torrentrss'|TrackerImplem
 // or an account pair (user name plus passkey / API key).
 export type TrackerCredentialKind='none'|'feed'|'api_key'|'account';
 export type TrackerInfo={label:string;tv:boolean;movies:boolean;searchable:boolean;categorised:boolean;numericParameterNames?:boolean;credential:TrackerCredentialKind;secretLabels:[string,string];hint:string;note:string};
+export const FEED_INFO:TrackerInfo={label:'Torrent RSS',tv:true,movies:true,searchable:false,categorised:false,credential:'feed',secretLabels:['',''],hint:'https://indexer.example/feed',note:'RSS only. Put private query parameters and cookies in Credentials, not in the feed URL.'};
 // Mirrors the server's TrackerKind table; the server stays authoritative and rejects any mismatch.
 export const TRACKERS:Record<TrackerImplementation,TrackerInfo>={
  nyaa:{label:'Nyaa',tv:true,movies:true,searchable:true,categorised:false,credential:'feed',secretLabels:['',''],hint:'https://nyaa.si/',note:'RSS feed and text search. Optional feed parameters (for example c=1_2, f=0) override the defaults c=1_0 and f=1.'},
@@ -64,6 +65,47 @@ export function eligibleDownloadClient(provider:Provider|null,domain:MediaDomain
   const indexerImplementation=typeof indexer==='string'?indexer:indexer?.settings.implementation;
   return !indexerImplementation || protocolOf(indexerImplementation)===protocolOf(provider.settings.implementation);
 }
+// A saved preference is a configuration fact, even if the client is no longer eligible.
+// An unsaved choice that has gone stale must not replace it.
+export function clientBinding(chosen:string|null,saved:string|null,clients:readonly Provider[],domain:MediaDomain,indexer:ProviderImplementation):string|null {
+  if(!chosen||chosen===saved)return chosen;
+  const client=clients.find(item=>item.id===chosen);
+  return eligibleDownloadClient(client??null,domain,indexer)?chosen:saved;
+}
+
+export function scopeSummary(provider:Provider,domain:MediaDomain):string {
+  const scope=provider.settings[domain];
+  if(!scope)return 'Not configured';
+  const policy=indexerScope(provider,domain);
+  const parts:string[]=[];
+  if(!provider.enabled)parts.push('Disabled');
+  else if(policy){
+    const operations=[];
+    if(policy.enable_rss!==false)operations.push('RSS');
+    if(policy.enable_automatic_search!==false)operations.push('automatic search');
+    if(policy.enable_interactive_search!==false)operations.push('interactive search');
+    parts.push(operations.join(', ')||'No operations enabled');
+  }else parts.push('Downloads');
+  if('category' in scope)parts.push(`Category: ${scope.category}`);
+  if('placement' in scope)parts.push(scope.placement.strategy==='category'?`Category: ${scope.placement.category}`:`Directory: ${scope.placement.directory}`);
+  if('categories' in scope&&scope.categories?.length)parts.push(`Categories: ${scope.categories.join(', ')}`);
+  if('anime_categories' in scope&&scope.anime_categories.length)parts.push(`Anime: ${scope.anime_categories.join(', ')}`);
+  if('minimum_seeders' in scope&&scope.minimum_seeders!=null)parts.push(`Minimum seeders: ${scope.minimum_seeders}`);
+  if(policy)parts.push(policy.download_client_id?`Bound client: ${policy.download_client_id}`:`Default ${protocolOf(provider.settings.implementation)} client`);
+  return parts.join(' · ');
+}
+
+// Health exposes counts for a domain, not the identity of individual providers in backoff.
+export function backoffSummary(snapshot:HealthSnapshot,domain:MediaDomain,client:boolean):string {
+  const keys=client?['download_client_backoff']:['indexer_status','indexer_failures'];
+  const messages=keys.map(key=>{
+    const matches=({identity}:HealthSnapshot['checks'][number]|HealthSnapshot['issues'][number])=>identity.scope===domain&&identity.check_key===key;
+    if(snapshot.checks.find(matches)?.evaluation!=='current')return 'Health check not current. Run the domain checks in Health.';
+    return snapshot.issues.find(matches)?.message;
+  });
+  return [...new Set(messages.filter(Boolean))].join(' ')||'No backoff reported.';
+}
+
 /** Keep provider records from every loaded page so selections survive pagination. */
 export function mergeProviderPages(seen: readonly Provider[], page: readonly Provider[]): Provider[] {
   const byId = new Map(seen.map((provider) => [provider.id, provider]));
@@ -132,20 +174,23 @@ export function trackerDraft(scope:TrackerScope|null|undefined,info:TrackerInfo,
   const base=scope??defaults;
   return {rss:base?.enable_rss??true,automatic:info.searchable&&(base?.enable_automatic_search??true),interactive:info.searchable&&(base?.enable_interactive_search??true),minimum:base?.minimum_seeders==null?'':String(base.minimum_seeders),categories:(base?.categories??[]).join(', ')};
 }
-/** A scope for the request body, or null with the reason when the draft is not valid. */
-export function trackerScope(draft:TrackerDraft,info:TrackerInfo):{scope:TrackerScope}|{problem:string}{
+// The feed endpoint rejects even false search flags or an empty category array.
+export function feedScope(draft:TrackerDraft):{scope:FeedScope}|{problem:string}{
   const minimum=draft.minimum.trim();
-  if(minimum&&!/^\d{1,7}$/.test(minimum))return {problem:'Minimum seeders is a whole number from 0 to 1,000,000.'};
-  const minimumSeeders=minimum?Number(minimum):null;
-  if(minimumSeeders!==null&&minimumSeeders>1_000_000)return {problem:'Minimum seeders is a whole number from 0 to 1,000,000.'};
+  if(minimum&&(!/^\d{1,7}$/.test(minimum)||Number(minimum)>1_000_000))return {problem:'Minimum seeders is a whole number from 0 to 1,000,000.'};
+  return {scope:{enable_rss:draft.rss,minimum_seeders:minimum?Number(minimum):null}};
+}
+export function trackerScope(draft:TrackerDraft,info:TrackerInfo):{scope:TrackerScope}|{problem:string}{
+  const feed=feedScope(draft);
+  if('problem' in feed)return feed;
   let categories:number[]=[];
   if(draft.categories.trim()){
     if(!info.categorised)return {problem:`${info.label} has no category ids.`};
     const parts=draft.categories.split(',').map(part=>part.trim());
     categories=parts.map(Number);
-    if(parts.length>64||parts.some(part=>!/^[1-9]\d{0,6}$/.test(part))||new Set(categories).size!==categories.length)return {problem:'Categories are distinct whole numbers, separated by commas.'};
+    if(parts.length>64||parts.some(part=>!/^[1-9]\d{0,6}$/.test(part)||Number(part)>1_000_000)||new Set(categories).size!==categories.length)return {problem:'Categories are distinct whole numbers from 1 to 1,000,000, separated by commas.'};
   }
-  return {scope:{enable_rss:draft.rss,enable_automatic_search:info.searchable?draft.automatic:false,enable_interactive_search:info.searchable?draft.interactive:false,minimum_seeders:minimumSeeders,categories}};
+  return {scope:{...feed.scope,enable_automatic_search:info.searchable&&draft.automatic,enable_interactive_search:info.searchable&&draft.interactive,categories}};
 }
 /** `name=value` per line; IPTorrents also accepts bare numeric category flags such as `48`. */
 export function parseParameters(text:string,allowNumericNames=false):IndexerParameter[]|null{

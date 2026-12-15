@@ -1,5 +1,6 @@
 // Run with UI_URL pointing to Vite backed by your fresh owned library_ui_fixture.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;
 assert.equal(new URL(origin).hostname,'127.0.0.1');
@@ -12,7 +13,7 @@ try {
   await page.context().route('**/api/**',route=>route.fallback());
   const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('Browser error:',e.message);});
   await page.goto(origin);
-  await page.getByRole('button',{name:'Custom formats',exact:true}).click();
+  await navigate(page, 'Custom formats');
   const panel=page.locator('section').filter({has:page.getByRole('heading',{name:'Custom formats',exact:true})});
   for(const [media,button] of [['tv','TV'],['movies','Movies']]) {
     await panel.getByRole('button',{name:button,exact:true}).click();
@@ -42,7 +43,7 @@ try {
     // Closing a failed held-request assertion must not mask it with an unhandled waiter rejection.
     updateResponse.catch(()=>{});
     await panel.getByRole('button',{name:'Save custom format',exact:true}).click();const heldRoute=await held;
-    await page.getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('button',{name:'Custom formats',exact:true}).click();
+    await navigate(page, 'Library');await navigate(page, 'Custom formats');
     assert.equal(await panel.getByRole('button',{name:'Save custom format',exact:true}).count(),1);
     assert.equal(await panel.getByRole('button',{name:'Save custom format',exact:true}).isDisabled(),true);
     assert.equal(await panel.getByLabel('Format name',{exact:true}).inputValue(),`Preset ${media}`);
@@ -53,7 +54,7 @@ try {
     await panel.getByLabel('Pattern',{exact:true}).fill('uncertain-workspace-draft');
     await page.route(updatePattern,route=>route.request().method()==='PUT'?route.abort('failed'):route.continue());
     await panel.getByRole('button',{name:'Save custom format',exact:true}).click();await panel.getByText('The outcome is uncertain.',{exact:false}).waitFor();
-    await page.getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('button',{name:'Custom formats',exact:true}).click();
+    await navigate(page, 'Library');await navigate(page, 'Custom formats');
     assert.equal(await panel.getByLabel('Pattern',{exact:true}).inputValue(),'uncertain-workspace-draft');
     assert.equal(await panel.getByRole('button',{name:'Save custom format',exact:true}).isDisabled(),true);
     await page.unroute(updatePattern);await panel.getByRole('button',{name:'Reload custom formats',exact:true}).click();

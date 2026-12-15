@@ -15,7 +15,7 @@
   const DOMAIN_NAMES: Record<MediaDomain, string> = { tv: 'TV', movies: 'Movies' };
 
   let scope = $state<CalendarScope>('both');
-  let mode = $state<CalendarView>('month');
+  let mode = $state<CalendarView>(window.matchMedia('(max-width: 650px)').matches ? 'agenda' : 'month');
   let today = $state<LocalDate>(localDateOf(new Date()));
   let anchor = $state<LocalDate>(localDateOf(new Date()));
   let focusDate = $state<LocalDate>(localDateOf(new Date()));
@@ -195,8 +195,9 @@
       {/each}
     </section>
   {:else}
-    <div class="grid-scroll">
-      <table role="grid" aria-labelledby="calendar-range" aria-busy={loading} bind:this={grid}>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scroll region needs keyboard access independently of the grid's day navigation.) -->
+    <div class="grid-scroll" role="region" aria-label="Calendar grid" tabindex="0">
+      <table role="grid" aria-labelledby="calendar-range" aria-describedby="calendar-keys" aria-busy={loading} bind:this={grid}>
         <thead><tr>{#each WEEKDAYS as name (name)}<th scope="col" abbr={name}>{name.slice(0, 3)}</th>{/each}</tr></thead>
         <tbody>
           {#each weeks as week (week[0])}
@@ -218,7 +219,7 @@
         </tbody>
       </table>
     </div>
-    <p class="muted">Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, and Enter to show a day's details.</p>
+    <p id="calendar-keys" class="muted">Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, and Enter to show a day's details.</p>
   {/if}
 
   {#if selectedDate && mode !== 'agenda'}
@@ -248,22 +249,23 @@
 </section>
 
 <style>
-  .calendar{background:#fff;border:1px solid #cbd5de;padding:1.5rem}
+  .calendar{min-width:0;background:#fff;border:1px solid #cbd5de;padding:1.5rem}
   .toolbar{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between}
-  .toolbar h2{margin:0;font-size:1.25rem;min-width:12rem}
-  .filters{display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;max-width:none;margin:1rem 0}
-  .filters fieldset{display:flex;flex-wrap:wrap;gap:.6rem;border:1px solid #dce3e9;padding:.3rem .7rem}
-  .check{display:inline-flex;align-items:center;gap:.35rem;font-weight:600}
-  .check input{width:auto;margin:0}
+  .toolbar nav,.toolbar [role="group"]{display:flex;flex-wrap:wrap;gap:.5rem}
+  .toolbar h2{margin:0;font-size:1.25rem}
+  .filters{display:flex;flex-wrap:wrap;gap:.8rem;align-items:end;max-width:none;margin:1rem 0}
+  .filters fieldset{display:flex;flex-wrap:wrap;gap:0 .8rem;min-width:0;margin:0;border:1px solid #dce3e9;padding:0 .7rem}
+  .check{display:inline-flex;align-items:center;gap:.35rem;min-height:2.75rem;font-weight:600;cursor:pointer}
+  .check input{flex:none;width:1.15rem;height:1.15rem;margin:0;padding:0}
   .legend h2{font-size:1rem;margin:.5rem 0}
   .legend ul{display:flex;flex-wrap:wrap;gap:.4rem 1rem;list-style:none;padding:0;margin:0 0 1rem}
   .legend li{display:inline-flex;align-items:center;gap:.35rem;font-size:.85rem}
-  .swatch{display:inline-block;width:.9rem;height:.9rem;border-left:4px solid #245ba8;background:#e8f0fb}
+  .swatch{display:inline-block;flex:none;width:.9rem;height:.9rem;border-left:4px solid #245ba8;background:#e8f0fb}
   .swatch.type-in_cinemas{border-color:#8a3ab9;background:#f4eafa}
   .swatch.type-digital{border-color:#1f7a6a;background:#e6f5f2}
   .swatch.type-physical{border-color:#a35a00;background:#fbefe0}
   .mark{display:inline-block;min-width:1rem;text-align:center;font-weight:700}
-  .grid-scroll{overflow-x:auto}
+  .grid-scroll{position:relative;overflow-x:auto}
   table{border-collapse:collapse;width:100%;table-layout:fixed;min-width:640px}
   th{font-size:.85rem;padding:.3rem;border-bottom:1px solid #cbd5de}
   td{vertical-align:top;border:1px solid #dce3e9;padding:.25rem;height:6.5rem}
@@ -271,6 +273,7 @@
   td.today{box-shadow:inset 0 0 0 2px #245ba8}
   td[aria-selected="true"]{background:#eef4fc}
   .day{min-width:2rem;padding:.1rem .4rem;font-weight:600}
+  .day:focus-visible{outline-offset:1px}
   td ul,.agenda ul,.details ul{list-style:none;padding:0;margin:.25rem 0 0}
   .entry{display:grid;grid-template-columns:auto 1fr;gap:0 .35rem;font-size:.8rem;border-left:4px solid #245ba8;background:#e8f0fb;padding:.15rem .3rem;margin-bottom:.2rem;overflow-wrap:anywhere}
   .entry.type-in_cinemas{border-color:#8a3ab9;background:#f4eafa}
@@ -285,8 +288,18 @@
   .more{font-size:.75rem;margin:.1rem 0}
   .details,.feeds{border-top:2px solid #245ba8;margin-top:1.5rem;padding-top:1rem}
   .feed{display:flex;flex-wrap:wrap;gap:.6rem;align-items:end;margin:.6rem 0}
-  .feed input{min-width:min(36rem,80vw)}
+  .feed label{flex:1 1 24rem;min-width:0;grid-template-columns:minmax(0,1fr)}
+  .feed input{min-width:0}
   .empty{font-style:italic}
   .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
   @media(max-width:800px){.calendar{padding:1rem}td{height:auto}}
+  @media(max-width:650px){
+    .toolbar{display:grid;grid-template-columns:minmax(0,1fr);gap:.6rem}
+    .toolbar button{flex:1 1 auto;padding-inline:.35rem}
+    button,.feed a{min-height:2.75rem}
+    .feed a{display:inline-flex;align-items:center}
+    .day{min-width:2.75rem}
+    .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+    .filters fieldset,.filters button{grid-column:1 / -1;justify-self:stretch}
+  }
 </style>

@@ -10,6 +10,7 @@
 // request timeout) so the running state is observable; page.route is used only for the
 // labelled 503 error-state checks.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {mkdir} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {isAbsolute,join} from 'node:path';
@@ -75,7 +76,6 @@ const shot=name=>page.screenshot({path:join(artifacts,`${name}.png`),fullPage:tr
 const addDays=(d,n)=>new Date(Date.parse(`${d}T00:00:00Z`)+n*86400000).toISOString().slice(0,10);
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const monthName=d=>`${MONTHS[Number(d.slice(5,7))-1]} ${Number(d.slice(0,4))}`;
-const nav=page.getByRole('navigation',{name:'Workspace'});
 
 // ---- Calendar helpers ----
 const cal=page.getByRole('region',{name:'Calendar',exact:true});
@@ -143,10 +143,11 @@ try{
  await calBusy();
  const emptyTitle=(await cal.locator('#calendar-range').innerText()).trim();
  await cal.getByRole('status').filter({hasText:`Nothing scheduled in ${emptyTitle} for these filters.`}).waitFor();
- await nav.getByRole('button',{name:'Wanted',exact:true}).click();
+ await navigate(page, 'Missing');
  await wanted.getByText('No missing episodes for this filter.',{exact:false}).waitFor();
  assert.deepEqual(await rowsOf('Missing episodes'),['Nothing missing here.']);
- await nav.getByRole('button',{name:'Activity',exact:true}).click();
+ assert.equal(await wanted.getByRole('button',{name:/^(Previous|Next) Wanted page$/}).count(),0,'An empty Wanted list has no pager');
+ await navigate(page, 'Queue');
  await searches.getByRole('cell',{name:'No search commands yet. Searches started from Wanted or library detail appear here.'}).waitFor();
  await searches.getByText('No search commands.',{exact:true}).waitFor();
 
@@ -196,7 +197,7 @@ try{
  assert.deepEqual(movieCal.items.map(i=>[i.target.media_type,i.target.id,i.release_type,i.date]),Object.entries(releaseDays).map(([type,date])=>['movie',premiere.id,type,date]));
  assert.ok(movieCal.items.every(i=>i.studio==='Harbor Studio'&&!i.has_file&&i.monitored));
 
- await nav.getByRole('button',{name:'Calendar',exact:true}).click();
+ await navigate(page, 'Calendar');
  await cal.getByRole('heading',{name:'Calendar',exact:true}).waitFor();
  const tvExpect=[[arrival,'S01E01 · Harbor arrival','Missing'],[storm,'S01E02 · Harbor storm','Missing'],[repairs,'S01E03 · Harbor repairs','Downloaded'],[regatta,'S01E04 · Harbor regatta','Not aired yet']];
  for(const [id,detail,status] of tvExpect){
@@ -241,7 +242,7 @@ try{
  assert.equal(invalid.status(),400);assert.equal((await invalid.json()).error.code,'invalid_calendar_query');
 
  // ---- 3. Wanted: lists, filters, selection and bulk search. ----
- await nav.getByRole('button',{name:'Wanted',exact:true}).click();
+ await navigate(page, 'Missing');
  await wantedScope('Missing','TV');
  let rows=await rowsOf('Missing episodes');
  assert.equal(rows.length,2,rows.join('\n'));
@@ -302,7 +303,7 @@ try{
  assert.equal((await commandsFor('movie',rerun.id)).length,0,'Unselected cutoff movie was not searched');
 
  // ---- 4. Activity: polled transitions queued -> running -> failed(no_eligible_release). ----
- await nav.getByRole('button',{name:'Activity',exact:true}).click();
+ await navigate(page, 'Queue');
  for(const id of commandIds)await until(()=>searchState(id),s=>s?.status==='queued'&&s.text.includes('Queued'),`Activity shows queued ${id}`);
  assert.ok((await searchState(tvReceipt.commands[0].command_id)).text.includes(`Episode ${arrival}`));
  assert.ok((await searchState(movieReceipt.commands.find(c=>c.target.id===premiere.id).command_id)).text.includes(`Movie ${premiere.id}`),'Equal numeric IDs keep their typed target labels');
@@ -363,7 +364,7 @@ try{
  await until(()=>searches.getByRole('alert').count(),n=>n===0,'Polling recovers from the read error without a reload',15000,200);
 
  // ---- 5. Bulk unmonitor from Wanted is reflected in Calendar (both domains). ----
- await nav.getByRole('button',{name:'Wanted',exact:true}).click();
+ await navigate(page, 'Missing');
  await wantedScope('Missing','TV');
  await until(async()=>(await rowsOf('Missing episodes')).length,n=>n===2,'TV missing rows');
  await table('Missing episodes').getByRole('checkbox',{name:'Select Harbor Watch S01E02 Harbor storm',exact:true}).check();
@@ -382,7 +383,7 @@ try{
  assert.equal((await api('get',`/api/v1/movies/${premiere.id}`)).monitored,false);
  assert.equal((await api('get',`/api/v1/episodes/${arrival}`)).monitored,true,'Same numeric ID in the other domain is untouched');
 
- await nav.getByRole('button',{name:'Calendar',exact:true}).click();
+ await navigate(page, 'Calendar');
  await cal.getByRole('heading',{name:'Calendar',exact:true}).waitFor();
  await showMonthOf(airDay[storm]);
  let text=await cellText(airDay[storm]);
@@ -406,7 +407,7 @@ try{
  await shot('scn007-calendar-unmonitored-desktop');
 
  await page.setViewportSize({width:390,height:844});
- await nav.getByRole('button',{name:'Activity',exact:true}).click();
+ await navigate(page, 'Queue');
  await searches.getByText('4 search commands: 4 failed.',{exact:true}).waitFor();
  await shot('scn007-activity-mobile');
  assert.equal(torznab.rejected,0,'The owned indexer saw only valid keyed requests');

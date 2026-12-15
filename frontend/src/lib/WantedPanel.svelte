@@ -46,6 +46,11 @@
     loading = false;
     if (!result.ok) { loadError = result.error; return; }
     if (result.data.media_type !== scope || result.data.kind !== list) { loadError = 'Unexpected Wanted response for this list.'; return; }
+    // Monitoring changes can remove the last row on a later page.
+    if (options.offset && !result.data.items.length) {
+      update({ offset: 0 });
+      return;
+    }
     page = result.data;
     loadedQuery = query;
     selection = retainVisible(selection, result.data.items.map((item) => item.target.id));
@@ -180,9 +185,10 @@
 
   {#if page}
     <p class="muted" aria-live="polite">{page.total === 0 ? `No ${listName.toLowerCase()} for this filter.` : `Showing ${page.offset + 1}–${Math.min(page.offset + page.items.length, page.total)} of ${page.total} ${listName.toLowerCase()}.`} {selection.size} selected on this page.</p>
-    <div class="table-scroll"><table aria-label={listName} aria-busy={loading}>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll across columns.) -->
+    <div class="table-scroll" role="region" aria-label={`${listName} results`} tabindex="0"><table aria-label={listName} aria-busy={loading}>
       <thead><tr>
-        <th scope="col"><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} disabled={busy || !visibleIds.length} onchange={toggleAll} /></th>
+        <th scope="col"><label><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} indeterminate={selection.size > 0 && !allVisibleSelected} disabled={busy || !visibleIds.length} onchange={toggleAll} /></label></th>
         {#if domain === 'tv'}<th scope="col">Series</th><th scope="col">Episode</th><th scope="col">Title</th><th scope="col">Air date</th>
         {:else}<th scope="col">Title</th><th scope="col">Year</th><th scope="col">Releases</th>{#if kind === 'missing'}<th scope="col">Availability</th>{/if}{/if}
         <th scope="col">Last searched</th><th scope="col">Monitoring</th>{#if kind === 'cutoff'}<th scope="col">Current quality</th>{/if}
@@ -190,7 +196,7 @@
       <tbody>
         {#each page.items as item (`${item.target.media_type}:${item.target.id}`)}
           <tr>
-            <td><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy} onchange={() => toggle(item.target.id)} /></td>
+            <td><label><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy} onchange={() => toggle(item.target.id)} /></label></td>
             {#if tv(item)}
               <td>{item.series_title}</td><td>{episodeLabel(item)}</td><td>{item.title}</td><td>{formatDate(item.air_date_utc)}</td>
             {:else if movie(item)}
@@ -204,10 +210,12 @@
         {/each}
       </tbody>
     </table></div>
-    <div class="pagination">
-      <button disabled={busy || page.offset === 0} onclick={() => update({ offset: Math.max(0, options.offset - options.limit) }, true)}>Previous Wanted page</button>
-      <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => update({ offset: options.offset + options.limit }, true)}>Next Wanted page</button>
-    </div>
+    {#if page.total > page.limit}
+      <div class="pagination">
+        <button disabled={busy || page.offset === 0} onclick={() => update({ offset: Math.max(0, options.offset - options.limit) }, true)}>Previous Wanted page</button>
+        <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => update({ offset: options.offset + options.limit }, true)}>Next Wanted page</button>
+      </div>
+    {/if}
     <div class="actions" aria-label="Selection actions" role="group">
       <button disabled={busy || !selection.size} onclick={() => setMonitored(true)}>Monitor selected</button>
       <button disabled={busy || !selection.size} onclick={() => setMonitored(false)}>Unmonitor selected</button>
@@ -223,7 +231,13 @@
       <legend>Search providers</legend>
       <label>Wanted search indexer<select bind:value={indexerId} onchange={() => { clientId = ''; }}><option value="">Choose an indexer</option>{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
       <label>Wanted download client<select bind:value={clientId}><option value="">Default — choose from eligible clients</option>{#each clients as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
-      {#if providers}<div class="actions"><button type="button" disabled={providerLoading || providerOffset === 0} onclick={() => loadProviders(Math.max(0, providerOffset - 25))}>Previous providers</button><button type="button" disabled={providerLoading || providerOffset + providers.limit >= providers.total} onclick={() => loadProviders(providerOffset + 25)}>Next providers</button><button type="button" disabled={providerLoading} onclick={() => { indexerId = ''; clientId = ''; knownProviders = []; void loadProviders(); }}>Reload providers</button></div>{/if}
+      <div class="actions">
+        {#if providers && (providerOffset > 0 || providers.total > providers.limit)}
+          <button type="button" disabled={providerLoading || providerOffset === 0} onclick={() => loadProviders(Math.max(0, providerOffset - 25))}>Previous providers</button>
+          <button type="button" disabled={providerLoading || providerOffset + providers.limit >= providers.total} onclick={() => loadProviders(providerOffset + 25)}>Next providers</button>
+        {/if}
+        <button type="button" disabled={providerLoading} onclick={() => { indexerId = ''; clientId = ''; knownProviders = []; void loadProviders(); }}>Reload providers</button>
+      </div>
       <div class="actions">
         <button disabled={!searchReady || !selection.size} onclick={searchSelected}>Search selected ({selection.size})</button>
         <button disabled={!searchReady || !page || page.total === 0} onclick={() => { confirmAll = true; }}>Search all</button>
@@ -252,20 +266,34 @@
 </section>
 
 <style>
-  .wanted{background:#fff;border:1px solid #cbd5de;padding:1.5rem}
+  .wanted{min-width:0;background:#fff;border:1px solid #cbd5de;padding:1.5rem}
   .bar{display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between}
-  .filters{display:flex;flex-wrap:wrap;gap:.8rem;align-items:end;max-width:none}
-  .filters label{min-width:150px}
+  .bar nav{display:flex;flex-wrap:wrap;gap:.5rem}
+  .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.8rem;align-items:end;max-width:none}
+  .filters button{justify-self:stretch;min-height:2.75rem}
+  .filters label,.search label{min-width:0;grid-template-columns:minmax(0,1fr)}
+  select{min-width:0}
   .table-scroll{overflow-x:auto}
-  table{border-collapse:collapse;width:100%;text-align:left}
+  table{border-collapse:collapse;width:100%;min-width:44rem;text-align:left}
+  table label{display:grid;place-items:center;min-width:2.75rem;min-height:2.75rem}
+  table input[type="checkbox"]{width:1.15rem;height:1.15rem;margin:0;padding:0}
+  th:first-child,td:first-child:not([colspan]){padding:0;width:1%}
   th,td{padding:.6rem .5rem;border-bottom:1px solid #dce3e9;vertical-align:top}
   th{font-size:.85rem}
   td small{display:block}
   .pagination,.actions{display:flex;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
-  .search{border-top:2px solid #245ba8;margin-top:1.5rem;padding-top:1rem}
+  .search{border-top:2px solid #245ba8;margin-top:1.5rem;padding-top:1rem;overflow-wrap:anywhere}
+  .search fieldset{min-width:0;margin:0}
+  .search label + label{margin-top:.8rem}
   .confirm{border:2px solid #a12637;padding:1rem;margin:1rem 0;background:#fff8f8}
   .confirm button{margin-right:.6rem}
   .receipt{background:#eef6ee;padding:.6rem .9rem;border-left:3px solid #2f7d32}
   ul{padding-left:1.25rem}li{overflow-wrap:anywhere}
-  @media(max-width:800px){.wanted{padding:1rem}.filters label{min-width:120px}}
+  @media(max-width:800px){.wanted{padding:1rem}}
+  @media(max-width:650px){
+    .bar{gap:.6rem}
+    .bar nav{width:100%}
+    button{min-height:2.75rem}
+    .bar button,.actions button,.pagination button{flex:1 1 auto}
+  }
 </style>

@@ -1,6 +1,7 @@
 // Owned fixture only: real add/import/settings/delete/health/cleanup endpoints, real command worker,
 // and filesystem assertions inside the fixture scratch directory. No response overlays.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 import {mkdir, readFile, realpath, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join, relative} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
@@ -30,7 +31,6 @@ const files = page.getByRole('region', {name: 'File metadata', exact: true});
 const bin = page.getByRole('region', {name: 'Recycle bin', exact: true});
 const health = page.getByRole('region', {name: 'Health', exact: true});
 const domains = page.getByRole('navigation', {name: 'Library type'});
-const workspace = page.getByRole('navigation', {name: 'Workspace'});
 const dialog = files.getByRole('alertdialog');
 async function get(path) {
   const response = await page.request.get(origin + path, {timeout: 10000});
@@ -64,14 +64,14 @@ async function importFile(media_type, id, source, destination) {
   assert.equal((await post(`/api/v1/imports/${preview.id}/execute`, {}, 200)).status, 'complete');
 }
 async function choose(domain, title) {
-  await workspace.getByRole('button', {name: 'Library', exact: true}).click();
+  await navigate(page, 'Library');
   await domains.getByRole('button', {name: domain === 'tv' ? 'TV' : 'Movies', exact: true}).click();
   await page.getByRole('complementary', {name: 'Library collection'}).getByRole('button', {name: new RegExp(`^${title}`)}).click();
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
   await idle(files);
 }
 async function saveBin(domain, path, days) {
-  await workspace.getByRole('button', {name: 'Media management', exact: true}).click();
+  await navigate(page, 'Media management');
   await idle(bin);
   const tab = bin.getByRole('navigation', {name: 'Recycle bin media'}).getByRole('button', {name: domain === 'tv' ? 'TV' : 'Movies', exact: true});
   if (await tab.getAttribute('aria-pressed') !== 'true') {await tab.click(); await idle(bin);}
@@ -95,7 +95,7 @@ async function confirmDeletion(ids, expectedConfirm) {
   return sent[0];
 }
 async function healthIssue(domain, reason) {
-  await workspace.getByRole('button', {name: 'Health', exact: true}).click(); await idle(health);
+  await navigate(page, 'Health'); await idle(health);
   await health.getByLabel('Health scope').selectOption(domain); await idle(health);
   await health.getByRole('button', {name: `Run ${domain} health checks`, exact: true}).click();
   const row = health.getByRole('article', {name: `${domain}:recycle_bin`, exact: true});

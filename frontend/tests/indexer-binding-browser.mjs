@@ -1,5 +1,6 @@
 // Opt-in regression against an owned library_ui_fixture and Vite proxy; no live services.
 import assert from 'node:assert/strict';
+import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,providerOrigin=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,providerOrigin])assert.equal(new URL(value).hostname,'127.0.0.1');
@@ -9,7 +10,6 @@ const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(15000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
-const nav=page.getByRole('navigation',{name:'Workspace'});
 const editor=page.getByRole('article',{name:'Provider editor'});
 const rss=page.getByRole('region',{name:'RSS automation',exact:true});
 const search=page.getByRole('region',{name:'Search and download',exact:true});
@@ -21,7 +21,7 @@ const readProvider=id=>api('get',`/api/v1/providers/${id}`);
 async function updateProvider(id,changes){const p=await readProvider(id);return api('put',`/api/v1/providers/${id}`,{revision:p.revision,name:p.name,enabled:p.enabled,priority:p.priority,settings:p.settings,...changes});}
 async function ready(locator){await locator.waitFor();await locator.evaluate(el=>new Promise((resolve,reject)=>{const deadline=Date.now()+10000;function check(){if(!el.matches(':disabled'))return resolve();if(Date.now()>deadline)return reject(new Error('Control remained disabled'));setTimeout(check,25);}check();}));}
 async function edit(provider){
- await nav.getByRole('button',{name:'Providers',exact:true}).click();
+ await navigate(page, 'Providers');
  await page.getByRole('complementary',{name:'Saved providers'}).getByRole('button',{name:'Refresh providers',exact:true}).click();
  await page.getByRole('complementary',{name:'Saved providers'}).getByRole('button',{name:new RegExp(`^${provider.name} `)}).click();
  await editor.getByRole('heading',{name:provider.name,exact:true}).waitFor();
@@ -29,11 +29,11 @@ async function edit(provider){
 }
 async function save(){
  const response=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname.startsWith('/api/v1/providers/'));
- await editor.getByRole('button',{name:'Save provider',exact:true}).click();assert.equal((await response).status(),200);
+ await editor.getByRole('button',{name:'Save and enable',exact:true}).click();assert.equal((await response).status(),200);
  await ready(editor.getByLabel('Name',{exact:true}));
 }
 async function add(domain){
- await nav.getByRole('button',{name:'Library',exact:true}).click();
+ await navigate(page, 'Library');
  await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
  await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();
  await page.getByLabel('Search catalogue',{exact:true}).fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
@@ -44,14 +44,14 @@ async function add(domain){
  await page.getByRole('article',{name:'Library detail'}).getByRole('heading',{name:title,exact:true}).waitFor();
 }
 async function openSearch(domain){
- await nav.getByRole('button',{name:'Library',exact:true}).click();
+ await navigate(page, 'Library');
  await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
  await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^Fixture ${domain==='tv'?'series':'movie'}`)}).click();
  await page.getByRole('button',{name:domain==='tv'?'Search releases for Pilot':'Search movie releases',exact:true}).click();
  await ready(search.getByLabel(/^Download search indexer/));
 }
 async function openRss(domain){
- await nav.getByRole('button',{name:'RSS',exact:true}).click();
+ await navigate(page, 'RSS');
  await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption(domain);
  await ready(rss.getByLabel(/^RSS indexer/));
 }
