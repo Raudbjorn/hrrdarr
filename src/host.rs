@@ -2,7 +2,11 @@
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header::HOST, uri::Authority},
+    http::{
+        StatusCode,
+        header::{HOST, ORIGIN},
+        uri::Authority,
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -73,6 +77,7 @@ pub struct HostSettings {
 #[derive(Clone, Debug)]
 pub struct HostConfig {
     bind: SocketAddr,
+    installed_ui: bool,
     bind_source: HostSettingSource,
     allowed_hosts: Vec<String>,
     allowed_hosts_source: HostSettingSource,
@@ -127,6 +132,7 @@ impl HostConfig {
         }
         Ok(Self {
             bind: bind_address,
+            installed_ui: false,
             bind_source: if bind.is_some() {
                 HostSettingSource::Environment
             } else {
@@ -151,9 +157,27 @@ impl HostConfig {
         self.bind
     }
 
+    /// Installed browser clients require authority and mutation-origin checks even when
+    /// an API-only development listener would have no host list.
+    pub fn for_installed_ui(mut self) -> Self {
+        self.installed_ui = true;
+        self
+    }
+
     /// Apply last, after every application route, to cover fallback and mutation routes too.
     /// `bound` must be the actual listener.local_addr(), including its assigned ephemeral port.
-    pub fn apply(self, app: Router, bound: SocketAddr) -> Router {
+    pub fn apply(mut self, app: Router, bound: SocketAddr) -> Router {
+        let local_default = self.installed_ui && self.allowed_hosts.is_empty();
+        if local_default {
+            self.allowed_hosts = vec![
+                match bound.ip() {
+                    IpAddr::V4(ip) => ip.to_string(),
+                    IpAddr::V6(ip) => format!("[{ip}]"),
+                },
+                "localhost".into(),
+            ];
+            self.allowed_hosts_source = HostSettingSource::Default;
+        }
         let settings = Arc::new(HostSettings {
             authentication: HostAuthentication::None,
             configured_bind: self.bind.to_string(),
@@ -182,6 +206,8 @@ impl HostConfig {
         .layer(middleware::from_fn_with_state(
             Arc::new(HostPolicy {
                 settings,
+                local_port: local_default.then_some(bound.port()),
+                installed_ui: self.installed_ui,
                 trusted_networks: self.trusted_networks,
             }),
             enforce_authority,
@@ -293,6 +319,8 @@ fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
 
 struct HostPolicy {
     settings: Arc<HostSettings>,
+    local_port: Option<u16>,
+    installed_ui: bool,
     trusted_networks: TrustedNetworks,
 }
 
@@ -332,13 +360,33 @@ async fn enforce_authority(
             .authority
             .as_deref()
             .and_then(parse_authority)
-            .is_some_and(|(host, _)| settings.allowed_hosts.contains(&host));
+            .is_some_and(|(host, port)| {
+                settings.allowed_hosts.contains(&host)
+                    && policy
+                        .local_port
+                        .is_none_or(|expected| port.unwrap_or(80) == expected)
+            });
         if !allowed {
             return host_error(
                 StatusCode::FORBIDDEN,
                 "host_not_allowed",
                 "HTTP host authority is not allowed",
             );
+        }
+    }
+    if policy.installed_ui && !request.method().is_safe() {
+        let mut origins = request.headers().get_all(ORIGIN).iter();
+        if let Some(origin) = origins.next() {
+            let authority = context.authority.as_deref().unwrap_or_default();
+            if origins.next().is_some()
+                || origin.as_bytes() != format!("{}://{authority}", context.scheme).as_bytes()
+            {
+                return host_error(
+                    StatusCode::FORBIDDEN,
+                    "origin_not_allowed",
+                    "Cross-origin writes are not allowed",
+                );
+            }
         }
     }
     request.extensions_mut().insert(context);

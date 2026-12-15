@@ -138,7 +138,7 @@ async fn run() -> Result<(), ProcessFailure> {
         return convert_command(&args[1..]).await;
     }
     // Validate host inputs before database migration or worker side effects.
-    let host = hrrdarr::host::HostConfig::from_env()
+    let mut host = hrrdarr::host::HostConfig::from_env()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
     // Read once: a refused or partial list must stop startup rather than silently allow a
     // different file. The value itself is never echoed.
@@ -220,6 +220,28 @@ async fn run() -> Result<(), ProcessFailure> {
     let bound = listener
         .local_addr()
         .map_err(|e| ProcessFailure::at("listener_bind", e))?;
+    let app = if bound.ip().is_loopback() {
+        let web = env::current_exe()
+            .map_err(|e| ProcessFailure::at("web_ui", e))?
+            .with_file_name("web");
+        match tokio::fs::symlink_metadata(&web).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("event=web_ui_absent mode=api_only");
+                app
+            }
+            Err(e) => return Err(ProcessFailure::at("web_ui", e)),
+            Ok(_) => {
+                host = host.for_installed_ui();
+                tokio::task::spawn_blocking(move || with_web_ui(app, bound, &web))
+                    .await
+                    .map_err(|e| ProcessFailure::at("web_ui", e))?
+                    .map_err(|e| ProcessFailure::at("web_ui", e))?
+            }
+        }
+    } else {
+        eprintln!("event=web_ui_disabled mode=api_only reason=non_loopback");
+        app
+    };
     let app = host.apply(app, bound);
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
@@ -276,6 +298,97 @@ async fn run() -> Result<(), ProcessFailure> {
     }
     result.map_err(|e| ProcessFailure::at("http_server", e))?;
     Ok(())
+}
+
+/// Only Vite's flat, content-hashed assets are public, never arbitrary files in the install.
+fn vite_asset(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(extension, "js" | "css" | "woff2" | "svg" | "png" | "webp")
+        && stem.len() > 9
+        && stem.as_bytes()[stem.len() - 9] == b'-'
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn with_web_ui(
+    app: Router,
+    bound: std::net::SocketAddr,
+    root: &std::path::Path,
+) -> std::io::Result<Router> {
+    use axum::{
+        extract::Request,
+        http::{HeaderValue, header::CACHE_CONTROL},
+        middleware::{self, Next},
+    };
+    use std::{
+        fs,
+        io::{Error, ErrorKind},
+    };
+    use tower_http::services::{ServeDir, ServeFile};
+
+    if !bound.ip().is_loopback() {
+        return Ok(app);
+    }
+    let invalid = || Error::new(ErrorKind::InvalidData, "incomplete or unsafe web bundle");
+    let index = root.join("index.html");
+    let assets = root.join("assets");
+    for path in [root, assets.as_path()] {
+        if !fs::symlink_metadata(path)?.is_dir() {
+            return Err(invalid());
+        }
+    }
+    if !fs::symlink_metadata(&index)?.is_file() {
+        return Err(invalid());
+    }
+    for entry in fs::read_dir(&assets)? {
+        if !entry?.file_type()?.is_file() {
+            return Err(invalid());
+        }
+    }
+    let html = fs::read_to_string(&index)?;
+    let mut script = false;
+    let mut style = false;
+    for name in html
+        .split(['"', '\''])
+        .filter_map(|part| part.strip_prefix("/assets/"))
+    {
+        if !vite_asset(name) || fs::File::open(assets.join(name))?.metadata()?.len() == 0 {
+            return Err(invalid());
+        }
+        script |= name.ends_with(".js");
+        style |= name.ends_with(".css");
+    }
+    if !script || !style {
+        return Err(invalid());
+    }
+
+    let ui = Router::new()
+        .route_service("/", ServeFile::new(&index))
+        .route_service("/index.html", ServeFile::new(index))
+        .nest_service(
+            "/assets",
+            ServeDir::new(assets).append_index_html_on_directories(false),
+        )
+        .layer(middleware::from_fn(|req: Request, next: Next| async move {
+            let cache = match req.uri().path() {
+                "/" | "/index.html" => "no-cache",
+                path if path.strip_prefix("/assets/").is_some_and(vite_asset) => {
+                    "public, max-age=31536000, immutable"
+                }
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            let mut response = next.run(req).await;
+            if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+                response
+                    .headers_mut()
+                    .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+            }
+            response
+        }));
+    Ok(app.merge(ui))
 }
 
 #[cfg(test)]
