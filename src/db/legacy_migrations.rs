@@ -434,4 +434,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "wanted_tv_scopes",
         include_str!("../../migrations/0110_wanted_tv_scopes.sql"),
     ),
+    (
+        "release_push",
+        include_str!("../../migrations/0111_release_push.sql"),
+    ),
 ];
