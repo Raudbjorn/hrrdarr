@@ -31,16 +31,33 @@ try {
   const seed=await api('POST','fixture/collections-seed');
   assert.equal(seed.series_id,seed.movie_id);
   for(const domain of ['tv','movies']) {
-    const tag=await api('POST','v1/'+domain+'/tags',{label:'auto-'+domain});
     const rules='v1/'+domain+'/autotagging';
     const target='v1/'+(domain==='tv'?'tv/series':'movies')+'/'+seed.series_id;
     const label=domain==='tv'?'TV series':'movie';
-    if(domain==='tv') await page.goto(origin+'/#/settings/autotagging');
-    else {
-      await page.setViewportSize({width:390,height:844});
-      await button('Movies').click();
-    }
-    await panel.getByText('No auto tagging rules in this media type.').waitFor();
+    const priorWrites=writes.length;
+    const selectScope=async()=>{
+      await page.goto(origin+'/#/settings/autotagging');
+      if(domain==='movies') await button('Movies').click();
+      await panel.getByText('No auto tagging rules in this media type.').waitFor();
+    };
+    if(domain==='movies') await page.setViewportSize({width:390,height:844});
+    await selectScope();
+    // A new installation needs a tag first. The link should lead to the real
+    // editor, where a tag saved in this media type enables rule creation.
+    assert.ok(await button('Preview reapply').isDisabled());
+    await panel.getByRole('link',{name:'Tags',exact:true}).press('Enter');
+    const editor=page.getByRole('region',{name:'Tags settings'});
+    await editor.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
+    await editor.getByLabel('Tag label').fill('auto-'+domain);
+    await editor.getByRole('button',{name:'Create tag',exact:true}).click();
+    await editor.getByText('Tag saved.',{exact:true}).waitFor();
+    const tag=(await api('GET','v1/'+domain+'/tags')).find(t=>t.label==='auto-'+domain);
+    assert.ok(tag);
+    await selectScope();
+    await review();
+    await panel.getByText(/No rules to reapply/).waitFor();
+    assert.ok(await button('New rule').isEnabled());
+    assert.equal(writes.length,priorWrites);
     // The preview must replace the stale on-screen list with its own policy.
     const created=await api('POST',rules,rule('Drama '+domain,tag.id,'Drama'));
     const before=writes.length;
@@ -69,10 +86,11 @@ try {
 
   const endpoint=origin+'/api/v1/movies/autotagging/reapply';
   const policy=await api('GET','v1/movies/autotagging/reapply');
-  let scenario='success',calls=[];
+  let scenario='empty',calls=[];
   let release;
   const gate=new Promise(resolve=>{release=resolve;});
   await page.route(endpoint,async route=>{
+    if(route.request().method()==='GET' && scenario==='empty') return route.fulfill({json:{...policy,total:0,through_id:0}});
     if(route.request().method()==='GET') return route.fulfill({json:{...policy,total:3,through_id:42}});
     const request=route.request().postDataJSON();
     calls.push(request);
@@ -83,6 +101,15 @@ try {
       {examined:2,changed:1,next_after_id:20} :
       {examined:1,changed:0,next_after_id:scenario==='repeated'?20:null}});
   });
+  // A real saved movie policy can outlive the last title. Offer a way to
+  // add a movie instead of a zero-title confirmation.
+  await review();
+  const addMovie=panel.getByRole('link',{name:'Add a movie'});
+  await addMovie.waitFor();
+  assert.equal(await addMovie.getAttribute('href'),'#/add/movies');
+  assert.equal(await panel.getByRole('button',{name:/^Reapply to/}).count(),0);
+  await button('Cancel reapply').click();
+  assert.deepEqual(calls,[]);
   for(scenario of ['success','stop','conflict','repeated','lost']) {
     calls=[];
     await review();

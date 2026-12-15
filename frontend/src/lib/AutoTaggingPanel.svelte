@@ -20,7 +20,7 @@
   const entryFor = (impl: string) => schema.find(e => e.implementation === impl);
 
   async function review() {
-    if (blocked || draft || deleting || !loaded) return;
+    if (blocked || draft || deleting || !loaded || !tags.length) return;
     const scope = domain, version = ++epoch;
     loading = true; error = ''; notice = '';
     const [result, catalog] = await Promise.all([previewAutoTagReapply(scope), listTags(scope)]);
@@ -47,6 +47,12 @@
       return;
     }
     rules = data.rules; tags = catalog.data;
+    // A preview can discover rules added or removed in a different tab.
+    // Keep New rule available when the current server policy is empty.
+    if (!data.rules.length) {
+      notice = tags.length ? 'No rules to reapply. Choose New rule to create one.' : '';
+      return;
+    }
     preview = data;
   }
 
@@ -183,8 +189,13 @@
   {:else if busy}<p role="status">Saving auto tagging change…</p>{/if}
   <p><button disabled={busy || loading} onclick={load}>Reload rules</button>
     <button disabled={blocked || !loaded || !!draft || tags.length === 0} onclick={startCreate}>New rule</button>
-    <button disabled={blocked || !loaded || !!draft || !!deleting} onclick={review}>Preview reapply</button></p>
-  {#if loaded && tags.length === 0}<p role="status">Create a tag for this media type first; rules need at least one tag.</p>{/if}
+    <button disabled={blocked || !loaded || !!draft || !!deleting || !tags.length} onclick={review}>Preview reapply</button></p>
+  {#if loaded && !tags.length}
+    <p role="status">Rules need a tag. Open <a href="#/settings/tags">Tags</a>, select
+      {domain === 'tv' ? 'TV' : 'Movies'} and create a tag. Then return to Auto tagging for {scopeName}.</p>
+  {:else if loaded && !rules.length && !draft && !notice}
+    <p>Choose New rule to start tagging {scopeName}. Preview reapply checks for the latest saved rules.</p>
+  {/if}
 
   {#if draft}
     <form aria-label={editingId === null ? 'Create rule' : 'Edit rule'} onsubmit={event => { event.preventDefault(); void save(); }}>
@@ -257,10 +268,16 @@
   {#if preview && !applying}
     <fieldset>
       <legend>Review rules for {scopeName}</legend>
-      <p>{preview.total} {titles(preview.total)} in this preview. Matching rules above can add tags.
-        Rules with automatic removal can remove their tags from titles that no longer match.</p>
-      <p>Completed batches stay saved. Leaving this view stops new batches.</p>
-      <button disabled={!preview.total || !preview.rules.length} onclick={reapply}>Reapply to {preview.total} {titles(preview.total)}</button>
+      {#if preview.total === 0}
+        <p>There are no {scopeName} to update.
+          <a href={domain === 'tv' ? '#/add/tv' : '#/add/movies'}>{domain === 'tv' ? 'Add a series' : 'Add a movie'}</a>
+          before previewing again.</p>
+      {:else}
+        <p>{preview.total} {titles(preview.total)} in this preview. Matching rules above can add tags.
+          Rules with automatic removal can remove their tags from titles that no longer match.</p>
+        <p>Completed batches stay saved. Leaving this view stops new batches.</p>
+        <button disabled={!preview.total || !preview.rules.length} onclick={reapply}>Reapply to {preview.total} {titles(preview.total)}</button>
+      {/if}
       <button onclick={()=>preview=null}>Cancel reapply</button>
     </fieldset>
   {/if}
