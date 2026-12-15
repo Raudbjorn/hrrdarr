@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { checkRootPage, matchesRoot } from './root-readback';
   import type { MediaDomain, RootFolder, UnmappedFolder, LookupResult, RescanCommand, RescanStatus } from './api.generated';
   import { listRootFolders, getRootFolder, createRootFolder, lookupLibrary, addLibrary, findLibraryByExternalId, createRescanCommand, getRescanCommand, ROOT_FOLDER_PAGE_SIZE } from './api';
 
@@ -33,6 +34,8 @@
   let rootsLoading = $state(false), rootsError = $state('');
   let rootList = $state<HTMLUListElement>(), rootPager = $state<HTMLElement>(), rootRetry = $state<HTMLButtonElement>();
   let newRootPath = $state(''), addingRoot = $state(false), addRootError = $state('');
+  let rootUncertain = $state(false), rootNotice = $state('');
+  const rootLocked = $derived(addingRoot || rootUncertain);
   // The root created last stays selectable even if ordering puts it on another page.
   let addedRoot: RootFolder | null = $state(null);
   let selectedRoot: RootFolder | null = $state(null);
@@ -73,6 +76,7 @@
 
   // The newest request owns the list: a superseded page or an old-domain page is dropped.
   async function loadRoots(offset: number, trigger?: HTMLButtonElement) {
+    if (rootLocked) return;
     const version = ++rootsVersion, scope = domain;
     const invalidPage = 'Root folders could not be read: invalid API response.';
     rootsLoading = true; rootsError = '';
@@ -108,27 +112,61 @@
   function changeDomain(next: MediaDomain) {
     // Blocked while a root is being created, so its settlement always releases `addingRoot`
     // in the domain that started it and no second root write can overlap it.
-    if (batchRunning || addingRoot || domain === next) return;
+    if (batchRunning || rootLocked || domain === next) return;
+    rootNotice = '';
     domain = next; step = 'roots'; selectedRoot = null; rows = []; foldersError = ''; rootsError = ''; addRootError = '';
     roots = []; rootsOffset = 0; rootsTotal = 0; rootsLoaded = false; addedRoot = null;
     ++rootsVersion; ++foldersVersion;
     void loadRoots(0);
   }
+  async function checkNewRoot() {
+    if (!rootUncertain || rootsLoading) return;
+    rootsLoading = true;
+    addRootError = '';
+    const result = await listRootFolders(domain, 0, newRootPath.trim());
+    if (!alive) return;
+    rootsLoading = false;
+    if (!result.ok) { addRootError = result.error; return; }
+    const page = result.data;
+    const check = checkRootPage(page, domain, newRootPath, ROOT_FOLDER_PAGE_SIZE);
+    if (check === 'incomplete' || page.items.some(root => root.unmapped_folders !== null && !Array.isArray(root.unmapped_folders))) {
+      rootNotice = '';
+      addRootError = 'Incomplete root lookup. Check again before saving.';
+      return;
+    }
+    rootUncertain = false;
+    if (check === 'absent') {
+      rootNotice = 'No matching saved root. Review the path before saving again.';
+      return;
+    }
+    // Keep the exact match selectable if the normal list has changed or is busy.
+    addedRoot = check;
+    rootNotice = `Matching root folder found at ${check.path}.`;
+    newRootPath = '';
+    await loadRoots(lastPageOffset(rootsTotal + 1));
+  }
   async function submitNewRoot() {
-    if (addingRoot || batchRunning || !newRootPath.trim()) return;
+    if (rootLocked || batchRunning || !newRootPath.trim()) return;
     const scope = domain, previousTotal = rootsTotal;
-    addingRoot = true; addRootError = '';
+    addingRoot = true; addRootError = ''; rootNotice = '';
     const result = await createRootFolder(scope, newRootPath.trim());
     if (!alive) return;
     addingRoot = false;
     if (scope !== domain) return;
-    if (!result.ok) { addRootError = rootErrorText(result.code, result.error); return; }
+    if (!result.ok || !matchesRoot(result.data, scope, newRootPath)) {
+      rootUncertain = result.ok || result.status === undefined || result.status === 408 || result.status >= 500;
+      if (rootUncertain) {
+        // Discard reads started before the save. Only checkNewRoot may settle it.
+        ++rootsVersion; rootsLoading = false; addedRoot = null;
+      } else if (!result.ok) addRootError = rootErrorText(result.code, result.error);
+      return;
+    }
     newRootPath = ''; addedRoot = result.data;
     // Roots are listed by ascending id, so the new root normally lands on the last page.
     await loadRoots(lastPageOffset(previousTotal + 1));
   }
   function chooseRoot(root: RootFolder) {
-    if (batchRunning || root.unmapped_folders === null) return;
+    if (batchRunning || rootLocked || root.unmapped_folders === null) return;
     selectedRoot = root;
     rows = root.unmapped_folders.map(freshRow);
     step = 'folders';
@@ -322,13 +360,15 @@
   });
 </script>
 
+<svelte:window onbeforeunload={event=>{if(rootLocked){event.preventDefault();event.returnValue='';}}} />
+
 <section aria-labelledby="import-existing-heading" class="import-existing">
   <div class="heading">
     <div>
       <h1 id="import-existing-heading">Import existing library</h1>
       <p>Point hrrdarr at a root folder that already contains series or movie folders on disk, match each one to a catalogue title, and add it. Adding creates the library entry only; a rescan then associates the folder's existing files.</p>
     </div>
-    <nav aria-label="Import domain"><button aria-pressed={domain === 'tv'} disabled={batchRunning || addingRoot} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={batchRunning || addingRoot} onclick={() => changeDomain('movies')}>Movies</button></nav>
+    <nav aria-label="Import domain"><button aria-pressed={domain === 'tv'} disabled={batchRunning || rootLocked} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={batchRunning || rootLocked} onclick={() => changeDomain('movies')}>Movies</button></nav>
     {#if addingRoot}<p role="status">Finish adding the root folder before switching between TV and movies.</p>{/if}
   </div>
 
@@ -342,13 +382,13 @@
   {#if step === 'roots'}
     <div class="step-body">
       {#if rootsLoading}<p role="status">Loading root folders…</p>{/if}
-      {#if rootsError}<p role="alert" class="error">{rootsError}</p><button bind:this={rootRetry} onclick={(event) => void loadRoots(rootsRequested, event.currentTarget)}>Retry loading root folders</button>{/if}
+      {#if rootsError}<p role="alert" class="error">{rootsError}</p><button bind:this={rootRetry} disabled={rootLocked} onclick={(event) => void loadRoots(rootsRequested, event.currentTarget)}>Retry loading root folders</button>{/if}
       {#if rootsLoaded && !rootsError}
         {#if rootsTotal === 0}<p>No root folders registered for {domain === 'tv' ? 'TV' : 'movies'} yet. Add one below.</p>{/if}
         <ul bind:this={rootList} tabindex="-1" class="collection" aria-label="Root folders">
           {#each roots as root (root.id)}
             <li>
-              <button aria-pressed={selectedRoot?.id === root.id} disabled={batchRunning || root.unmapped_folders === null} onclick={() => chooseRoot(root)}>
+              <button aria-pressed={selectedRoot?.id === root.id} disabled={batchRunning || rootLocked || root.unmapped_folders === null} onclick={() => chooseRoot(root)}>
                 <span>{root.path}<small>{observationText(root)}</small></span>
               </button>
             </li>
@@ -358,22 +398,27 @@
           {@const currentPage = Math.floor(rootsOffset / ROOT_FOLDER_PAGE_SIZE) + 1}
           {@const totalPages = Math.max(1, Math.ceil(rootsTotal / ROOT_FOLDER_PAGE_SIZE))}
           <nav bind:this={rootPager} class="actions" aria-label="Root folder pages">
-            <button type="button" disabled={rootsOffset === 0} onclick={(event) => void loadRoots(Math.max(0, rootsOffset - ROOT_FOLDER_PAGE_SIZE), event.currentTarget)}>Previous root folders</button>
+            <button type="button" disabled={rootLocked || rootsOffset === 0} onclick={(event) => void loadRoots(Math.max(0, rootsOffset - ROOT_FOLDER_PAGE_SIZE), event.currentTarget)}>Previous root folders</button>
             <span aria-live="polite">Page {currentPage} of {totalPages} ({rootsTotal} root folder{rootsTotal === 1 ? '' : 's'})</span>
-            <button type="button" disabled={rootsOffset + roots.length >= rootsTotal} onclick={(event) => void loadRoots(rootsOffset + ROOT_FOLDER_PAGE_SIZE, event.currentTarget)}>Next root folders</button>
+            <button type="button" disabled={rootLocked || rootsOffset + roots.length >= rootsTotal} onclick={(event) => void loadRoots(rootsOffset + ROOT_FOLDER_PAGE_SIZE, event.currentTarget)}>Next root folders</button>
           </nav>
         {/if}
       {/if}
       {#if addedRoot}
-        <p role="status">Added root folder {addedRoot.path}.</p>
+        {#if !rootNotice}<p role="status">Added root folder {addedRoot.path}.</p>{/if}
         {#if !roots.some(root => root.id === addedRoot!.id && root.unmapped_folders !== null)}
-          <button disabled={batchRunning || addedRoot.unmapped_folders === null} onclick={() => chooseRoot(addedRoot!)}>Select {addedRoot.path}</button>
+          <button disabled={batchRunning || rootLocked || addedRoot.unmapped_folders === null} onclick={() => chooseRoot(addedRoot!)}>Select {addedRoot.path}</button>
         {/if}
       {/if}
+      {#if rootNotice}<p role="status">{rootNotice}</p>{/if}
+      {#if rootUncertain}
+        <p role="alert">Root folder save unconfirmed. Check the saved roots before continuing.</p>
+        <button type="button" disabled={rootsLoading} onclick={checkNewRoot}>Check saved roots</button>
+      {/if}
       <form onsubmit={(event) => { event.preventDefault(); void submitNewRoot(); }}>
-        <label>Add a root folder<input bind:value={newRootPath} required maxlength="4096" placeholder={domain === 'tv' ? '/library/tv' : '/library/movies'} /></label>
+        <label>Add a root folder<input bind:value={newRootPath} disabled={rootLocked} oninput={()=>rootNotice=''} required maxlength="4096" placeholder={domain === 'tv' ? '/library/tv' : '/library/movies'} /></label>
         {#if addRootError}<p role="alert" class="error">{addRootError}</p>{/if}
-        <button class="primary" disabled={addingRoot}>{addingRoot ? 'Checking folder…' : 'Add root folder'}</button>
+        <button class="primary" disabled={rootLocked}>{addingRoot ? 'Checking folder…' : 'Add root folder'}</button>
       </form>
     </div>
   {/if}

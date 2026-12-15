@@ -142,6 +142,30 @@ async fn run() -> Result<(), ProcessFailure> {
     // Validate host inputs before database migration or worker side effects.
     let mut host = hrrdarr::host::HostConfig::from_env()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
+    // Installed-process tests need a local catalog and must never fall back to live lookups.
+    use hrrdarr::metadata::MetadataClient;
+    let metadata = match env::var("HRRDARR_TEST_METADATA_ORIGIN") {
+        Err(env::VarError::NotPresent) => MetadataClient::new(),
+        Ok(origin)
+            if cfg!(debug_assertions)
+                && host.bind_address().ip().is_loopback()
+                && env::var("HRRDARR_DATABASE_PATH")
+                    .is_ok_and(|path| std::path::Path::new(&path).is_absolute())
+                && env::var_os("TURSO_DATABASE_URL").is_none()
+                && env::var_os("TURSO_AUTH_TOKEN").is_none() =>
+        {
+            MetadataClient::with_origins(&origin, &origin)
+                .inspect(|_| println!("event=metadata_fixture_enabled"))
+        }
+        _ => {
+            return Err(ProcessFailure::at(
+                "metadata_client",
+                "invalid fixture configuration",
+            ));
+        }
+    }
+    .map_err(|e| ProcessFailure::at("metadata_client", e))?;
+    let metadata = Arc::new(metadata);
     // Read once: a refused or partial list must stop startup rather than silently allow a
     // different file. The value itself is never echoed.
     let scripts_configured =
@@ -205,10 +229,6 @@ async fn run() -> Result<(), ProcessFailure> {
             ));
         }
     };
-    let metadata = Arc::new(
-        hrrdarr::metadata::MetadataClient::new()
-            .map_err(|e| ProcessFailure::at("metadata_client", e))?,
-    );
     let state = Arc::new(AppState {
         db,
         provider_key,

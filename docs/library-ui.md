@@ -75,6 +75,28 @@ loopback. No local service port is assumed and no broad CORS configuration is ad
 For an installed loopback service, place the built bundle under `web/` beside
 the executable as described in the [installation instructions](../README.md).
 
+## Installed loopback journeys
+
+Use a debug binary and a fresh bundle from the same checkout. Install Chromium as described in the [browser toolchain](#browser-toolchain). Run these commands from the repository root.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+cargo build --locked --bin hrrdarr
+target_dir=$(cargo metadata --format-version 1 --no-deps --locked | jq -r .target_directory)
+export HRRDARR_TEST_BINARY="$target_dir/debug/hrrdarr"
+node frontend/tests/installed-automation-browser.mjs
+node frontend/tests/installed-automation-browser.mjs --manual-tv
+```
+
+Each run creates a private installation with the executable next to `web/`, an empty database, synthetic files and loopback catalogue, Torznab and qBittorrent peers. The first run uses interactive movie selection and TV best-match search. The second swaps the search modes. Both discard acknowledgements at the browser boundary, revisit Queue and History, restart against the same database and compare the linked files with the source bytes. These runs require no Vite process.
+
+The test process sets `HRRDARR_TEST_METADATA_ORIGIN` for its own child only and checks for an explicit startup acknowledgement before opening the browser. Use a canonical `http://127.0.0.1:PORT/` origin with a non-default port. This override requires debug assertions, a loopback listener, an absolute local database path and no Turso configuration. Leave it unset for normal operation.
+
+### Mapping a client directory
+
+In **Providers**, open **Remote path mappings**. Select TV or movies, enter the client host without a scheme or port, then enter the absolute remote and local directories. The local directory must be accessible to the service. Save and preview a test path to check the translation. Preview checks the path text only. A mapping applies to all clients on that host within the selected domain. If a response is lost, use **Check mapping outcome** before making another change.
+
 ## Runnable isolated browser verification
 
 The opt-in fixture owns a synthetic metadata service, a real native API server,

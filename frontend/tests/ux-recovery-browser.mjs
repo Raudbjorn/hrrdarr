@@ -179,7 +179,9 @@ async function handle(route) {
     if (m === 'GET') {
       const limit = Number(url.searchParams.get('limit')), offset = Number(url.searchParams.get('offset'));
       assert.ok(limit >= 1 && limit <= 100, `root page limit ${limit} outside the backend contract`);
-      return serveRead(route, `GET roots:${domain}`, () => ({ items: list.slice(offset, offset + limit), total: list.length, limit, offset }));
+      const path = url.searchParams.get('path');
+      const matches = path === null ? list : list.filter(root => root.path === path);
+      return serveRead(route, `GET roots:${domain}`, () => ({ items: matches.slice(offset, offset + limit), total: matches.length, limit, offset }));
     }
     if (m === 'POST') {
       return serveWrite(route, `POST roots:${domain}`, () => {
@@ -871,6 +873,49 @@ try {
   await importer.getByRole('alert').filter({ hasText: 'invalid API response.' }).waitFor();
   await focused(retryRoots);
   assert.equal(tvReads() - beforeCorrection, 2, 'only one correction is allowed');
+
+  step('Import root offline save unlocks only after an explicit complete read');
+  const useMovies = domainNav.getByRole('button', { name: 'Movies', exact: true });
+  const useTv = domainNav.getByRole('button', { name: 'TV', exact: true });
+  const checkRoots = importer.getByRole('button', { name: 'Check saved roots', exact: true });
+  await useMovies.click();
+  await importer.getByText('No root folders registered for movies yet. Add one below.').waitFor();
+  await rootInput.fill('/library/offline');
+  fault('POST roots:movies', { kind: 'lose-before-commit' });
+  await addRoot.click();
+  await importer.getByRole('alert').waitFor();
+  assert.ok(await addRoot.isDisabled(), 'A lost acknowledgement cannot authorize another root write');
+  await addRoot.evaluate(button => button.form.requestSubmit());
+  await settle();
+  assert.equal(writeCount('POST /api/v1/movies/root-folders'), 2);
+  assert.ok(await useTv.isDisabled());
+  await checkRoots.click();
+  await importer.getByText('No matching saved root. Review the path before saving again.').waitFor();
+  assert.ok(await addRoot.isEnabled());
+  assert.equal(await rootInput.inputValue(), '/library/offline');
+
+  step('A lost root reply remains locked across navigation and an inconsistent exact-path read');
+  await useTv.click();
+  await importer.getByText('Page 1 of 3 (101 root folders)').waitFor();
+  fault('POST roots:tv', { kind: 'commit-then-502' });
+  await rootInput.fill('/library/tv-102');
+  await addRoot.click();
+  await checkRoots.waitFor();
+  await go('Settings');
+  await go('Import existing');
+  assert.ok(await useMovies.isDisabled());
+  assert.ok(await rootItems.first().getByRole('button').isDisabled());
+  assert.ok(await next.isDisabled());
+  // The list can change between pages. Only a consistent exact-path answer settles this write.
+  fault('GET roots:tv', { body: { items: [], total: 1, offset: 0, limit: 50 } });
+  await checkRoots.click();
+  await importer.getByText('Incomplete root lookup. Check again before saving.').waitFor();
+  assert.ok(await addRoot.isDisabled());
+  await checkRoots.click();
+  await importer.getByText('Matching root folder found at /library/tv-102.').waitFor();
+  assert.equal(writeCount('POST /api/v1/tv/root-folders'), 2);
+  await rootItems.filter({ hasText: '/library/tv-102' }).getByRole('button').click();
+  await importer.getByRole('heading', { name: '/library/tv-102' }).waitFor();
 
   step('Phone Workspace starts collapsed and closes after following a link');
   await page.setViewportSize({ width: 390, height: 844 });
