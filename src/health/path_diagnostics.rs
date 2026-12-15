@@ -657,6 +657,7 @@ pub(super) async fn evaluate(
                 | "aria2"
                 | "flood"
                 | "downloadstation"
+                | "usenetdownloadstation"
         ) {
             evidence.record(Err("check_failed"));
             continue;

@@ -7,7 +7,7 @@ use std::path::Path;
 
 /// Download clients whose output directory can be inspected; the provider query and the
 /// per-provider guard below both derive from this one list.
-const INSPECTABLE_CLIENTS: [&str; 11] = [
+const INSPECTABLE_CLIENTS: [&str; 12] = [
     "qbittorrent",
     "sabnzbd",
     "transmission",
@@ -19,6 +19,7 @@ const INSPECTABLE_CLIENTS: [&str; 11] = [
     "aria2",
     "flood",
     "downloadstation",
+    "usenetdownloadstation",
 ];
 
 pub(super) async fn evaluate(

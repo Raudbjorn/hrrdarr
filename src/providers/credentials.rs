@@ -474,6 +474,7 @@ impl Credentials {
                         | "utorrent"
                         | "flood"
                         | "downloadstation"
+                        | "usenetdownloadstation"
                 ) && valid(api_key)
             }
             Self::Feed {
@@ -524,6 +525,7 @@ impl Credentials {
                         | "utorrent"
                         | "flood"
                         | "downloadstation"
+                        | "usenetdownloadstation"
                 ) && valid(username)
                     && valid(password)
             }

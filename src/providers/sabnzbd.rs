@@ -81,8 +81,8 @@ fn problem(problem: SabnzbdProblem) -> SabTestFailure {
 /// Retains the NZB locator in memory only; its identity is the journal-safe part.
 pub struct PreparedNzb {
     identity: SubmissionIdentity,
-    url: String,
-    job_name: String,
+    pub(super) url: String,
+    pub(super) job_name: String,
     recent: bool,
 }
 impl PreparedNzb {
@@ -100,10 +100,11 @@ pub struct UsenetJob {
     pub storage: Option<String>,
 }
 
-fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<&UsenetScope> {
+pub(super) fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<&UsenetScope> {
     settings.validate().map_err(|_| QbitError::InvalidRequest)?;
     match settings {
-        ProviderSettings::Sabnzbd { tv, movies, .. } => match domain {
+        ProviderSettings::Sabnzbd { tv, movies, .. }
+        | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => match domain {
             MediaDomain::Tv => tv.as_ref(),
             MediaDomain::Movies => movies.as_ref(),
         }
@@ -125,7 +126,9 @@ pub fn remote_id(nzo_id: &str) -> String {
 /// Eligibility tags do not change remote submission behaviour; exclude them like qBittorrent.
 pub(crate) fn settings_fingerprint(settings: &ProviderSettings) -> Result<String> {
     let mut settings = settings.clone();
-    if let ProviderSettings::Sabnzbd { tv, movies, .. } = &mut settings {
+    if let ProviderSettings::Sabnzbd { tv, movies, .. }
+    | ProviderSettings::UsenetDownloadStation { tv, movies, .. } = &mut settings
+    {
         for scope in tv.iter_mut().chain(movies.iter_mut()) {
             scope.tags = None;
         }
@@ -150,7 +153,7 @@ fn submission_token(provider: Uuid, fingerprint: &str, target: &MediaTarget, url
     token.truncate(TOKEN_HEX);
     token
 }
-fn hex_token(value: &str) -> bool {
+pub(super) fn hex_token(value: &str) -> bool {
     value.len() == TOKEN_HEX
         && value
             .bytes()
@@ -928,7 +931,7 @@ pub fn prepare(
         recent,
     })
 }
-fn validate_identity(
+pub(super) fn validate_identity(
     identity: &SubmissionIdentity,
     settings: &ProviderSettings,
 ) -> Result<(MediaDomain, String)> {
@@ -1024,6 +1027,16 @@ async fn submit_inner(
         != digest_hex(&ring::digest::SHA256, prepared.url.as_bytes())
     {
         return Err(QbitError::InvalidRequest);
+    }
+    if matches!(settings, ProviderSettings::UsenetDownloadStation { .. }) {
+        return super::usenet_downloadstation::submit_inner(
+            operation,
+            settings,
+            credentials,
+            prepared,
+            add_started,
+        )
+        .await;
     }
     let configured = scope(settings, domain)?;
     let api = Api::new(operation, settings, credentials)?;

@@ -233,6 +233,26 @@ try{
   await screenshot(`activity-${domain}`);
  }
  assert.equal(await activity.locator('p.error').count(),0,'Activity must render without errors');
+ // The same DSM endpoint must allow a separate Usenet client without reusing torrent settings.
+ await navigate(page,'Providers');
+ const add=page.getByRole('button',{name:'New provider',exact:true});await ready(add);await add.click();
+ await field('Provider type').selectOption('usenetdownloadstation');
+ await field('Name').fill('Download Station NZB');await field('Endpoint').fill(endpoint);
+ await field('Movie scope').check();
+ await field('TV download category').fill('tv-nzb');await field('Movie download category').fill('movies-nzb');
+ await field('Credential action').selectOption('replace');
+ await field('Username').fill(USER);await field('Password').fill(PASSWORD_ROTATED);
+ const nzb=await save('POST');
+ assert.notEqual(nzb.id,created.id);
+ assert.equal(nzb.settings.implementation,'usenetdownloadstation');
+ await disableSchedules(nzb);
+ await page.reload();await openProvider(nzb);
+ assert.equal(await field('TV download category').inputValue(),'tv-nzb');
+ assert.equal(await field('Movie download category').inputValue(),'movies-nzb');
+ const nzbTest=await testSaved(nzb,200);
+ assert.deepEqual(nzbTest.body.result.domains,['tv','movies']);
+ await page.getByText('Download Station 3.8.16-3825. NZB task lists are readable for each configured category.',{exact:true}).waitFor();
+ assert.deepEqual(scopes(await api('get',`/api/v1/providers/${created.id}`)),scopes(stored));
  assertReadOnly();assert.deepEqual(leaks,[],'Secret leaked into an API response');assert.deepEqual(errors,[]);
  console.log(JSON.stringify({screenshots,backgroundConnections,mock_requests:mock.observations.length,provider_busy_retries:busyRetries,methods:[...new Set(mock.observations.map(o=>o.rpc))].sort()}));
  console.log('PASS Download Station ProviderPanel: UI create with per-domain destination folders and add-paused (invalid and shared labels rejected client-side without contacting the client), password credential, server readback and reload round trip, saved Test success / no default destination / authentication failure with credential replacement, movie-only edit preserving TV and credentials, draft Test without persistence, and Activity refresh listing only each domain label. Owned 127.0.0.1 mock only; no live Download Station.');
