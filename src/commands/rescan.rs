@@ -1174,6 +1174,28 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
         Ok(c) => c,
         Err(_) => return Settlement::Failed("storage_error"),
     };
+    // A rename can have published its files without committing the new paths.
+    // Only the single worker runs these two commands, so check at execution
+    // (including queued scans) before either stale deletion or adoption. A
+    // detached blocking verifier also retains its planned journal until recovery.
+    let pending = async {
+        c.query(
+            "SELECT 1 FROM rename_items WHERE state='planned' AND (series_id=? OR movie_id=?) LIMIT 1",
+            params![command.series_id, command.movie_id],
+        ).await?.next().await
+    }.await;
+    match pending {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            // Retain the existing bounded retry policy for temporarily unavailable storage.
+            eprintln!(
+                "event=rescan_deferred command_id={} reason=rename_pending",
+                command.id
+            );
+            return Settlement::Failed("storage_error");
+        }
+        Err(_) => return Settlement::Failed("storage_error"),
+    }
     let media = command.media_type;
     let target = match target_info(&c, command).await {
         Ok(Some(v)) => v,

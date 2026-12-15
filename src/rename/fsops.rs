@@ -547,6 +547,14 @@ impl Opened {
     }
     fn rename(&mut self, dir: File, name: String) -> R<()> {
         self.check_leaf()?;
+        // Metadata checks can block after the last digest read. Both legs of a
+        // case-only move (and rollback) pass this gate just before the syscall.
+        if crate::import::WORKER_HASH
+            .try_with(|tx| tx.is_closed())
+            .unwrap_or(false)
+        {
+            return Err(MoveError::Changed);
+        }
         fs::renameat_with(
             &self.dir,
             self.name.as_str(),
@@ -772,6 +780,33 @@ mod tests {
         let mut ident = Witness::unverified(observe(old, kind).unwrap().unwrap());
         ident.admit(root, old, new, kind, &mut [], false).unwrap();
         ident
+    }
+    #[test]
+    fn cancelled_after_verification_cannot_publish_either_rename_leg() {
+        let d = scratch();
+        let root = d.display().to_string();
+        let old = s(&d, "old.mkv");
+        let new = s(&d, "OLD.mkv");
+        std::fs::write(&old, b"media").unwrap();
+        let witness = admitted(&root, &old, &new, Kind::File);
+        let mut entry = Opened::read(&root, &old, &new, Kind::File, &witness).unwrap();
+        let transit = transit_name(witness.id);
+        let (tx, rx) = tokio::sync::watch::channel(());
+        drop(rx);
+        for name in [transit, "OLD.mkv".to_owned()] {
+            let target = d.join(&name);
+            let result = crate::import::WORKER_HASH.sync_scope(tx.clone(), || {
+                entry.rename(open_dir(&root).unwrap(), name.clone())
+            });
+            assert_eq!(result, Err(MoveError::Changed));
+            assert!(!target.exists());
+            let (live, _owner) = tokio::sync::watch::channel(());
+            crate::import::WORKER_HASH
+                .sync_scope(live, || entry.rename(open_dir(&root).unwrap(), name))
+                .unwrap();
+            assert_eq!(std::fs::read(target).unwrap(), b"media");
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn within_requires_whole_components() {

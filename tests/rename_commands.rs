@@ -2349,3 +2349,67 @@ async fn hardlinked_case_variants_on_a_case_sensitive_directory_stay_a_protected
     runtime.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn rescan_preserves_published_rename_until_typed_recovery() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    // Start first so the scan sees the interrupted group before startup can repair it.
+    let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+    for (n, domain, column, table) in [
+        (1, "tv", "series_id", "episode_files"),
+        (2, "movies", "movie_id", "movie_files"),
+    ] {
+        let root = s.0.join(domain);
+        std::fs::create_dir(&root)?;
+        let old = root.join("old.mkv");
+        let new = root.join("Final.mkv");
+        std::fs::write(&old, domain.as_bytes())?;
+        let (folder, from, to) = (
+            root.to_str().unwrap(),
+            old.to_str().unwrap(),
+            new.to_str().unwrap(),
+        );
+        if domain == "tv" {
+            seed_series(&c, 1, "Show", folder, Some(1)).await;
+            seed_file(&c, 1, 1, from).await;
+            seed_episode(&c, 1, 1, 1, 1, "Pilot", Some(1)).await;
+        } else {
+            seed_movie(&c, 1, "Film", folder, Some((1, from))).await;
+        }
+        plant_journal(
+            &c,
+            n,
+            domain == "movies",
+            1,
+            false,
+            Some(1),
+            (from, to),
+            &journal_identity(&old),
+            json!([]),
+        )
+        .await;
+        std::fs::rename(&old, &new)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        c.execute(&format!("INSERT INTO rescan_commands(id,media_type,{column},next_attempt_at,created_at) VALUES(?,?,1,0,0)"),params![id.clone(),domain]).await?;
+        assert!(driver.step().await.unwrap());
+        let row = c
+            .query(
+                "SELECT status,error_code FROM rescan_commands WHERE id=?",
+                [id],
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        assert_eq!(row.get::<String>(0)?, "retry_wait");
+        assert_eq!(row.get::<String>(1)?, "storage_error");
+        assert_eq!(path_of(&c, table, 1).await, from);
+        assert_eq!(std::fs::read(&new)?, domain.as_bytes());
+    }
+    drop(driver);
+    drop(commands::start_driven(db.clone(), api.client.clone()).await?);
+    assert_eq!(event_total(&api).await, 2);
+    assert_eq!(path_of(&c, "episode_files", 1).await, s.s("tv/Final.mkv"));
+    assert_eq!(path_of(&c, "movie_files", 1).await, s.s("movies/Final.mkv"));
+    Ok(())
+}

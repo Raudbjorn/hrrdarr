@@ -787,7 +787,30 @@ pub(crate) async fn startup(db: &Arc<Database>) -> Result<()> {
     let Ok(guard) = crate::import::acquire_deletion_guard(db, "rename-startup") else {
         return Ok(());
     };
-    reconcile(db, &guard, None).await.map(|_| ())
+    bounded_startup(
+        std::time::Duration::from_secs(45),
+        reconcile(db, &guard, None),
+    )
+    .await
+}
+
+// Startup has a total budget, even for a large backlog of healthy files. A
+// later owner command or startup resumes any planned rows. Dropping the watch
+// receiver stops abandoned work, while run_blocking still owns its permit.
+async fn bounded_startup(
+    budget: std::time::Duration,
+    work: impl std::future::Future<Output = Result<usize>>,
+) -> Result<()> {
+    let (tx, owner) = tokio::sync::watch::channel(());
+    let outcome = tokio::time::timeout(budget, crate::import::WORKER_HASH.scope(tx, work)).await;
+    drop(owner);
+    match outcome {
+        Ok(result) => result.map(|_| ()),
+        Err(_) => {
+            eprintln!("event=rename_recovery_pending code=startup_timeout");
+            Ok(())
+        }
+    }
 }
 async fn settle(
     db: &Database,
@@ -1185,4 +1208,46 @@ pub(super) async fn run(db: &Arc<Database>, command: RenameCommand) -> Result<()
         Some((0, failed)) if failed > 0 => settle(db, id, &format!("UPDATE rename_commands SET status='failed',completed_at=?,error_code='items_failed',bounded=? {running}"), params![now()?, i64::from(bounded_run), sid]).await,
         _ => settle(db, id, &format!("UPDATE rename_commands SET status='succeeded',completed_at=?,bounded=? {running}"), params![now()?, i64::from(bounded_run), sid]).await,
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn stalled_startup_returns_before_blocking_work_releases_its_permit() {
+    use std::time::Duration;
+    let path = std::env::temp_dir().join(format!("hrrdarr-rename-timeout-{}", Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
+    let guard = crate::import::acquire_deletion_guard(&db, "stalled-rename").unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (observed, closed) = tokio::sync::oneshot::channel();
+    bounded_startup(Duration::from_millis(25), async {
+        guard
+            .run_blocking(move || {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                let _ = observed.send(crate::import::WORKER_HASH.with(|tx| tx.is_closed()));
+            })
+            .await
+            .unwrap();
+        panic!("startup waited for stalled work")
+    })
+    .await
+    .unwrap();
+    drop(guard);
+    assert!(crate::import::acquire_deletion_guard(&db, "conflicting").is_err());
+    release.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while crate::import::permit_held(db.permit_id()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
 }
