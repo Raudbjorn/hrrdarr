@@ -29,6 +29,25 @@ The poster view and wide table show the selected profile and recorded file
 size. Poster tiles use a local API image when supplied and show title initials
 when absent or unreadable. The movie catalog currently has no poster field.
 
+Select titles individually or choose **Select titles on this page**. Open
+**Edit selected titles** to assign a quality profile, set the TV series type,
+season folder preference and new-season policy, or change movie availability.
+Only fields you change are sent. Changing the selection resets the editor.
+A library refresh that started before a save finished keeps the settings
+you just saved. A later refresh shows any newer changes from other clients.
+**Edit tags for selection** opens the tag editor for up to 25 owners and
+loads their current assignments before you choose add, remove or replace.
+If the response identifies different owners or another domain, reload tags
+and assignments to confirm the outcome before making another change.
+
+On a series detail page, **Edit multiple seasons** saves mixed season flags
+together. Changing a flag updates every episode in that season. Leaving a
+season unchanged preserves its episode exceptions. Select individual episodes
+or the current page to change those episodes without toggling the season.
+Moving to another episode page clears the episode selection and retains your
+unsaved season choices. Save or reset those choices before editing individual
+seasons or title settings. Switching titles asks before discarding the draft.
+
 For TV, choose **Episode monitoring** when adding a title or select series in
 the library and apply a preset. Pilot selects episode one of the first regular
 season. RSS can acquire that episode if the series is monitored. When adding a
@@ -110,8 +129,9 @@ In **Providers**, open **Remote path mappings**. Select TV or movies, enter the 
 ## Runnable isolated browser verification
 
 The opt-in fixture owns a synthetic metadata service, a real native API server,
-a temporary database and tiny media files. No library or episode rows are seeded
-by SQL. All listeners use `127.0.0.1:0`.
+a temporary database and tiny media files. The standard Library journey adds
+titles through the API. The separate editor journey seeds a calendar library
+and a second page of episodes in its own fixture. All listeners use `127.0.0.1:0`.
 
 1. Run `cargo test --locked --test library_ui_fixture -- --ignored --nocapture`.
    Its `UI_FIXTURE` JSON prints the owned API origin, scratch directory and shutdown
@@ -124,6 +144,13 @@ by SQL. All listeners use `127.0.0.1:0`.
    The browser comes from the [browser toolchain](#browser-toolchain).
    Optional `UI_SCREENSHOT` writes a full-page mobile screenshot.
 4. Create the printed shutdown file and stop the owned Vite process after the run.
+
+To exercise the selected-title editor, repeat these steps with a fresh fixture.
+In step 3 set `UI_FIXTURE_JSON` to its printed JSON object, without the
+`UI_FIXTURE` prefix, and run `node frontend/tests/library-editor-browser.mjs`.
+The script uses equal series, episode and movie IDs to verify separate owner
+edits. It deliberately returns mismatched profile and tag responses to check
+that the UI blocks an unsafe follow-up write.
 
 ### Browser toolchain
 

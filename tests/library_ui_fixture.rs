@@ -889,6 +889,25 @@ async fn seed_calendar(State(db): State<Arc<Database>>) -> Response {
         .unwrap();
     Json(json!({"today":day(0),"dates":{"d1":day(1),"d2":day(2),"d3":day(3),"d5":day(5)},"series":{"harbor":id,"daily":daily},"episodes":{"pilot":id,"second":second,"hidden":hidden,"date_only":date_only},"movies":{"triple":id,"unmonitored":quiet}})).into_response()
 }
+// Separate one-shot setup for mixed season changes and episode pagination.
+// Reuse the colliding TV/movie IDs without changing the calendar fixture's counts.
+async fn seed_season_editor(State(db): State<Arc<Database>>) -> Response {
+    let seed = seed_calendar(State(db.clone())).await;
+    let sql = format!(
+        "INSERT INTO seasons(series_id,number,monitored) VALUES ({id},0,0),({id},2,0);
+         INSERT INTO episodes(series_id,season,number,title,monitored)
+             VALUES ({id},0,1,'Harbor special',0);
+         WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<23)
+         INSERT INTO episodes(series_id,season,number,title,monitored)
+             SELECT {id},2,n,'Harbor followup '||n,0 FROM numbers;",
+        id = CALENDAR_SHARED_ID,
+    );
+    match db.connect().await.unwrap().execute_batch(&sql).await {
+        Ok(_) => seed,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 // AutoTagging/Collections facts. Library ids are high and distinct per domain; the collection graph
 // (tmdb 7000) is served by the metadata mock below. No production route.
 const COLLECTION_TMDB_ID: i64 = 7000;
@@ -1717,6 +1736,7 @@ async fn library_ui_fixture() {
                     .route("/api/fixture/client-backoff/age", post(age_client_failure))
                     .route("/api/fixture/wanted-seed", post(seed_wanted))
                     .route("/api/fixture/calendar-seed", post(seed_calendar))
+                    .route("/api/fixture/season-editor-seed", post(seed_season_editor))
                     .route("/api/fixture/collections-seed", post(seed_collections))
                     .route(
                         "/api/fixture/client-backoff/pending",

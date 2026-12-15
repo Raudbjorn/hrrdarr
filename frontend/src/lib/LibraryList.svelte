@@ -1,11 +1,13 @@
 <script lang="ts">
   import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
   import {formatBytes} from './backup-view';
+  import LibraryBulkEditor from './LibraryBulkEditor.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,loading,locked:parentLocked,presetLocked,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+  let {domain,page,loading,locked:parentLocked,presetLocked,ontags,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
+    ontags:(ids:number[])=>void;
     onrefresh:(ids:number[])=>Promise<void>;refreshingTitles:boolean;
     onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
     query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
@@ -55,6 +57,9 @@
       </div>
     </div>
     <p class="muted" aria-live="polite">{page.total} {query?'matches':'in library'}</p>
+    {#if page.items.length}
+      <button disabled={locked||loading} onclick={()=>checked=page.items.map(item=>item.id)}>Select titles on this page</button>
+    {/if}
     {#if ids.length}
       <div class="actions" role="group" aria-label="Selected titles">
         <strong>{ids.length} selected</strong>
@@ -66,7 +71,12 @@
           <button disabled={locked||presetLocked||!preset} onclick={()=>preset&&monitor({episode_monitor:preset})}>Apply episode monitoring</button>
           {#if presetLocked}<p>Finish editing or loading the current title before applying a preset.</p>{/if}
         {/if}
+        <button disabled={locked||loading||ids.length>25} onclick={()=>ontags(ids)}>Edit tags for selection</button>
+        {#if ids.length>25}<p>Choose at most 25 titles for a tag edit.</p>{/if}
         <button disabled={locked} onclick={()=>checked=[]}>Clear selection</button>
+        {#key ids.join(',')}
+          <LibraryBulkEditor {domain} count={ids.length} disabled={locked||loading||presetLocked||refreshingTitles} apply={monitor}/>
+        {/key}
       </div>
     {/if}
     {#snippet checkbox(item:LibraryItem)}
