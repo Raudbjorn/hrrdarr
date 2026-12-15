@@ -1299,7 +1299,7 @@ export type TagAssignment = { mode: TagAssignmentMode, ids: Array<number>, };
 
 export type TagAssignmentMode = "add" | "remove" | "replace";
 
-export type TagDetail = { tag: Tag, in_use: boolean, owner_count: number, delay_profile_ids: Array<number>, release_profile_ids: Array<number>, excluded_release_profile_ids: Array<number>, download_client_ids: Array<string>, auto_tagging_ids: Array<number>, collection_ids: Array<number>, };
+export type TagDetail = { tag: Tag, in_use: boolean, owner_count: number, delay_profile_ids: Array<number>, release_profile_ids: Array<number>, excluded_release_profile_ids: Array<number>, download_client_ids: Array<string>, provider_ids: Array<string>, import_list_ids: Array<string>, notification_ids: Array<string>, auto_tagging_ids: Array<number>, collection_ids: Array<number>, };
 
 export type TagInput = { label: string, };
 

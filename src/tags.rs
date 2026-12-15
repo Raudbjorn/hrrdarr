@@ -53,6 +53,9 @@ pub struct Detail {
     pub release_profile_ids: Vec<i64>,
     pub excluded_release_profile_ids: Vec<i64>,
     pub download_client_ids: Vec<uuid::Uuid>,
+    pub provider_ids: Vec<uuid::Uuid>,
+    pub import_list_ids: Vec<uuid::Uuid>,
+    pub notification_ids: Vec<uuid::Uuid>,
     pub auto_tagging_ids: Vec<i64>,
     pub collection_ids: Vec<i64>,
 }
@@ -462,18 +465,43 @@ async fn usage(c: &Connection, t: Tag) -> Result<Detail> {
             ));
         }
     }
-    // Provider and notification scope assignments also prevent deletion.
-    let provider_or_notification_scoped = c
+    let mut provider_ids = Vec::new();
+    let mut import_list_ids = Vec::new();
+    let mut notification_ids = Vec::new();
+    let mut refs = c
         .query(
-            "SELECT 1 FROM notification_tags WHERE tag_id=?1 UNION ALL SELECT 1 FROM provider_scope_tags WHERE tag_id=?1 LIMIT 1",
-            [t.id],
+            "SELECT 0,provider_id FROM provider_scope_tags WHERE tag_id=?1 AND media_type=?2
+         UNION ALL SELECT 1,list_id FROM import_list_tags WHERE tag_id=?1 AND media_type=?2
+         UNION ALL SELECT 2,notification_id FROM notification_tags WHERE tag_id=?1 AND media_type=?2
+         ORDER BY 1,2 LIMIT 1025",
+            params![t.id, names(t.media_type).0],
         )
-        .await?
-        .next()
-        .await?
-        .is_some();
+        .await?;
+    while let Some(row) = refs.next().await? {
+        if provider_ids.len() + import_list_ids.len() + notification_ids.len() >= 1024 {
+            return Err(Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "tag_reference_invariant",
+                "Tag reference graph exceeds its bound",
+            ));
+        }
+        let ids = match row.get::<i64>(0)? {
+            0 => &mut provider_ids,
+            1 => &mut import_list_ids,
+            _ => &mut notification_ids,
+        };
+        ids.push(uuid::Uuid::parse_str(&row.get::<String>(1)?).map_err(|_| {
+            Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "tag_reference_invariant",
+                "Invalid settings owner identity",
+            )
+        })?);
+    }
     Ok(Detail {
-        in_use: provider_or_notification_scoped
+        in_use: !provider_ids.is_empty()
+            || !import_list_ids.is_empty()
+            || !notification_ids.is_empty()
             || !download_client_ids.is_empty()
             || !collection_ids.is_empty()
             || !auto_tagging_ids.is_empty()
@@ -484,6 +512,9 @@ async fn usage(c: &Connection, t: Tag) -> Result<Detail> {
         release_profile_ids,
         excluded_release_profile_ids,
         download_client_ids,
+        provider_ids,
+        import_list_ids,
+        notification_ids,
         auto_tagging_ids,
         collection_ids,
         delay_profile_ids,
@@ -555,18 +586,7 @@ async fn delete(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let t = find(&tx, domain(&m)?, id(&raw)?).await?;
-    // Provider scope tags are assignments too; their RESTRICT reference must surface as
-    // the same conflict rather than a storage failure.
-    let provider_owned = tx
-        .query(
-            "SELECT 1 FROM provider_scope_tags WHERE tag_id=? LIMIT 1",
-            [t.id],
-        )
-        .await?
-        .next()
-        .await?
-        .is_some();
-    if provider_owned || usage(&tx, t.clone()).await?.in_use {
+    if usage(&tx, t.clone()).await?.in_use {
         return Err(Error(
             StatusCode::CONFLICT,
             "tag_in_use",
