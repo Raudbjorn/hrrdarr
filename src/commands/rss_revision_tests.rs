@@ -87,7 +87,7 @@ async fn put_capture(
     insert_captured(
         &tx,
         client,
-        command,
+        CaptureSource::Feed(command),
         item,
         timestamp,
         &mut crate::release_profile_terms::OperationEvidence::default(),
@@ -236,7 +236,7 @@ async fn revision_policy_orders_pending_settlement_and_capture() {
         insert_captured(
             &tx,
             &client,
-            &command,
+            CaptureSource::Feed(&command),
             item,
             timestamp,
             &mut crate::release_profile_terms::OperationEvidence::default(),
@@ -358,7 +358,7 @@ async fn revision_policy_orders_pending_settlement_and_capture() {
                 insert_captured(
                     &tx,
                     &client,
-                    &command,
+                    CaptureSource::Feed(&command),
                     item,
                     timestamp,
                     &mut crate::release_profile_terms::OperationEvidence::default()
@@ -535,7 +535,7 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
             insert_captured(
                 &tx,
                 &client,
-                &old_command,
+                CaptureSource::Feed(&old_command),
                 other,
                 timestamp,
                 &mut crate::release_profile_terms::OperationEvidence::default(),
@@ -809,9 +809,16 @@ async fn restriction_cohort_batch_keeps_evidence_and_fresh_writer_retries() {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .await
                 .unwrap();
-            insert_captured(&tx, &client, &old_command, item, timestamp, &mut evidence)
-                .await
-                .unwrap();
+            insert_captured(
+                &tx,
+                &client,
+                CaptureSource::Feed(&old_command),
+                item,
+                timestamp,
+                &mut evidence,
+            )
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
             first.get_or_insert(id);
         }
