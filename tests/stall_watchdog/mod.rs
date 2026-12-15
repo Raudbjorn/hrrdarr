@@ -11,7 +11,7 @@
 //! Output carries labels and counters only: no bodies, paths of media or credentials.
 use axum::{extract::Request, middleware::Next, response::Response};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -71,6 +71,8 @@ impl Shared {
 }
 thread_local! {
     static CURRENT: RefCell<Option<Arc<Shared>>> = const { RefCell::new(None) };
+    // The fixture sends one API request at a time on the same thread as its server.
+    static LAST_HANDLER: Cell<Option<(Instant, Option<Instant>)>> = const { Cell::new(None) };
 }
 fn current() -> Option<Arc<Shared>> {
     CURRENT.with(|current| current.borrow().clone())
@@ -249,10 +251,12 @@ pub async fn track(request: Request, next: Next) -> Response {
     let label = format!("{} {}", request.method(), request.uri().path());
     let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
     let started = Instant::now();
+    LAST_HANDLER.set(Some((started, None)));
     if let Ok(mut flight) = shared.in_flight.lock() {
         flight.push((id, label.clone(), started));
     }
     let response = next.run(request).await;
+    LAST_HANDLER.set(Some((started, Some(Instant::now()))));
     if let Ok(mut flight) = shared.in_flight.lock() {
         flight.retain(|(other, _, _)| *other != id);
     }
@@ -285,8 +289,24 @@ pub fn note_client_call(label: &str, elapsed: Duration) {
         );
     }
 }
-/// Summary for panic messages: executor lag, recorded stalls/slow calls and live handlers.
-pub fn report() -> String {
+fn handler_timing(request: Instant) -> String {
+    let Some((entered, finished)) = LAST_HANDLER.get().filter(|(start, _)| *start >= request)
+    else {
+        return "handler=not_entered".into();
+    };
+    let before = (entered - request).as_millis();
+    match finished {
+        None => format!("before_handler_ms={before} handler=in_flight"),
+        Some(end) => format!(
+            "before_handler_ms={before} handler_ms={} after_handler_ms={}",
+            (end - entered).as_millis(),
+            end.elapsed().as_millis()
+        ),
+    }
+}
+
+/// Keep request-specific timings separate from the independent runtime high-water marks.
+pub fn report(request: Option<Instant>) -> String {
     let Some(shared) = current() else {
         return "watchdog_inactive".into();
     };
@@ -296,12 +316,26 @@ pub fn report() -> String {
         .map(|r| r.join(" | "))
         .unwrap_or_default();
     format!(
-        "max_executor_lag_ms={} max_handler_ms={} max_client_call_ms={} in_flight=[{}] records=[{records}]",
+        "{} max_executor_lag_ms={} max_handler_ms={} max_client_call_ms={} in_flight=[{}] records=[{records}]",
+        request
+            .map(handler_timing)
+            .unwrap_or_else(|| "between_polls".into()),
         shared.max_lag_ms.load(Ordering::Acquire),
         shared.max_handler_ms.load(Ordering::Acquire),
         shared.max_client_ms.load(Ordering::Acquire),
         shared.in_flight().join(", ")
     )
+}
+
+#[test]
+fn handler_timing_excludes_the_previous_poll() {
+    let now = Instant::now();
+    let start = now - Duration::from_millis(5);
+    LAST_HANDLER.set(Some((start, None)));
+    assert!(handler_timing(start).contains("handler=in_flight"));
+    LAST_HANDLER.set(Some((start, Some(now))));
+    assert!(handler_timing(start).contains(" handler_ms=5 "));
+    assert_eq!(handler_timing(now), "handler=not_entered");
 }
 
 #[test]
