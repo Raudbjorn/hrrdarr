@@ -2,7 +2,11 @@
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header::HOST, uri::Authority},
+    http::{
+        StatusCode,
+        header::{HOST, ORIGIN},
+        uri::Authority,
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -73,6 +77,7 @@ pub struct HostSettings {
 #[derive(Clone, Debug)]
 pub struct HostConfig {
     bind: SocketAddr,
+    installed_ui: bool,
     bind_source: HostSettingSource,
     allowed_hosts: Vec<String>,
     allowed_hosts_source: HostSettingSource,
@@ -127,6 +132,7 @@ impl HostConfig {
         }
         Ok(Self {
             bind: bind_address,
+            installed_ui: false,
             bind_source: if bind.is_some() {
                 HostSettingSource::Environment
             } else {
@@ -151,9 +157,27 @@ impl HostConfig {
         self.bind
     }
 
+    /// Installed browser clients require authority and mutation-origin checks even when
+    /// an API-only development listener would have no host list.
+    pub fn for_installed_ui(mut self) -> Self {
+        self.installed_ui = true;
+        self
+    }
+
     /// Apply last, after every application route, to cover fallback and mutation routes too.
     /// `bound` must be the actual listener.local_addr(), including its assigned ephemeral port.
-    pub fn apply(self, app: Router, bound: SocketAddr) -> Router {
+    pub fn apply(mut self, app: Router, bound: SocketAddr) -> Router {
+        let local_default = self.installed_ui && self.allowed_hosts.is_empty();
+        if local_default {
+            self.allowed_hosts = vec![
+                match bound.ip() {
+                    IpAddr::V4(ip) => ip.to_string(),
+                    IpAddr::V6(ip) => format!("[{ip}]"),
+                },
+                "localhost".into(),
+            ];
+            self.allowed_hosts_source = HostSettingSource::Default;
+        }
         let settings = Arc::new(HostSettings {
             authentication: HostAuthentication::None,
             configured_bind: self.bind.to_string(),
@@ -182,6 +206,8 @@ impl HostConfig {
         .layer(middleware::from_fn_with_state(
             Arc::new(HostPolicy {
                 settings,
+                local_port: local_default.then_some(bound.port()),
+                installed_ui: self.installed_ui,
                 trusted_networks: self.trusted_networks,
             }),
             enforce_authority,
@@ -256,6 +282,36 @@ fn parse_authority(value: &str) -> Option<(String, Option<u16>)> {
     Some((canonical_host(host)?, port))
 }
 
+fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    }
+}
+
+// Browser origins omit scheme-default ports even when a proxy includes
+// them in the effective authority. Keep the browser host spelling strict:
+// DNS aliases such as a trailing dot are not interchangeable origins.
+fn same_origin(origin: &str, scheme: &str, authority: &str) -> bool {
+    let Some((sender_scheme, sender)) = origin.split_once("://") else {
+        return false;
+    };
+    if sender_scheme != scheme {
+        return false;
+    }
+    let (Some(default), Some((host, port)), Some((sender_host, sender_port))) = (
+        default_port(scheme),
+        parse_authority(authority),
+        parse_authority(sender),
+    ) else {
+        return false;
+    };
+    host == sender_host
+        && port.unwrap_or(default) == sender_port.unwrap_or(default)
+        && sender == format_authority((sender_host, sender_port))
+}
+
 fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
     let mut values = request.headers().get_all(HOST).iter();
     let header = values
@@ -275,11 +331,7 @@ fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
     };
     match (uri, header) {
         (Some(uri), Some(header)) => {
-            let default_port = match request.uri().scheme_str() {
-                Some("http") => Some(80),
-                Some("https") => Some(443),
-                _ => None,
-            };
+            let default_port = request.uri().scheme_str().and_then(default_port);
             if uri.0 != header.0 || uri.1.or(default_port) != header.1.or(default_port) {
                 return None;
             }
@@ -293,6 +345,8 @@ fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
 
 struct HostPolicy {
     settings: Arc<HostSettings>,
+    local_port: Option<u16>,
+    installed_ui: bool,
     trusted_networks: TrustedNetworks,
 }
 
@@ -332,13 +386,35 @@ async fn enforce_authority(
             .authority
             .as_deref()
             .and_then(parse_authority)
-            .is_some_and(|(host, _)| settings.allowed_hosts.contains(&host));
+            .is_some_and(|(host, port)| {
+                settings.allowed_hosts.contains(&host)
+                    && policy
+                        .local_port
+                        .is_none_or(|expected| port.unwrap_or(80) == expected)
+            });
         if !allowed {
             return host_error(
                 StatusCode::FORBIDDEN,
                 "host_not_allowed",
                 "HTTP host authority is not allowed",
             );
+        }
+    }
+    if policy.installed_ui && !request.method().is_safe() {
+        let mut origins = request.headers().get_all(ORIGIN).iter();
+        if let Some(origin) = origins.next() {
+            let authority = context.authority.as_deref().unwrap_or_default();
+            if origins.next().is_some()
+                || !origin
+                    .to_str()
+                    .is_ok_and(|value| same_origin(value, &context.scheme, authority))
+            {
+                return host_error(
+                    StatusCode::FORBIDDEN,
+                    "origin_not_allowed",
+                    "Cross-origin writes are not allowed",
+                );
+            }
         }
     }
     request.extensions_mut().insert(context);

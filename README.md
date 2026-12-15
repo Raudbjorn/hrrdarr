@@ -105,18 +105,25 @@ both requests through the Vite origin; without the variable both returned `text/
 quickstart leaves `HRRDARR_ALLOWED_HOSTS` unset; the proxy was not checked with host filtering
 enabled.
 
-This is a development arrangement only. The backend does not serve the built frontend
-(`npm --prefix frontend run build` writes `frontend/dist/`), and no production or static-serving
-deployment is implemented or verified in this repository. The API has no authentication
-(`GET /api/v1/config/host` reports `"authentication":"none"`); keep both listeners on loopback or
-behind your own network controls. See [docs/host-api.md](docs/host-api.md).
+### Installed loopback UI
+
+Build with `npm --prefix frontend run build` and `cargo build --locked --release --bin hrrdarr`.
+Install `target/release/hrrdarr` and place the **contents** of `frontend/dist/` in a `web/`
+directory beside the executable. Keep this bundle owner-controlled and immutable while the
+server runs; store the database and credentials separately. On loopback, open the printed
+listener URL. No Vite process is needed. An absent `web/` gives API-only mode; a partial
+bundle or symlink in the asset tree stops startup. Other bind addresses never serve the UI.
+
+The installed UI defaults to the bound address and localhost on the actual port. An explicit
+host list overrides these defaults. Browser writes must be same-origin. These checks are not
+authentication; keep the listener private. See [docs/host-api.md](docs/host-api.md).
 
 | Variable | Purpose |
 | --- | --- |
 | `HRRDARR_DATABASE_PATH` | Embedded database file (default `hrrdarr.db` in the working directory). |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Use a Turso/libSQL endpoint instead (both required). |
 | `HRRDARR_BIND` | Listen address (default `127.0.0.1:8760`). |
-| `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host and network allow-lists (unset: disabled). |
+| `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host allowlist (installed UI defaults above) and trusted proxies (off by default). |
 | `HRRDARR_PROVIDER_KEY` | 64 hex characters (AES-256 key) used to encrypt provider, notification and list credentials. |
 | `HRRDARR_ALLOWED_SCRIPT_PATHS` | Exact executables Custom Script notifications may run; absent means none ([details](docs/host-api.md#custom-script-executable-allowlist)). |
 | `HRRDARR_API_ORIGIN` | Frontend development only: backend origin for the Vite proxy. |

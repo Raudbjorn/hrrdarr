@@ -18,10 +18,16 @@ startup configuration behavior is unchanged.
 | Variable | Default | Supported values |
 | --- | --- | --- |
 | `HRRDARR_BIND` | `127.0.0.1:8760` | IPv4 or bracketed IPv6 socket address with a u16 port; maximum 64 bytes. No hostname resolution. Port zero is supported for owned test listeners. |
-| `HRRDARR_ALLOWED_HOSTS` | Absent: filtering disabled | Comma-separated exact hostnames/IP literals. Explicit empty string or ordinary spaces also disables filtering. |
+| `HRRDARR_ALLOWED_HOSTS` | API only: filtering disabled. Installed loopback UI: bound address and localhost on the listener port. | Comma-separated exact hostnames/IP literals. An empty list uses the mode's default. |
 | `HRRDARR_TRUSTED_NETWORKS` | Absent: forwarding disabled | Comma-separated proxy-source IP addresses or CIDRs. Empty string or ordinary spaces disables forwarding; no implicit trusted ranges. |
 
-An absent or empty list preserves the existing permissive behavior: **when forwarding is also disabled, no
+For an installed loopback UI, an absent or empty host list accepts only the
+bound address and `localhost` on the actual listener port. A mutation with an
+`Origin` header must match the effective scheme and authority. Requests with
+multiple origins are refused. These restrictions apply to the API as well as
+the static bundle and do not authenticate a client.
+
+In API-only mode an absent or empty list preserves the existing permissive behavior: **when forwarding is also disabled, no
 application authority validation is applied**, including on otherwise malformed
 headers accepted by the HTTP server. The server's HTTP parser may still reject
 invalid wire syntax. Binding a public interface does not enable filtering.
