@@ -540,51 +540,65 @@ pub(super) struct QualityAssessment {
     pub highest_allowed: bool,
     pub revision_bypass: bool,
 }
+enum ImportTarget<'a> {
+    Owned(&'a crate::db::MediaTarget),
+    EpisodeSet(&'a [i64]),
+}
+
 async fn import_evidence(
     c: &Connection,
-    target: Option<&ReleaseTarget>,
-    root: Option<&str>,
+    destination: Option<(ImportTarget<'_>, &str)>,
     quality_id: i64,
     parsed: &parser::ParsedRelease,
     evidence: &crate::custom_formats::Evidence,
-    has_formats: bool,
     render_error: impl FnOnce(crate::naming::destination::RenderFailure) -> SearchError,
 ) -> Result<crate::custom_formats::Evidence> {
+    use crate::naming::destination::{
+        DestinationError, preview_episode_set_destination, resolve_owned_destination,
+    };
     // Keep the grabbed title and source facts intact. Only the filename changes at import.
-    let mut destination = evidence.clone();
-    if let (Some(ReleaseTarget::Movies { movie_id }), Some(root)) = (target, root)
-        && has_formats
-    {
-        use crate::naming::destination::{DestinationError, resolve_owned_destination};
-        let path = resolve_owned_destination(
-            c,
-            &crate::db::MediaTarget::Movie(*movie_id),
-            root,
-            evidence
-                .filename
-                .as_deref()
-                .ok_or(SearchError("invalid_scan_file"))?,
-            quality_id,
-            parsed
-                .revision
-                .as_ref()
-                .ok_or(SearchError("scan_facts_invalid"))?,
-            evidence.edition.as_deref(),
-            evidence,
-        )
-        .await
+    let mut updated = evidence.clone();
+    if let Some((target, root)) = destination {
+        let basename = evidence
+            .filename
+            .as_deref()
+            .ok_or(SearchError("invalid_scan_file"))?;
+        let revision = parsed
+            .revision
+            .as_ref()
+            .ok_or(SearchError("scan_facts_invalid"))?;
+        let path = match target {
+            ImportTarget::Owned(target) => {
+                resolve_owned_destination(
+                    c,
+                    target,
+                    root,
+                    basename,
+                    quality_id,
+                    revision,
+                    evidence.edition.as_deref(),
+                    evidence,
+                )
+                .await
+            }
+            ImportTarget::EpisodeSet(ids) => preview_episode_set_destination(
+                c, ids, root, basename, quality_id, revision, evidence,
+            )
+            .await
+            .map(|d| d.destination),
+        }
         .map_err(|e| match e {
             DestinationError::Db(error) => SearchError::from(error),
             DestinationError::Unavailable(_) => SearchError("release_storage_error"),
             DestinationError::Internal(_) => SearchError("scan_facts_invalid"),
             DestinationError::Render(failure) => render_error(failure),
         })?;
-        destination.filename = std::path::Path::new(&path)
+        updated.filename = std::path::Path::new(&path)
             .file_name()
             .and_then(|n| n.to_str())
             .map(str::to_owned);
     }
-    Ok(destination)
+    Ok(updated)
 }
 
 pub(super) async fn apply_quality(
@@ -597,7 +611,7 @@ pub(super) async fn apply_quality(
     parsed: &crate::search::parser::ParsedRelease,
     evidence: &crate::custom_formats::Evidence,
     original_language: Option<i64>,
-    import_root: Option<&str>,
+    import: Option<(&crate::db::MediaTarget, &str)>,
     search_context: SearchContext,
     now: i64,
     result: &mut ReleaseDecision,
@@ -648,12 +662,11 @@ pub(super) async fn apply_quality(
                         .map_err(|error| settings_error(error, "custom_format_catalog_invalid"))?;
                     let destination = import_evidence(
                         c,
-                        result.target.as_ref(),
-                        import_root,
+                        import.filter(|_| !formats.is_empty() && files.iter().any(Option::is_some))
+                            .map(|(target, root)| (ImportTarget::Owned(target), root)),
                         quality_id,
                         parsed,
                         evidence,
-                        !formats.is_empty() && files.iter().any(Option::is_some),
                         |failure| {
                             eprintln!("{}",serde_json::json!({"level":"ERROR","event":"naming_render_failed","field":failure.field,"error_class":failure.class}));
                             SearchError("naming_render_failed")
@@ -955,14 +968,20 @@ pub(super) async fn assess_downloaded_quality(
         .await
         .map_err(|e| SearchError(e.code()))?;
     let policy_fingerprint = facts_digest(&(&profile, &formats, &mode, original_language))?;
+    let movie;
+    let owner = match target {
+        ReleaseTarget::Tv { episode_ids, .. } => ImportTarget::EpisodeSet(episode_ids),
+        ReleaseTarget::Movies { movie_id } => {
+            movie = crate::db::MediaTarget::Movie(*movie_id);
+            ImportTarget::Owned(&movie)
+        }
+    };
     let destination = import_evidence(
         c,
-        Some(target),
-        Some(root),
+        (!formats.is_empty()).then_some((owner, root)),
         quality_id,
         parsed,
         evidence,
-        !formats.is_empty(),
         |failure| SearchError(failure.class),
     )
     .await?;

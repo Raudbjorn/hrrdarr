@@ -322,7 +322,7 @@ async fn evaluate_bound(
         &parsed,
         &evidence,
         original,
-        Some(&root),
+        Some((target, &root)),
         context,
         chrono::Utc::now().timestamp(),
         &mut result,

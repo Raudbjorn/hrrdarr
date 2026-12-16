@@ -364,11 +364,34 @@ pub(crate) async fn resolve_episode_set_destination(
     revision: &crate::media_files::FileRevision,
     evidence: &crate::custom_formats::Evidence,
 ) -> Result<EpisodeSetDestination, DestinationError> {
-    use render::{EpisodeMemberNamingFacts, EpisodeSetNamingFacts, MultiEpisodeStyle};
-    let fail = |class| scan_failure(TemplateField::StandardEpisode, class);
     if c.is_autocommit() {
         return Err(internal("episode_set_requires_snapshot"));
     }
+    preview_episode_set_destination(
+        c,
+        episode_ids,
+        root,
+        basename,
+        quality_id,
+        revision,
+        evidence,
+    )
+    .await
+}
+
+/// Preflight can warm the filename score outside a transaction. Admission always
+/// re-renders the complete set from the transaction snapshot.
+pub(crate) async fn preview_episode_set_destination(
+    c: &Connection,
+    episode_ids: &[i64],
+    root: &str,
+    basename: &str,
+    quality_id: i64,
+    revision: &crate::media_files::FileRevision,
+    evidence: &crate::custom_formats::Evidence,
+) -> Result<EpisodeSetDestination, DestinationError> {
+    use render::{EpisodeMemberNamingFacts, EpisodeSetNamingFacts, MultiEpisodeStyle};
+    let fail = |class| scan_failure(TemplateField::StandardEpisode, class);
     validated_basename(root, basename)?;
     if episode_ids.is_empty()
         || episode_ids.len() > render::MAX_EPISODE_MEMBERS
