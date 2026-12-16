@@ -141,7 +141,8 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         let state = match text(stats, "state")?.to_ascii_lowercase().as_str() {
             "error" | "invalid" => RawState::Error,
             "initializing" => RawState::Metadata,
-            "live" | "paused" if finished => RawState::Seeding,
+            "live" if finished => RawState::Seeding,
+            "paused" if finished => RawState::Paused,
             "paused" if size == downloaded && size > 0 => RawState::Checking,
             "paused" => RawState::Paused,
             "live" => RawState::Downloading,

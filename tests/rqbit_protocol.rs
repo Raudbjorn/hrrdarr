@@ -22,6 +22,7 @@ use uuid::Uuid;
 struct Fixture {
     torrents: Vec<Value>,
     changed_detail: bool,
+    ignore_start: bool,
     removals: Vec<String>,
     version: String,
 }
@@ -64,8 +65,16 @@ async fn version_paths_and_removal_are_checked_for_both_domains() {
                     } else {
                         assert_eq!(method, Method::POST);
                         let (hash, verb) = action.split_once('/').unwrap();
-                        state.removals.push(verb.to_owned());
-                        state.torrents.retain(|t| t["info_hash"] != hash);
+                        match verb {
+                            "pause" => state.torrents[0]["stats"]["state"] = json!("paused"),
+                            "start" if state.ignore_start => {}
+                            "start" => state.torrents[0]["stats"]["state"] = json!("live"),
+                            "forget" | "delete" => {
+                                state.removals.push(verb.to_owned());
+                                state.torrents.retain(|t| t["info_hash"] != hash);
+                            }
+                            _ => panic!("unexpected RQBit action"),
+                        }
                         Json(json!({}))
                     }
                 }
@@ -143,6 +152,20 @@ async fn version_paths_and_removal_are_checked_for_both_domains() {
         let page = refresh_pages(&op, &config, None, domain).await.unwrap();
         assert_eq!(page.len(), 1);
         assert!(page[0].completed);
+        // A finished torrent remains importable while paused, but a no-op resume must fail.
+        control(&op, &config, None, &target, &hash, Control::Pause)
+            .await
+            .unwrap();
+        assert!(refresh_pages(&op, &config, None, domain).await.unwrap()[0].completed);
+        state.lock().unwrap().ignore_start = true;
+        assert_eq!(
+            control(&op, &config, None, &target, &hash, Control::Resume).await,
+            Err(QbitError::MutationUnknown)
+        );
+        state.lock().unwrap().ignore_start = false;
+        control(&op, &config, None, &target, &hash, Control::Resume)
+            .await
+            .unwrap();
         assert_eq!(
             control(
                 &op,
