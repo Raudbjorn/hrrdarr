@@ -327,6 +327,94 @@ pub fn report(request: Option<Instant>) -> String {
     )
 }
 
+fn wait_for_record(shared: &Shared, event: &str) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(record) = shared
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|record| record.contains(event))
+            .cloned()
+        {
+            return serde_json::from_str(&record).expect("watchdog record must be JSON");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "watchdog did not record {event} within the deadline"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn busy_runtime_work_is_reported_separately_from_client_time() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let _watchdog = Watchdog::start();
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let until = Instant::now() + Duration::from_millis(1_500);
+        while Instant::now() < until {
+            std::hint::spin_loop();
+        }
+
+        let shared = current().expect("watchdog state");
+        let value = wait_for_record(&shared, "\"event\":\"executor_stall\"");
+        assert!(
+            value["on_cpu_ms"].as_u64().unwrap_or_default() > 0,
+            "executor work must report on-CPU time: {value}"
+        );
+        assert!(
+            value["runqueue_wait_ms"].is_number(),
+            "executor work must report scheduler wait separately: {value}"
+        );
+
+        note_client_call("GET /api/v1/rss/candidates", Duration::from_millis(1_200));
+        assert_eq!(
+            shared.max_handler_ms.load(Ordering::Acquire),
+            0,
+            "client timing must not be reported as handler time"
+        );
+        assert_eq!(shared.max_client_ms.load(Ordering::Acquire), 1_200);
+        assert!(
+            shared
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|record| record.contains("\"event\":\"slow_client_call\""))
+        );
+    });
+}
+
+#[test]
+fn blocked_runtime_work_is_reported_without_executor_cpu_time() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let _watchdog = Watchdog::start();
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::thread::sleep(Duration::from_millis(1_500));
+
+        let shared = current().expect("watchdog state");
+        let value = wait_for_record(&shared, "\"event\":\"executor_stall\"");
+        assert!(
+            value["on_cpu_ms"].as_u64().unwrap_or(u64::MAX) < 200,
+            "kernel wait must not look like executor work: {value}"
+        );
+    });
+}
+
 #[test]
 fn handler_timing_excludes_the_previous_poll() {
     let now = Instant::now();

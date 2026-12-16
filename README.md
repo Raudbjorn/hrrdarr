@@ -249,8 +249,11 @@ Not run in CI: the `#[ignore]`d Rust tests (two real case-insensitive filesystem
 need `tests/support/with-casefold-dir.sh`, which requires tmpfs casefold on Linux 6.13 or later
 in an unprivileged user namespace; one manual browser fixture) and the opt-in Playwright scripts
 `frontend/tests/*-browser.mjs`. Each Rust group reports ignored tests from its test output.
-Known failing or timing-sensitive tests (for example #39, #40, #41, #60) are not skipped, so
-their failures stay visible in the checks.
+Known failing or timing-sensitive tests (for example #39, #40, #41) are not skipped, so
+their failures stay visible in the checks. Aria2's lost-response timeout remains tracked in
+[#60](https://github.com/Raudbjorn/hrrdarr/issues/60); the serialized fixture and watchdog
+diagnostics explain future failures but do not by themselves establish that historical stalls
+are impossible.
 
 ## Repository layout
 
