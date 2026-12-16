@@ -2892,10 +2892,24 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         providers::{CredentialKey, router_with_refresh},
     };
     use std::sync::Arc;
+    async fn generation(c: &Connection, scope: &str, key: &str) -> i64 {
+        count(
+            c,
+            &format!(
+                "SELECT generation FROM health_checks WHERE scope='{scope}' AND check_key='{key}'"
+            ),
+        )
+        .await
+    }
+
     let (scratch, db, c) = fixture_all().await;
     let db = Arc::new(db);
     let key = CredentialKey::from_hex(&"a1".repeat(32)).unwrap();
     let (_, client) = router_with_refresh(db.clone(), Some(Arc::new(key)));
+    let lists = crate::import_lists::store::Store {
+        db: db.clone(),
+        key: None,
+    };
     backoff_provider(&c).await;
     for (scope, endpoint) in [
         (HealthScope::Tv, "http://example.invalid/Torznab/All/API"),
@@ -2940,6 +2954,25 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         )
         .await
         .unwrap();
+        // A change to one list must fence an earlier observation only in its domain.
+        let peer = if media == "tv" { "movies" } else { "tv" };
+        let other = generation(&c, peer, "import_list_root").await;
+        let before = generation(&c, media, "import_list_root").await;
+        let mut draft: crate::import_lists::model::ImportListInput =
+            serde_json::from_value(serde_json::json!({
+                "name":"scoped","implementation":"custom","enabled":false,"media_type":media,
+                "settings":{"url":"https://example.invalid/list"}
+            }))
+            .unwrap();
+        let created = lists.create(&draft).await.unwrap();
+        assert_eq!(generation(&c, media, "import_list_root").await, before + 1);
+        draft.revision = Some(created.revision);
+        draft.root_folder_id = Some(c.last_insert_rowid());
+        lists.update(&created.id.to_string(), &draft).await.unwrap();
+        assert_eq!(generation(&c, media, "import_list_root").await, before + 2);
+        lists.delete(&created.id.to_string()).await.unwrap();
+        assert_eq!(generation(&c, media, "import_list_root").await, before + 3);
+        assert_eq!(generation(&c, peer, "import_list_root").await, other);
         let check = HealthIdentity {
             scope,
             check_key: "import_list_root".into(),
@@ -2963,7 +2996,9 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
     }
     let store = client.notification_store();
     let mut input:NotificationInput=serde_json::from_value(serde_json::json!({"name":"fixture","implementation":"slack","movies":{"triggers":{"on_grab":true}},"secrets":{"webhook_url":"https://discord.invalid/private-path"}})).unwrap();
+    let before = generation(&c, "movies", "slack_url").await;
     let target = store.create(&input).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 1);
     let check = HealthIdentity {
         scope: HealthScope::Movies,
         check_key: "slack_url".into(),
@@ -2979,11 +3014,28 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         "webhook_url".to_owned(),
         Some("https://example.invalid/Discord".into()),
     );
-    store.update(&target.id.to_string(), &input).await.unwrap();
+    let corrected = store.update(&target.id.to_string(), &input).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 2);
     assert!(
         discovery::evaluate(&db, &client, &check)
             .await
             .unwrap()
             .is_none()
     );
+    // Removing movie scope needs the pre-edit scopes. A TV-only deletion must not
+    // supersede a movie observation, while deleting a movie destination must.
+    input.revision = Some(corrected.revision);
+    input.tv =
+        Some(serde_json::from_value(serde_json::json!({"triggers":{"on_grab":true}})).unwrap());
+    let movies = input.movies.take();
+    store.update(&target.id.to_string(), &input).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 3);
+    store.delete(&target.id.to_string()).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 3);
+    input.revision = None;
+    input.movies = movies;
+    let target = store.create(&input).await.unwrap();
+    store.delete(&target.id.to_string()).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 5);
+    assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE check_key IN ('import_list_root','slack_url') AND (pending_reasons & 8)!=0 AND due_at IS NOT NULL").await,3);
 }

@@ -60,6 +60,15 @@ impl IntoResponse for ApiError {
             .into_response()
     }
 }
+impl From<crate::health::Error> for ApiError {
+    fn from(e: crate::health::Error) -> Self {
+        Self::new(
+            e.0,
+            e.1,
+            "Could not schedule the health check. No changes were saved.",
+        )
+    }
+}
 impl From<libsql::Error> for ApiError {
     fn from(error: libsql::Error) -> Self {
         // Only the variant is logged: driver text can embed SQL values.

@@ -443,6 +443,7 @@ impl Store {
         )
         .await?;
         write_tags(&tx, &id, &v).await?;
+        crate::health::import_list_changed(&tx, v.media).await?;
         tx.commit().await?;
         read(&c, &id).await?.ok_or_else(ApiError::not_found)
     }
@@ -538,6 +539,7 @@ impl Store {
         tx.execute("DELETE FROM import_list_tags WHERE list_id=?", [id.clone()])
             .await?;
         write_tags(&tx, &id, &v).await?;
+        crate::health::import_list_changed(&tx, v.media).await?;
         tx.commit().await?;
         read(&c, &id).await?.ok_or_else(ApiError::not_found)
     }
@@ -545,12 +547,24 @@ impl Store {
     pub async fn delete(&self, id: &str) -> Result<()> {
         let id = parse_id(id)?.to_string();
         let c = self.db.connect().await?;
-        let n = c
-            .execute("DELETE FROM import_lists WHERE id=?", [id])
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        if n == 0 {
-            return Err(ApiError::not_found());
-        }
+        let row = tx
+            .query(
+                "SELECT media_type FROM import_lists WHERE id=?",
+                [id.clone()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(ApiError::not_found)?;
+        let media =
+            MediaDomain::parse(&row.get::<String>(0)?).map_err(|_| ApiError::not_found())?;
+        tx.execute("DELETE FROM import_lists WHERE id=?", [id])
+            .await?;
+        crate::health::import_list_changed(&tx, media).await?;
+        tx.commit().await?;
         Ok(())
     }
 

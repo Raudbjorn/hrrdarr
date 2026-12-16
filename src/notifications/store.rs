@@ -351,6 +351,9 @@ impl Store {
         )
         .await?;
         write_scopes(&tx, &id, &v).await?;
+        if v.implementation == "slack" && v.movies.is_some() {
+            crate::health::movie_slack_changed(&tx).await?;
+        }
         tx.commit().await?;
         read(&c, &id).await?.ok_or_else(ApiError::not_found)
     }
@@ -435,6 +438,10 @@ impl Store {
             ],
         )
         .await?;
+        // Scope removal must invalidate the previous movie observation, too.
+        if v.implementation == "slack" && (v.movies.is_some() || movie_slack(&tx, &id).await?) {
+            crate::health::movie_slack_changed(&tx).await?;
+        }
         tx.execute(
             "DELETE FROM notification_scopes WHERE notification_id=?",
             [id.clone()],
@@ -448,12 +455,20 @@ impl Store {
     pub async fn delete(&self, id: &str) -> Result<()> {
         let id = parse_id(id)?.to_string();
         let c = self.db.connect().await?;
-        let n = c
-            .execute("DELETE FROM notifications WHERE id=?", [id])
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        if n == 0 {
+        if movie_slack(&tx, &id).await? {
+            crate::health::movie_slack_changed(&tx).await?;
+        }
+        if tx
+            .execute("DELETE FROM notifications WHERE id=?", [id])
+            .await?
+            == 0
+        {
             return Err(ApiError::not_found());
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -547,6 +562,11 @@ fn name_conflict() -> ApiError {
         "notification_name_conflict",
         "A notification with this name already exists",
     )
+}
+
+async fn movie_slack(c: &Connection, id: &str) -> Result<bool> {
+    Ok(scalar(c, "SELECT EXISTS(SELECT 1 FROM notifications n JOIN notification_scopes s ON s.notification_id=n.id
+        WHERE n.id=? AND n.implementation='slack' AND s.media_type='movies')", [id]).await? != 0)
 }
 
 async fn scalar(c: &Connection, sql: &str, p: impl libsql::params::IntoParams) -> Result<i64> {
