@@ -213,7 +213,30 @@ pub(crate) fn settings_fingerprint(settings: &ProviderSettings) -> Result<String
     let stripped = settings
         .without_label_tags()
         .ok_or(QbitError::ScopeConflict)?;
-    let bytes = serde_json::to_vec(&stripped).map_err(|_| QbitError::InvalidRequest)?;
+    // Pending pre-0116 submissions hashed these fields in declaration order.
+    #[derive(Serialize)]
+    #[serde(tag = "implementation", rename = "tribler")]
+    struct LegacyTribler {
+        endpoint: String,
+        tv: Option<TorrentLabelScope>,
+        movies: Option<TorrentLabelScope>,
+    }
+    let bytes = match stripped {
+        ProviderSettings::Tribler {
+            endpoint,
+            anonymity_level: 1,
+            safe_seeding: true,
+            directory: None,
+            tv,
+            movies,
+        } => serde_json::to_vec(&LegacyTribler {
+            endpoint,
+            tv,
+            movies,
+        }),
+        _ => serde_json::to_vec(&stripped),
+    }
+    .map_err(|_| QbitError::InvalidRequest)?;
     Ok(digest_hex(&ring::digest::SHA256, &bytes))
 }
 fn same_label(a: &str, b: &str) -> bool {
@@ -855,11 +878,20 @@ macro_rules! with_wire {
                 )?;
                 $body
             }
-            ProviderSettings::Tribler { endpoint, .. } => {
+            ProviderSettings::Tribler {
+                endpoint,
+                anonymity_level,
+                safe_seeding,
+                directory,
+                ..
+            } => {
                 let mut $wire = $crate::providers::tribler::TriblerWire::new(
                     $operation,
                     endpoint,
                     $credentials,
+                    *anonymity_level,
+                    *safe_seeding,
+                    directory.as_deref(),
                 )?;
                 $body
             }
@@ -988,6 +1020,36 @@ pub async fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tribler_pre_upgrade_receipts_accept_only_unchanged_submission_settings() {
+        // These are the tag-free bytes hashed before migration 0116 added the three options.
+        let legacy = br#"{"implementation":"tribler","endpoint":"http://127.0.0.1:1/","tv":{"category":"tribler","recent_priority":"last","older_priority":"last","add_paused":false},"movies":null}"#;
+        let identity = SubmissionIdentity::tokenized(
+            MediaTarget::Episode(7),
+            "a".repeat(40),
+            digest_hex(&ring::digest::SHA256, legacy),
+            "b".repeat(64),
+        );
+        let settings: ProviderSettings = serde_json::from_slice(legacy).unwrap();
+        validate_identity(&identity, &settings).unwrap();
+
+        for (key, value) in [
+            ("anonymity_level", serde_json::json!(2)),
+            ("safe_seeding", serde_json::json!(false)),
+            ("directory", serde_json::json!("/other")),
+        ] {
+            let mut changed = serde_json::to_value(&settings).unwrap();
+            changed[key] = value;
+            let config = serde_json::from_value(changed).unwrap();
+            assert!(
+                matches!(
+                    validate_identity(&identity, &config),
+                    Err(QbitError::ScopeConflict)
+                ),
+                "{key}"
+            );
+        }
+    }
     #[test]
     fn hashes_and_roots_are_strict() {
         assert!(valid_hash(&"a".repeat(40)));

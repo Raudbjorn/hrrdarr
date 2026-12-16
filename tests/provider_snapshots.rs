@@ -1207,3 +1207,45 @@ async fn blackhole_snapshot_preserves_exact_scoped_paths_without_activating_them
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn tribler_snapshot_preserves_privacy_and_remaps_tv_preference() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"ab".repeat(32)).unwrap();
+    for (label, fields, expected) in [
+        (
+            "category",
+            r#""tvCategory":"series""#,
+            "s.category='series' AND t.directory IS NULL AND t.safe_seeding=1 AND t.anonymity_level=1",
+        ),
+        (
+            "directory",
+            r#""tvDirectory":"/media/tv","anonymityLevel":2,"safeSeeding":false"#,
+            "s.category='tribler' AND t.directory='/media/tv' AND t.safe_seeding=0 AND t.anonymity_level=2",
+        ),
+    ] {
+        let path = scratch.0.join(format!("tribler-{label}.db"));
+        fixture(&path, Application::Sonarr, false).await;
+        let sql = format!(
+            r#"ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 0; UPDATE Indexers SET DownloadClientId=1 WHERE Implementation='Torznab'; UPDATE DownloadClients SET Implementation='TriblerDownloadClient',ConfigContract='TriblerDownloadSettings',Settings='{{"host":"daemon.example","apiKey":"PRIVATE_TRIBLER_KEY",{fields}}}'"#
+        );
+        let source = edit(&path, &sql).await;
+        let db = destination(&scratch.0.join(format!("destination-{label}.db"))).await;
+        for _ in 0..2 {
+            let report = snapshots::import_with_providers(
+                &db,
+                Application::Sonarr,
+                source.clone(),
+                false,
+                Some(&key),
+            )
+            .await?;
+            assert!(report.applied && report.provider_conflicts.is_empty());
+            assert!(!serde_json::to_string(&report)?.contains("PRIVATE_TRIBLER_KEY"));
+        }
+        let c = db.connect().await?;
+        assert_eq!(scalar(&c,&format!("SELECT count(*) FROM providers p JOIN provider_scopes s ON s.provider_id=p.id JOIN tribler_settings t ON t.provider_id=p.id JOIN provider_scopes i ON i.download_client_id=p.id WHERE i.implementation='torznab' AND s.media_type='tv' AND p.implementation='tribler' AND p.enabled=0 AND typeof(p.credentials)='blob' AND {expected}")).await,1);
+    }
+    Ok(())
+}

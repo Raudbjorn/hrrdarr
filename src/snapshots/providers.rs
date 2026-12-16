@@ -159,18 +159,21 @@ pub(super) fn read(
                 return Err(ImportError("duplicate source provider identity"));
             }
             let implementation = text(row, "Implementation")?;
-            if !matches!(
-                (table_name, implementation),
-                ("Indexers", "Torznab" | "Newznab")
-                    | (
-                        "DownloadClients",
-                        "QBittorrent"
-                            | "NzbVortex"
-                            | "Hadouken"
-                            | "TorrentBlackhole"
-                            | "UsenetBlackhole"
-                    )
-            ) {
+            if (!tv && implementation == "TriblerDownloadClient")
+                || !matches!(
+                    (table_name, implementation),
+                    ("Indexers", "Torznab" | "Newznab")
+                        | (
+                            "DownloadClients",
+                            "QBittorrent"
+                                | "NzbVortex"
+                                | "Hadouken"
+                                | "TriblerDownloadClient"
+                                | "TorrentBlackhole"
+                                | "UsenetBlackhole"
+                        )
+                )
+            {
                 unsupported.push(Unsupported {
                     table: table_name.into(),
                     rows: 1,
@@ -191,6 +194,7 @@ pub(super) fn read(
                 "Newznab" => "NewznabSettings",
                 "NzbVortex" => "NzbVortexSettings",
                 "Hadouken" => "HadoukenSettings",
+                "TriblerDownloadClient" => "TriblerDownloadSettings",
                 "TorrentBlackhole" => "TorrentBlackholeSettings",
                 "UsenetBlackhole" => "UsenetBlackholeSettings",
                 _ => "QBittorrentSettings",
@@ -404,7 +408,19 @@ pub(super) fn read(
             } else {
                 let vortex = implementation == "NzbVortex";
                 let hadouken = implementation == "Hadouken";
-                if hadouken {
+                let tribler = implementation == "TriblerDownloadClient";
+                if tribler {
+                    used.extend([
+                        "host",
+                        "port",
+                        "urlBase",
+                        "useSsl",
+                        "tvCategory",
+                        "tvDirectory",
+                        "safeSeeding",
+                        "anonymityLevel",
+                    ]);
+                } else if hadouken {
                     used = vec![
                         "host", "port", "urlBase", "useSsl", "category", "username", "password",
                     ];
@@ -437,6 +453,8 @@ pub(super) fn read(
                     "port",
                     if vortex {
                         4321
+                    } else if tribler {
+                        20100
                     } else if hadouken {
                         7070
                     } else {
@@ -469,7 +487,47 @@ pub(super) fn read(
                     }
                 );
                 let url = endpoint(&base, string(settings, "urlBase")?.unwrap_or(""))?;
-                if hadouken {
+                if tribler {
+                    let directory = nonempty(string(settings, "tvDirectory")?);
+                    let category = nonempty(string(settings, "tvCategory")?);
+                    if category.is_none() && directory.is_none() {
+                        // A daemon-wide watch cannot establish ownership of TV downloads.
+                        unsupported.push(Unsupported {
+                            table: table_name.into(),
+                            rows: 1,
+                            columns: vec!["Settings (unscoped Tribler)".into()],
+                        });
+                        continue;
+                    }
+                    if category.is_some() && directory.is_some() {
+                        return Err(INVALID);
+                    }
+                    let anonymity_level = i32::try_from(number(settings, "anonymityLevel", 1)?)
+                        .ok()
+                        .filter(|h| *h >= 0)
+                        .ok_or(INVALID)?;
+                    let safe_seeding =
+                        !settings.contains_key("safeSeeding") || flag(settings, "safeSeeding")?;
+                    let scope = crate::providers::TorrentLabelScope {
+                        category: category.unwrap_or_else(|| "tribler".into()),
+                        recent_priority: Default::default(),
+                        older_priority: Default::default(),
+                        add_paused: false,
+                        tags: Some(client_tags(row)?),
+                    };
+                    let api_key = nonempty(string(settings, "apiKey")?).ok_or(INVALID)?;
+                    (
+                        ProviderSettings::Tribler {
+                            endpoint: url,
+                            tv: Some(scope),
+                            movies: None,
+                            anonymity_level,
+                            safe_seeding,
+                            directory,
+                        },
+                        Some(Credentials::ApiKey { api_key }),
+                    )
+                } else if hadouken {
                     let scope = crate::providers::TorrentLabelScope {
                         category: string(settings, "category")?
                             .unwrap_or(if tv { "sonarr-tv" } else { "radarr" })
@@ -669,7 +727,7 @@ pub(super) async fn write(
     {
         let download_client_id = if let Some(source_id) = record.download_client_source_id {
             let mapped = if reconciled_clients.contains(&source_id) {
-                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex','hadouken') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
+                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex','hadouken','tribler') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
             } else {
                 None
             };
@@ -700,7 +758,8 @@ pub(super) async fn write(
             ProviderSettings::Qbittorrent { tv, movies, .. } => {
                 Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
             }
-            ProviderSettings::Hadouken { tv, movies, .. } => {
+            ProviderSettings::Hadouken { tv, movies, .. }
+            | ProviderSettings::Tribler { tv, movies, .. } => {
                 Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
             }
             ProviderSettings::TorrentBlackhole { tv, movies, .. }
