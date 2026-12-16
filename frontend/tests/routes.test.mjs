@@ -23,6 +23,15 @@ test('every view round-trips and has a unique path',()=>{
   assert.equal(hashFor('library'),'#/');
 });
 
+test('an import root needs a library and a positive safe folder ID',()=>{
+  for(const domain of ['tv','movies']) {
+    assert.deepEqual(parseHash(`#/add/import/${domain}/7`),{kind:'import-root',domain,id:7});
+  }
+  for(const path of ['7','radio/7','tv/0','movies/01','movies/9007199254740992','tv%2F7','tv/7/8']) {
+    assert.equal(parseHash('#/add/import/'+path).kind,'not-found',path);
+  }
+});
+
 test('wanted routes use the reference paths',()=>{
   assert.deepEqual(parseHash('#/wanted/missing'),{kind:'view',view:'wanted-missing'});
   assert.deepEqual(parseHash('#/wanted/cutoffunmet'),{kind:'view',view:'wanted-cutoff'});

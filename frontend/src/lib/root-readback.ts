@@ -6,7 +6,7 @@ function normalized(input: string) {
   return input.replace(/\/{2,}/g, '/').replace(/\/$/, '');
 }
 
-function validRoot(root: RootFolder, domain: MediaDomain) {
+export function validRoot(root: RootFolder, domain: MediaDomain) {
   return (
     root?.media_type === domain &&
     Number.isSafeInteger(root.id) &&

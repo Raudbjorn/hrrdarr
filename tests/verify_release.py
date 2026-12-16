@@ -34,6 +34,7 @@ INSTALLED = [
     ("bundle", "npm --prefix frontend run build"),
     ("debug", "cargo build --locked --bin hrrdarr"),
     ("session", "npm --prefix frontend run browser:installed"),
+    ("navigation", "node frontend/tests/installed-navigation-browser.mjs"),
     ("manual-movie", "node frontend/tests/installed-automation-browser.mjs"),
     ("manual-tv", "node frontend/tests/installed-automation-browser.mjs --manual-tv"),
 ]
@@ -46,7 +47,16 @@ RELEASE = [
     ("rust", "cargo test --locked --no-fail-fast"),
     ("release", "cargo build --locked --release --bin hrrdarr"),
     ("release-session", "npm --prefix frontend run browser:installed"),
+    ("release-navigation", "node frontend/tests/installed-navigation-browser.mjs"),
 ]
+
+
+def installed_profile(name: str) -> str | None:
+    if name in {"release-session", "release-navigation"}:
+        return "release"
+    if name in {"session", "navigation", "manual-tv", "manual-movie"}:
+        return "debug"
+    return None
 
 
 def digest(path: Path) -> str:
@@ -239,11 +249,10 @@ def verify(mode: str, destination: Path) -> int:
         env["CARGO_TARGET_DIR"] = str(target)
         for name, command in INSTALLED + (RELEASE if mode == "full" else []):
             print(name, command, flush=True)
-            profile = "release" if name == "release-session" else "debug"
             log = destination / f"{name}.log"
             start = time.monotonic()
             step_env = env.copy()
-            if name in {"session", "manual-tv", "manual-movie", "release-session"}:
+            if profile := installed_profile(name):
                 step_env["HRRDARR_TEST_BINARY"] = str(target / profile / TARGET)
             code = run(
                 command.split(),
