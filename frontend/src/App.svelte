@@ -18,6 +18,7 @@
   import { createMetadataCommand, type Result as UiResult } from './lib/api';
   import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
   import SystemDiagnostics from './lib/SystemDiagnostics.svelte';
+  import MovieDiscovery from './lib/MovieDiscovery.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
   import EpisodePreset from './lib/EpisodePreset.svelte';
@@ -83,7 +84,7 @@
     events:'System events',logs:'Application logs','update-logs':'Update logs',updates:'Updates',
     statistics:'Statistics',
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
-    'import-existing':'Import existing', calendar:'Calendar', collections:'Collections',
+    'import-existing':'Import existing', calendar:'Calendar', collections:'Collections', discover:'Discover movies',
     'wanted-missing':'Missing', 'wanted-cutoff':'Cutoff unmet', activity:'Queue',
     blocklist:'Blocklist', history:'History', status:'System status', health:'Health', backup:'Backup', rss:'RSS'
   };
@@ -608,6 +609,7 @@
   {#if view === 'calendar'}<CalendarPanel />{/if}
   {#if uiVisited}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
+  {#if view === 'discover'}<MovieDiscovery />{/if}
   {#if view === 'collections'}<CollectionsPanel />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}

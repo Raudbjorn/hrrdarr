@@ -2,7 +2,7 @@
 import type { MediaDomain } from './api.generated';
 export type ViewId =
   | 'events' | 'logs' | 'update-logs' | 'updates'
-  | 'statistics' | 'ui' | 'status'
+  | 'discover' | 'statistics' | 'ui' | 'status'
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
   | 'wanted-missing' | 'wanted-cutoff' | 'calendar' | 'collections' | 'autotagging' | 'notifications' | 'metadata' | 'import-lists' | 'backup';
@@ -53,6 +53,7 @@ export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   metadata: '/settings/metadata',
   'import-lists': '/settings/lists',
   'import-existing': '/add/import',
+  discover: '/add/discover',
 };
 
 export const VIEW_IDS = Object.keys(VIEW_PATHS) as ViewId[];

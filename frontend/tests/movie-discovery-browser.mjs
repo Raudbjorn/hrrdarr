@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import {launchChromium} from './playwright.mjs';
+
+// UI-only fixture. The library API integration test uses real snapshots and writes.
+const origin=process.env.UI_URL;
+assert.equal(new URL(origin).hostname,'127.0.0.1');
+const browser=await launchChromium();
+try {
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const defaults={layout:'table',sort:'title',descending:false,limit:25,filters:[]};
+  const errors=[],writes=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const movies=[1,2,3].map(tmdb_id=>({tmdb_id,title:'Movie '+tmdb_id,year:2000+tmdb_id}));
+  let current=movies;
+  let stale=true;
+  await page.route('**/api/**',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    const send=items=>route.fulfill({json:{items,total:items.length,limit:25,offset:0}});
+    switch(url.pathname){
+      case '/api/v1/config/ui':
+        return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:defaults,movies:defaults}}});
+      case '/api/v1/tv/series':return send([]);
+      case '/api/v1/movies/root-folders':return send([{id:8,media_type:'movies',path:'/films'}]);
+      case '/api/v1/movies/quality-profiles':return send([{id:9,name:'HD'}]);
+      case '/api/v1/movies/discover':{
+        if(request.method()==='GET'){
+          const q=url.searchParams.get('q')??'';
+          return send(current.filter(m=>m.title.includes(q)).map(m=>({...m,folder:m.title+' ('+m.year+')',list_count:2,imdb_id:null})));
+        }
+        const body=request.postDataJSON();
+        writes.push(body);
+        if(stale)return route.fulfill({status:409,json:{error:{message:'Movie selection changed.'}}});
+        const ids=body.movies.map(m=>m.tmdb_id);
+        current=current.filter(m=>!ids.includes(m.tmdb_id));
+        return route.fulfill({json:{added:body.action==='add'?[20,21]:[],excluded:body.action==='exclude'?ids:[]}});
+      }
+      default:return route.fulfill({status:404,json:{}});
+    }
+  });
+  await page.goto(origin+'/#/add/discover');
+  const button=name=>page.getByRole('button',{name,exact:true});
+  await page.getByRole('heading',{name:'Discover movies'}).waitFor();
+  await page.getByRole('searchbox',{name:'Movie title'}).fill('Movie 1');
+  await button('Filter movies').click();
+  await page.getByText(/1 available/).waitFor();
+  await button('Select this page').click();
+  assert.equal(await button('Add selected movies').isDisabled(),true);
+  page.once('dialog',dialog=>dialog.accept());
+  await button('Exclude selected movies').click();
+  await page.getByText(/Movie selection changed/).waitFor();
+  assert.equal(await button('Exclude selected movies').count(),0);
+  stale=false;
+  await page.getByRole('searchbox',{name:'Movie title'}).fill('');
+  await button('Filter movies').click();
+  await page.getByText(/3 available/).waitFor();
+  for(const id of [1,2])await page.getByRole('checkbox',{name:new RegExp('Movie '+id)}).check();
+  await page.getByRole('combobox',{name:'Movie root'}).selectOption({label:'/films'});
+  await page.getByRole('combobox',{name:'Movie profile'}).selectOption({label:'HD'});
+  await page.getByRole('combobox',{name:'Minimum availability'}).selectOption('announced');
+  await page.getByText('/films/Movie 1 (2001)').waitFor();
+  await button('Add selected movies').click();
+  await page.getByText('Added 2 movies to the library.').waitFor();
+  assert.deepEqual(writes[1],{action:'add',movies:movies.slice(0,2),quality_profile_id:9,root_folder_id:8,minimum_availability:'announced',monitored:true});
+  await page.getByText(/1 available/).waitFor();
+  await button('Select this page').click();
+  page.once('dialog',dialog=>dialog.accept());
+  await button('Exclude selected movies').click();
+  await page.getByText(/No new movies/).waitFor();
+  assert.deepEqual(writes[2],{action:'exclude',movies:movies.slice(2)});
+  assert.deepEqual(errors,[]);
+} finally {await browser.close();}
+
+// Run this second pass only with the isolated library_ui_fixture manifest.
+// Its Custom list and metadata servers are both loopback fixtures.
+if (process.env.UI_FIXTURE_JSON) {
+  const fixture=JSON.parse(process.env.UI_FIXTURE_JSON);
+  for (const url of [fixture.api,fixture.list_origin]) {
+    assert.equal(new URL(url).hostname,'127.0.0.1');
+  }
+  assert.ok(fixture.movie_path.startsWith(fixture.scratch+'/'));
+  const live=await launchChromium();
+  try {
+    const page=await live.newPage();
+    page.setDefaultTimeout(20000);
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    const api=async(method,path,data,status=200)=>{
+      const response=await page.request[method](origin+'/api/v1/'+path,{data,timeout:20000});
+      assert.equal(response.status(),status,method+' '+path+' returned '+response.status());
+      return response.json();
+    };
+    const profile=await api('post','movies/quality-profiles',{
+      name:'Discovery HD',items:[{kind:'quality',quality_id:4,allowed:true},{kind:'quality',quality_id:3,allowed:true}]
+    },201);
+    const roots=await api('get','movies/root-folders?limit=50');
+    const root=roots.items.find(r=>r.path===fixture.movie_path)
+      ?? await api('post','movies/root-folders',{path:fixture.movie_path},201);
+    const list=await api('post','importlist',{
+      name:'Snapshot',implementation:'custom',media_type:'movies',enable_automatic_add:false,
+      quality_profile_id:profile.id,root_folder_id:root.id,settings:{url:fixture.list_origin+'/feed/movies'}
+    },201);
+    await api('post','importlist/'+list.id+'/sync',undefined,202);
+    const deadline=Date.now()+30000;
+    let candidates;
+    do {
+      candidates=await api('get','movies/discover');
+      if (candidates.total===2) break;
+      await page.waitForTimeout(250);
+    } while(Date.now()<deadline);
+    assert.deepEqual(candidates.items.map(m=>m.tmdb_id),[202,203]);
+    await page.goto(origin+'/#/add/discover');
+    const button=name=>page.getByRole('button',{name,exact:true});
+    await page.getByRole('checkbox',{name:/Search movie 202/}).check();
+    await page.getByRole('combobox',{name:'Movie root'}).selectOption({label:root.path});
+    await page.getByRole('combobox',{name:'Movie profile'}).selectOption({label:profile.name});
+    await page.getByRole('combobox',{name:'Minimum availability'}).selectOption('announced');
+    await page.getByRole('checkbox',{name:'Monitor movies'}).uncheck();
+    const expectedPath=root.path+'/'+candidates.items[0].folder;
+    await page.getByText(expectedPath).waitFor();
+    // Let the actual add commit, then lose its acknowledgment. Refresh must
+    // remove the added member from discovery without resubmitting the batch.
+    let writes=0,status;
+    await page.route('**/api/v1/movies/discover',async route=>{
+      if(route.request().method()!=='POST'||route.request().postDataJSON().action!=='add')return route.continue();
+      writes++;
+      status=(await route.fetch()).status();
+      await route.abort('failed');
+    });
+    await button('Add selected movies').click();
+    await page.getByText(/Refresh discovery and check the library/).waitFor();
+    assert.equal(status,200);
+    assert.equal(await button('Add selected movies').count(),0);
+    await button('Refresh discovery').click();
+    await page.getByText(/1 available/).waitFor();
+    await button('Select this page').click();
+    page.once('dialog',dialog=>dialog.accept());
+    await button('Exclude selected movies').click();
+    await page.getByText(/No new movies/).waitFor();
+    await page.getByText('Excluded 1 movie from import lists.').waitFor();
+    const added=(await api('get','movies?limit=100')).items.filter(movie=>[202,203].includes(movie.tmdb_id));
+    assert.equal(writes,1);
+    assert.deepEqual(added.map(movie=>movie.tmdb_id),[202]);
+    assert.equal(added[0].path,expectedPath);
+    assert.equal(added[0].monitored,false);
+    assert.equal(added[0].settings.minimum_availability,'announced');
+    assert.equal(added[0].settings.quality_profile_id,profile.id);
+    const excluded=await api('get','importlist/exclusions?media_type=movies');
+    assert.deepEqual(excluded.items.map(row=>row.external_id),[203]);
+    assert.equal((await api('get','movies/discover')).total,0);
+    assert.deepEqual(errors,[]);
+    console.log('Discovery verified on the library fixture with a lost add reply and exclusion readback.');
+  } finally { await live.close(); }
+}

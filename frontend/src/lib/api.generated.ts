@@ -303,6 +303,18 @@ export type DeletionReason = "manual" | "upgrade";
 
 export type Direction = "remote_to_local" | "local_to_remote";
 
+export type DiscoveryBatch = { "action": "add", movies: Array<DiscoverySelection>, root_folder_id: number, quality_profile_id: number, minimum_availability: MinimumAvailability, monitored: boolean, } | { "action": "exclude", movies: Array<DiscoverySelection>, };
+
+export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string, list_count: number, };
+
+export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, offset?: number, limit?: number, };
+
+export type DiscoveryResult = { added: Array<number>, excluded: Array<number>, };
+
+export type DiscoverySelection = { tmdb_id: number, title: string, year: number | null, };
+
+export type DiscoverySort = "title" | "newest" | "lists";
+
 export type Disposition = "accept" | "reject" | "delay";
 
 export type DownloadContentLayout = "default" | "original" | "subfolder";

@@ -1,5 +1,6 @@
 //! Paths are declarations unless a selected catalog add explicitly names a local root.
 pub(crate) mod covers;
+pub mod discovery;
 mod filters;
 pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
 mod folder;
@@ -467,6 +468,10 @@ pub fn router(db: Arc<Database>) -> Router {
         .route(
             "/api/v1/movies/custom-filters/{id}",
             put(filters::save).delete(filters::remove),
+        )
+        .route(
+            "/api/v1/movies/discover",
+            get(discovery::page).post(discovery::change),
         )
         .route("/api/v1/movies/statistics", get(statistics))
         .route("/api/v1/movies", get(list).post(create))

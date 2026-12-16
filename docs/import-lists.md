@@ -501,8 +501,8 @@ are exercised in the browser only through Custom.
   request, and an all-at-once request that never finds enough free capacity also holds back
   chunked ones. A request with more than 256 automatic-search indexers in its domain waits as
   `search_on_add_target_limit`.
-* The remaining work includes the Radarr discovery feed `GET /importlist/movie`
-  (`api.050`), per-season monitoring copied from a source Sonarr, "tag existing items", list
+* The remaining work includes external recommendations, trending and popular feeds,
+  per-season monitoring copied from a source Sonarr, "tag existing items", list
   physical cleanup and per-run confirmation of whole-library changes, snapshot import of
   existing lists/exclusions, a health check for failing lists, and a Sonarr-V3-wire-compatible
   route. Folder names do not use the naming templates.
@@ -554,3 +554,38 @@ or grants invalidates pending observations. Effects require the same absent
 owner in two consecutive fresh generations after consent. The transaction
 rechecks membership, identity, paths and policy before applying the change.
 Inventories over 500 owners, over 500 files per owner or over 2 MiB are refused.
+
+## Discover movies
+
+Open **Discover movies** at `#/add/discover` to review the latest saved snapshots
+of enabled movie lists, including lists with automatic addition turned off.
+Sync lists from **Import lists**. A failed fetch can leave an older snapshot.
+Discovery does not contact external services. It requires a TMDB movie ID,
+groups duplicates by that ID, and hides existing library members and movie
+exclusions. If the catalog already has metadata, that title and year take
+precedence. Otherwise both come from the first list row ordered by list ID
+and item key. TV rows and TV exclusions have no effect.
+
+| Route | Behavior |
+| --- | --- |
+| GET `/api/v1/movies/discover` | `q` filters by literal title substring, `sort` accepts `title`, `newest` or `lists`, `limit` defaults to 25 and allows 1 to 100, `offset` starts at zero. |
+| POST `/api/v1/movies/discover` | Submit `action` of `add` or `exclude` and 1 to 25 distinct `movies` containing `tmdb_id`, `title` and `year`. Add requires movie `root_folder_id`, `quality_profile_id`, `minimum_availability` and `monitored`. Returns added library IDs and excluded TMDB IDs separately. |
+| GET `/radarr/api/v3/importlist/movie` | Returns up to 1000 distinct candidates with stable integer source list IDs. Reading a new list records its ID in the existing V3 identity table. Larger sets return 413. Explicit requests for recommendation, trending or popular sources fail with 400. |
+| POST `/radarr/api/v3/importlist/movie` | Accepts up to 25 movie declarations with `tmdbId`, matching title/year, explicit `path` and `qualityProfileId`. Optional fields are `imdbId`, `monitored`, `tags` and `minimumAvailability`. Unsupported options such as `addOptions` return 400. The response contains the saved movie IDs, paths, catalog identity and settings. |
+
+A batch checks membership, exclusions, title and year again inside one write
+transaction. A stale choice or path conflict rolls back the entire batch.
+Exclusions apply to every movie import list. Native additions use the existing
+import list folder naming rule below the selected root. These are catalog
+declarations only. No folders are checked or created, media transferred,
+metadata fetched or searches queued. After an uncertain response refresh the
+feed and review library membership and exclusions before submitting again.
+
+Run `cargo test --locked --test library_api movie_discovery_scopes_snapshots_and_commits_only_current_batches`
+for loopback API coverage. `UI_URL=http://127.0.0.1:PORT node frontend/tests/movie-discovery-browser.mjs`
+exercises the UI against mocked responses. With the [local browser fixture](library-ui.md)
+and `UI_FIXTURE_JSON` set to the full printed `UI_FIXTURE` JSON object,
+the script also syncs a Custom movie list,
+loses the browser response after an add commits, refreshes the feed and excludes the
+other candidate. It verifies membership, path, profile, monitoring, availability
+and exclusions through the running API.

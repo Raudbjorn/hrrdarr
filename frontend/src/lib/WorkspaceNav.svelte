@@ -39,6 +39,7 @@
         {@render link('Movies', libraryHash('movies'))}
         {@render link('Add', `#/add/${domain}`)}
         {@render link('Import existing', hashFor('import-existing'))}
+        {@render link('Discover movies', hashFor('discover'))}
         {@render link('Collections', hashFor('collections'))}
         {@render link('Statistics', hashFor('statistics'))}
       </div>

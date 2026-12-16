@@ -77,6 +77,7 @@ async fn boundary(request: Request, next: Next) -> Response {
     if !removal
         && !matches!(path, "/api/v3/alttitle" | "/api/v3/log")
         && !path.starts_with("/api/v3/log/file/")
+        && path != "/api/v3/importlist/movie"
         && request.uri().query().is_some_and(|q| !q.is_empty())
     {
         return Failure(StatusCode::BAD_REQUEST).into_response();
@@ -117,6 +118,10 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         ("/api/v3/qualitydefinition/limits", get(catalog::limits)),
     ];
     if matches!(domain, MediaDomain::Movies) {
+        routes.push((
+            "/api/v3/importlist/movie",
+            get(library::discovery::feed).post(library::discovery::add),
+        ));
         routes.push(("/api/v3/alttitle", get(library::alttitle::read)));
         routes.push(("/api/v3/alttitle/{id}", get(library::alttitle::read)));
     }
@@ -129,6 +134,10 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         routes
             .iter()
             .map(|(path, _)| ("GET", *path))
+            .chain(
+                matches!(domain, MediaDomain::Movies)
+                    .then_some(("POST", "/api/v3/importlist/movie")),
+            )
             .chain([
                 ("DELETE", one),
                 ("DELETE", many),

@@ -84,17 +84,22 @@ fn validate(input: &ExclusionInput) -> Result<()> {
 
 /// Adds one exclusion. Idempotent: an existing row for the same domain and id is returned as is.
 pub async fn add(db: &Arc<Database>, input: &ExclusionInput) -> Result<(Exclusion, bool)> {
-    validate(input)?;
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    let result = add_in(&tx, input).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn add_in(tx: &Connection, input: &ExclusionInput) -> Result<(Exclusion, bool)> {
+    validate(input)?;
     let media = domain_name(input.media_type);
-    if let Some(existing) = find(&tx, media, input.external_id).await? {
-        tx.commit().await?;
+    if let Some(existing) = find(tx, media, input.external_id).await? {
         return Ok((existing, false));
     }
-    let count = scalar(&tx, "SELECT count(*) FROM import_list_exclusions", ()).await?;
+    let count = scalar(tx, "SELECT count(*) FROM import_list_exclusions", ()).await?;
     if count >= 20_000 {
         return Err(ApiError::conflict(
             "import_list_exclusion_limit",
@@ -106,10 +111,9 @@ pub async fn add(db: &Arc<Database>, input: &ExclusionInput) -> Result<(Exclusio
         params![media, input.external_id, input.title.clone(), input.year, now()],
     )
     .await?;
-    let created = find(&tx, media, input.external_id)
+    let created = find(tx, media, input.external_id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    tx.commit().await?;
     Ok((created, true))
 }
 async fn find(c: &Connection, media: &str, external_id: i64) -> Result<Option<Exclusion>> {

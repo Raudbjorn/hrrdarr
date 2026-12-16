@@ -117,6 +117,23 @@ async fn check(tv: bool) -> Result<(), Error> {
         json!({})
     );
 
+    // Saved movie-list snapshots are exposed only on the Radarr application.
+    for method in ["GET", "POST"] {
+        assert_eq!(
+            routes.contains(&format!("{method} /{name}/api/v3/importlist/movie")),
+            !tv
+        );
+    }
+    if tv {
+        assert_eq!(
+            client
+                .get(format!("{api}/importlist/movie"))
+                .send()
+                .await?
+                .status(),
+            404
+        );
+    }
     if tv {
         // The TV router has no alias route and returns the framework's empty 404.
         assert_eq!(
