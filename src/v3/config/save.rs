@@ -2,7 +2,7 @@
 //! transaction. No wire value can select a different media scope or authorize cleanup.
 use super::*;
 use crate::{
-    backup, completed_download_handling as cdh, import_policy, naming as native, recycle_bin,
+    completed_download_handling as cdh, import_policy, naming as native, recycle_bin,
     revision_policy,
 };
 use libsql::{Connection, params};
@@ -53,27 +53,6 @@ pub(super) async fn update(
         return Err(invalid());
     }
     match section {
-        Section::Host => {
-            // Only the backup cadence is writable. Echoed status fields must remain exact.
-            unchanged(&mut values, "instanceName", "hrrdarr".to_owned())?;
-            unchanged(&mut values, "urlBase", app.prefix().to_owned())?;
-            unchanged(&mut values, "authenticationMethod", "external".to_owned())?;
-            if values.is_empty() {
-                return Err(invalid());
-            }
-            let c = app.db.connect().await?;
-            let old = backup::read_settings(&c).await.map_err(native_error)?;
-            let input = backup::BackupSettingsUpdate {
-                revision: old.revision,
-                folder: old.folder,
-                interval_days: field(&mut values, "backupInterval", old.interval_days)?,
-                retention_days: field(&mut values, "backupRetention", old.retention_days)?,
-            };
-            complete(&values)?;
-            backup::save_schedule(app.db.clone(), input)
-                .await
-                .map_err(native_error)?;
-        }
         Section::Naming => {
             save_naming(&app, values).await?;
             return naming::settings(State(app), None, RawQuery(None)).await;
@@ -192,6 +171,9 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             {
                 return Err(unavailable());
             }
+            crate::library::advance_ui_revision(c)
+                .await
+                .map_err(native_error)?;
         }
         Section::Usability => {
             unchanged(v, "uiLanguage", 1i32)?;
@@ -208,6 +190,9 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             {
                 return Err(unavailable());
             }
+            crate::library::advance_ui_revision(c)
+                .await
+                .map_err(native_error)?;
         }
         Section::Indexers => {
             // Only active schedules participate. Never bind, reactivate or replace a provider.

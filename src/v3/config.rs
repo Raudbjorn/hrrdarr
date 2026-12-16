@@ -57,7 +57,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
         ),
     ] {
         routes.push((list, get(settings).layer(Extension(section))));
-        let resource = if matches!(section, Section::Lists) {
+        let resource = if matches!(section, Section::Lists | Section::Host) {
             get(settings)
         } else {
             get(settings).put(save::update)
@@ -106,7 +106,6 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
 
 pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
     let mut out = vec![
-        ("PUT", "/api/v3/config/host/{id}"),
         ("PUT", "/api/v3/config/downloadclient/{id}"),
         ("PUT", "/api/v3/config/mediamanagement/{id}"),
         ("PUT", "/api/v3/config/naming/{id}"),
