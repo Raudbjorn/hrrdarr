@@ -473,6 +473,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "metadata_consumer_formats",
         include_str!("../../migrations/0122_metadata_consumer_formats.sql"),
     ),
+    (
+        "custom_filters",
+        include_str!("../../migrations/0123_custom_filters.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

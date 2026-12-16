@@ -70,6 +70,8 @@ async fn check(tv: bool) -> Result<(), Error> {
     } else {
         ("radarr", "movies", 12, 11, "Hindi", "tv", 2000)
     };
+    let other = if tv { "radarr" } else { "sonarr" };
+    let other_api = format!("http://{}/{other}/api/v3", socket.local_addr()?);
     let base = format!("http://{}/{name}", socket.local_addr()?);
     let _server = Listener(tokio::spawn(async move {
         axum::serve(socket, router).await.unwrap()
@@ -106,6 +108,8 @@ async fn check(tv: bool) -> Result<(), Error> {
     let routes = graph.text().await?;
     assert!(routes.starts_with("digraph routes"));
     assert!(routes.contains(&format!("GET /{name}/api/v3/system/status")));
+    assert!(routes.contains(&format!("POST /{name}/api/v3/customfilter")));
+    filters(&client, &api, &other_api, tv).await?;
     assert!(!routes.contains(if tv { "/radarr/" } else { "/sonarr/" }));
     assert_eq!(
         response(&client, &format!("{api}/system/routes/duplicate"), 200).await,
@@ -204,5 +208,53 @@ async fn check(tv: bool) -> Result<(), Error> {
         response(&client, &format!("{api}/{endpoint}/2147483648"), 400).await;
         response(&client, &format!("{api}/{endpoint}/999999"), 404).await;
     }
+    Ok(())
+}
+
+async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Value {
+    let reply = request
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
+    serde_json::from_str(&reply.text().await.unwrap()).unwrap()
+}
+
+async fn filters(
+    client: &reqwest::Client,
+    api: &str,
+    foreign: &str,
+    tv: bool,
+) -> Result<(), Error> {
+    let collection = format!("{api}/customfilter");
+    let other = format!("{foreign}/customfilter");
+    let input = json!({"type":"history","label":"Recent","filters":[{"key":"eventType","type":"equal","value":[2,3]},{"key":"other","value":{"nested":true}}]});
+    let mut saved = write(client.post(&collection), input.clone(), 201).await;
+    let id = saved["id"].as_i64().unwrap();
+    let one = format!("{collection}/{id}");
+    let wrong = format!("{other}/{id}");
+    assert_eq!(saved["filters"], input["filters"]);
+    assert_eq!(response(client, &collection, 200).await, json!([saved]));
+    assert_eq!(response(client, &other, 200).await, json!([]));
+    response(client, &wrong, 404).await;
+    write(client.put(&wrong), saved.clone(), 404).await;
+    assert_eq!(client.delete(&wrong).send().await?.status(), 404);
+    write(client.post(&collection), input.clone(), 409).await;
+    write(client.post(&other), input.clone(), 201).await;
+    let mut bad = input.clone();
+    bad["filters"] = json!([false]);
+    write(client.put(&one), bad, 400).await;
+    let mut mismatch = saved.clone();
+    mismatch["id"] = json!(id + 1);
+    write(client.put(&one), mismatch, 400).await;
+    assert_eq!(response(client, &one, 200).await, saved);
+    saved["label"] = json!("Updated");
+    let changed = write(client.put(&one), saved, if tv { 202 } else { 200 }).await;
+    assert_eq!(changed["label"], "Updated");
+    assert_eq!(response(client, &one, 200).await, changed);
+    assert_eq!(client.delete(&one).send().await?.status(), 200);
+    response(client, &one, 404).await;
     Ok(())
 }

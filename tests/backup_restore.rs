@@ -1882,6 +1882,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "application_credentials" => "DROP TABLE application_credentials;",
             "v3_wire_ids" => "DROP TABLE v3_wire_ids;",
             "administrator_reset" => "DROP TABLE administrator_reset;",
+            "custom_filters" => "DROP TABLE custom_filters;",
             // 0122 replaces the allowlist and seeds six rows. Restore the exact 0121 schema and policies.
             "metadata_consumer_formats" => concat!(
                 "ALTER TABLE metadata_consumers RENAME TO expanded_consumers;",

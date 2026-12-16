@@ -18,12 +18,19 @@ Open **Statistics** (`#/statistics`) for title, monitoring, episode, active
 file and recorded size totals across all matching pages. TV and movies load
 independently. If any file has no recorded size, its library total is unknown.
 A shared episode file contributes one file and one size, not one per episode.
-Expand Quality profiles, File qualities or Tags to see the distinct titles,
+Open **Saved list filters** within TV or Movies to combine a saved selection
+with title search. New filters created here belong to Statistics. Existing
+library filters can also be applied here. Select tags, profiles, root folders
+or TV series types to include or exclude. Season totals exclude specials.
+Series completion includes them. A series or season needs at least one
+download and a file for every aired monitored episode to count as complete.
+
+Expand Status, Series types (TV), Quality profiles, File qualities or Tags to see the distinct titles,
 active files and recorded size in each group. A title with multiple tags or
 file qualities appears in each applicable group. Unassigned profiles and
 untagged titles are included even when no files are present. An unknown file
 size affects only groups containing that file. Narrow the title filter if
-the result exceeds 4,096 groups across the three breakdowns.
+the result exceeds 4,096 groups across all breakdowns.
 
 The poster view and wide table show the selected profile and recorded file
 size. Poster tiles use a local API image when supplied and show title initials

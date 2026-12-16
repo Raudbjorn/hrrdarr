@@ -3,7 +3,7 @@ import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } f
 import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
 import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
-import type { LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
+import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
 import type { FilesystemType, LibraryEditor, LibraryQuery, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
@@ -246,16 +246,29 @@ export async function getSystemStatus(): Promise<Result<SystemStatus>> {
   return result;
 }
 
-export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'sort'|'descending'|'path'|'limit'> = {}) {
+export const listSavedFilters = (domain:MediaDomain) =>
+  request<LibrarySavedFilter[]>(`/api/v1/${domain}/custom-filters`,undefined,undefined,true);
+export const saveListFilter = (domain:MediaDomain, id:number|null, input:LibraryFilterInput) =>
+  request<LibrarySavedFilter>(`/api/v1/${domain}/custom-filters${id===null?'':'/'+id}`,input,id===null?'POST':'PUT',true);
+export const deleteListFilter = (domain:MediaDomain,id:number,{revision}:LibraryFilterDelete) =>
+  request<void>(`/api/v1/${domain}/custom-filters/${id}?${new URLSearchParams({revision})}`,undefined,'DELETE',true);
+export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'> = {}) {
   const params = new URLSearchParams({limit:String(filter.limit ?? 25),offset:String(offset)});
   if (filter.q) params.set('q',filter.q);
+  if (filter.saved_filter!==undefined) params.set('saved_filter',String(filter.saved_filter));
+  if (filter.filter_revision!==undefined) params.set('filter_revision',filter.filter_revision);
   if (filter.sort) params.set('sort',filter.sort);
   if (filter.descending) params.set('descending','true');
   if (filter.path) params.set('path',filter.path);
   return request<LibraryPage>(`${collection(domain)}?${params}`, undefined, undefined, true);
 }
-export const libraryTotals = (domain:MediaDomain, {q}: LibraryTotalsQuery) =>
-  request<LibraryTotals>(`/api/v1/${domain}/statistics${q?'?'+new URLSearchParams({q}):''}`,undefined,undefined,true);
+export function libraryTotals(domain:MediaDomain, {q,saved_filter,filter_revision}: LibraryTotalsQuery) {
+  const params=new URLSearchParams();
+  if(q)params.set('q',q);
+  if(saved_filter!==undefined)params.set('saved_filter',String(saved_filter));
+  if(filter_revision!==undefined)params.set('filter_revision',filter_revision);
+  return request<LibraryTotals>(`/api/v1/${domain}/statistics${params.size?'?'+params:''}`,undefined,undefined,true);
+}
 export const editLibrary = (domain:MediaDomain, input: LibraryEditor) =>
   request<LibraryItem[]>(`${collection(domain)}/editor`,input,'PUT',true);
 export const libraryDirectoryType = (path:string) =>

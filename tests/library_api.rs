@@ -50,7 +50,13 @@ async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16
         let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
         (
             status,
-            serde_json::from_str(body).expect("library response must be JSON"),
+            // A successful native filter deletion has no representation.
+            if status == 204 {
+                assert!(body.is_empty());
+                Value::Null
+            } else {
+                serde_json::from_str(body).expect("library response must be JSON")
+            },
         )
     })
     .await
@@ -320,6 +326,17 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     let (status, totals) = request(address, "GET", "/api/v1/tv/statistics", "").await;
     assert_eq!(status, 200, "{totals}");
     assert_eq!(totals["episodes"], 3);
+    // The unmonitored episode still has a file. A special is not a second season.
+    assert_eq!(totals["downloaded_episodes"], 3);
+    assert_eq!(totals["monitored_episodes"], 2);
+    assert_eq!(totals["seasons"], 1);
+    assert_eq!(totals["completed_seasons"], 1);
+    assert_eq!(totals["completed_series"], 1);
+    assert_eq!(
+        totals["series_types"],
+        json!([{"id":null,"name":"anime","titles":1,"files":2,"bytes":150}])
+    );
+
     assert_eq!(totals["files"], 2, "shared files are counted only once");
     assert_eq!(totals["bytes"], 150);
     assert_eq!(
@@ -503,6 +520,13 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     let (_, item) = request(address, "GET", &format!("{tv}/{sid}"), "").await;
     assert_eq!(item["statistics"]["total_episode_count"], 7);
     assert_eq!(item["statistics"]["episode_count"], 4);
+    let (_, progress) = request(address, "GET", "/api/v1/tv/statistics", "").await;
+    // Aired, monitored gaps affect completion even when the parent series is
+    // unmonitored. Only monitored series contribute to the missing total.
+    assert_eq!(progress["missing_episodes"], 0);
+    assert_eq!(progress["unaired_episodes"], 2);
+    assert_eq!(progress["completed_seasons"], 0);
+    assert_eq!(progress["completed_series"], 0);
     assert_eq!(item["statistics"]["episode_file_count"], 3);
     let (_, item) = request(address, "GET", &format!("{movies}/{mid}"), "").await;
     assert_eq!(item["statistics"]["file_count"], 1);
@@ -521,6 +545,8 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     assert_eq!(totals["files"], 1);
     assert!(totals["bytes"].is_null());
     assert!(totals["episodes"].is_null());
+    assert!(totals["completed_series"].is_null());
+    assert_eq!(totals["series_types"], json!([]));
     assert_eq!(
         totals["qualities"],
         json!([{"id":null,"name":null,"titles":1,"files":1,"bytes":null}])
@@ -535,7 +561,7 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     let (_, empty) = request(address, "GET", "/api/v1/movies/statistics?q=absent-919", "").await;
     assert_eq!(empty["titles"], 0);
     assert_eq!(empty["bytes"], 0);
-    for key in ["profiles", "qualities", "tags"] {
+    for key in ["profiles", "qualities", "tags", "statuses", "series_types"] {
         assert_eq!(empty[key], json!([]));
     }
     let (status, updated) = request(address,"PUT",&format!("{movies}/bulk"),&json!({"items":[{"id":mid,"patch":{"minimum_availability":null}},{"id":second_id,"patch":{"minimum_availability":"in_cinemas"}}]}).to_string()).await;
@@ -700,6 +726,303 @@ async fn library_preferences_validate_scope_and_reject_stale_writes() -> Result<
         assert_eq!(saved, settings);
         assert_eq!(request(addr, "PUT", path, &input).await.0, 409);
         assert_eq!(request(addr, "GET", path, "").await.1, settings);
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_filters_are_complete_scoped_and_checked_before_pagination() -> Result<(), Error> {
+    use hrrdarr::{api::MediaDomain, v3};
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    db.connect().await?.execute_batch(
+ "INSERT INTO series(id,title,path,year,monitored) VALUES
+ (1,'Other','/tv/1',2001,1),(2,'100% Alpha','/tv/2',2001,1),(3,'100% Beta','/tv/3',2001,1),
+ (4,'100% Gamma','/tv/4',2001,0),(5,'100% Delta','/tv/5',NULL,1);
+ INSERT INTO movie_metadata(id,tmdb_id,title,year) SELECT id,id,title,year FROM series;
+ INSERT INTO movies(id,metadata_id,path,monitored) SELECT id,id,'/movie/'||id,monitored FROM series;"
+ ).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = library::router(db.clone())
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db, MediaDomain::Movies));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for (app, domain, view, path, other) in [
+        ("sonarr", "tv", "series", "tv/series", "movies"),
+        ("radarr", "movies", "movie", "movies", "tv/series"),
+    ] {
+        let collection = format!("/{app}/api/v3/customfilter");
+        let catalog = format!("/api/v1/{domain}/custom-filters");
+        let body = json!({"label":"My titles","type":view,"filters":[
+        {"key":"title","type":"contains","value":"%"},
+        {"key":"year","type":"equal","value":2001},
+        {"key":"monitored","type":"equal","value":true}
+        ]});
+        let (status, mut saved) = request(addr, "POST", &collection, &body.to_string()).await;
+        assert_eq!(status, 201, "{saved}");
+        let id = saved["id"].as_i64().unwrap();
+        let (status, choices) = request(addr, "GET", &catalog, "").await;
+        assert_eq!(status, 200, "{choices}");
+        assert_eq!(choices[0]["id"], id);
+        assert!(choices[0]["unsupported"].is_null());
+        assert_eq!(choices[0]["criteria"].as_array().unwrap().len(), 3);
+        let revision = choices[0]["revision"].as_str().unwrap();
+        let args = format!("saved_filter={id}&filter_revision={revision}");
+        let url = format!("/api/v1/{path}?{args}");
+        let stats_url = format!("/api/v1/{domain}/statistics?{args}");
+        let (status, totals) = request(addr, "GET", &format!("{stats_url}&q=Alpha"), "").await;
+        assert_eq!(status, 200, "{totals}");
+        assert_eq!(totals["titles"], 1);
+        let (status, page) = request(
+            addr,
+            "GET",
+            &format!("{url}&sort=title&limit=1&offset=1"),
+            "",
+        )
+        .await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"][0]["id"], 3);
+        let (_, page) = request(addr, "GET", &format!("{url}&q=alpha"), "").await;
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], 2);
+        assert_eq!(
+            request(addr, "GET", &format!("/api/v1/{other}?{args}"), "")
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            request(
+                addr,
+                "GET",
+                &format!("/api/v1/{path}?saved_filter={id}"),
+                ""
+            )
+            .await
+            .0,
+            400
+        );
+        // One unknown condition invalidates the whole filter, even when others would match.
+        saved["filters"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":"future","type":"equal","value":1}));
+        let resource = format!("{collection}/{id}");
+        let (status, updated) = request(addr, "PUT", &resource, &saved.to_string()).await;
+        assert!(matches!(status, 200 | 202), "{updated}");
+        assert_eq!(request(addr, "GET", &url, "").await.0, 409);
+        assert_eq!(request(addr, "GET", &stats_url, "").await.0, 409);
+        let (_, choices) = request(addr, "GET", &catalog, "").await;
+        assert!(choices[0]["unsupported"].is_string());
+        assert_eq!(choices[0]["criteria"], json!([]));
+        let new_revision = choices[0]["revision"].as_str().unwrap();
+        assert_eq!(
+            request(addr, "GET", &url.replace(revision, new_revision), "")
+                .await
+                .0,
+            400
+        );
+        assert_eq!(request(addr, "GET", &resource, "").await.1, saved);
+        let mut draft = json!({"label":"Edited","revision":new_revision,"conditions":[
+            {"operator":"title_excludes","value":"alpha"},
+            {"operator":"year_after","value":2000},
+            {"operator":"year_before","value":2002},
+            {"operator":"monitored","value":true}
+        ]});
+        // Native editors must never replace or delete an unknown V3 condition.
+        assert_eq!(
+            request(addr, "PUT", &format!("{catalog}/{id}"), &draft.to_string())
+                .await
+                .0,
+            400
+        );
+        assert_eq!(
+            request(
+                addr,
+                "DELETE",
+                &format!("{catalog}/{id}?revision={new_revision}"),
+                ""
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(request(addr, "GET", &resource, "").await.1, saved);
+        draft["revision"] = Value::Null;
+        let (status, created) = request(addr, "POST", &catalog, &draft.to_string()).await;
+        assert_eq!(status, 201, "{created}");
+        assert_eq!(created["conditions"], draft["conditions"]);
+        let created_id = created["id"].as_i64().unwrap();
+        let old = created["revision"].as_str().unwrap();
+        let edit = format!("{catalog}/{created_id}");
+        let (_, page) = request(
+            addr,
+            "GET",
+            &format!("/api/v1/{path}?saved_filter={created_id}&filter_revision={old}"),
+            "",
+        )
+        .await;
+        assert_eq!(page["total"], 2, "{page}");
+        let (_, wire) = request(addr, "GET", &format!("{collection}/{created_id}"), "").await;
+        assert_eq!(
+            wire["filters"][0],
+            json!({"key":"title","type":"notContains","value":"alpha"})
+        );
+        draft["revision"] = json!(old);
+        draft["conditions"] = json!([{"operator":"title_equals","value":"100% beta"}]);
+        let (status, changed) = request(addr, "PUT", &edit, &draft.to_string()).await;
+        assert_eq!(status, 200, "{changed}");
+        let revision = changed["revision"].as_str().unwrap();
+        assert_ne!(revision, old);
+        assert_eq!(request(addr, "PUT", &edit, &draft.to_string()).await.0, 409);
+        assert_eq!(
+            request(addr, "DELETE", &format!("{edit}?revision={old}"), "")
+                .await
+                .0,
+            409
+        );
+        assert_eq!(
+            request(addr, "DELETE", &format!("{edit}?revision={revision}"), "")
+                .await
+                .0,
+            204
+        );
+        assert_eq!(
+            request(addr, "GET", &format!("{collection}/{created_id}"), "")
+                .await
+                .0,
+            404
+        );
+
+        // Each V3 mount can store a statistics-only filter. A library query
+        // cannot accidentally apply that filter to a bulk selection.
+        let body = json!({"label":"Off","type":"statistics","filters":[
+            {"key":"monitored","type":"notEqual","value":[true]}
+        ]});
+        let (status, created) = request(addr, "POST", &collection, &body.to_string()).await;
+        assert_eq!(status, 201, "{created}");
+        let (_, filters) = request(addr, "GET", &catalog, "").await;
+        let filter = filters
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == created["id"])
+            .unwrap();
+        assert_eq!(
+            filter["conditions"],
+            json!([{"operator":"monitored","value":false}])
+        );
+        let query = format!(
+            "saved_filter={}&filter_revision={}",
+            filter["id"],
+            filter["revision"].as_str().unwrap()
+        );
+        let (status, totals) = request(
+            addr,
+            "GET",
+            &format!("/api/v1/{domain}/statistics?{query}"),
+            "",
+        )
+        .await;
+        assert_eq!(status, 200, "{totals}");
+        assert_eq!(totals["titles"], 1);
+        assert_eq!(totals["monitored"], 0);
+        assert_eq!(
+            request(addr, "GET", &format!("/api/v1/{path}?{query}"), "")
+                .await
+                .0,
+            400
+        );
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_selections_match_library_pages_and_statistics() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    db.connect().await?.execute_batch(
+        "INSERT INTO series(id,title,path,status) VALUES
+          (1,'First','/tv/%_//first','continuing'),(2,'Second','/tv/%_old/second','ended'),(3,'Third','/tv/ab/third',NULL);
+         INSERT INTO seasons(series_id,number) VALUES(1,1),(2,1);
+         INSERT INTO episodes(series_id,season,number,title,air_date_utc) VALUES
+          (1,1,1,'A','2000-01-01'),(2,1,1,'B','2000-01-01');
+         INSERT INTO movie_metadata(id,tmdb_id,title,status) SELECT id,id,title,'released' FROM series;
+         INSERT INTO movies(id,metadata_id,path) SELECT id,id,replace(path,'/tv/','/movies/') FROM series;
+         INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'tv','HD'),(2,'movies','HD');
+         INSERT INTO library_settings(media_type,series_id,movie_id,series_type,quality_profile_id) VALUES
+           ('tv',1,NULL,'daily',1),('tv',2,NULL,'daily',1),('movies',NULL,1,NULL,2),('movies',NULL,2,NULL,2);
+         INSERT INTO tags(id,media_type,label) VALUES(1,'tv','a'),(2,'tv','b'),(3,'movies','a'),(4,'movies','b');
+         INSERT INTO series_tags(series_id,tag_id) VALUES(1,1),(1,2),(2,2);
+         INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,3),(1,4),(2,4);"
+    ).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = library::router(db);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (domain, path, profile, tags, status_name) in [
+        ("tv", "tv/series", 1, [1, 2], "continuing"),
+        ("movies", "movies", 2, [3, 4], "released"),
+    ] {
+        let catalog = format!("/api/v1/{domain}/custom-filters");
+        for (mode, target) in [("includes", 1), ("excludes", 3)] {
+            // Both tags match owner 1. Literal '%' and '_' and the trailing
+            // boundary keep sibling roots out. Owner 3 has no settings or tags.
+            let mut conditions = vec![
+                json!({"operator":format!("tag_{mode}"),"value":tags}),
+                json!({"operator":format!("profile_{mode}"),"value":[profile]}),
+                json!({"operator":format!("root_{mode}"),"value":[format!("/{domain}/%_/")]}),
+            ];
+            if domain == "tv" {
+                conditions
+                    .push(json!({"operator":format!("type_{mode}"),"value":["daily","anime"]}));
+            }
+            let body = json!({"label":mode,"revision":null,"conditions":conditions});
+            let (status, saved) = request(addr, "POST", &catalog, &body.to_string()).await;
+            assert_eq!(status, 201, "{saved}");
+            let query = format!(
+                "saved_filter={}&filter_revision={}",
+                saved["id"],
+                saved["revision"].as_str().unwrap()
+            );
+            let (status, page) = request(addr, "GET", &format!("/api/v1/{path}?{query}"), "").await;
+            assert_eq!(status, 200, "{page}");
+            assert_eq!(page["total"], 1);
+            assert_eq!(page["items"][0]["id"], target);
+            let (status, stats) = request(
+                addr,
+                "GET",
+                &format!("/api/v1/{domain}/statistics?{query}"),
+                "",
+            )
+            .await;
+            assert_eq!(status, 200, "{stats}");
+            assert_eq!(stats["titles"], page["total"]);
+            if target == 1 {
+                assert_eq!(stats["statuses"][0]["name"], status_name);
+                assert_eq!(stats["tags"].as_array().unwrap().len(), 2);
+            }
+            if domain == "tv" {
+                assert_eq!(stats["missing_episodes"], if target == 1 { 1 } else { 0 });
+            }
+        }
+        for invalid in [
+            json!({"operator":"profile_excludes","value":[]}),
+            json!({"operator":"tag_includes","value":[1,1]}),
+            json!({"operator":"root_excludes","value":["/a","/a/../b"]}),
+            json!({"operator":"type_includes","value":[if domain=="tv"{"other"}else{"daily"}]}),
+        ] {
+            let body = json!({"label":"Invalid","revision":null,"conditions":[invalid]});
+            assert_eq!(
+                request(addr, "POST", &catalog, &body.to_string()).await.0,
+                400,
+                "{body}"
+            );
+        }
     }
     server.abort();
     Ok(())

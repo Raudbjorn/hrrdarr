@@ -65,9 +65,9 @@ pub(super) async fn status(State(app): State<Application>) -> Result {
 
 pub(super) async fn routes(State(app): State<Application>) -> String {
     let mut graph = String::from("digraph routes {\n");
-    for path in app.paths.iter() {
+    for (method, path) in app.paths.iter() {
         graph.push_str(&format!(
-            "  \"{}\" -> \"GET {}{}\";\n",
+            "  \"{}\" -> \"{method} {}{}\";\n",
             app.prefix(),
             app.prefix(),
             path
@@ -80,8 +80,8 @@ pub(super) async fn duplicates(
     State(app): State<Application>,
 ) -> Json<BTreeMap<String, Vec<String>>> {
     let mut groups = BTreeMap::new();
-    for path in app.paths.iter() {
-        let key = format!("GET {}{}", app.prefix(), path);
+    for (method, path) in app.paths.iter() {
+        let key = format!("{method} {}{}", app.prefix(), path);
         groups.entry(key.clone()).or_insert_with(Vec::new).push(key);
     }
     groups.retain(|_, entries| entries.len() > 1);

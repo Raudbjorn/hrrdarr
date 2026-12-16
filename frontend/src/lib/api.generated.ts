@@ -749,6 +749,12 @@ export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
+export type LibraryFilterCondition = { "operator": "title_contains", "value": string } | { "operator": "title_equals", "value": string } | { "operator": "title_excludes", "value": string } | { "operator": "monitored", "value": boolean } | { "operator": "year", "value": number } | { "operator": "year_before", "value": number } | { "operator": "year_after", "value": number } | { "operator": "root_includes", "value": Array<string> } | { "operator": "root_excludes", "value": Array<string> } | { "operator": "profile_includes", "value": Array<number> } | { "operator": "profile_excludes", "value": Array<number> } | { "operator": "tag_includes", "value": Array<number> } | { "operator": "tag_excludes", "value": Array<number> } | { "operator": "type_includes", "value": Array<string> } | { "operator": "type_excludes", "value": Array<string> };
+
+export type LibraryFilterDelete = { revision: string, };
+
+export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
+
 export type LibraryItem = { runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
@@ -759,7 +765,9 @@ export type LibraryPatch = { episode_monitor?: EpisodeMonitoringPreset | null, t
 
 export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
 
-export type LibraryQuery = { limit?: number, offset?: number, ids?: string, tvdb_id?: number, tmdb_id?: number, q?: string, path?: string, sort?: LibrarySort, descending?: boolean, };
+export type LibraryQuery = { limit?: number, offset?: number, ids?: string, tvdb_id?: number, tmdb_id?: number, q?: string, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, descending?: boolean, };
+
+export type LibrarySavedFilter = { id: number, label: string, view: string, revision: string, criteria: Array<string>, conditions: Array<LibraryFilterCondition>, unsupported: string | null, };
 
 export type LibrarySeason = { number: number, monitored: boolean, statistics: LibraryStatistics, };
 
@@ -771,9 +779,9 @@ export type LibrarySort = "title" | "year" | "added";
 
 export type LibraryStatistics = { total_episode_count: number | null, episode_count: number | null, episode_file_count: number | null, file_count: number, known_size_file_count: number, size_on_disk: number | null, season_count: number | null, };
 
-export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, files: number, bytes: number | null, profiles: Array<LibraryBreakdown>, qualities: Array<LibraryBreakdown>, tags: Array<LibraryBreakdown>, };
+export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, seasons: number | null, completed_seasons: number | null, completed_series: number | null, monitored_episodes: number | null, downloaded_episodes: number | null, missing_episodes: number | null, unaired_episodes: number | null, files: number, bytes: number | null, profiles: Array<LibraryBreakdown>, qualities: Array<LibraryBreakdown>, tags: Array<LibraryBreakdown>, statuses: Array<LibraryBreakdown>, series_types: Array<LibraryBreakdown>, };
 
-export type LibraryTotalsQuery = { q?: string, };
+export type LibraryTotalsQuery = { saved_filter?: number, filter_revision?: string, q?: string, };
 
 export type LibraryUpdate = { id: number, patch: LibraryPatch, };
 
