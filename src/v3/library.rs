@@ -985,12 +985,12 @@ async fn season_pass(
         let patch = native::Patch {
             monitored,
             seasons,
-            episode_monitor: preset,
+
             ..Default::default()
         };
         edits.push((entry.id.into(), patch));
     }
-    native::edit_tv_monitoring(app.db, edits)
+    native::edit_tv_monitoring(app.db, edits, preset)
         .await
         .map_err(|e| Failure(e.0))?;
     Ok((StatusCode::ACCEPTED, Json(json!({}))))
