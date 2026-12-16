@@ -33,6 +33,9 @@ pub fn render() -> String {
     };
     registry.visit::<crate::host::HostSettings>();
     registry.visit::<crate::root_folders::SystemStatus>();
+    registry.visit::<crate::host::auth::AuthStatus>();
+    registry.visit::<crate::host::auth::AuthLogin>();
+    registry.visit::<crate::host::auth::AuthSetup>();
     registry.visit::<crate::release_profiles::Catalog>();
     registry.visit::<crate::release_profiles::Detail>();
     registry.visit::<crate::release_profiles::TvInput>();

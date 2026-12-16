@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+pub mod auth;
 mod forwarding;
 pub use forwarding::EffectiveRequestContext;
 use forwarding::{TrustedNetworks, format_authority};
@@ -39,6 +40,7 @@ pub enum HostSettingSource {
 #[serde(rename_all = "snake_case")]
 pub enum HostAuthentication {
     None,
+    Forms,
 }
 #[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -166,7 +168,22 @@ impl HostConfig {
 
     /// Apply last, after every application route, to cover fallback and mutation routes too.
     /// `bound` must be the actual listener.local_addr(), including its assigned ephemeral port.
-    pub fn apply(mut self, app: Router, bound: SocketAddr) -> Router {
+    pub fn apply(self, app: Router, bound: SocketAddr) -> Router {
+        self.layers(app, bound, None)
+    }
+
+    pub async fn apply_with_identity(
+        self,
+        app: Router,
+        bound: SocketAddr,
+        db: Arc<crate::db::Database>,
+    ) -> Result<Router, crate::db::Error> {
+        let auth = auth::Auth::initialize(db, self.installed_ui).await?;
+        Ok(self.layers(app, bound, auth))
+    }
+
+    fn layers(mut self, app: Router, bound: SocketAddr, auth: Option<auth::Auth>) -> Router {
+        self.installed_ui |= auth.is_some();
         let local_default = self.installed_ui && self.allowed_hosts.is_empty();
         if local_default {
             self.allowed_hosts = vec![
@@ -179,7 +196,11 @@ impl HostConfig {
             self.allowed_hosts_source = HostSettingSource::Default;
         }
         let settings = Arc::new(HostSettings {
-            authentication: HostAuthentication::None,
+            authentication: if auth.is_some() {
+                HostAuthentication::Forms
+            } else {
+                HostAuthentication::None
+            },
             configured_bind: self.bind.to_string(),
             bound_address: bound.to_string(),
             bind_source: self.bind_source,
@@ -198,12 +219,16 @@ impl HostConfig {
                 trusted_forwarding: true,
             },
         });
-        app.merge(
+        let app = app.merge(
             Router::new()
                 .route("/api/v1/config/host", get(read_settings))
                 .with_state(settings.clone()),
-        )
-        .layer(middleware::from_fn_with_state(
+        );
+        let app = match auth {
+            Some(auth) => auth.protect(app),
+            None => app,
+        };
+        app.layer(middleware::from_fn_with_state(
             Arc::new(HostPolicy {
                 settings,
                 local_port: local_default.then_some(bound.port()),
@@ -364,6 +389,13 @@ async fn enforce_authority(
             "A single valid HTTP host authority is required",
         );
     }
+    // Capture forwarding indicators before the trusted-proxy policy consumes headers.
+    let forwarded = request.headers().keys().any(|name| {
+        name == "forwarded"
+            || name.as_str().starts_with("x-forwarded-")
+            || name.as_str().starts_with("x-original-")
+    });
+    request.extensions_mut().insert(auth::Forwarded(forwarded));
     let context = match policy.trusted_networks.resolve(&mut request, authority) {
         Ok(context) => context,
         Err("transport_peer_unavailable") => {

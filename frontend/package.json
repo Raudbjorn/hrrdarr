@@ -8,6 +8,7 @@
     "generate:api": "cargo run --locked --manifest-path ../Cargo.toml --bin generate-api --",
     "check:api": "npm run generate:api -- --check",
     "browser:install": "playwright install chromium",
+    "browser:installed": "node tests/installed-session-browser.mjs",
     "browser:smoke": "node tests/ux-recovery-browser.mjs",
     "test": "node --test tests/*.test.mjs"
   },

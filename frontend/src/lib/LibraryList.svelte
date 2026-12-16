@@ -1,5 +1,6 @@
 <script lang="ts">
   import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
+  import {fileBlob, installedFiles} from './api';
   import {formatBytes} from './backup-view';
   import LibraryBulkEditor from './LibraryBulkEditor.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
@@ -12,6 +13,28 @@
     onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
     query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
   }=$props();
+  function poster(node: HTMLImageElement, path: string) {
+    if (!installedFiles()) { node.src = path; return; }
+    const abort = new AbortController();
+    let url: string | undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      void fileBlob(path, abort.signal).then(file => {
+        if (abort.signal.aborted) return;
+        if (!file?.type.startsWith('image/')) { node.hidden = true; return; }
+        url = URL.createObjectURL(file);
+        node.src = url;
+      });
+    });
+    observer.observe(node);
+    return {destroy() {
+      observer.disconnect();
+      abort.abort();
+      if (url) URL.revokeObjectURL(url);
+    }};
+  }
+
   let checked=$state<number[]>([]);
   let search=$state('');
   const collection=$derived(domain==='tv'?'Series':'Movies');
@@ -118,7 +141,7 @@
               <span aria-hidden="true" class="cover">
                 {item.title.slice(0,2).toUpperCase()}
                 {#if item.poster?.startsWith('/api/v1/')}
-                  {#key item.poster}<img src={item.poster} loading="lazy" alt="" onerror={event=>event.currentTarget.setAttribute('hidden','')} />{/key}
+                  {#key item.poster}<img use:poster={item.poster} loading="lazy" alt="" onerror={event=>event.currentTarget.setAttribute('hidden','')} />{/key}
                 {/if}
               </span>
               {@render title(item)}

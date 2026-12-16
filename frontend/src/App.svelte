@@ -55,7 +55,10 @@
   import CalendarPanel from './lib/CalendarPanel.svelte';
   import CollectionsPanel from './lib/CollectionsPanel.svelte';
   import AutoTaggingPanel from './lib/AutoTaggingPanel.svelte';
-  const { initialSettings }: { initialSettings: UiResult<UiSettings> } = $props();
+  const { initialSettings, account }: {
+    initialSettings: UiResult<UiSettings>;
+    account?: { username: string; logout: () => void };
+  } = $props();
   let preferences = $state(untrack(() => initialSettings.ok ? initialSettings.data.library : null));
   let uiVisited = $state(false);
   let healthVisited=$state(false),healthSettingsRequest=$state<{domain:MediaDomain;nonce:number}|null>(null),healthSettingsNonce=0,healthNavigation=$state('');
@@ -569,7 +572,12 @@
 <svelte:head><title>{title} · hrrdarr</title></svelte:head>
 <svelte:window onclick={follow} />
 <a class="skip" href="#library" onclick={(event)=>{event.preventDefault();content.focus();}}>Skip to content</a>
-<header class="masthead"><a href="#/" class="brand">hrrdarr</a><span>Media library</span></header>
+<header class="masthead">
+  <a href="#/" class="brand">hrrdarr</a><span>Media library</span>
+  {#if account}
+    <div class="account"><span>{account.username}</span><button type="button" onclick={account.logout}>Sign out</button></div>
+  {/if}
+</header>
 <div class="shell">
 <WorkspaceNav {route} {domain} />
 <main id="library" tabindex="-1" bind:this={content}>
@@ -731,7 +739,10 @@
   .shell :global(input),.shell :global(select),.shell :global(textarea){max-width:100%;min-width:0}
   .shell :global(h1){width:fit-content;max-width:100%}
   .shell :global(h1:focus){outline-offset:4px}
-  .toolbar,nav{flex-wrap:wrap}
+  .toolbar,nav,.masthead{flex-wrap:wrap}
+  .account{display:flex;align-items:center;gap:.8rem;margin-left:auto;min-width:0}
+  .account span{overflow-wrap:anywhere}
+  .account button{white-space:nowrap}
   @media(max-width:800px){.shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}}
   .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.lookup-results{list-style:none;margin:0;padding:0}small{display:block;font-size:.8rem}.pagination{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}.lookup-results{max-width:620px}.lookup-results button{width:100%;text-align:left;margin-bottom:.4rem}.seasons{display:flex;flex-wrap:wrap;gap:.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:.8rem .5rem;border-bottom:1px solid #dce3e9;vertical-align:top}th{font-size:.85rem}td button{font-size:.85rem}
   @media(max-width:800px){.workspace{grid-template-columns:1fr}main{padding:1rem}article{padding:1rem}.masthead{padding:1rem}.toolbar{align-items:center}:global(dl){grid-template-columns:1fr}:global(dd){margin-bottom:.5rem}.pagination{flex-wrap:wrap}}

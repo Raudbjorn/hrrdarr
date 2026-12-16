@@ -1,6 +1,9 @@
 # Host startup and authority settings
 
-The process has no credential authentication (`HostAuthentication::None`).
+The [installed UI](../README.md#create-the-local-administrator) uses a local
+administrator (`HostAuthentication::Forms`). A fresh API-only database defaults
+to `HostAuthentication::None`. Once initialized, identity persists in the database
+even if the next start is API-only.
 Host allowlists and script executable allowlists do not provide user
 authentication. Its default bind address remains `127.0.0.1:8760`; port 8760
 avoids the Readarr 8787 collision. Deployment bind, firewall and VPN
@@ -97,7 +100,7 @@ are held meanwhile, not failed, and run once after that restart; see
 
 List only purpose-built hook executables in directories the hrrdarr user cannot
 write. An interpreter such as `/bin/sh`, `bash` or `python` would let the
-notification's arguments, which anyone who can reach the API can edit, run
+notification's arguments, which a user with write access can edit, run
 arbitrary commands.
 
 ## Effective configuration API
@@ -276,8 +279,16 @@ check results separately; existence of tests is not evidence they passed.
 
 This backend prerequisite does not complete `sys.001`, `api.006` or `ui.011`.
 The plan retains “System parity includes authentication/API keys and host settings”.
-Credential authentication remains an explicit operator-selected deviation.
+The installed browser sends an HttpOnly cookie and the separate `X-CSRF-Token`
+returned by setup or login. Every session request requires both, including status,
+artwork and downloads. A cookie alone yields public status. Mutations also require
+the approved Origin. The browser stores the proof in sessionStorage for its origin
+and tab, clears it on sign-out or expiry, and sends it only to the same origin.
+If storage is disabled the proof lives in memory until reload.
+
+Installed setup, login, logout and preference persistence are covered by
+`frontend/tests/installed-session-browser.mjs`.
 Persisted editable settings, TLS, URL base, backup/update,
-restart and general log/proxy settings remain unsupported. No General UI is
-claimed. Its eventual acceptance remains “All workflows are usable through real
+restart and general log/proxy settings remain unsupported. The General view reports effective host settings.
+The acceptance criterion remains “All workflows are usable through real
 APIs, with accessible loading/error/empty states”.

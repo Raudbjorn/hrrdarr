@@ -1,7 +1,7 @@
 <script lang="ts">
   import {onMount,tick} from 'svelte';
   import type {BackupFile,BackupSettings,BackupCommand,PendingRestore} from './api.generated';
-  import {listBackups,deleteBackup,restoreBackup,uploadRestore,getPendingRestore,cancelPendingRestore,getBackupSettings,updateBackupSettings,createBackupCommand,listBackupCommands,getBackupCommand,type SettingsWriteState} from './api';
+  import {downloadFile,installedFiles,listBackups,deleteBackup,restoreBackup,uploadRestore,getPendingRestore,cancelPendingRestore,getBackupSettings,updateBackupSettings,createBackupCommand,listBackupCommands,getBackupCommand,type SettingsWriteState} from './api';
   import {backupSettingsUpdate,describeBackupCommand,describePending,restoreErrorMessage,checkUploadFile,formatBytes,formatTime,typeLabel,pageSummary,downloadPath,BACKUP_PAGE_SIZE,MIN_INTERVAL_DAYS,MAX_INTERVAL_DAYS,MIN_RETENTION_DAYS,MAX_RETENTION_DAYS,type BackupSettingsDraft} from './backup-view';
 
   const POLL_MS=500,POLL_LIMIT=240;
@@ -16,6 +16,16 @@
   let write=$state<SettingsWriteState>('idle'),settingsLoading=$state(false),dirty=$state(false),stale=$state(false),settingsError=$state(''),settingsNotice=$state('');
   let confirmButton=$state<HTMLButtonElement|null>(null);
   let alive=true,listEpoch=0,commandEpoch=0;
+
+  let downloading = $state(false);
+  async function download(backup: BackupFile) {
+    const path = downloadPath(backup);
+    if (downloading || !path) return;
+    downloading = true;
+    actionError = '';
+    if (!await downloadFile(path, backup.name)) actionError = 'Backup download failed. Check your session and try again.';
+    downloading = false;
+  }
 
   async function loadList(nextOffset=offset){
     listing=true;listError='';
@@ -167,7 +177,13 @@
           <tr>
             <td class="name">{backup.name}</td><td>{typeLabel(backup.backup_type)}</td><td>{formatTime(backup.created_at)}</td><td>{formatBytes(backup.size_bytes)}</td>
             <td class="actions">
-              {#if downloadPath(backup)}<a href={downloadPath(backup)} download={backup.name} aria-label={`Download ${backup.name}`}>Download</a>{/if}
+              {#if downloadPath(backup)}
+                {#if installedFiles()}
+                  <button disabled={downloading} onclick={()=>download(backup)} aria-label={`Download ${backup.name}`}>Download</button>
+                {:else}
+                  <a href={downloadPath(backup)} download={backup.name} aria-label={`Download ${backup.name}`}>Download</a>
+                {/if}
+              {/if}
               <button disabled={acting||pendingLoading||pendingUncertain||!!pending} aria-label={`Restore ${backup.name}`} onclick={()=>ask({kind:'restore',backup})}>Restore</button>
               <button disabled={acting} aria-label={`Delete ${backup.name}`} onclick={()=>ask({kind:'delete',backup})}>Delete</button>
             </td>

@@ -27,12 +27,12 @@ const MAX_ERROR_CHARS = 300;
 
 export const LIMITS_WORDING = [
   'Allowed hosts validate the HTTP authority (Host header); they do not restrict client IP addresses. Anyone who can reach the listener can send an allowed Host value.',
-  'Network reachability is controlled by the deployment bind address, firewall and VPN, not by this application. There is no credential authentication.',
+  'The deployment bind address, firewall and VPN control network reachability.',
   'These settings are deployment environment variables, read once at process start and immutable. Change them and restart the process externally; there is no save operation or restart endpoint.',
 ] as const;
 
 // Settings that are not implemented by this build regardless of the host contract.
-const NEVER_AVAILABLE = ['API key', 'Authentication method and credentials', 'Log level', 'Update and branch settings', 'Backup settings'];
+const NEVER_AVAILABLE = ['API key', 'Changing the authentication method and credentials here', 'Log level', 'Update and branch settings', 'Backup settings'];
 
 const SOURCES: readonly HostSettingSource[] = ['default', 'environment'];
 
@@ -55,7 +55,7 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
   if (!raw || typeof raw !== 'object') return bad;
   const s = raw as Partial<HostSettings>;
   const caps = s.capabilities;
-  if (s.authentication !== 'none' || s.mutability !== 'deployment' || s.apply_mode !== 'process_restart'
+  if ((s.authentication !== 'none' && s.authentication !== 'forms') || s.mutability !== 'deployment' || s.apply_mode !== 'process_restart'
     || typeof s.configured_bind !== 'string' || typeof s.bound_address !== 'string'
     || !SOURCES.includes(s.bind_source as HostSettingSource)
     || !SOURCES.includes(s.allowed_hosts_source as HostSettingSource)
@@ -73,7 +73,7 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
   return {
     kind: 'ready',
     view: {
-      authentication: 'None. The process has no credential authentication.',
+      authentication: s.authentication === 'forms' ? 'Sign-in required. Access uses an administrator account and a browser session.' : 'None. The process has no credential authentication.',
       bind: {
         configured: s.configured_bind,
         bound: s.bound_address,
