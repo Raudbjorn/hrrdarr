@@ -21,8 +21,6 @@ use crate::{api::MediaDomain, db::MediaTarget};
 use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, QbitError>;
 const MAX_ITEMS: usize = 1000;
-const MAX_FILENAME_BYTES: usize = 128;
-const MAX_NZB_NODES: u32 = 50_000;
 const MARKER: &str = ".hrrdarr-";
 
 fn wire<'o, 'a>(
@@ -48,43 +46,6 @@ fn root(info: &WireInfo, category: &str) -> Result<String> {
     let path = format!("{}/{category}", info.default_dir);
     validate_remote_path(&path)?;
     Ok(path)
-}
-
-fn filename(job: &str, token: &str) -> String {
-    let suffix = format!("{MARKER}{token}.nzb");
-    let title = job.rsplit_once(MARKER).map_or(job, |(title, _)| title);
-    let mut prefix = title.to_owned();
-    while prefix.len() + suffix.len() > MAX_FILENAME_BYTES {
-        prefix.pop();
-    }
-    format!("{prefix}{suffix}")
-}
-
-fn validate_nzb(data: &[u8]) -> Result<()> {
-    let xml = std::str::from_utf8(data).map_err(|_| QbitError::InvalidRequest)?;
-    let doc = roxmltree::Document::parse_with_options(
-        xml,
-        roxmltree::ParsingOptions {
-            nodes_limit: MAX_NZB_NODES,
-            ..Default::default()
-        },
-    )
-    .map_err(|_| QbitError::InvalidRequest)?;
-    let nzb = doc.root_element();
-    if nzb.tag_name().name() != "nzb"
-        || !nzb.children().any(|file| {
-            file.is_element()
-                && file.tag_name().name() == "file"
-                && file.descendants().any(|n| {
-                    n.is_element()
-                        && n.tag_name().name() == "segment"
-                        && n.text().is_some_and(|v| !v.trim().is_empty())
-                })
-        })
-    {
-        return Err(QbitError::InvalidRequest);
-    }
-    Ok(())
 }
 
 // Only a matching filename AND an exact destination establish ownership.
@@ -367,16 +328,7 @@ pub(super) async fn submit_inner(
                 hash: job.item.hash,
             });
         }
-        // The bounded transport accepts query-free endpoints. Keep Newznab's
-        // locator parameters on the indexer GET only, never on the DSM upload.
-        let mut locator = url::Url::parse(&prepared.url).map_err(|_| QbitError::InvalidRequest)?;
-        let query = locator
-            .query_pairs()
-            .map(|(key, value)| (key.into_owned(), value.into_owned()))
-            .collect::<Vec<_>>();
-        locator.set_query(None);
-        let bytes = op.get(locator.as_str(), &query).await?;
-        validate_nzb(&bytes)?;
+        let bytes = super::sabnzbd::fetch_nzb(op, &prepared).await?;
         wire.prepare_destination(&configured.category, &token)
             .await?;
         let destination = format!(
@@ -385,9 +337,13 @@ pub(super) async fn submit_inner(
         );
         op.ensure_active()?;
         *add_started = true;
-        wire.upload(destination, filename(&prepared.job_name, &token), bytes)
-            .await
-            .map_err(|_| QbitError::MutationUnknown)?;
+        wire.upload(
+            destination,
+            super::sabnzbd::nzb_filename(&prepared.job_name, &token),
+            bytes,
+        )
+        .await
+        .map_err(|_| QbitError::MutationUnknown)?;
         // DSM can acknowledge the upload before publishing the task. Retry only the listing.
         for attempt in 0..VISIBLE_ATTEMPTS {
             if attempt > 0 {

@@ -1104,3 +1104,35 @@ async fn snapshot_import_enforces_download_client_capacity_and_rolls_back_overfl
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn vortex_snapshot_keeps_per_domain_group_priorities_and_sealed_key() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"ab".repeat(32)).unwrap();
+    for (app, media, keys, category) in [
+        (Application::Sonarr, "tv", "Tv", "TV Shows"),
+        (Application::Radarr, "movies", "Movie", "Films"),
+    ] {
+        let path = scratch.0.join(format!("{media}.db"));
+        fixture(&path, app, false).await;
+        let sql = format!(
+            r#"ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 0; UPDATE Indexers SET DownloadClientId=1 WHERE Implementation='Newznab'; UPDATE DownloadClients SET Implementation='NzbVortex',ConfigContract='NzbVortexSettings', Settings='{{"host":"vortex.example","tvCategory":"{category}","apiKey":"PRIVATE_VORTEX_KEY","recent{keys}Priority":1,"older{keys}Priority":-1}}'"#
+        );
+        let source = edit(&path, &sql).await;
+        let db = destination(&scratch.0.join(format!("{media}-dest.db"))).await;
+        for _ in 0..2 {
+            let report =
+                snapshots::import_with_providers(&db, app, source.clone(), false, Some(&key))
+                    .await?;
+            assert!(report.applied && report.provider_conflicts.is_empty());
+            assert!(!serde_json::to_string(&report)?.contains("PRIVATE_VORTEX_KEY"));
+        }
+        let c = db.connect().await?;
+        // A source preference must be remapped to this domain's imported client.
+        assert_eq!(scalar(&c,"SELECT count(*) FROM provider_scopes s JOIN providers p ON p.id=s.download_client_id WHERE s.implementation='newznab' AND p.implementation='nzbvortex'").await,1);
+
+        assert_eq!(scalar(&c,&format!("SELECT count(*) FROM providers p JOIN provider_scopes s ON p.id=s.provider_id WHERE p.implementation='nzbvortex' AND p.enabled=0 AND typeof(p.credentials)='blob' AND s.media_type='{media}' AND s.category='{category}' AND s.recent_priority=1 AND s.older_priority=-1")).await,1);
+    }
+    Ok(())
+}

@@ -144,6 +144,7 @@ async fn remote(
             assert_eq!(q.get("apikey").map(String::as_str),Some("PRIVATE_RSS_LOCATOR"));
             "<nzb><file><segments><segment bytes='1' number='1'>sample@invalid</segment></segments></file></nzb>".into_response()
         }
+        path if path.starts_with("/vortex/api/")=>vortex_request(&s,path,&q,&body),
         path if path.starts_with("/webapi/")=>dsm_request(&s,path,&body),
         "/sabnzbd/api" => {
             assert_eq!(q.get("output").map(String::as_str), Some("json"));
@@ -222,7 +223,13 @@ struct App {
     roots: Vec<PathBuf>,
     _servers: (Server, Server),
 }
-async fn usenet_app(label: &str, dsm: bool) -> App {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsenetFixture {
+    Sab,
+    Dsm,
+    Vortex,
+}
+async fn usenet_app(label: &str, variant: UsenetFixture) -> App {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-sab-{label}-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&scratch.0).unwrap();
@@ -267,7 +274,12 @@ async fn usenet_app(label: &str, dsm: bool) -> App {
             Value::Null,
         ),
         // Distinct per-domain categories and priorities on one shared client.
-        if dsm {
+        if variant == UsenetFixture::Vortex {
+            (
+                json!({"implementation":"nzbvortex","endpoint":format!("{origin}/vortex"),"tv":{"category":"tv","recent_priority":"high","older_priority":"low"},"movies":{"category":"movies","recent_priority":"high","older_priority":"normal"}}),
+                json!({"kind":"api_key","api_key":KEY}),
+            )
+        } else if variant == UsenetFixture::Dsm {
             (
                 json!({"implementation":"usenetdownloadstation","endpoint":origin,"tv":{"category":"tv"},"movies":{"category":"movies"}}),
                 json!({"kind":"username_password","username":"fixture","password":"owned-secret"}),
@@ -387,8 +399,8 @@ async fn count(db: &Database, sql: &str) -> i64 {
         .unwrap()
 }
 
-async fn usenet_flow(dsm: bool) {
-    let mut app = usenet_app("flow", dsm).await;
+async fn usenet_flow(client: UsenetFixture) {
+    let mut app = usenet_app("flow", client).await;
     let base = &app.base.clone();
     // The SABnzbd connection test validates key, version and both domain categories.
     let (code, tested) = request(
@@ -399,7 +411,10 @@ async fn usenet_flow(dsm: bool) {
     )
     .await;
     assert_eq!(code, 200, "{tested}");
-    if dsm {
+    if client == UsenetFixture::Vortex {
+        assert_eq!(tested["result"]["nzbvortex_version"], "3.4.1");
+        assert_eq!(tested["result"]["api_level"], "2.3");
+    } else if client == UsenetFixture::Dsm {
         assert_eq!(tested["result"]["client_version"], "DSM owned v1");
     } else {
         assert_eq!(tested["result"]["sabnzbd_version"], "4.5.1");
@@ -464,7 +479,7 @@ async fn usenet_flow(dsm: bool) {
 
     let adds = app.state.adds.lock().unwrap().clone();
     assert_eq!(adds.len(), 2);
-    if !dsm {
+    if client != UsenetFixture::Dsm {
         let by_cat = |c: &str| adds.iter().find(|a| a["cat"] == c).unwrap().clone();
         // Both targets aired/released long ago, so each domain's older priority applies.
         assert_eq!(by_cat("tv")["priority"], "-1");
@@ -573,8 +588,8 @@ async fn usenet_flow(dsm: bool) {
     );
 }
 
-async fn lost_usenet_response(dsm: bool) {
-    let app = usenet_app("lost", dsm).await;
+async fn lost_usenet_response(client: UsenetFixture) {
+    let app = usenet_app("lost", client).await;
     let base = &app.base;
     app.state.lose_add_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.sab, "tv")).await;
@@ -707,5 +722,72 @@ fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {
         }
         "logout" => ok(json!({})),
         m => panic!("unexpected DSM method {m}"),
+    }
+}
+
+fn vortex_request(s: &Remote, path: &str, q: &HashMap<String, String>, body: &[u8]) -> Response {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let path = path.strip_prefix("/vortex/api/").unwrap();
+    let ok = |v: Value| axum::Json(v).into_response();
+    match path {
+        "app/appversion" => return ok(json!({"version":"3.4.1"})),
+        "app/apilevel" => return ok(json!({"apiLevel":"2.3"})),
+        "auth/nonce" => return ok(json!({"authNonce":"sample"})),
+        "auth/login" => {
+            assert_eq!(q["nonce"], "sample");
+            let expected = STANDARD.encode(ring::digest::digest(
+                &ring::digest::SHA256,
+                format!("sample:{}:{KEY}", q["cnonce"]).as_bytes(),
+            ));
+            assert_eq!(q["hash"], expected);
+            return ok(json!({"loginResult":"successful","sessionId":"mock-vortex-session"}));
+        }
+        _ => {}
+    }
+    assert_eq!(q["sessionid"], "mock-vortex-session");
+    match path {
+        "group" => ok(json!({"groups":[{"groupName":"tv"},{"groupName":"movies"}]})),
+        "nzb" => {
+            assert_eq!(q["limitDone"], "30");
+            ok(json!({"nzbs":*s.history.lock().unwrap()}))
+        }
+        "nzb/add" => {
+            let raw = std::str::from_utf8(body).unwrap();
+            assert!(
+                raw.contains("name=\"name\"")
+                    && raw.contains("application/x-nzb")
+                    && raw.contains("sample@invalid")
+                    && !raw.contains("PRIVATE_RSS_LOCATOR")
+            );
+            let filename = raw
+                .split_once("filename=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            let job = filename.strip_suffix(".nzb").unwrap();
+            let media = q["groupname"].as_str();
+            let local = s.local_roots.lock().unwrap()[media].join(job);
+            std::fs::create_dir_all(&local).unwrap();
+            let tv = media == "tv";
+            std::fs::write(
+                local.join(format!("{}.mkv", title(tv))),
+                vec![if tv { 1 } else { 2 }; FILE_BYTES],
+            )
+            .unwrap();
+            let id = s.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+            let uuid = uuid::Uuid::new_v4().to_string();
+            s.adds.lock().unwrap().push(HashMap::from([
+                ("cat".into(), media.into()),
+                ("priority".into(), q["priority"].clone()),
+            ]));
+            s.history.lock().unwrap().push(json!({"id":id,"addUUID":uuid,"state":20,"groupName":media,"uiTitle":job,"nzbFilename":filename,"destinationPath":format!("/remote/{job}"),"totalDownloadSize":FILE_BYTES,"downloadedSize":FILE_BYTES}));
+            if s.lose_add_response.load(Ordering::SeqCst) {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            ok(json!({"add_uuid":uuid,"result":"ok"}))
+        }
+        _ => panic!("unexpected fixture request"),
     }
 }

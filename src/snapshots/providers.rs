@@ -5,7 +5,7 @@ use crate::{
     providers::{
         Credentials, DownloadContentLayout, DownloadInitialState, DownloadScope, ImportOutcome,
         ImportSource, IndexerParameter, MovieIndexerScope, ProviderInput, ProviderSettings,
-        TvIndexerScope,
+        TvIndexerScope, UsenetPriority, UsenetScope,
     },
 };
 use serde_json::{Map, Value as Json};
@@ -161,7 +161,8 @@ pub(super) fn read(
             let implementation = text(row, "Implementation")?;
             if !matches!(
                 (table_name, implementation),
-                ("Indexers", "Torznab" | "Newznab") | ("DownloadClients", "QBittorrent")
+                ("Indexers", "Torznab" | "Newznab")
+                    | ("DownloadClients", "QBittorrent" | "NzbVortex")
             ) {
                 unsupported.push(Unsupported {
                     table: table_name.into(),
@@ -181,6 +182,7 @@ pub(super) fn read(
             let contract = match implementation {
                 "Torznab" => "TorznabSettings",
                 "Newznab" => "NewznabSettings",
+                "NzbVortex" => "NzbVortexSettings",
                 _ => "QBittorrentSettings",
             };
             if row
@@ -311,18 +313,23 @@ pub(super) fn read(
                 };
                 (config, secret)
             } else {
-                used.extend([
-                    "host",
-                    "port",
-                    "useSsl",
-                    "urlBase",
-                    "username",
-                    "password",
-                    "initialState",
-                    "contentLayout",
-                    "sequentialOrder",
-                    "firstAndLast",
-                ]);
+                let vortex = implementation == "NzbVortex";
+                if vortex {
+                    used.extend(["host", "port", "urlBase", "tvCategory"]);
+                } else {
+                    used.extend([
+                        "host",
+                        "port",
+                        "useSsl",
+                        "urlBase",
+                        "username",
+                        "password",
+                        "initialState",
+                        "contentLayout",
+                        "sequentialOrder",
+                        "firstAndLast",
+                    ]);
+                }
                 let host = if settings.contains_key("host") {
                     string(settings, "host")?.ok_or(INVALID)?
                 } else {
@@ -331,10 +338,11 @@ pub(super) fn read(
                 if host.is_empty() || host.contains(['/', '?', '#', '@', '\\']) {
                     return Err(INVALID);
                 }
-                let port = u16::try_from(number(settings, "port", 8080)?)
-                    .ok()
-                    .filter(|p| *p > 0)
-                    .ok_or(INVALID)?;
+                let port =
+                    u16::try_from(number(settings, "port", if vortex { 4321 } else { 8080 })?)
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or(INVALID)?;
                 let host = if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
                     format!("[{ip}]")
                 } else if host.starts_with('[') && host.ends_with(']') {
@@ -351,81 +359,115 @@ pub(super) fn read(
                 };
                 let base = format!(
                     "{}://{host}:{port}",
-                    if flag(settings, "useSsl")? {
+                    if vortex || flag(settings, "useSsl")? {
                         "https"
                     } else {
                         "http"
                     }
                 );
                 let url = endpoint(&base, string(settings, "urlBase")?.unwrap_or(""))?;
-                let (category, imported, recent, older) = if tv {
+                if vortex {
+                    // Both pinned contracts store the group as tvCategory, including Radarr.
+                    let (recent, older, default_group) = if tv {
+                        ("recentTvPriority", "olderTvPriority", "TV Shows")
+                    } else {
+                        ("recentMoviePriority", "olderMoviePriority", "Movies")
+                    };
+                    used.extend([recent, older]);
+                    let priority = |key: &str| match number(settings, key, 0)? {
+                        -1 => Ok(UsenetPriority::Low),
+                        0 => Ok(UsenetPriority::Normal),
+                        1 => Ok(UsenetPriority::High),
+                        _ => Err(INVALID),
+                    };
+                    let scope = UsenetScope {
+                        category: string(settings, "tvCategory")?
+                            .unwrap_or(default_group)
+                            .to_owned(),
+                        recent_priority: priority(recent)?,
+                        older_priority: priority(older)?,
+                        tags: Some(client_tags(row)?),
+                    };
+                    let config = ProviderSettings::NzbVortex {
+                        endpoint: url,
+                        tv: tv.then(|| scope.clone()),
+                        movies: (!tv).then_some(scope),
+                    };
                     (
-                        "tvCategory",
-                        "tvImportedCategory",
-                        "recentTvPriority",
-                        "olderTvPriority",
+                        config,
+                        nonempty(string(settings, "apiKey")?)
+                            .map(|api_key| Credentials::ApiKey { api_key }),
                     )
                 } else {
-                    (
-                        "movieCategory",
-                        "movieImportedCategory",
-                        "recentMoviePriority",
-                        "olderMoviePriority",
-                    )
-                };
-                used.extend([category, imported, recent, older]);
-                if tv {
-                    used.push("addSeriesTags")
-                }
-                let scope = DownloadScope {
-                    category: if settings.contains_key(category) {
-                        string(settings, category)?.ok_or(INVALID)?
-                    } else if tv {
-                        "tv-sonarr"
+                    let (category, imported, recent, older) = if tv {
+                        (
+                            "tvCategory",
+                            "tvImportedCategory",
+                            "recentTvPriority",
+                            "olderTvPriority",
+                        )
                     } else {
-                        "radarr"
+                        (
+                            "movieCategory",
+                            "movieImportedCategory",
+                            "recentMoviePriority",
+                            "olderMoviePriority",
+                        )
+                    };
+                    used.extend([category, imported, recent, older]);
+                    if tv {
+                        used.push("addSeriesTags")
                     }
-                    .into(),
-                    imported_category: nonempty(string(settings, imported)?),
-                    recent_priority: i8::try_from(number(settings, recent, 0)?)
-                        .map_err(|_| INVALID)?,
-                    older_priority: i8::try_from(number(settings, older, 0)?)
-                        .map_err(|_| INVALID)?,
-                    initial_state: match number(settings, "initialState", 0)? {
-                        0 => DownloadInitialState::Started,
-                        1 => DownloadInitialState::Forced,
-                        2 => DownloadInitialState::Stopped,
+                    let scope = DownloadScope {
+                        category: if settings.contains_key(category) {
+                            string(settings, category)?.ok_or(INVALID)?
+                        } else if tv {
+                            "tv-sonarr"
+                        } else {
+                            "radarr"
+                        }
+                        .into(),
+                        imported_category: nonempty(string(settings, imported)?),
+                        recent_priority: i8::try_from(number(settings, recent, 0)?)
+                            .map_err(|_| INVALID)?,
+                        older_priority: i8::try_from(number(settings, older, 0)?)
+                            .map_err(|_| INVALID)?,
+                        initial_state: match number(settings, "initialState", 0)? {
+                            0 => DownloadInitialState::Started,
+                            1 => DownloadInitialState::Forced,
+                            2 => DownloadInitialState::Stopped,
+                            _ => return Err(INVALID),
+                        },
+                        content_layout: match number(settings, "contentLayout", 0)? {
+                            0 => DownloadContentLayout::Default,
+                            1 => DownloadContentLayout::Original,
+                            2 => DownloadContentLayout::Subfolder,
+                            _ => return Err(INVALID),
+                        },
+                        sequential_order: flag(settings, "sequentialOrder")?,
+                        first_last_first: flag(settings, "firstAndLast")?,
+                        add_tags: tv && flag(settings, "addSeriesTags")?,
+                        tags: Some(client_tags(row)?),
+                    };
+                    let config = ProviderSettings::Qbittorrent {
+                        endpoint: url,
+                        tv: tv.then(|| scope.clone()),
+                        movies: (!tv).then_some(scope),
+                    };
+                    let api_key = nonempty(string(settings, "apiKey")?);
+                    let username = nonempty(string(settings, "username")?);
+                    let password = nonempty(string(settings, "password")?);
+                    let secret = match (api_key, username, password) {
+                        (Some(api_key), None, None) => Some(Credentials::ApiKey { api_key }),
+                        (None, Some(username), Some(password)) => {
+                            Some(Credentials::UsernamePassword { username, password })
+                        }
+                        (None, None, None) => None,
+                        // Do not silently choose one of multiple supplied auth methods.
                         _ => return Err(INVALID),
-                    },
-                    content_layout: match number(settings, "contentLayout", 0)? {
-                        0 => DownloadContentLayout::Default,
-                        1 => DownloadContentLayout::Original,
-                        2 => DownloadContentLayout::Subfolder,
-                        _ => return Err(INVALID),
-                    },
-                    sequential_order: flag(settings, "sequentialOrder")?,
-                    first_last_first: flag(settings, "firstAndLast")?,
-                    add_tags: tv && flag(settings, "addSeriesTags")?,
-                    tags: Some(client_tags(row)?),
-                };
-                let config = ProviderSettings::Qbittorrent {
-                    endpoint: url,
-                    tv: tv.then(|| scope.clone()),
-                    movies: (!tv).then_some(scope),
-                };
-                let api_key = nonempty(string(settings, "apiKey")?);
-                let username = nonempty(string(settings, "username")?);
-                let password = nonempty(string(settings, "password")?);
-                let secret = match (api_key, username, password) {
-                    (Some(api_key), None, None) => Some(Credentials::ApiKey { api_key }),
-                    (None, Some(username), Some(password)) => {
-                        Some(Credentials::UsernamePassword { username, password })
-                    }
-                    (None, None, None) => None,
-                    // Do not silently choose one of multiple supplied auth methods.
-                    _ => return Err(INVALID),
-                };
-                (config, secret)
+                    };
+                    (config, secret)
+                }
             };
             let mut columns: Vec<String> = table
                 .columns
@@ -496,7 +538,7 @@ pub(super) async fn write(
     {
         let download_client_id = if let Some(source_id) = record.download_client_source_id {
             let mapped = if reconciled_clients.contains(&source_id) {
-                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation='qbittorrent' AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
+                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
             } else {
                 None
             };
@@ -523,17 +565,23 @@ pub(super) async fn write(
         } else {
             None
         };
-        let download_client_tags = if let ProviderSettings::Qbittorrent { tv, movies, .. } =
-            &record.input.settings
-        {
+        let tags = match &record.input.settings {
+            ProviderSettings::Qbittorrent { tv, movies, .. } => {
+                Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
+            }
+            ProviderSettings::NzbVortex { tv, movies, .. } => {
+                Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
+            }
+            _ => None,
+        };
+        let download_client_tags = if let Some(tags) = tags {
             let media = if matches!(report.application, Application::Sonarr) {
                 "tv"
             } else {
                 "movies"
             };
-            let scope = tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?;
             let mut ids = Vec::new();
-            let source_tags = scope.tags.as_ref().ok_or(INVALID)?;
+            let source_tags = tags.as_ref().ok_or(INVALID)?;
             for source_id in source_tags {
                 let mapped=conn.query("SELECT t.id FROM snapshot_mappings m JOIN tags t ON t.id=m.destination_id AND t.media_type=? WHERE m.application=? AND m.fingerprint=? AND m.destination_table='tags' AND m.source_id=?",params![media,report.application.name(),report.fingerprint.clone(),*source_id]).await?.next().await?;
                 if let Some(mapped) = mapped {

@@ -422,4 +422,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0106_collection_member_status.sql"),
     ),
     ("rqbit", include_str!("../../migrations/0107_rqbit.sql")),
+    (
+        "nzbvortex",
+        include_str!("../../migrations/0108_nzbvortex.sql"),
+    ),
 ];

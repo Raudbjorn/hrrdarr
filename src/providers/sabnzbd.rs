@@ -23,7 +23,62 @@ use uuid::Uuid;
 pub type SabError = QbitError;
 type Result<T> = std::result::Result<T, SabError>;
 
-/// Queue/history pages are bounded; a full queue page is not proof that nothing follows.
+const MAX_NZB_NODES: u32 = 50_000;
+const MAX_FILENAME_BYTES: usize = 128;
+pub(super) fn nzb_filename(job: &str, token: &str) -> String {
+    let suffix = format!("{TOKEN_MARKER}{token}.nzb");
+    let title = job
+        .rsplit_once(TOKEN_MARKER)
+        .map_or(job, |(title, _)| title);
+    let mut prefix = title.to_owned();
+    while prefix.len() + suffix.len() > MAX_FILENAME_BYTES {
+        prefix.pop();
+    }
+    format!("{prefix}{suffix}")
+}
+
+fn validate_nzb(data: &[u8]) -> Result<()> {
+    let xml = std::str::from_utf8(data).map_err(|_| QbitError::InvalidRequest)?;
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            nodes_limit: MAX_NZB_NODES,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| QbitError::InvalidRequest)?;
+    let nzb = doc.root_element();
+    if nzb.tag_name().name() != "nzb"
+        || !nzb.children().any(|file| {
+            file.is_element()
+                && file.tag_name().name() == "file"
+                && file.descendants().any(|n| {
+                    n.is_element()
+                        && n.tag_name().name() == "segment"
+                        && n.text().is_some_and(|v| !v.trim().is_empty())
+                })
+        })
+    {
+        return Err(QbitError::InvalidRequest);
+    }
+    Ok(())
+}
+
+pub(super) async fn fetch_nzb(op: &HttpOperation<'_>, prepared: &PreparedNzb) -> Result<Vec<u8>> {
+    // The bounded transport accepts query-free endpoints. Keep Newznab's
+    // locator parameters on the indexer GET only, never on a client upload.
+    let mut locator = url::Url::parse(&prepared.url).map_err(|_| QbitError::InvalidRequest)?;
+    let query = locator
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect::<Vec<_>>();
+    locator.set_query(None);
+    let bytes = op.get(locator.as_str(), &query).await?;
+    validate_nzb(&bytes)?;
+    Ok(bytes)
+}
+
+/// Queue/history pages are bounded. A full queue page cannot establish absence.
 const PAGE_SLOTS: usize = 500;
 const LOOKUP_SLOTS: usize = 50;
 const MAX_REFRESH_BYTES: usize = 1024 * 1024;
@@ -83,7 +138,7 @@ pub struct PreparedNzb {
     identity: SubmissionIdentity,
     pub(super) url: String,
     pub(super) job_name: String,
-    recent: bool,
+    pub(super) recent: bool,
 }
 impl PreparedNzb {
     pub fn identity(&self) -> &SubmissionIdentity {
@@ -104,7 +159,8 @@ pub(super) fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<
     settings.validate().map_err(|_| QbitError::InvalidRequest)?;
     match settings {
         ProviderSettings::Sabnzbd { tv, movies, .. }
-        | ProviderSettings::UsenetDownloadStation { tv, movies, .. } => match domain {
+        | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
+        | ProviderSettings::NzbVortex { tv, movies, .. } => match domain {
             MediaDomain::Tv => tv.as_ref(),
             MediaDomain::Movies => movies.as_ref(),
         }
@@ -127,7 +183,8 @@ pub fn remote_id(nzo_id: &str) -> String {
 pub(crate) fn settings_fingerprint(settings: &ProviderSettings) -> Result<String> {
     let mut settings = settings.clone();
     if let ProviderSettings::Sabnzbd { tv, movies, .. }
-    | ProviderSettings::UsenetDownloadStation { tv, movies, .. } = &mut settings
+    | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
+    | ProviderSettings::NzbVortex { tv, movies, .. } = &mut settings
     {
         for scope in tv.iter_mut().chain(movies.iter_mut()) {
             scope.tags = None;
@@ -1027,6 +1084,16 @@ async fn submit_inner(
         != digest_hex(&ring::digest::SHA256, prepared.url.as_bytes())
     {
         return Err(QbitError::InvalidRequest);
+    }
+    if matches!(settings, ProviderSettings::NzbVortex { .. }) {
+        return super::nzbvortex::submit_inner(
+            operation,
+            settings,
+            credentials,
+            prepared,
+            add_started,
+        )
+        .await;
     }
     if matches!(settings, ProviderSettings::UsenetDownloadStation { .. }) {
         return super::usenet_downloadstation::submit_inner(
