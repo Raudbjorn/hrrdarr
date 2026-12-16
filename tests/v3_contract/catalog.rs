@@ -133,6 +133,50 @@ async fn check(tv: bool) -> Result<(), Error> {
         conn.execute("INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,?)", [id])
             .await?;
     }
+    // A client tagged for both configuration and selection is one owner.
+    conn.execute_batch("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)
+        VALUES('22222222-2222-4222-8222-222222222222','qbittorrent','Shared',1,1,1,1,'http://127.0.0.1:1/');
+        INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)
+        SELECT p.id,p.implementation,t.media_type,t.media_type,0,1,'started','default',0,0,0 FROM providers p CROSS JOIN tags t;
+        INSERT INTO provider_scope_tags SELECT p.id,t.media_type,t.id FROM providers p CROSS JOIN tags t;
+        INSERT INTO download_client_tags(provider_id,media_type,tag_id)
+        SELECT provider_id,media_type,tag_id FROM provider_scope_tags;").await?;
+    let details = format!("{tags}/detail");
+    let detail = response(&client, &format!("{details}/{id}"), 200).await;
+    assert_eq!(detail["label"], "new");
+    assert_eq!(detail["indexerIds"], json!([]));
+    assert_eq!(detail["autoTagIds"], json!([]));
+    assert_eq!(detail["notificationIds"], json!([]));
+    assert_eq!(detail["importListIds"], json!([]));
+    assert_eq!(detail["delayProfileIds"], json!([]));
+    assert_eq!(
+        detail.get("excludedReleaseProfileIds"),
+        tv.then_some(&json!([]))
+    );
+    let client_id = detail["downloadClientIds"][0].as_i64().unwrap();
+    assert!(client_id > 0);
+    assert_eq!(detail["downloadClientIds"], json!([client_id]));
+    assert!(!detail.to_string().contains("22222222-2222"));
+    assert_eq!(
+        detail[if tv { "seriesIds" } else { "movieIds" }],
+        json!([1])
+    );
+    assert!(
+        detail
+            .get(if tv { "movieIds" } else { "seriesIds" })
+            .is_none()
+    );
+    assert_eq!(
+        detail[if tv {
+            "restrictionIds"
+        } else {
+            "releaseProfileIds"
+        }],
+        json!([])
+    );
+    assert_eq!(response(&client, &details, 200).await, json!([detail]));
+    response(&client, &format!("{foreign}/tag/detail/{id}"), 404).await;
+    response(&client, &format!("{details}?media_type=tv"), 400).await;
     assert_eq!(client.delete(&one).send().await?.status(), 409);
     assert_eq!(response(&client, &one, 200).await, renamed);
     let profiles = format!("{api}/qualityprofile");

@@ -112,6 +112,9 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     assert_eq!(reordered[0]["id"], after);
     assert_eq!(reordered[1]["id"], id);
     assert_eq!(reordered[2]["id"], global);
+    // A profile keeps ownership through reordering and loses it on deletion.
+    let details = format!("tag/detail/{tag}");
+    assert_eq!(read(&details).await["delayProfileIds"], json!([id]));
     send(
         client.delete(format!("{delays}/{global}")),
         Value::Null,
@@ -120,11 +123,15 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     .await;
     send(client.delete(format!("{delays}/{id}")), Value::Null, 200).await;
     get(&client, format!("{delays}/{id}"), 404).await;
+    assert_eq!(read(&details).await["delayProfileIds"], json!([]));
 
     let releases = format!("{api}/releaseprofile");
     let mut release = json!({"name":"Test","enabled":true,"required":["web"],"ignored":[],"tags":[tag],"indexerId":1});
     send(client.post(&releases), release.clone(), 400).await;
     release["indexerId"] = json!(0);
+    if tv {
+        release["excludedTags"] = json!([tag + 2]);
+    }
     let mut created = send(client.post(&releases), release, 201).await;
     let id = created["id"].as_i64().unwrap();
     created["ignored"] = json!(["demo"]);
@@ -136,6 +143,17 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     .await;
     send(client.put(format!("{releases}/{id}")), created.clone(), 202).await;
     assert_eq!(read(&format!("releaseprofile/{id}")).await, created);
+    let assignment = if tv {
+        "restrictionIds"
+    } else {
+        "releaseProfileIds"
+    };
+    assert_eq!(read(&details).await[assignment], json!([id]));
+    if tv {
+        let excluded = read(&format!("tag/detail/{}", tag + 2)).await;
+        assert_eq!(excluded["excludedReleaseProfileIds"], json!([id]));
+        assert_eq!(excluded["restrictionIds"], json!([]));
+    }
     send(
         client.delete(format!("{other}/releaseprofile/{id}")),
         Value::Null,
@@ -144,5 +162,6 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     .await;
     send(client.delete(format!("{releases}/{id}")), Value::Null, 200).await;
     assert_eq!(read("releaseprofile").await, json!([]));
+    assert_eq!(read(&details).await[assignment], json!([]));
     Ok(())
 }

@@ -209,7 +209,13 @@ async fn discovery_ids_and_cleanup_consent_survive_reopening_both_mounts() -> Re
             let other = format!("{origin}/{other_mount}/api/v3");
             if !reopened {
                 let list = format!("{api}/importlist");
-                let mut draft = json!({"name":"Shared name","implementation":implementation,
+                let tag = write(
+                    http.post(format!("{api}/tag")),
+                    json!({"label":"paired"}),
+                    201,
+                )
+                .await;
+                let mut draft = json!({"name":"Shared name","implementation":implementation,"tags":[tag["id"]],
                     "fields":[{"name":"url","value":format!("{origin}/private-sentinel/{mount}")}]});
                 if !tv {
                     draft["enabled"] = json!(true);
@@ -265,6 +271,13 @@ async fn discovery_ids_and_cleanup_consent_survive_reopening_both_mounts() -> Re
                 assert!(row["id"].as_i64().is_some_and(|id| id > 0));
                 if family == "metadata" {
                     assert_eq!(row["enable"], true);
+                }
+                if family == "importlist" {
+                    // Compare the same two applications before and after reopening the database.
+                    let tag = row["tags"][0].as_i64().unwrap();
+                    let owners = response(http, &format!("{api}/tag/detail/{tag}"), 200).await;
+                    assert_eq!(owners["importListIds"], json!([row["id"]]));
+                    response(http, &format!("{other}/tag/detail/{tag}"), 404).await;
                 }
                 if family != exclusion {
                     response(http, &format!("{other}/{family}/{}", row["id"]), 404).await;

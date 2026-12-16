@@ -960,6 +960,25 @@ async fn check(tv: bool) -> Result<(), Error> {
         *item
     );
     response(&client, &format!("{other_api}/importlist/{id}"), 404).await;
+    // Detail IDs must select the same records that the scoped registries expose.
+    let details = format!("{api}/tag/detail/{tag}");
+    let owners = response(&client, &details, 200).await;
+    for (field, family, owner) in [
+        ("indexerIds", "indexer", i),
+        ("downloadClientIds", "downloadclient", d),
+        ("notificationIds", "notification", hook),
+        ("importListIds", "importlist", item),
+    ] {
+        assert_eq!(owners[field], json!([owner["id"]]), "{family} tag owner");
+        let path = format!("{family}/{}", owners[field][0]);
+        assert_eq!(
+            response(&client, &format!("{api}/{path}"), 200).await,
+            *owner
+        );
+        response(&client, &format!("{other_api}/{path}"), 404).await;
+    }
+    assert!(!owners.to_string().contains("sentinel"));
+    response(&client, &format!("{other_api}/tag/detail/{tag}"), 404).await;
     let schema = response(&client, &format!("{route}/schema"), 200).await;
     let templates = schema.as_array().unwrap();
     assert!(
