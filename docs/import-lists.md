@@ -592,7 +592,7 @@ and exclusions through the running API.
 
 ## List health
 
-After a fetch exhausts its transport retries, the list is unavailable until its scheduled
+After all fetch attempts fail in transport at the same revision, the list is unavailable until its scheduled
 retry interval elapses (at most 30 minutes). A successful manual fetch or a configuration
 edit clears the outage. The scoped health check warns for a partial outage and reports an
 error when all enabled lists are affected. A separate check inspects configured roots for

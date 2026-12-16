@@ -942,13 +942,8 @@ async fn finish_attempt(
         )
         .await?;
         // Match schedule_due's capped resync interval. Manual sync remains available.
-        if attempts >= MAX_ATTEMPTS
-            && matches!(
-                result,
-                Err("transport" | "server_error" | "timeout" | "rate_limited")
-            )
-        {
-            tx.execute("INSERT INTO import_list_outages(list_id,media_type,disabled_until) SELECT id,media_type,?+min(interval_minutes*60,?) FROM import_lists WHERE id=? AND revision=? AND enabled=1 ON CONFLICT(list_id) DO UPDATE SET disabled_until=excluded.disabled_until",params![t,FAILURE_RESYNC_CAP_SECONDS,list_id,revision]).await?;
+        if attempts >= MAX_ATTEMPTS && result.is_err_and(crate::health::transport_failure) {
+            tx.execute("INSERT INTO import_list_outages(list_id,media_type,disabled_until) SELECT id,media_type,?+min(interval_minutes*60,?) FROM import_lists WHERE id=? AND revision=? AND enabled=1 AND revision=(SELECT outage_revision FROM import_list_runs WHERE id=? AND list_id=import_lists.id) ON CONFLICT(list_id) DO UPDATE SET disabled_until=excluded.disabled_until",params![t,FAILURE_RESYNC_CAP_SECONDS,list_id,revision,run_id]).await?;
         }
     }
     match result {
@@ -999,9 +994,11 @@ pub(crate) async fn fail_or_retry(
     .await?
         + 1;
     if error.retryable() && attempts < MAX_ATTEMPTS {
+        let outage_revision = crate::health::transport_failure(error.code()).then_some(revision);
         c.execute(
-            "UPDATE import_list_runs SET status='queued',lease_until=0,attempts=?,next_attempt_at=?,error_code=? WHERE id=?",
-            params![attempts, now() + backoff_seconds(attempts), error.code(), run_id],
+            "UPDATE import_list_runs SET status='queued',lease_until=0,attempts=?1,next_attempt_at=?2,error_code=?3,
+             outage_revision=CASE WHEN attempts=0 OR outage_revision=?5 THEN ?5 END WHERE id=?4",
+            params![attempts, now() + backoff_seconds(attempts), error.code(), run_id, outage_revision],
         )
         .await?;
         return Ok(());
