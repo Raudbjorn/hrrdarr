@@ -87,7 +87,9 @@ async fn exercise(index: usize) -> Result<(), Error> {
     let by_id = format!("{base}/restore/{}", ids[index]);
     let upload = format!("{base}/restore/upload");
     let remove = format!("{base}/{}", ids[index]);
+    let host = format!("{origin}/{}/api/v3/config/host/1", apps[index]);
     for (verb, url) in [
+        (reqwest::Method::PUT, &host),
         (reqwest::Method::DELETE, &remove),
         (reqwest::Method::POST, &by_id),
         (reqwest::Method::POST, &upload),
@@ -120,6 +122,69 @@ async fn exercise(index: usize) -> Result<(), Error> {
         }
     }
     let confirmed = |request: reqwest::RequestBuilder| request.headers(operator.clone());
+    let policy = format!("{native}/backup-settings");
+    let before = response(&admin, &policy, 200).await;
+    let mut draft = response(client, &host, 200).await;
+    let sibling = format!("{origin}/{}/api/v3/config/host/1", apps[1 - index]);
+    let mut stale = response(peer, &sibling, 200).await;
+    assert_eq!(draft["backupRevision"], before["revision"]);
+    assert!(draft.get("folder").is_none() && draft.get("apiKey").is_none());
+    draft["backupInterval"] = json!(3);
+    draft["backupRetention"] = json!(19);
+    for field in [
+        "bindAddress",
+        "apiKey",
+        "password",
+        "backupFolder",
+        "listSyncLevel",
+    ] {
+        let mut bad = draft.clone();
+        bad[field] = json!("protected-value");
+        let reply = write(confirmed(client.put(&host)), bad, 400).await;
+        assert!(!reply.to_string().contains("protected-value"));
+    }
+    write(
+        confirmed(client.put(&host)),
+        json!({"backupInterval":3}),
+        400,
+    )
+    .await;
+    write(
+        confirmed(client.put(&host)),
+        json!({"backupRevision":before["revision"],"backupRetention":0}),
+        400,
+    )
+    .await;
+    write(
+        confirmed(client.put(host.replace("/host/1", "/host/2"))),
+        draft.clone(),
+        404,
+    )
+    .await;
+    assert_eq!(response(&admin, &policy, 200).await, before);
+    // Both pinned controllers return Accepted, despite Sonarr's OpenAPI 200.
+    let reply = confirmed(client.put(&host))
+        .header("content-type", "application/json")
+        .body(draft.to_string())
+        .send()
+        .await?;
+    assert_eq!(reply.status(), 202);
+    assert_eq!(
+        reply.headers()["location"],
+        host.strip_prefix(&origin).unwrap()
+    );
+    let saved: Value = serde_json::from_str(&reply.text().await?)?;
+    assert_eq!(response(client, &host, 200).await, saved);
+    let after = response(&admin, &policy, 200).await;
+    assert_eq!(after["interval_days"], 3);
+    assert_eq!(after["retention_days"], 19);
+    assert_eq!(after["folder"], before["folder"]);
+    assert_eq!(after["revision"], before["revision"].as_i64().unwrap() + 1);
+    assert_eq!(saved["backupRevision"], after["revision"]);
+    // A draft read through the other mount addresses the same native revision.
+    stale["backupInterval"] = json!(2);
+    write(confirmed(peer.put(&sibling)), stale, 409).await;
+    assert_eq!(response(&admin, &policy, 200).await, after);
     let failed = |url: String| confirmed(client.post(url)).send();
     assert_eq!(
         failed(format!("{base}/restore/{}", ids[1 - index]))

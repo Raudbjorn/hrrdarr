@@ -36,6 +36,62 @@ fn native_error(error: impl IntoResponse) -> Failure {
     Failure(error.into_response().status())
 }
 
+pub(super) async fn host(
+    State(app): State<Application>,
+    operator: system::Confirmation,
+    Path(raw): Path<String>,
+    query: RawQuery,
+    body: std::result::Result<Json<Fields>, JsonRejection>,
+) -> Result<Response> {
+    let state = system::backup_state(&app, operator, query)?;
+    if parse_id(&raw)? != 1 {
+        return Err(missing());
+    }
+    let Json(mut values) = body.map_err(|e| Failure(e.status()))?;
+    unchanged(&mut values, "id", 1i32)?;
+    unchanged(&mut values, "instanceName", "hrrdarr".to_owned())?;
+    unchanged(&mut values, "urlBase", app.prefix().to_owned())?;
+    unchanged(&mut values, "authenticationMethod", "external".to_owned())?;
+    if !values.contains_key("backupInterval") && !values.contains_key("backupRetention") {
+        return Err(invalid());
+    }
+    let revision = values
+        .remove("backupRevision")
+        .and_then(|v| v.as_i64())
+        .filter(|r| *r > 0)
+        .ok_or_else(invalid)?;
+    let old = crate::backup::read_settings(&app.db.connect().await?)
+        .await
+        .map_err(native_error)?;
+    if old.revision != revision {
+        return Err(Failure(StatusCode::CONFLICT));
+    }
+    let input = crate::backup::BackupSettingsUpdate {
+        revision,
+        folder: old.folder,
+        interval_days: field(&mut values, "backupInterval", old.interval_days)?,
+        retention_days: field(&mut values, "backupRetention", old.retention_days)?,
+    };
+    complete(&values)?;
+    // Reuse the native revision check, folder checks and scheduling transaction.
+    let Json(saved) = crate::backup::update_settings(state, Ok(Json(input)))
+        .await
+        .map_err(native_error)?;
+    let location = format!("{}/api/v3/config/host/1", app.prefix());
+    let view = host_view(
+        &app,
+        saved.revision,
+        saved.interval_days,
+        saved.retention_days,
+    );
+    Ok((
+        StatusCode::ACCEPTED,
+        [(axum::http::header::LOCATION, location)],
+        Json(view),
+    )
+        .into_response())
+}
+
 pub(super) async fn update(
     State(app): State<Application>,
     Extension(section): Extension<Section>,

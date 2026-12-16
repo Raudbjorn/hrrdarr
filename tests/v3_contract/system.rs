@@ -141,28 +141,24 @@ async fn check(tv: bool) -> Result<(), Error> {
             405
         );
     }
-    // Verify the decision subset against the versioned per-application manifest.
-    // A write-only path must not advertise an invented GET operation.
-    let mut decisions = 0;
-    let manifest = include_str!("../../docs/parity-ledger.md");
-    for row in manifest.lines().filter(|r| r.contains(" | decision | ")) {
-        let fields: Vec<_> = row.split('|').map(str::trim).collect();
-        if fields[2] != if tv { "TV" } else { "Movie" } {
-            continue;
-        }
-        for entry in fields[8].split("; ") {
-            let (verbs, path) = entry.trim_matches('`').split_once(' ').unwrap();
-            for verb in verbs.split(',') {
-                decisions += 1;
-                let edge = format!("\"{verb} /{name}/api/v3/{path}\"");
-                assert!(routes.contains(&edge), "absent route {edge}");
-            }
-            if !verbs.split(',').any(|v| v == "GET") {
-                assert!(!routes.contains(&format!("\"GET /{name}/api/v3/{path}\"")));
-            }
-        }
-    }
-    assert_eq!(decisions, 35);
+    // Both mounts now advertise the full pinned V3 manifest. Comparing sets
+    // also rejects an invented GET for a write-only path. Feeds live outside V3.
+    let prefix = format!("/{name}/api/v3/");
+    let reported = routes
+        .lines()
+        .filter_map(|line| line.split('"').nth(3))
+        .filter_map(|edge| edge.split_once(' '))
+        .filter_map(|(verb, path)| {
+            path.strip_prefix(&prefix)
+                .map(|suffix| format!("{verb} /api/v3/{suffix}"))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let expected = super::manifest_operations(if tv { "TV" } else { "Movie" });
+    let difference: Vec<_> = reported.symmetric_difference(&expected).collect();
+    assert!(
+        difference.is_empty(),
+        "route drift for {name} {difference:?}"
+    );
     filters(&client, &api, &other_api, tv).await?;
     assert!(!routes.contains(if tv { "/radarr/" } else { "/sonarr/" }));
     assert_eq!(
