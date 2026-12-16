@@ -2668,6 +2668,108 @@ async fn cross_type_numbering_completed_downloads_preserve_sources_http() {
     ctx.shutdown().await;
 }
 
+async fn install_current_file(ctx: &Ctx, c: &libsql::Connection) -> PathBuf {
+    let movie = ctx.movie;
+    let media = if movie { "movies" } else { "tv" };
+    let old = ctx.root.join("old.mkv");
+    std::fs::write(&old, b"old-revision-bytes").unwrap();
+    let column = if movie {
+        "movie_file_id"
+    } else {
+        "episode_file_id"
+    };
+    if movie {
+        c.execute(
+            "INSERT INTO movie_files(id,movie_id,path)VALUES(1,1,?)",
+            [old.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+    } else {
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path)VALUES(1,1,?)",
+            [old.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        c.execute("UPDATE episodes SET episode_file_id=1 WHERE id=1", ())
+            .await
+            .unwrap();
+    }
+    c.execute(&format!("INSERT INTO file_metadata(media_type,{column},quality_id,revision_json,release_group,date_added,size)VALUES(?,1,3,?,'GROUP','2020-01-01T00:00:00Z',18)"),libsql::params![media,json!({"version":1,"real":0,"is_repack":false}).to_string()]).await.unwrap();
+    old
+}
+
+#[tokio::test]
+async fn score_loss_after_rename_preserves_the_linked_file() {
+    for movie in [false, true] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let media = if movie { "movies" } else { "tv" };
+        let c = ctx.db.connect().await.unwrap();
+        // The existing file arrived after the grab. Import must evaluate the current library again.
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let old = install_current_file(&ctx, &c).await;
+        for (id, pattern, score) in [
+            (1, "WEB-DL[.]mkv$", 60),
+            (2, "renamed[.]mkv$", 20),
+            (3, "old[.]mkv$", 50),
+        ] {
+            let spec = json!([{"name":"Filename","required":false,"negate":false,"condition":{"kind":"release_title","pattern":pattern}}]);
+            c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)VALUES(?,?,?,0,?)",libsql::params![id,media,format!("Filename {id}"),spec.to_string()]).await.unwrap();
+            c.execute(
+                "INSERT INTO quality_profile_format_scores VALUES(1,?,?,?)",
+                libsql::params![id, media, score],
+            )
+            .await
+            .unwrap();
+        }
+        let linked = if movie {
+            put_movie_naming(&ctx.base, 1, true, Some("{Movie Title} renamed")).await;
+            "SELECT path FROM movie_files WHERE id=1 AND movie_id=1"
+        } else {
+            put_tv_naming(
+                &ctx.base,
+                1,
+                true,
+                Some("S{season:00}E{episode:00} renamed"),
+                None,
+                None,
+            )
+            .await;
+            "SELECT f.path FROM episode_files f JOIN episodes e ON e.episode_file_id=f.id WHERE f.id=1 AND e.id=1"
+        };
+        let (code, v) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{v}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let blocked = wait_status(&ctx.base, &path, "blocked").await;
+        assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
+        // Preflight keeps the unresolved path marker and reports the separate sample too.
+        assert_eq!(
+            blocked["reasons"],
+            json!([
+                "hc021_unresolved_attempt",
+                "not_custom_format_upgrade_after_rename",
+                "sample_file"
+            ]),
+            "{blocked}"
+        );
+        assert!(blocked["operation_id"].is_null());
+        let row = c
+            .query(linked, ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), old.to_str().unwrap());
+        assert_eq!(std::fs::read(old).unwrap(), b"old-revision-bytes");
+        assert_eq!(std::fs::read_dir(&ctx.root).unwrap().count(), 1);
+        assert_eq!(ctx.state.adds.lock().unwrap().len(), 1);
+        ctx.shutdown().await;
+    }
+}
+
 // Run in the existing serial import chain: actual durable search origin must
 // survive grab and import, not merely be supplied to a comparison helper.
 async fn search_revision_import_preserves_durable_origin_http() {
@@ -2680,32 +2782,7 @@ async fn search_revision_import_preserves_durable_origin_http() {
         let ctx = naming_ctx(movie, "standard", Some(stem)).await;
         let media = if movie { "movies" } else { "tv" };
         let c = ctx.db.connect().await.unwrap();
-        let old = ctx.root.join("old.mkv");
-        std::fs::write(&old, b"old-revision-bytes").unwrap();
-        let column = if movie {
-            "movie_file_id"
-        } else {
-            "episode_file_id"
-        };
-        if movie {
-            c.execute(
-                "INSERT INTO movie_files(id,movie_id,path)VALUES(1,1,?)",
-                [old.to_str().unwrap()],
-            )
-            .await
-            .unwrap();
-        } else {
-            c.execute(
-                "INSERT INTO episode_files(id,series_id,path)VALUES(1,1,?)",
-                [old.to_str().unwrap()],
-            )
-            .await
-            .unwrap();
-            c.execute("UPDATE episodes SET episode_file_id=1 WHERE id=1", ())
-                .await
-                .unwrap();
-        }
-        c.execute(&format!("INSERT INTO file_metadata(media_type,{column},quality_id,revision_json,release_group,date_added,size)VALUES(?,1,3,?,'GROUP','2020-01-01T00:00:00Z',18)"),libsql::params![media,json!({"version":1,"real":0,"is_repack":false}).to_string()]).await.unwrap();
+        install_current_file(&ctx, &c).await;
         let (code, v) = request(
             &ctx.base,
             "PUT",
