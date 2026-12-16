@@ -106,7 +106,7 @@ attempts; permanent failures (4xx, 401/403, redirect, invalid config, script fai
 `failed` at once. A process crash between send and bookkeeping re-sends after the lease expires.
 Custom scripts are never retried automatically (they may not be idempotent).
 
-Exhausting the fifth attempt on a transient network failure pauses new claims for that
+Five transient network failures on one delivery at the same configuration revision pause new claims for that
 destination in the affected media domain for 128 minutes or the longer server retry interval.
 Other destinations remain eligible. Pending deliveries retain their attempts. A configuration
 edit or successful in-flight delivery clears the pause. Failed health events never initiate

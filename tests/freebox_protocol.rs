@@ -11,8 +11,10 @@ use hrrdarr::{
     providers::{
         Credentials, ProviderSettings,
         http::HttpClient,
-        label_client::{control, details, prepare, refresh_pages, submit, test_connection},
-        qbittorrent::{AddOutcome, AddSource, Control, DownloadStatus, QbitError},
+        label_client::{
+            control, details, prepare, reconcile, refresh_pages, submit, test_connection,
+        },
+        qbittorrent::{AddOutcome, AddSource, Control, DownloadStatus, QbitError, Reconciliation},
     },
 };
 use serde_json::{Value, json};
@@ -30,6 +32,8 @@ struct Fixture {
     patches: Vec<Value>,
     deletes: Vec<String>,
     logouts: usize,
+    lose_reply: bool,
+    interrupt: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[tokio::test]
@@ -59,6 +63,17 @@ async fn freebox_app_auth_and_torrent_lifecycle_preserve_both_scopes() {
                 assert!(!headers.contains_key("x-fbx-app-auth"));
             }else{assert_eq!(headers["x-fbx-app-auth"],"test-session");}
             assert!(!headers.contains_key("authorization"));
+            if path == "downloads/" {
+                let stop = {
+                    let mut s = shared.lock().unwrap();
+                    if s.tasks.is_empty() { None } else { s.interrupt.take() }
+                };
+                if let Some(signal) = stop {
+                    signal.notify_one();
+                    // Hold the ownership read so the submitter can be dropped before its PUT.
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            }
             let mut s=shared.lock().unwrap();
             let result=match (method,path){
                 (Method::GET,"login")=>json!({"challenge":"loopback"}),
@@ -85,11 +100,14 @@ async fn freebox_app_auth_and_torrent_lifecycle_preserve_both_scopes() {
                     s.tasks.push(json!({"id":id,"type":"bt","info_hash":hash,"download_dir":STANDARD.encode(directory),
                         "status":"downloading","name":"fixture-only test-session fixture.app","size":100,"rx_pct":5000}));
                     s.adds+=1;
+                    if s.lose_reply { return Json(Value::Null); }
                     json!({"id":id})
                 }
                 (Method::PUT,"downloads/10")=>{
                     let patch=serde_json::from_slice::<Value>(&body).unwrap();
-                    s.tasks[0]["status"]=patch["status"].clone();
+                    for key in ["status","queue_pos"] {
+                        if let Some(value)=patch.get(key) { s.tasks[0][key]=value.clone(); }
+                    }
                     s.patches.push(patch);
                     json!(true)
                 }
@@ -243,9 +261,73 @@ async fn freebox_app_auth_and_torrent_lifecycle_preserve_both_scopes() {
     )
     .await
     .unwrap();
-    let fixture = state.lock().unwrap();
-    assert_eq!(fixture.deletes, ["downloads/11", "downloads/10/erase"]);
-    assert!(fixture.tasks.is_empty());
-    assert!(fixture.logouts >= 10);
+    {
+        let fixture = state.lock().unwrap();
+        assert_eq!(fixture.deletes, ["downloads/11", "downloads/10/erase"]);
+        assert!(fixture.tasks.is_empty());
+        assert!(fixture.logouts >= 10);
+    }
+    for recent in [true, false] {
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let (adds, patches) = {
+            let mut s = state.lock().unwrap();
+            s.tasks.clear();
+            s.lose_reply = recent;
+            s.interrupt = (!recent).then(|| stop.clone());
+            (s.adds, s.patches.len())
+        };
+        let prepared = prepare(
+            &op(),
+            &config,
+            MediaTarget::Episode(7),
+            AddSource::Magnet(format!("magnet:?xt=urn:btih:{TV}")),
+            recent,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        // Only the serialized journal crosses the interruption.
+        let journal = serde_json::to_vec(prepared.identity()).unwrap();
+        if recent {
+            assert_eq!(
+                submit(&op(), &config, auth, prepared).await,
+                Err(QbitError::MutationUnknown)
+            );
+        } else {
+            let operation = op();
+            tokio::select! {
+                _ = stop.notified() => {},
+                outcome = submit(&operation, &config, auth, prepared) => panic!("unexpected completion {outcome:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => panic!("add did not reach readback"),
+            }
+        }
+        let identity = serde_json::from_slice(&journal).unwrap();
+        state.lock().unwrap().tasks[0]["download_dir"] =
+            json!(STANDARD.encode("/disk/downloads/TV"));
+        assert_eq!(
+            reconcile(&op(), &config, auth, &identity).await,
+            Err(QbitError::ScopeConflict)
+        );
+        assert_eq!(state.lock().unwrap().patches.len(), patches);
+        state.lock().unwrap().tasks[0]["download_dir"] =
+            json!(STANDARD.encode("/disk/downloads/tv"));
+        for _ in 0..2 {
+            assert_eq!(
+                reconcile(&op(), &config, auth, &identity).await.unwrap(),
+                Reconciliation::Observed { hash: TV.into() }
+            );
+        }
+        let s = state.lock().unwrap();
+        assert_eq!(s.adds, adds + 1);
+        assert_eq!(s.patches.len(), patches + 1);
+        assert_eq!(
+            s.patches[patches],
+            if recent {
+                json!({"status":"stopped","queue_pos":1})
+            } else {
+                json!({"status":"stopped"})
+            }
+        );
+    }
     server.abort();
 }
