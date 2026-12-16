@@ -4534,3 +4534,63 @@ async fn release_push_replay_survives_feed_recapture_after_cancellation() {
     assert_eq!(replay["status"], "cancelled");
     assert!(case.remote.adds.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn release_push_bounds_rejected_receipts_across_domains_without_losing_replay() {
+    let case = CapacityCase::new().await;
+    let path = "/api/v1/release-push";
+    case.c
+        .execute("UPDATE episodes SET monitored=0 WHERE id=1", ())
+        .await
+        .unwrap();
+    let tv = json!({"request_id":uuid::Uuid::new_v4(),"source":case.target("tv"),
+        "target":{"media_type":"tv","series_id":1,"episode_ids":[1]},
+        "release":{"title":"Harbor.S01E01.1080p.WEB-DL","guid":"PRIVATE_RSS_GUID-tv",
+        "download_url":format!("magnet:?xt=urn:btih:{TV}"),"category":5030,"size_bytes":1073741824,
+        "published_at":"2024-01-01T12:00:00Z","seeders":10}});
+    let (status, first) = request(&case.base, "POST", path, tv.clone()).await;
+    assert_eq!(status, 202, "{first}");
+    assert_eq!(first["status"], "rejected", "{first}");
+
+    // Fill the rest of the receipt budget with matching, payload-free rejection pairs.
+    let tx = case.c.transaction().await.unwrap();
+    tx.execute("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<4095)
+        INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,source_json,fingerprint,captured_target_json)
+        SELECT printf('00000000-0000-4000-8000-%012x',n),request_digest,printf('00000001-0000-4000-8000-%012x',n),
+               source_json,printf('%064x',n),captured_target_json FROM ids CROSS JOIN release_push_receipts", ()).await.unwrap();
+    tx.execute("INSERT INTO rss_candidates(id,indexer_id,indexer_revision,client_id,client_revision,media_type,
+            fingerprint,title,status,decision_reasons_json,not_before,created_at,updated_at,selection_kind)
+        SELECT p.candidate_id,r.indexer_id,r.indexer_revision,r.client_id,r.client_revision,r.media_type,
+            p.fingerprint,r.title,r.status,r.decision_reasons_json,r.not_before,r.created_at,r.updated_at,r.selection_kind
+        FROM release_push_receipts p CROSS JOIN rss_candidates r WHERE r.id=? AND p.candidate_id!=r.id",
+        [first["id"].as_str().unwrap()]).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM rss_dispatch_slots").await,
+        0
+    );
+    let movie = json!({"request_id":uuid::Uuid::new_v4(),"source":case.target("movies"),
+        "target":{"media_type":"movies","movie_id":1},
+        "release":{"title":"Harbor.2020.1080p.WEB-DL","guid":"PRIVATE_RSS_GUID-movie",
+        "download_url":format!("magnet:?xt=urn:btih:{MOVIE}"),"category":2030,"size_bytes":1073741824,
+        "published_at":"2024-01-01T12:00:00Z","seeders":10}});
+    let (status, error) = request(&case.base, "POST", path, movie.clone()).await;
+    assert_eq!(status, 429, "{error}");
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM rss_candidates").await,
+        4096
+    );
+    let (status, replay) = request(&case.base, "POST", path, tv).await;
+    assert_eq!(status, 200);
+    assert_eq!(replay["id"], first["id"]);
+    let delete = format!("/api/v1/rss/candidates/{}", first["id"].as_str().unwrap());
+    assert_eq!(
+        request(&case.base, "DELETE", &delete, Value::Null).await.0,
+        204
+    );
+    assert_eq!(request(&case.base, "POST", path, movie).await.0, 202);
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM release_push_receipts").await,
+        4096
+    );
+}
