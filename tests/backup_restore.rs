@@ -1880,6 +1880,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let undo = match name.as_str() {
             "library_moves" => "DROP TRIGGER library_move_active_retained;
                  DROP TRIGGER library_move_transition;
+                 DROP TRIGGER library_move_entries_immutable;
                  DROP TRIGGER library_move_stage_immutable;
                  DROP TRIGGER library_move_manual_import;
                  DROP TRIGGER library_move_catalog_identity;

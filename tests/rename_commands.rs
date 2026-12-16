@@ -2680,6 +2680,35 @@ async fn cross_device_fixture(interrupted: bool) -> R {
     std::fs::create_dir(&root.0)?;
     s.write("old/Film/track.srt");
     std::fs::write(s.s("old/Film/Film.mkv"), vec![0x56; 320_000])?;
+    s.write("old/Film/Extras/scene.mkv");
+    use rustix::fs::{self, Mode, XattrFlags};
+    let folder = std::fs::File::open(s.s("old/Film"))?;
+    let extras = std::fs::File::open(s.s("old/Film/Extras"))?;
+    let movie = std::fs::File::open(s.s("old/Film/Film.mkv"))?;
+    fs::fchmod(&folder, Mode::from_raw_mode(0o2750))?;
+    fs::fchmod(&extras, Mode::from_raw_mode(0o750))?;
+    fs::fchmod(&movie, Mode::from_raw_mode(0o640))?;
+    // Linux POSIX ACL v2: owner rw, named user 65534 r, group r, mask r, other none.
+    let acl: Vec<u8> = [
+        2u32,
+        0x60001,
+        u32::MAX,
+        0x40002,
+        65534,
+        0x40004,
+        u32::MAX,
+        0x40010,
+        u32::MAX,
+        0x20,
+        u32::MAX,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let access = "system.posix_acl_access";
+    let default_acl = "system.posix_acl_default";
+    fs::fsetxattr(&movie, access, &acl, XattrFlags::empty())?;
+    fs::fsetxattr(&extras, default_acl, &acl, XattrFlags::empty())?;
     seed_movie(
         &c,
         1,
@@ -2761,6 +2790,24 @@ async fn cross_device_fixture(interrupted: bool) -> R {
         assert_eq!(receipt["items"][0]["phase"], "attention", "{receipt}");
         assert_eq!(std::fs::read(stage.join("Film.mkv"))?, [0x56u8; 16]);
         std::fs::rename(stage.join("Film.mkv"), root.0.join("inspect-prefix"))?;
+        // Neither identical bytes nor a matching directory name proves this worker created it.
+        for name in ["Film.mkv", "Extras"] {
+            let foreign = stage.join(name);
+            if name == "Extras" {
+                std::fs::create_dir(&foreign)?;
+            } else {
+                std::fs::copy(s.s("old/Film/Film.mkv"), &foreign)?;
+            }
+            api.ok("POST", &format!("{command}/retry"), None, 200).await;
+            let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+            driver.step().await.unwrap();
+            drop(driver);
+            let receipt = api.ok("GET", &command, None, 200).await;
+            assert_eq!(receipt["items"][0]["phase"], "attention", "{receipt}");
+            assert!(!root.exists("Film") && s.exists("old/Film/Film.mkv"));
+            assert_eq!(std::fs::read_dir(&stage)?.count(), 1);
+            std::fs::rename(foreign, root.0.join(format!("foreign-{name}")))?;
+        }
         // Replacing the recorded stage cannot transfer ownership.
         std::fs::rename(&stage, root.0.join("original-stage"))?;
         std::fs::create_dir(&stage)?;
@@ -2774,6 +2821,27 @@ async fn cross_device_fixture(interrupted: bool) -> R {
         std::fs::rename(&stage, root.0.join("foreign-stage"))?;
         std::fs::rename(root.0.join("original-stage"), &stage)?;
         api.ok("POST", &format!("{command}/retry"), None, 200).await;
+        // Crash after publishing but before the library paths commit. Replay must use the journal.
+        c.execute_batch("CREATE TRIGGER interrupt_move BEFORE UPDATE OF phase ON library_moves WHEN NEW.phase='complete' BEGIN SELECT RAISE(ABORT,'stop after publication'); END;").await?;
+        let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+        driver.step().await.unwrap();
+        drop(driver);
+        assert!(root.exists("Film/Film.mkv") && original.join("Film.mkv").exists());
+        assert_eq!(
+            path_of(&c, "movie_files", 1).await,
+            s.s("old/Film/Film.mkv")
+        );
+        c.execute_batch("DROP TRIGGER interrupt_move").await?;
+        api.ok("POST", &format!("{command}/retry"), None, 200).await;
+        // Even during a retry the original entry identities must be immutable.
+        assert!(
+            c.execute(
+                "UPDATE library_moves SET stage_entries_json='{}' WHERE batch_id=?",
+                [id]
+            )
+            .await
+            .is_err()
+        );
     }
     let driver = commands::start_driven(db, api.client.clone()).await?;
     driver.step().await.unwrap();
@@ -2786,7 +2854,22 @@ async fn cross_device_fixture(interrupted: bool) -> R {
         )
         .await;
     assert_eq!(status["items"][0]["phase"], "complete", "{status}");
-    for name in ["Film.mkv", "track.srt"] {
+    for name in ["", "Extras", "Extras/scene.mkv", "Film.mkv", "track.srt"] {
+        let from = original.join(name).metadata()?;
+        let to = root.0.join("Film").join(name).metadata()?;
+        assert_eq!(
+            (from.uid(), from.gid(), from.mode()),
+            (to.uid(), to.gid(), to.mode()),
+            "{name}"
+        );
+    }
+    for (name, attr) in [("Film.mkv", access), ("Extras", default_acl)] {
+        let file = std::fs::File::open(root.0.join("Film").join(name))?;
+        let mut actual = [0u8; 128];
+        let len = fs::fgetxattr(&file, attr, &mut actual)?;
+        assert_eq!(&actual[..len], acl, "{name}");
+    }
+    for name in ["Film.mkv", "track.srt", "Extras/scene.mkv"] {
         assert_eq!(
             std::fs::read(original.join(name))?,
             std::fs::read(root.s(&format!("Film/{name}")))?
