@@ -3,6 +3,8 @@
 use super::*;
 use crate::providers::Protocol;
 
+const MAX_PUSH_RECEIPTS: i64 = 4096;
+
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReleasePushInput {
@@ -242,11 +244,15 @@ async fn push(
         }
         super::super::search::expire_payloads(&tx).await?;
         let source_json = serde_json::to_string(&source).map_err(|_| bad())?;
-        tx.execute(
+        // Rejections have no payload or dispatch slot but still retain their replay identity.
+        let admitted = tx.execute(
             "INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,captured_target_json,source_json,fingerprint)
-             VALUES(?,?,?,?,?,?)",
-            params![request_id.to_string(),hash,id.to_string(),identity,source_json,fingerprint.clone()]
+             SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM release_push_receipts) < ?",
+            params![request_id.to_string(),hash,id.to_string(),identity,source_json,fingerprint.clone(),MAX_PUSH_RECEIPTS]
         ).await?;
+        if admitted == 0 {
+            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "release_push_receipt_capacity"));
+        }
         insert_captured(
             &tx, &client, CaptureSource::Push(source, &target),
             CapturedRelease {id, fingerprint, title, release},

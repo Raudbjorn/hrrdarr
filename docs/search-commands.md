@@ -19,6 +19,8 @@ The expected target constrains the parser's independent title match. A movie and
 
 A 202 response contains the RSS candidate. Inspect its status and reasons, then follow `GET /api/v1/rss/candidates/{id}`. A pending candidate is eligible for the worker's current-policy checks. A rejected one cannot dispatch. The worker evaluates pushes alongside RSS candidates without fetching an indexer feed. Changed target identity, an incompatible source, and conflicting ownership block submission.
 
+TV and movies share a limit of 4,096 stored push receipts, including rejected releases. At capacity a new push returns 429 with `release_push_receipt_capacity`. Identical retries still work. To free a slot, explicitly delete a rejected or cancelled push using `DELETE /api/v1/rss/candidates/{id}`. Other states remain protected. There is no automatic eviction.
+
 Retry the same body with the same UUID after an uncertain response. Identical replay returns 200 with the retained candidate's current state. Reusing the UUID for changed facts returns 409. The receipt expires with the candidate, including removal of a terminal rejected or cancelled candidate. The native input supports one episode or movie and does not supply forced overrides, packs or V3 wire compatibility.
 
 ## API
