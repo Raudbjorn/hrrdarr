@@ -16,10 +16,20 @@ pub(super) fn selectors(key: &str) -> &'static [&'static str] {
     }
 }
 
+pub(super) fn stored_selector(list: &ImportList) -> &str {
+    match list.settings.get("list_type") {
+        Some(Setting::Text(v)) => v,
+        _ => "",
+    }
+}
+
 pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<ImportList> {
     let expected = hash(app, id).await?;
     for list in store.list().await.map_err(|e| Failure(e.status))? {
-        if list.media_type == app.domain && ids::digest(&("importlist", list.id))? == expected {
+        if list.media_type == app.domain
+            && mounted_list(app.is_tv(), &list.implementation)
+            && ids::digest(&("importlist", list.id))? == expected
+        {
             return Ok(list);
         }
     }
@@ -84,7 +94,14 @@ pub(super) async fn draft(
         if old.is_some_and(|list| list.implementation != schema.implementation) {
             continue;
         }
-        for &selector in selectors(schema.implementation) {
+        // Several native lists share one V3 implementation. Only new lists use the template default.
+        let stored = old.map(stored_selector);
+        let choices = if stored.is_some() {
+            stored.as_slice()
+        } else {
+            selectors(schema.implementation)
+        };
+        for &selector in choices {
             if let Some(template) = list_item(
                 app.is_tv(),
                 schema,
@@ -109,12 +126,8 @@ pub(super) async fn draft(
         return Err(invalid());
     }
     let mut settings = old.map(|v| v.settings.clone()).unwrap_or_default();
-    if !selector.is_empty() {
-        let kind = Setting::Text(selector.into());
-        if old.is_some() && settings.get("list_type") != Some(&kind) {
-            return Err(conflict());
-        }
-        settings.insert("list_type".into(), kind);
+    if old.is_none() && !selector.is_empty() {
+        settings.insert("list_type".into(), Setting::Text(selector.into()));
     }
     let mut secrets = BTreeMap::new();
     let mut submitted = std::collections::BTreeSet::new();
@@ -153,8 +166,9 @@ pub(super) async fn draft(
             continue;
         }
         if field.value.is_null()
-            && old.is_some()
-            && matches!(definition.name, "url" | "link" | "url_base" | "account_id")
+            && ((!definition.required && old.is_none())
+                || (old.is_some()
+                    && matches!(definition.name, "url" | "link" | "url_base" | "account_id")))
         {
             continue;
         }
@@ -453,7 +467,7 @@ pub(super) async fn bulk(
     };
     let mut records = BTreeMap::new();
     for list in store.list().await.map_err(|e| Failure(e.status))? {
-        if list.media_type == app.domain {
+        if list.media_type == app.domain && mounted_list(app.is_tv(), &list.implementation) {
             records.insert(ids::digest(&("importlist", list.id))?, list);
         }
     }

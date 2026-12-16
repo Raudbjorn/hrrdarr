@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 const MAX_REFERENCES: usize = 50_000;
 const REFERENCES: &str = "
+ WITH owners(tag_id,field,owner) AS (
  SELECT tag_id,'seriesIds',series_id FROM series_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
  UNION ALL SELECT tag_id,'movieIds',movie_id FROM movie_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
  UNION ALL SELECT tag_id,'delayProfileIds',profile_id FROM delay_profile_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
@@ -18,7 +19,9 @@ const REFERENCES: &str = "
  WHERE t.media_type=?1 AND (?2 IS NULL OR t.tag_id=?2)
  UNION ALL SELECT tag_id,'importListIds',list_id FROM import_list_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
  UNION ALL SELECT tag_id,'notificationIds',notification_id FROM notification_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
- LIMIT ?3";
+ LIMIT ?3)
+ SELECT o.*,l.implementation FROM owners o LEFT JOIN import_lists l
+ ON o.field='importListIds' AND l.id=o.owner AND l.media_type=?1";
 
 fn invalid_state() -> Failure {
     Failure(StatusCode::SERVICE_UNAVAILABLE)
@@ -80,6 +83,10 @@ pub(super) async fn read(State(app): State<Application>, path: Option<Path<Strin
         }
         let owner = row.get::<i64>(0)?;
         let field: String = row.get(1)?;
+        if field == "importListIds" && !providers::mounted_list(app.is_tv(), &row.get::<String>(3)?)
+        {
+            continue;
+        }
         match field.as_str() {
             "indexerIds" | "downloadClientIds" | "notificationIds" | "importListIds" => {
                 let native = row

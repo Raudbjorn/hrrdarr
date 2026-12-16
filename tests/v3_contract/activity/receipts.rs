@@ -122,6 +122,31 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
                 break;
             }
         }
+        if media == "movies" {
+            // Two waves fit the live queue cap while leaving 1,024 unrelated cancellations.
+            let c = app.db.connect().await.unwrap();
+            for _ in 0..2 {
+                c.execute("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<512)
+                   INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,
+                     client_id,client_revision,selection_kind,fingerprint,title,private_payload,movie_id,
+                     status,decision_reasons_json,created_at,updated_at)
+                   SELECT printf('00000000-0000-4000-8000-%012x',n+(SELECT count(*) FROM rss_candidates WHERE status='cancelled')),
+                     command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,selection_kind,
+                     lower(hex(randomblob(32))),'Older',private_payload,movie_id,'pending','[]',created_at,updated_at
+                   FROM rss_candidates CROSS JOIN seq WHERE status='pending' AND title!='Older'", ()).await.unwrap();
+                assert_eq!(c.execute("UPDATE rss_candidates SET status='cancelled',private_payload=NULL WHERE title='Older' AND status='pending'", ()).await.unwrap(), 512);
+            }
+            // Retained cancellations outlive their commands and do not count against this feed.
+            assert_eq!(
+                c.execute(
+                    "UPDATE rss_candidates SET command_id=NULL WHERE title='Older'",
+                    ()
+                )
+                .await
+                .unwrap(),
+                1024
+            );
+        }
         let path = format!("/{mount}/api/v3/queue");
         let (code, queue) = request(&base, "GET", &path, Value::Null).await;
         assert_eq!(code, 200, "{queue}");
@@ -165,6 +190,15 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
             assert_eq!(bulk(vec![id]).await.unwrap().status(), 200);
             assert_eq!(send(&url).await.unwrap().status(), 200);
         }
+        // Cancellation is replayable, but that receipt can no longer be grabbed.
+        assert_eq!(
+            http.post(format!("{base}{path}/grab/{id}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
         assert_eq!(
             request(&base, "GET", &path, Value::Null).await.1["totalRecords"],
             0
@@ -173,7 +207,7 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
     for _ in 0..5 {
         driver.step().await.unwrap();
     }
-    assert_eq!(count(&app.db,"SELECT count(*) FROM rss_candidates WHERE status='cancelled' AND private_payload IS NULL").await,2);
+    assert_eq!(count(&app.db,"SELECT count(*) FROM rss_candidates WHERE status='cancelled' AND private_payload IS NULL").await,1026);
     assert!(app.state.adds.lock().unwrap().is_empty());
 }
 

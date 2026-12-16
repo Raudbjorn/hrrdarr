@@ -146,18 +146,27 @@ impl PushRelease {
     }
 }
 
-pub(crate) async fn push(
+async fn push(
     State((db, client)): State<(Arc<Database>, RefreshClient)>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
     input: std::result::Result<Json<ReleasePushInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RssCandidate>)> {
     q.map_err(|_| bad())?;
+    submit(db, client, input.map_err(|_| bad())?.0, None).await
+}
+
+pub(crate) async fn submit(
+    db: Arc<Database>,
+    client: RefreshClient,
+    input: ReleasePushInput,
+    wire_digest: Option<String>,
+) -> Result<(StatusCode, Json<RssCandidate>)> {
     let ReleasePushInput {
         request_id,
         source,
         target,
         release,
-    } = input.map_err(|_| bad())?.0;
+    } = input;
     let source = source.normalize()?;
     let valid = match &target {
         ReleaseTarget::Tv {
@@ -176,9 +185,14 @@ pub(crate) async fn push(
     if !valid || request_id.is_nil() {
         return Err(bad());
     }
-    let mut bytes = serde_json::to_vec(&(source, &target, &release)).map_err(|_| bad())?;
-    let hash = digest(&bytes);
-    bytes.fill(0);
+    let hash = if let Some(digest) = wire_digest {
+        digest
+    } else {
+        let mut bytes = serde_json::to_vec(&(source, &target, &release)).map_err(|_| bad())?;
+        let hash = digest(&bytes);
+        bytes.fill(0);
+        hash
+    };
     let c = connection(&db).await?;
     if let Some(receipt) = replay(&c, request_id, &hash).await? {
         return Ok((StatusCode::OK, bounded(receipt)?));
@@ -263,7 +277,11 @@ pub(crate) async fn push(
     finish(tx, outcome).await
 }
 
-async fn replay(c: &Connection, request_id: Uuid, hash: &str) -> Result<Option<RssCandidate>> {
+pub(crate) async fn replay(
+    c: &Connection,
+    request_id: Uuid,
+    hash: &str,
+) -> Result<Option<RssCandidate>> {
     let Some(row) = c
         .query(
             "SELECT request_digest,candidate_id FROM release_push_receipts WHERE request_id=?",
