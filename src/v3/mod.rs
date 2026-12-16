@@ -26,6 +26,7 @@ mod preferences;
 mod providers;
 mod releases;
 mod system;
+mod transport;
 
 #[derive(Clone)]
 struct Application {
@@ -203,6 +204,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
                 !activity::write_only(path)
                     && !library::write_only(path)
                     && !decision::write_only(path)
+                    && !transport::write_only(path)
                     && !providers::write_only(path)
                     && !exclusions::write_only(path)
             })
@@ -214,6 +216,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             .chain(activity::WRITES)
             .chain(library::writes(domain))
             .chain(decision::WRITES)
+            .chain(transport::WRITES)
             .chain(providers::WRITES)
             .chain(exclusions::writes(domain))
             .chain([

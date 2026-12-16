@@ -58,7 +58,7 @@ impl ProviderKind {
             )
         )
     }
-    fn database(self) -> &'static str {
+    pub(crate) fn database(self) -> &'static str {
         match self {
             Self::Indexer => "indexer",
             Self::DownloadClient => "download_client",
@@ -459,7 +459,7 @@ pub struct ProviderTemplate {
 pub struct ProviderSchema {
     pub templates: Vec<ProviderTemplate>,
 }
-pub(super) async fn schema(
+pub(crate) async fn schema(
     query: std::result::Result<Query<ProviderFilter>, QueryRejection>,
 ) -> Result<Json<ProviderSchema>> {
     let filter = query.map_err(|_| bad())?.0;
@@ -864,6 +864,9 @@ async fn selected(
         if !selection.filter().matches(&provider) {
             return Err(bad());
         }
+        context
+            .guard_mounted_write(tx, &entry.id.to_string(), delete)
+            .await?;
         credentials(
             context,
             &entry.id.to_string(),
@@ -879,7 +882,7 @@ async fn selected(
     }
     Ok(providers)
 }
-pub(super) async fn update(
+pub(crate) async fn update(
     State(context): State<Context>,
     input: std::result::Result<Json<ProviderBulkUpdate>, JsonRejection>,
 ) -> Result<Json<ProviderBulkResult>> {
@@ -920,7 +923,7 @@ pub(super) async fn update(
     }.await;
     finish(tx, outcome).await
 }
-pub(super) async fn delete(
+pub(crate) async fn delete(
     State(context): State<Context>,
     input: std::result::Result<Json<ProviderSelection>, JsonRejection>,
 ) -> Result<StatusCode> {
@@ -1039,7 +1042,7 @@ async fn snapshots(context: &Context, filter: ProviderFilter) -> Result<Vec<Cand
     tx.commit().await?;
     Ok(output)
 }
-pub(super) async fn test_all(
+pub(crate) async fn test_all(
     State(context): State<Context>,
     input: std::result::Result<Json<ProviderFilter>, JsonRejection>,
 ) -> Result<Json<ProviderBatchResult>> {
@@ -1162,6 +1165,7 @@ mod tests {
         });
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let context = Context {
+            mounted_domain: None,
             backoff_started: std::time::Instant::now(),
             selection_cursor: Arc::new(std::sync::Mutex::new([None, None])),
             db: db.clone(),

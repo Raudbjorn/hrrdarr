@@ -1884,7 +1884,8 @@ pub struct ProviderRevision {
     pub revision: i64,
 }
 #[derive(Clone)]
-struct Context {
+pub(crate) struct Context {
+    mounted_domain: Option<MediaDomain>,
     db: Arc<Database>,
     key: Option<Arc<CredentialKey>>,
     transport: Arc<std::result::Result<http::HttpClient, http::HttpError>>,
@@ -1901,6 +1902,7 @@ pub fn router_with_refresh(
     key: Option<Arc<CredentialKey>>,
 ) -> (Router, RefreshClient) {
     let context = Context {
+        mounted_domain: None,
         db,
         key,
         transport: Arc::new(http::HttpClient::new()),
@@ -1936,6 +1938,47 @@ pub fn router_with_refresh(
 
 #[derive(Clone)]
 pub struct RefreshClient(Context);
+
+impl RefreshClient {
+    pub(crate) fn mounted_context(mut self, domain: MediaDomain) -> Context {
+        self.0.mounted_domain = Some(domain);
+        self.0
+    }
+}
+
+impl Context {
+    /// Called under the native writer lock. A single-application client cannot
+    /// repair a dangling binding or reconcile an outstanding download receipt.
+    async fn guard_mounted_write(&self, tx: &Connection, id: &str, deleting: bool) -> Result<()> {
+        let Some(domain) = self.mounted_domain else {
+            return Ok(());
+        };
+        let media = match domain {
+            MediaDomain::Tv => "tv",
+            MediaDomain::Movies => "movies",
+        };
+        let blocked = tx.query(
+            "SELECT 1 WHERE
+                NOT EXISTS (SELECT 1 FROM provider_scopes WHERE provider_id=?1 AND media_type=?2)
+                OR EXISTS (SELECT 1 FROM provider_scopes WHERE provider_id=?1 AND media_type<>?2)
+                OR (?3 AND EXISTS (SELECT 1 FROM provider_scopes WHERE download_client_id=?1))
+                OR EXISTS (
+                    SELECT 1 FROM rss_candidates r
+                    WHERE (r.client_id=?1 OR r.indexer_id=?1)
+                    AND (r.status IN ('pending','prepared','submitting','reconciling','needs_attention')
+                         OR (r.status='observed'
+                             AND NOT EXISTS (SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
+                             AND NOT EXISTS (SELECT 1 FROM download_processing p
+                                             WHERE p.candidate_id=r.id AND p.status IN ('imported','cancelled'))))
+                )",
+            params![id, media, i64::from(deleting)],
+        ).await?.next().await?.is_some();
+        if blocked {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct RefreshError {
@@ -2595,7 +2638,6 @@ impl RefreshClient {
             .await
             .map_err(|_| RefreshError::new("refresh_timeout", true))?
     }
-
     pub(crate) fn credential_key(&self) -> Option<Arc<CredentialKey>> {
         self.0.key.clone()
     }
@@ -4230,7 +4272,7 @@ impl HealthConfigurationChanges {
             .map_err(|_| "provider health configuration could not be recorded")
     }
 }
-async fn create(
+pub(crate) async fn create(
     State(context): State<Context>,
     input: std::result::Result<Json<ProviderInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Provider>)> {
@@ -4259,7 +4301,7 @@ async fn create(
     }.await;
     finish(tx, outcome).await
 }
-async fn update(
+pub(crate) async fn update(
     State(context): State<Context>,
     Path(value): Path<String>,
     input: std::result::Result<Json<ProviderUpdate>, JsonRejection>,
@@ -4276,6 +4318,7 @@ async fn update(
         .await?;
     let outcome = async {
     let (old, secret) = read(&tx, &id).await?;
+    context.guard_mounted_write(&tx, &id, false).await?;
     if old.revision != input.revision
         || old.settings.implementation() != input.config.settings.implementation()
     {
