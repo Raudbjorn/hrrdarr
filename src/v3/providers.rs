@@ -1277,10 +1277,7 @@ async fn import_lists(
             .iter()
             .find(|s| s.implementation == list.implementation && s.domains.contains(&app.domain))
             .ok_or_else(unavailable)?;
-        let selector = match list.settings.get("list_type") {
-            Some(lists::model::SettingValue::Text(v)) => v.as_str(),
-            _ => "",
-        };
+        let selector = list::stored_selector(&list);
         if let Some(mut item) = list_item(app.is_tv(), schema, Some(&list), selector)? {
             item["rootFolderPath"] = json!(row.get::<Option<String>>(1)?);
             records.push((list.id, item));

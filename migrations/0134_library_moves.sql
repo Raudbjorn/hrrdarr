@@ -9,6 +9,9 @@ CREATE TABLE library_moves (
  new_path TEXT NOT NULL,
  plan_json TEXT NOT NULL CHECK(json_valid(plan_json) AND length(CAST(plan_json AS BLOB))<=262144),
  stage_json TEXT CHECK(stage_json IS NULL OR json_valid(stage_json)),
+ stage_entries_json TEXT CHECK(stage_entries_json IS NULL OR
+   (stage_json IS NOT NULL AND json_valid(stage_entries_json) AND json_type(stage_entries_json)='object'
+    AND length(CAST(stage_entries_json AS BLOB))<=524288)),
  created_at INTEGER NOT NULL,
  phase TEXT NOT NULL CHECK(phase IN ('preview','queued','moving','attention','complete','cancelled')),
  error_code TEXT,
@@ -133,6 +136,9 @@ BEGIN SELECT RAISE(ABORT,'library move active'); END;
 CREATE TRIGGER library_move_stage_immutable BEFORE UPDATE OF stage_json ON library_moves
 WHEN OLD.stage_json IS NOT NULL OR OLD.phase!='moving' OR NEW.phase!='moving'
 BEGIN SELECT RAISE(ABORT,'immutable library move stage'); END;
+CREATE TRIGGER library_move_entries_immutable BEFORE UPDATE OF stage_entries_json ON library_moves
+WHEN OLD.stage_json IS NULL OR OLD.stage_entries_json IS NOT NULL OR OLD.phase!='moving' OR NEW.phase!='moving'
+BEGIN SELECT RAISE(ABORT,'immutable library move entries'); END;
 CREATE TRIGGER library_move_transition BEFORE UPDATE OF phase ON library_moves
 WHEN NOT ((OLD.phase='preview' AND NEW.phase='queued') OR (OLD.phase='queued' AND NEW.phase IN ('cancelled','moving'))
  OR (OLD.phase='moving' AND NEW.phase IN ('attention','complete')) OR (OLD.phase='attention' AND NEW.phase='moving'))

@@ -193,7 +193,7 @@ async fn read(c: &Connection, id: Uuid) -> Result<SearchCommand> {
         .ok_or(Error(StatusCode::NOT_FOUND, "search_command_not_found"))?,
     )
 }
-pub(super) async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
+pub(crate) async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
     let value = match target {
         MediaTarget::Episode(id) => {
             let r=c.query("SELECT s.id,s.tvdb_id,s.title,e.season,e.number,l.series_type,l.use_scene_numbering FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(Error(StatusCode::CONFLICT,"target_changed"))?;
@@ -440,13 +440,21 @@ async fn deadline(request: axum::extract::Request, next: axum::middleware::Next)
         Err(_) => Error(StatusCode::SERVICE_UNAVAILABLE, "search_request_timeout").into_response(),
     }
 }
-pub(crate) async fn create(
+async fn create(
     State(s): State<Context>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
     input: std::result::Result<Json<SearchCommandInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<SearchCommand>)> {
     q.map_err(|_| bad())?;
     let input = input.map_err(|_| bad())?.0;
+    admit(s, input, None).await
+}
+
+pub(crate) async fn admit(
+    s: Context,
+    input: SearchCommandInput,
+    expected_identity: Option<&str>,
+) -> Result<(StatusCode, Json<SearchCommand>)> {
     let (media, episode, movie) = target_parts(&input.target);
     let id = episode.or(movie).ok_or_else(bad)?;
     if !(1..=MAX_REVISION).contains(&id) || !(1..=MAX_REVISION).contains(&input.indexer_revision) {
@@ -475,6 +483,9 @@ pub(crate) async fn create(
                 {
                     return Err(conflict());
                 }
+                if expected_identity.is_some() {
+                    check_identity(&tx, &existing).await?;
+                }
                 return bounded(existing);
             }
             Err(Error(StatusCode::NOT_FOUND, "search_command_not_found")) => (),
@@ -482,6 +493,10 @@ pub(crate) async fn create(
         }
         preflight(&tx, &s.client, source, input.mode).await?;
         let captured = identity(&tx, &input.target).await?;
+        // A refresh can land between computing the reuse key and acquiring the writer.
+        if expected_identity.is_some_and(|expected| expected != captured) {
+            return Err(Error(StatusCode::CONFLICT, "target_changed"));
+        }
         let timestamp = now()?;
         if command_capacity(&tx).await? >= MAX_COMMANDS {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
