@@ -429,8 +429,8 @@ async fn indexer_status_at(c: &Connection, scope: HealthScope, timestamp: i64) -
         c,
         scope,
         timestamp,
-        "check_key IN ('indexer_status','indexer_failures')",
-        2,
+        "check_key IN ('indexer_status','indexer_failures','indexer_search','indexer_rss')",
+        4,
     )
     .await
 }

@@ -185,11 +185,24 @@ async fn missing_roots_aggregate_per_domain_restore_and_never_create() {
             .contains("(not found; 2 series, e.g. Alpha, Beta)")
     );
     assert!(issue.message.contains(" | "));
-    // Restored roots clear both domains.
+    // Once all roots exist, empty series roots warn. Empty movie roots stay healthy.
     std::fs::rename(lib.join("tv-moved"), &tv).unwrap();
     std::fs::create_dir(&gone).unwrap();
     std::fs::create_dir(&movies).unwrap();
+    let empty = roots(&db, HealthScope::Tv, "root_folder").await.unwrap();
+    assert_eq!(empty.severity, HealthSeverity::Warning);
+    assert_eq!(empty.reason, "root_folder_multiple_empty");
+    assert!(
+        empty.message.contains(text(&gone).as_str()) && empty.message.contains(text(&tv).as_str())
+    );
+    std::fs::create_dir(tv.join("Alpha")).unwrap();
+    let one = roots(&db, HealthScope::Tv, "root_folder").await.unwrap();
+    assert_eq!(one.reason, "root_folder_empty");
+    assert!(one.message.contains(text(&gone).as_str()));
+    std::fs::write(gone.join(".keep"), b"").unwrap();
     assert!(roots(&db, HealthScope::Tv, "root_folder").await.is_none());
+    std::fs::remove_file(gone.join(".keep")).unwrap();
+    std::fs::remove_dir(tv.join("Alpha")).unwrap();
     assert!(
         roots(&db, HealthScope::Movies, "root_folder")
             .await
@@ -560,7 +573,7 @@ async fn library_root_issue_publishes_and_restores_through_the_engine() {
     let cmd = take(&c, admit(&c, HealthScope::All, 100).await, 100).await;
     // Reasoning: 0077 registers root_folder (both), collection_root_folder (movies) and
     // mount_read_only (both); with the 24 earlier identities every registry member is selected.
-    assert_eq!(cmd.members.len(), 38); // Reasoning: 0129 adds two outage checks per domain.
+    assert_eq!(cmd.members.len(), 44); // Reasoning: 0136 adds six readiness checks.
     let results = outcomes(&db, &cmd, source.clone()).await;
     publish_outcomes(&c, &cmd, results, 101).await.unwrap();
     assert!(matches!(
@@ -573,6 +586,8 @@ async fn library_root_issue_publishes_and_restores_through_the_engine() {
     assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key IN ('mount_read_only','collection_root_folder') AND severity=0").await, 2);
     assert_eq!(count(&c, "SELECT count(*) FROM health_transitions WHERE kind='issue' AND compatibility_type IN ('RootFolderCheck','MountCheck')").await, 3);
     std::fs::create_dir(&tv).unwrap();
+    // TV restoration requires a nonempty root since empty series roots now warn.
+    std::fs::create_dir(tv.join("Series")).unwrap();
     let cmd = take(&c, admit(&c, HealthScope::All, 102).await, 102).await;
     let results = outcomes(&db, &cmd, table(&[], &[&ro])).await;
     publish_outcomes(&c, &cmd, results, 103).await.unwrap();

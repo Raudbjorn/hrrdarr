@@ -518,9 +518,14 @@ async fn unreadable_credentials_invalid_configuration_and_provider_bound_are_une
     let completed_at = now();
     let after = generations(&db).await;
     let mut expected = before;
-    // Reasoning: 0050 records this TV-only indexer's failed Test in exactly two backoff
-    // checks; every client, movie and unrelated indexer identity must remain unchanged.
-    for key in ["indexer_status", "indexer_failures"] {
+    // Backoff now affects operation availability as well as both duration checks.
+    // No client, movie or unrelated indexer identity should change.
+    for key in [
+        "indexer_status",
+        "indexer_failures",
+        "indexer_rss",
+        "indexer_search",
+    ] {
         let old = expected
             .iter_mut()
             .find(|row| row.0 == "tv" && row.1 == key)

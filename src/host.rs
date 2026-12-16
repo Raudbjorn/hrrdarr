@@ -201,6 +201,13 @@ impl HostConfig {
         } else {
             app
         };
+        // Wildcards are rejected by canonical_host. Installed hosts with an
+        // empty list acquire local defaults below. Record the effective policy
+        // before command startup, without re-reading environment variables.
+        db.unfiltered_host.store(
+            auth.is_none() && !self.installed_ui && self.allowed_hosts.is_empty(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(self.layers(app, bound, auth))
     }
 

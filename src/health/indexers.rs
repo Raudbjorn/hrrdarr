@@ -68,11 +68,24 @@ pub(super) async fn evaluate_status(
 
 /// Counts use the same eligibility predicate as command admission: master enable,
 /// native implementation and the domain scope's per-operation flag.
-const COUNTS: &str = "SELECT count(*),COALESCE(sum(s.enable_rss),0),COALESCE(sum(s.enable_automatic_search),0),COALESCE(sum(s.enable_interactive_search),0) FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.enabled=1 AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=?";
+const COUNTS: &str = "SELECT count(*),COALESCE(sum(s.enable_rss),0),COALESCE(sum(s.enable_automatic_search),0),COALESCE(sum(s.enable_interactive_search),0),
+    count(CASE WHEN s.enable_rss=1 AND b.disabled_until>?2 THEN 1 END),
+    count(CASE WHEN s.enable_automatic_search=1 AND b.disabled_until>?2 THEN 1 END)
+    FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+    LEFT JOIN indexer_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision
+    WHERE p.enabled=1 AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=?1";
 
 pub(super) async fn evaluate(
     db: &Database,
     identity: &HealthIdentity,
+) -> Result<Option<HealthIssue>, &'static str> {
+    evaluate_at(db, identity, super::now().map_err(|_| "check_failed")?).await
+}
+
+pub(super) async fn evaluate_at(
+    db: &Database,
+    identity: &HealthIdentity,
+    timestamp: i64,
 ) -> Result<Option<HealthIssue>, &'static str> {
     let (media, sonarr) = match identity.scope {
         HealthScope::Tv => ("tv", true),
@@ -90,7 +103,7 @@ pub(super) async fn evaluate(
         .await
         .map_err(|_| "storage_error")?;
     let row = tx
-        .query(COUNTS, params![media])
+        .query(COUNTS, params![media, timestamp])
         .await
         .map_err(|_| "storage_error")?
         .next()
@@ -100,6 +113,8 @@ pub(super) async fn evaluate(
     let [total, rss, automatic, interactive] =
         [0, 1, 2, 3].map(|i| row.get::<i64>(i).map_err(|_| "storage_error"));
     let (total, rss, automatic, interactive) = (total?, rss?, automatic?, interactive?);
+    let blocked_rss = row.get::<i64>(4).map_err(|_| "storage_error")?;
+    let blocked_automatic = row.get::<i64>(5).map_err(|_| "storage_error")?;
     drop(row);
     tx.commit().await.map_err(|_| "storage_error")?;
     if [total, rss, automatic, interactive]
@@ -134,6 +149,18 @@ pub(super) async fn evaluate(
             HealthSeverity::Warning,
             "indexer_rss_unavailable",
             "No enabled indexer has RSS sync enabled; new releases will not be grabbed from feeds.",
+            "no-indexers-available-with-rss-sync-enabled",
+        ),
+        "indexer_search" if blocked_automatic == automatic => (
+            HealthSeverity::Warning,
+            "indexer_automatic_search_backoff",
+            "All automatic search indexers are in backoff. Check the providers or wait for retry.",
+            "no-indexers-available-with-automatic-search-enabled",
+        ),
+        "indexer_rss" if rss > 0 && blocked_rss == rss => (
+            HealthSeverity::Warning,
+            "indexer_rss_backoff",
+            "All RSS indexers are in backoff. Check the providers or wait for retry.",
             "no-indexers-available-with-rss-sync-enabled",
         ),
         _ => return Ok(None),

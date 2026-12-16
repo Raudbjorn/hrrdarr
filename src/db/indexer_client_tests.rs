@@ -122,7 +122,7 @@ async fn indexer_client_upgrade48_rollback_defaults_and_reopen_preserve_history(
         assert_eq!(rows(&c, "provider_scopes").await?, expected);
         let registry = rows(&c, "health_checks").await?;
         assert_eq!(&registry[..12], before[2].as_slice());
-        assert_eq!(registry.len(), 38); // Reasoning: 0129 adds two outage checks per domain.
+        assert_eq!(registry.len(), 44); // Reasoning: 0136 adds six readiness checks.
         assert_eq!(rows(&c, "health_lifecycle").await?, before[3]);
         let history = rows(&c, "schema_migrations").await?;
         assert_eq!(&history[..48], before[4].as_slice());

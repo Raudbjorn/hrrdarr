@@ -588,9 +588,13 @@ async fn evaluate_check(
             let c = db.connect().await.map_err(|_| "storage_error")?;
             discovery::status(&c, &member.identity, now().map_err(|_| "check_failed")?).await
         }
-        "jackett_all" | "import_list_root" | "slack_url" => {
-            discovery::evaluate(db, client, &member.identity).await
-        }
+        "allowed_hosts"
+        | "app_data_location"
+        | "jackett_all"
+        | "import_list_root"
+        | "slack_url"
+        | "ptp_old_settings"
+        | "movie_folder_naming" => discovery::evaluate(db, client, &member.identity).await,
         "recycle_bin" => recycle_bin::evaluate(db, &member.identity).await,
         "root_folder" | "collection_root_folder" => {
             library_roots::evaluate(db, &member.identity).await

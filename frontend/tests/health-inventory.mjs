@@ -1,15 +1,19 @@
-// Migration 0129 registers 18 TV and 20 movie checks, spanning three combined pages.
-// Deriving these names from the API would hide omitted or mis-scoped checks.
+// Independent expectations from registered health migrations. 0127 adds Jackett,
+// import roots and movie Slack URLs. 0129 adds both outage predicates. Both
+// scopes exceed one page. 0136 adds two readiness checks per domain and two
+// movie-only settings checks (TV 20, movies 24). Never infer expected membership
+// from the same response being tested.
 import assert from 'node:assert/strict';
 
 const common = [
+  'allowed_hosts','app_data_location',
   'completed_download_handling','download_client_backoff','download_client_communication',
-  'download_client_root_folder','indexer_download_client','indexer_failures','indexer_rss',
-  'indexer_search','indexer_status','mount_read_only','recycle_bin','remote_path_mapping',
-  'removed_metadata','root_folder','jackett_all','import_list_root','import_list_status','notification_status',
+  'download_client_root_folder','import_list_root','import_list_status','indexer_download_client',
+  'indexer_failures','indexer_rss','indexer_search','indexer_status','jackett_all','mount_read_only',
+  'notification_status','recycle_bin','remote_path_mapping','removed_metadata','root_folder',
 ];
 export const identities = ['movies','tv'].flatMap(domain=>common.map(key=>domain+':'+key))
-  .concat('movies:collection_root_folder','movies:slack_url').sort();
+  .concat('movies:collection_root_folder','movies:movie_folder_naming','movies:ptp_old_settings','movies:slack_url').sort();
 const keyOf = value => value.scope+':'+value.check_key;
 const expected = scope => identities.filter(value=>scope==='all'||value.startsWith(scope+':'));
 export const identity = check => keyOf(check.identity);

@@ -522,6 +522,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "v3_import_list",
         include_str!("../../migrations/0135_v3_import_list.sql"),
     ),
+    (
+        "health_readiness",
+        include_str!("../../migrations/0136_health_readiness.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
@@ -723,6 +727,9 @@ pub struct Database {
     backup: Option<PathBuf>,
     // Never reused within a process (unlike an address), so per-database state can be keyed by it.
     permit_id: u64,
+    // Deployment-only diagnostic for the host serving this instance. No host
+    // configuration, authentication details or listener addresses are persisted.
+    pub(crate) unfiltered_host: std::sync::atomic::AtomicBool,
     // Local database file; absent for remote storage.
     path: Option<PathBuf>,
 }
@@ -763,6 +770,7 @@ impl Database {
             _owner: Some(owner),
             backup: None,
             permit_id: next_permit_id(),
+            unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             path: Some(path.clone()),
         };
         let conn = db.connect().await?;
@@ -793,6 +801,7 @@ impl Database {
             _owner: None,
             backup: None,
             permit_id: next_permit_id(),
+            unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             path: None,
         };
         migrate(db.connect().await?, None).await?;

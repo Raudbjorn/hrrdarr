@@ -547,7 +547,10 @@ async fn generations(c: &libsql::Connection) -> Vec<(String, String, i64)> {
 // Reasoning: 0080 adds root_folder/mount_read_only per domain and movies collection_root_folder (24 -> 29); provider edits never mark them.
 // 0127 adds list roots, Slack and Jackett checks. Only Jackett follows indexer edits.
 // 0129 adds scoped outage checks. Provider edits must leave these generations alone.
-const IDENTITIES: [(&str, &str); 38] = [
+// 0136 adds six readiness checks. These fixtures do not change PassThePopcorn settings.
+const IDENTITIES: [(&str, &str); 44] = [
+    ("movies", "allowed_hosts"),
+    ("movies", "app_data_location"),
     ("movies", "collection_root_folder"),
     ("movies", "completed_download_handling"),
     ("movies", "download_client_backoff"),
@@ -562,12 +565,16 @@ const IDENTITIES: [(&str, &str); 38] = [
     ("movies", "indexer_status"),
     ("movies", "jackett_all"),
     ("movies", "mount_read_only"),
+    ("movies", "movie_folder_naming"),
     ("movies", "notification_status"),
+    ("movies", "ptp_old_settings"),
     ("movies", "recycle_bin"),
     ("movies", "remote_path_mapping"),
     ("movies", "removed_metadata"),
     ("movies", "root_folder"),
     ("movies", "slack_url"),
+    ("tv", "allowed_hosts"),
+    ("tv", "app_data_location"),
     ("tv", "completed_download_handling"),
     ("tv", "download_client_backoff"),
     ("tv", "download_client_communication"),

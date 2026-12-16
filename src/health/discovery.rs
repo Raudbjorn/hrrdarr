@@ -63,6 +63,120 @@ async fn discord(c: &Connection, client: &RefreshClient) -> Result<bool, &'stati
     Ok(false)
 }
 
+// PTP is movie-only. A legacy entry can have no scope or be disabled. Inspect
+// the saved account, independent of command admission and remote availability.
+async fn outdated_ptp(c: &Connection, client: &RefreshClient) -> Result<bool, &'static str> {
+    const MAX_ACCOUNTS: i64 = 512;
+    let key = client.credential_key();
+    let mut rows=c.query("SELECT id,credentials FROM providers WHERE implementation='passthepopcorn' ORDER BY credentials IS NOT NULL,id LIMIT ?",[MAX_ACCOUNTS+1]).await.map_err(|_|"storage_error")?;
+    let mut checked = 0;
+    let mut unknown = false;
+    while let Some(row) = rows.next().await.map_err(|_| "storage_error")? {
+        checked += 1;
+        if checked > MAX_ACCOUNTS {
+            return Err("check_failed");
+        }
+        let Some(envelope) = row.get::<Option<Vec<u8>>>(1).map_err(|_| "storage_error")? else {
+            return Ok(true);
+        };
+        let id = row.get::<String>(0).map_err(|_| "storage_error")?;
+        match key
+            .as_ref()
+            .and_then(|key| key.ptp_user_missing(&id, &envelope).ok())
+        {
+            Some(true) => return Ok(true),
+            Some(false) => (),
+            None => unknown = true,
+        }
+    }
+    // Locked settings cannot establish either a blank or a current account.
+    if unknown {
+        Err("check_failed")
+    } else {
+        Ok(false)
+    }
+}
+
+// Imported templates can contain legacy names the native renderer cannot parse.
+// Inspect complete brace tokens only, leaving literals and Release Year alone.
+fn file_dependent(raw: &str) -> bool {
+    raw.split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}'))
+        .any(|(token, _)| {
+            let name: String = token
+                .split(':')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            matches!(
+                name.as_str(),
+                "originaltitle"
+                    | "originalfilename"
+                    | "releasegroup"
+                    | "editiontags"
+                    | "qualitytitle"
+                    | "qualityfull"
+            ) || name.starts_with("mediainfo")
+        })
+}
+
+async fn invalid_folder(c: &Connection) -> Result<bool, &'static str> {
+    let limit = crate::naming::render::MAX_TEMPLATE_BYTES;
+    let row = c
+        .query(
+            "SELECT substr(movie_folder_format,1,?) FROM naming_settings WHERE domain='movies'",
+            [(limit + 1) as i64],
+        )
+        .await
+        .map_err(|_| "storage_error")?
+        .next()
+        .await
+        .map_err(|_| "storage_error")?
+        .ok_or("check_failed")?;
+    let Some(value) = row.get::<Option<String>>(0).map_err(|_| "storage_error")? else {
+        return Ok(false);
+    };
+    if value.len() > limit {
+        return Err("check_failed");
+    }
+    Ok(file_dependent(&value))
+}
+
+fn in_installation(database: &std::path::Path, binary: &std::path::Path) -> std::io::Result<bool> {
+    let database = database.canonicalize()?;
+    let binary = binary.canonicalize()?;
+    let parent = |path: &std::path::Path| {
+        path.parent()
+            .map(std::path::Path::to_owned)
+            .ok_or(std::io::ErrorKind::InvalidInput)
+    };
+    Ok(parent(&database)?.starts_with(parent(&binary)?))
+}
+
+async fn misplaced_data(db: &Database) -> Result<bool, &'static str> {
+    let Some(path) = db.local_path() else {
+        return Ok(false);
+    };
+    static LOCATIONS: Semaphore = Semaphore::const_new(8);
+    let (mut done, stop) = library_roots::run_bounded(
+        &LOCATIONS,
+        vec![path.to_owned()],
+        library_roots::Limits::DEFAULT.budget,
+        |path| in_installation(path, &std::env::current_exe()?),
+    )
+    .await?;
+    if stop != library_roots::Stop::Complete {
+        return Err("check_timeout");
+    }
+    done.pop()
+        .ok_or("check_failed")?
+        .map_err(|_| "check_failed")
+}
+
 pub(super) async fn evaluate(
     db: &Database,
     client: &RefreshClient,
@@ -75,6 +189,33 @@ pub(super) async fn evaluate(
     };
     let c = db.connect().await.map_err(|_| "storage_error")?;
     let (severity, compatibility, reason, message, anchor) = match id.check_key.as_str() {
+        "app_data_location" => {
+            if !misplaced_data(db).await? {
+                return Ok(None);
+            }
+            (HealthSeverity::Warning,"AppDataLocationCheck","app_data_location","The application database is inside the installation directory. Keep application data in a separate location before replacing the installation.".to_owned(),"appdata-location")
+        }
+        "allowed_hosts" => {
+            if !db
+                .unfiltered_host
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Ok(None);
+            }
+            (HealthSeverity::Warning,"AllowedHostsCheck","allowed_hosts","This host allows requests without authentication or host filtering. Configure HRRDARR_ALLOWED_HOSTS and restart the application.".to_owned(),"allowed-hosts")
+        }
+        "ptp_old_settings" if media == "movies" && client.matches_database(db) => {
+            if !outdated_ptp(&c, client).await? {
+                return Ok(None);
+            }
+            (HealthSeverity::Warning,"PTPOldSettingsCheck","ptp_old_settings","A saved PassThePopcorn indexer has no API user. Review its API user and key, including disabled entries.".to_owned(),"passthepopcorn-settings-out-of-date")
+        }
+        "movie_folder_naming" if media == "movies" => {
+            if !invalid_folder(&c).await? {
+                return Ok(None);
+            }
+            (HealthSeverity::Error,"NamingConfigCheck","movie_folder_naming","The movie folder format uses file-dependent tokens. Use movie title and release year for folders and keep file details in the file format.".to_owned(),"movie-folder-format")
+        }
         "import_list_root" => {
             let count = roots(&c, media).await?;
             if count == 0 {
@@ -181,4 +322,32 @@ pub(super) async fn status(
         wiki_url: format!("https://wiki.servarr.com/{app}/system#{anchor}"),
         compatibility_type: compatibility.into(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn app_data_location_checks_canonical_components_and_equal_directories() {
+        let base = std::env::temp_dir().join(format!("health-install-{}", uuid::Uuid::new_v4()));
+        let binary = base.join("app/hrrdarr");
+        let data = base.join("app/data");
+        let sibling = base.join("app-copy");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(&binary, b"").unwrap();
+        std::os::unix::fs::symlink(&data, base.join("linked")).unwrap();
+        for (dir, expected) in [
+            ("app", true),
+            ("app/data", true),
+            ("app-copy", false),
+            ("linked", true),
+        ] {
+            let db = base.join(dir).join("db");
+            std::fs::write(&db, b"").unwrap();
+            assert_eq!(in_installation(&db, &binary).unwrap(), expected);
+        }
+        assert!(in_installation(&base.join("missing"), &binary).is_err());
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
