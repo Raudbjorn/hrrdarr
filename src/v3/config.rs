@@ -1,5 +1,6 @@
 //! V3 access operations are fixed to a single application mount.
 mod naming;
+mod save;
 use super::*;
 use axum::{
     extract::{DefaultBodyLimit, Path, RawQuery, rejection::JsonRejection},
@@ -9,7 +10,13 @@ use axum::{
 pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<Application>)> {
     let mut routes = vec![
         ("/api/v3/config/naming", get(naming::settings)),
-        ("/api/v3/config/naming/{id}", get(naming::settings)),
+        (
+            "/api/v3/config/naming/{id}",
+            get(naming::settings)
+                .put(save::update)
+                .layer::<_, std::convert::Infallible>(Extension(Section::Naming))
+                .layer(DefaultBodyLimit::max(32768)),
+        ),
         ("/api/v3/config/naming/examples", get(naming::examples)),
         ("/api/v3/localization", get(localization)),
         ("/api/v3/localization/language", get(locale)),
@@ -49,9 +56,31 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
             "/api/v3/config/indexer/{id}",
         ),
     ] {
-        for endpoint in [list, detail] {
-            routes.push((endpoint, get(settings).layer(axum::Extension(section))));
-        }
+        routes.push((list, get(settings).layer(Extension(section))));
+        let resource = if matches!(section, Section::Lists) {
+            get(settings)
+        } else {
+            get(settings).put(save::update)
+        };
+        routes.push((
+            detail,
+            resource
+                .layer::<_, std::convert::Infallible>(Extension(section))
+                .layer(DefaultBodyLimit::max(32768)),
+        ));
+    }
+    if domain == MediaDomain::Movies {
+        routes.push((
+            "/api/v3/config/metadata",
+            get(settings).layer(Extension(Section::Metadata)),
+        ));
+        routes.push((
+            "/api/v3/config/metadata/{id}",
+            get(settings)
+                .put(save::update)
+                .layer::<_, std::convert::Infallible>(Extension(Section::Metadata))
+                .layer(DefaultBodyLimit::max(32768)),
+        ));
     }
     if domain == MediaDomain::Tv {
         routes.extend([
@@ -76,15 +105,25 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
 }
 
 pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
+    let mut out = vec![
+        ("PUT", "/api/v3/config/host/{id}"),
+        ("PUT", "/api/v3/config/downloadclient/{id}"),
+        ("PUT", "/api/v3/config/mediamanagement/{id}"),
+        ("PUT", "/api/v3/config/naming/{id}"),
+        ("PUT", "/api/v3/config/indexer/{id}"),
+        ("PUT", "/api/v3/config/ui/{id}"),
+    ];
+    if domain == MediaDomain::Movies {
+        out.push(("PUT", "/api/v3/config/metadata/{id}"));
+    }
     if domain == MediaDomain::Tv {
-        vec![
+        out.extend([
             ("POST", "/api/v3/languageprofile"),
             ("PUT", "/api/v3/languageprofile/{id}"),
             ("DELETE", "/api/v3/languageprofile/{id}"),
-        ]
-    } else {
-        vec![]
+        ]);
     }
+    out
 }
 
 pub(super) fn no_arguments(RawQuery(query): RawQuery) -> Result<()> {
@@ -191,6 +230,8 @@ async fn remove(Path(raw): Path<String>, query: RawQuery) -> Result<StatusCode> 
 use axum::{Extension, extract::State};
 #[derive(Clone, Copy)]
 enum Section {
+    Metadata,
+    Naming,
     Host,
     Usability,
     Downloads,
@@ -216,6 +257,7 @@ async fn settings(
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let item = match section {
+        Section::Naming => return Err(invalid()),
         Section::Host => {
             // Restrict the projection to host information already exposed by
             // system status and the non-path backup policy. Never echo secrets.
@@ -225,7 +267,32 @@ async fn settings(
             json!({"id":1,"instanceName":"hrrdarr","urlBase":app.prefix(),"authenticationMethod":"external",
                 "backupInterval":policy.interval_days,"backupRetention":policy.retention_days})
         }
-        Section::Usability => json!({"id":1,"uiLanguage":1}),
+        Section::Metadata => {
+            let country = tx
+                .query(
+                    "SELECT country FROM movie_certification_settings WHERE id=1",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(unavailable)?
+                .get::<String>(0)?;
+            json!({"id":1,"certificationCountry":country})
+        }
+        Section::Usability => {
+            let mode = tx
+                .query(
+                    "SELECT color_impaired FROM ui_accessibility_settings WHERE media_type=?",
+                    [app.media()],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(unavailable)?
+                .get::<i64>(0)?;
+            json!({"id":1,"uiLanguage":1,"enableColorImpairedMode":mode==1})
+        }
         Section::Lists => {
             // Per-list consent has no global representation. Do not suggest cleanup is
             // disabled when even one native grant is active.

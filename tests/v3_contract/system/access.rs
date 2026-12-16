@@ -96,7 +96,8 @@ async fn access(tv: bool) -> Result<(), Error> {
                 .body(json!({"listSyncLevel":"remove","bindAddress":"*"}).to_string())
                 .send()
                 .await?;
-            assert_eq!(r.status(), 405);
+            // Host settings now accept a restricted patch. List reporting remains read-only.
+            assert_eq!(r.status(), if section == "host" { 400 } else { 405 });
             assert_eq!(response(&client, &route, 200).await, item);
         }
         match section {
@@ -166,6 +167,7 @@ async fn access(tv: bool) -> Result<(), Error> {
     response(&client, url.as_str(), 400).await;
     // Preview renders a draft only. An unset naming policy stays unset.
     assert_eq!(response(&client, &route, 200).await, naming);
+    settings_writes(&client, &api, key, template, foreign_query, &peer, tv).await?;
     use hrrdarr::backup::{self, BackupLimits, BackupType};
     connection
         .execute(
@@ -320,5 +322,209 @@ async fn rss_schedules(
         assert_eq!(feed["interval"], minutes);
         assert!(feed.get("lastExecution").is_none());
     }
+    // The first edit affects only this application's active feed. Disabling it cannot grant reactivation.
+    let url = format!("{api}/config/indexer/1");
+    let other = format!("{peer}/config/indexer/1");
+    for (minutes, status, expected) in [(15, 200, 15), (0, 200, 0), (15, 409, 0)] {
+        let reply = client
+            .put(&url)
+            .header("content-type", "application/json")
+            .body(json!({"rssSyncInterval":minutes}).to_string())
+            .send()
+            .await?;
+        assert_eq!(reply.status(), status);
+        assert_eq!(
+            response(client, &url, 200).await["rssSyncInterval"],
+            expected
+        );
+        assert_eq!(
+            response(client, &other, 200).await["rssSyncInterval"],
+            if tv { 10 } else { 5 }
+        );
+    }
+    Ok(())
+}
+
+async fn settings_writes(
+    client: &reqwest::Client,
+    api: &str,
+    key: &str,
+    template: &str,
+    foreign: &str,
+    other: &str,
+    tv: bool,
+) -> Result<(), Error> {
+    async fn put(client: &reqwest::Client, url: &str, body: Value, status: u16) -> Value {
+        let reply = client
+            .put(url)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status().as_u16(), status, "{url}");
+        serde_json::from_str(&reply.text().await.unwrap()).unwrap()
+    }
+    for (section, patch) in [
+        ("host", json!({"backupInterval":3,"backupRetention":21})),
+        (
+            "downloadclient",
+            json!({"enableCompletedDownloadHandling":false,"downloadClientWorkingFolders":"_V3_"}),
+        ),
+        (
+            "mediamanagement",
+            json!({"downloadPropersAndRepacks":"doNotPrefer","minimumFreeSpaceWhenImporting":765}),
+        ),
+        ("naming", json!({(key):template})),
+    ] {
+        let url = format!("{api}/config/{section}/1");
+        let before = response(client, &url, 200).await;
+        let mut expected = before.clone();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let result = put(client, &url, patch, 200).await;
+        assert_eq!(result, expected);
+        assert_eq!(response(client, &url, 200).await, expected);
+        put(client, &url, json!({"id":2,"apiKey":"hidden"}), 400).await;
+    }
+    let ui = format!("{api}/config/ui/1");
+    assert_eq!(
+        put(client, &ui, json!({"enableColorImpairedMode":true}), 200).await["enableColorImpairedMode"],
+        true
+    );
+    assert_eq!(
+        response(client, &format!("{other}/config/ui"), 200).await["enableColorImpairedMode"],
+        false
+    );
+    let metadata = format!("{api}/config/metadata");
+    if !tv {
+        assert_eq!(
+            response(client, &metadata, 200).await["certificationCountry"],
+            "us"
+        );
+        let detail = format!("{metadata}/1");
+        let saved = put(client, &detail, json!({"certificationCountry":"gb"}), 200).await;
+        assert_eq!(response(client, &detail, 200).await, saved);
+        put(
+            client,
+            &detail,
+            json!({"certificationCountry":"invalid"}),
+            400,
+        )
+        .await;
+        assert_eq!(
+            response(client, &metadata, 200).await["certificationCountry"],
+            "gb"
+        );
+    } else {
+        assert_eq!(client.get(&metadata).send().await?.status(), 404);
+    }
+    let url = format!("{api}/config/downloadclient/1");
+    put(
+        client,
+        &url,
+        json!({"enableCompletedDownloadHandling":true,"downloadClientWorkingFolders":9}),
+        400,
+    )
+    .await;
+    assert_eq!(
+        response(client, &url, 200).await["enableCompletedDownloadHandling"],
+        false
+    );
+    put(
+        client,
+        &format!("{api}/config/naming/1"),
+        json!({(foreign):"x"}),
+        400,
+    )
+    .await;
+    put(
+        client,
+        &format!("{api}/config/indexer/1"),
+        json!({"rssSyncInterval":15}),
+        409,
+    )
+    .await;
+    let failed = put(
+        client,
+        &format!("{api}/config/host/1"),
+        json!({"port":8000,"password":"should-not-echo"}),
+        400,
+    )
+    .await;
+    assert!(!failed.to_string().contains("should-not-echo"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn radarr_settings_drive_native_calendar_and_movie_add() -> Result<(), Error> {
+    use axum::{Json, routing::get};
+    use hrrdarr::{library, metadata::MetadataClient};
+    let sandbox =
+        Sandbox(std::env::temp_dir().join(format!("v3-country-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&sandbox.0)?;
+    let db = Arc::new(Database::open_local(sandbox.0.join("library.db")).await?);
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}/", provider.local_addr()?);
+    let _peer = Listener(tokio::spawn(async move {
+        let routes=Router::new().route("/movie/101",get(async|| Json(json!({
+            "title":"Beacon","tmdbId":101,"year":2021,
+            "certifications":[{"country":"US","certification":"PG"},{"country":"GB","certification":"12A"}]
+        }))));
+        axum::serve(provider, routes).await.unwrap();
+    }));
+    let metadata = Arc::new(MetadataClient::with_origins(&origin, &origin)?);
+    let routes = library::router(db.clone())
+        .merge(library::metadata_router(db.clone(), metadata))
+        .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", socket.local_addr()?);
+    let _host = Listener(tokio::spawn(async move {
+        axum::serve(socket, routes).await.unwrap();
+    }));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .no_proxy()
+        .build()?;
+    let film = format!("{base}/api/v1/movies/lookup");
+    let detail = format!("{film}/101");
+    assert_eq!(response(&client, &detail, 200).await["certification"], "PG");
+    for (section, input) in [
+        ("metadata", json!({"certificationCountry":"gb"})),
+        ("ui", json!({"enableColorImpairedMode":true})),
+    ] {
+        let reply = client
+            .put(format!("{base}/radarr/api/v3/config/{section}/1"))
+            .header("content-type", "application/json")
+            .body(input.to_string())
+            .send()
+            .await?;
+        assert_eq!(reply.status(), 200);
+    }
+    assert_eq!(
+        response(&client, &format!("{base}/api/v1/config/ui"), 200).await["color_impaired_domains"],
+        json!(["movies"])
+    );
+    assert_eq!(
+        response(&client, &detail, 200).await["certification"],
+        "12A"
+    );
+    let reply=client.post(&film).header("content-type","application/json")
+      .body(json!({"tmdb_id":101,"path":sandbox.0.join("Beacon"),"settings":{"monitored":false,"minimum_availability":"released"}}).to_string()).send().await?;
+    assert_eq!(reply.status(), 201);
+    let row = db
+        .connect()
+        .await?
+        .query(
+            "SELECT certification FROM movie_metadata WHERE tmdb_id=101",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(row.get::<String>(0)?, "12A");
     Ok(())
 }

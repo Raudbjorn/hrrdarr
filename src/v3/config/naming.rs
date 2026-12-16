@@ -4,7 +4,7 @@ use super::*;
 use crate::naming::{self as native, ColonReplacement as Colon};
 use axum::extract::{Query, rejection::QueryRejection};
 
-const COLON: [(Colon, &str); 6] = [
+pub(super) const COLON: [(Colon, &str); 6] = [
     (Colon::Delete, "delete"),
     (Colon::Dash, "dash"),
     (Colon::SpaceDash, "spaceDash"),
