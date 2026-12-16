@@ -479,7 +479,11 @@ struct CapturedRelease {
 }
 // Match migration 0052's expression index through the fingerprint. Default
 // selection keeps its identity even after dispatch resolved a particular client.
-const CANDIDATE_IDENTITY: &str = "SELECT id,status,search_result_id FROM rss_candidates
+const CANDIDATE_IDENTITY: &str = "SELECT id,status,
+        search_result_id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM release_push_receipts WHERE candidate_id=rss_candidates.id
+        ) AS retained
+    FROM rss_candidates
     WHERE indexer_id=?1 AND indexer_revision=?2 AND selection_kind=?3
       AND coalesce(CASE WHEN selection_kind!='default' THEN client_id END,'') =
           coalesce(CASE WHEN ?3!='default' THEN ?4 END,'')
@@ -562,7 +566,8 @@ async fn insert_captured(
         if expected.is_some() {
             return Err(Error(StatusCode::CONFLICT, "release_already_captured"));
         }
-        if row.get::<Option<String>>(2)?.is_some()
+        // Feed replacement would cascade-delete a push receipt and break UUID replay.
+        if row.get::<bool>(2)?
             || !matches!(row.get::<String>(1)?.as_str(), "rejected" | "cancelled")
         {
             return Ok(());
