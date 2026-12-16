@@ -160,8 +160,9 @@ never re-enumerates. A separate request is required for new files.
 ### TV season folders
 
 When scene numbering is enabled, a folder such as `Harbor.S06` restricts files to the episodes
-mapped to scene season 6. Every member of that season needs a unique, verified scene episode
-number. An unresolved season, missing number, duplicate or unverified mapping rejects the file.
+mapped to scene season 6. Season zero is valid for specials. Every member of a scene season
+needs a unique, verified, positive episode number. An unresolved season, missing or zero
+episode number, duplicate or unverified mapping rejects the file.
 An ordinary episode number cannot fill a gap in that folder's scene numbering.
 
 The file must still identify its own members. For example, a file named `Harbor.S06E07-E08`

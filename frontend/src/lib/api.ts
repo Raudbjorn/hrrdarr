@@ -436,7 +436,7 @@ export const getSceneRefresh = (id: number) => validId(id)
   ? request<SceneRefreshSchedule>(`/api/v1/tv/scene-refresh/${id}`,undefined,undefined,true)
   : invalid<SceneRefreshSchedule>();
 export const updateSceneRefresh = (id: number, input: SceneRefreshUpdate) =>
-  validId(id) && validId(input.tvdb_id) && (input.revision === null || validOperation(input.revision))
+  validId(id) && validId(input.tvdb_id) && validOperation(input.revision)
   ? request<SceneRefreshSchedule>(`/api/v1/tv/scene-refresh/${id}`,input,'PUT',true)
   : invalid<SceneRefreshSchedule>();
 export const listMetadataSchedules = () => request<MetadataRefreshSchedule[]>('/api/v1/metadata-refresh/schedules',undefined,undefined,true);

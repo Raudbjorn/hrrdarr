@@ -1919,6 +1919,7 @@ fn scene_season_allows(
     for m in catalog.iter().filter(|m| m.scene_season == Some(season)) {
         let number = m
             .scene_episode
+            .filter(|n| *n > 0)
             .ok_or(SearchError("scene_mapping_incomplete"))?;
         duplicate |= !numbers.insert(number);
         unverified |= m.unverified_scene;
@@ -3280,6 +3281,8 @@ mod scan_tests {
         eligible(assess(&c, &tv, file).await);
         for (number, unverified, code) in [
             (None, 0, "scene_mapping_incomplete"),
+            // Imported catalogs may contain zero. Only a scene season can be zero.
+            (Some(0), 0, "scene_mapping_incomplete"),
             (Some(8), 0, "ambiguous_scene_number"),
             (Some(9), 1, "scene_mapping_unverified"),
         ] {
@@ -3287,6 +3290,19 @@ mod scan_tests {
                 params![number, unverified]).await.unwrap();
             assert_eq!(warm_scan_file(&c, &tv, file).await.err().unwrap().0, code);
         }
+        c.execute_batch("UPDATE episodes SET scene_season_number=0,scene_episode_number=number+6,unverified_scene_numbering=0;")
+            .await.unwrap();
+        eligible(
+            assess(
+                &c,
+                &tv,
+                ScanFileInput {
+                    folder_name: Some("Harbor.S00.1080p.WEB-DL"),
+                    ..input("Harbor.S00E07.1080p.WEB-DL.mkv")
+                },
+            )
+            .await,
+        );
     }
     #[tokio::test]
     async fn scan_proof_rejects_changed_identity_membership_and_policy() {

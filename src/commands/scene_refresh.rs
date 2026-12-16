@@ -16,7 +16,7 @@ const MAX_RETRY_SECONDS: i64 = 24 * 60 * 60;
 pub struct SceneRefreshUpdate {
     tvdb_id: i64,
     enabled: bool,
-    revision: Option<Uuid>,
+    revision: Uuid,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -24,7 +24,8 @@ pub struct SceneRefreshSchedule {
     series_id: i64,
     tvdb_id: Option<i64>,
     scene_numbering: bool,
-    revision: Option<Uuid>,
+    enabled: bool,
+    revision: Uuid,
     interval_seconds: i64,
     next_run_at: Option<i64>,
     running: bool,
@@ -49,9 +50,10 @@ async fn read(c: &Connection, id: i64) -> Result<SceneRefreshSchedule> {
         return Err(bad());
     }
     let row = c.query("SELECT s.tvdb_id,l.use_scene_numbering,r.revision,
-        CASE WHEN r.running=0 THEN r.next_run_at END,r.running,r.started_at,r.completed_at,r.outcome,r.mapped
+        CASE WHEN r.running=0 THEN r.next_run_at END,r.running,r.started_at,r.completed_at,r.outcome,r.mapped,
+        r.tvdb_id IS NOT NULL
         FROM series s LEFT JOIN library_settings l ON l.series_id=s.id
-        LEFT JOIN scene_refresh_schedules r ON r.series_id=s.id WHERE s.id=?",[id]).await?
+        JOIN scene_refresh_schedules r ON r.series_id=s.id WHERE s.id=?",[id]).await?
         .next().await?.ok_or(Error(StatusCode::NOT_FOUND,"series_not_found"))?;
     Ok(SceneRefreshSchedule {
         series_id: id,
@@ -59,17 +61,15 @@ async fn read(c: &Connection, id: i64) -> Result<SceneRefreshSchedule> {
             .get::<Option<i64>>(0)?
             .filter(|v| (1..=i64::from(i32::MAX)).contains(v)),
         scene_numbering: row.get::<Option<i64>>(1)? == Some(1),
-        revision: row
-            .get::<Option<String>>(2)?
-            .map(|v| Uuid::parse_str(&v).map_err(|_| bad()))
-            .transpose()?,
+        enabled: row.get::<i64>(9)? == 1,
+        revision: Uuid::parse_str(&row.get::<String>(2)?).map_err(|_| bad())?,
         interval_seconds: INTERVAL_SECONDS,
         next_run_at: row.get(3)?,
-        running: row.get::<Option<i64>>(4)? == Some(1),
+        running: row.get::<i64>(4)? == 1,
         started_at: row.get(5)?,
         completed_at: row.get(6)?,
         outcome: row.get(7)?,
-        mapped: row.get::<Option<i64>>(8)?.unwrap_or(0),
+        mapped: row.get(8)?,
     })
 }
 
@@ -102,17 +102,17 @@ async fn update(
         {
             return Err(Error(StatusCode::CONFLICT, "scene_refresh_target_changed"));
         }
-        if input.enabled && current.revision.is_none() {
+        if input.enabled != current.enabled {
+            // Replacing the row also retires any outstanding claim and its outcome.
             tx.execute(
-                "INSERT INTO scene_refresh_schedules(series_id,tvdb_id,revision,next_run_at)
+                "INSERT OR REPLACE INTO scene_refresh_schedules(series_id,tvdb_id,revision,next_run_at)
                  VALUES(?,?,?,?)",
-                params![id, input.tvdb_id, Uuid::new_v4().to_string(), now()?],
-            )
-            .await?;
-        } else if !input.enabled {
-            tx.execute(
-                "DELETE FROM scene_refresh_schedules WHERE series_id=?",
-                [id],
+                params![
+                    id,
+                    input.enabled.then_some(input.tvdb_id),
+                    Uuid::new_v4().to_string(),
+                    input.enabled.then(now).transpose()?,
+                ],
             )
             .await?;
         }

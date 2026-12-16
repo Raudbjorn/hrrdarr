@@ -643,6 +643,8 @@ test('scene refresh is scoped to a series and sends the last schedule revision',
     assert.ok((await updateSceneRefresh(7, input)).ok);
     assert.equal((await getSceneRefresh(-1)).ok, false);
     assert.equal((await updateSceneRefresh(7, {...input, tvdb_id:0})).ok, false);
+    // Disabled schedules also supply a revision, including the first enable.
+    assert.equal((await updateSceneRefresh(7, {...input, enabled:true, revision:null})).ok, false);
     assert.equal((await updateSceneRefresh(7, {...input, revision:'not-a-uuid'})).ok, false);
   });
   assert.deepEqual(calls, [

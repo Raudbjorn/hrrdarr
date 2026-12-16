@@ -350,7 +350,7 @@ pub(super) async fn tasks(
             media_type,interval_seconds,CASE WHEN upper_id IS NULL THEN next_run_at END,started_at,completed_at
             FROM library_refresh_schedules WHERE media_type=?1 AND ?2
         UNION ALL SELECT 'UpdateSceneMapping','tv',?6,min(CASE WHEN running=0 THEN next_run_at END),
-            max(started_at),max(completed_at) FROM scene_refresh_schedules WHERE ?1='tv' AND ?2 HAVING count(*)>0
+            max(started_at),max(completed_at) FROM scene_refresh_schedules WHERE ?1='tv' AND ?2 AND next_run_at IS NOT NULL HAVING count(*)>0
         UNION ALL SELECT 'RssSync',id,interval_seconds,next_run_at,NULL,NULL FROM rss_schedules WHERE media_type=?1 AND enabled=1
         UNION ALL SELECT 'RefreshMonitoredDownloads',provider_id,interval_seconds,next_run_at,NULL,NULL FROM download_refresh_schedules WHERE media_type=?1 AND enabled=1
         UNION ALL SELECT 'CleanUpRecycleBin',media_type,?4,next_cleanup_at,NULL,NULL

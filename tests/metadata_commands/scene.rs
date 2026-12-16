@@ -101,7 +101,9 @@ async fn scheduled_scene_refresh_keeps_only_full_unique_tv_mappings_and_survives
     );
     defer_backup_and_health(&db).await;
     assert!(!driver.step().await.unwrap());
-    put(&base, true, &Value::Null, 409).await;
+    // Supply the current revision so this conflict specifically tests the missing preference.
+    let initial = get(&base).await;
+    put(&base, true, &initial["revision"], 409).await;
     let c = db.connect().await.unwrap();
     c.execute_batch(
         "UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;
@@ -116,11 +118,22 @@ async fn scheduled_scene_refresh_keeps_only_full_unique_tv_mappings_and_survives
         !driver.step().await.unwrap(),
         "scene settings alone never contact a new source"
     );
-    assert_eq!(get(&base).await["revision"], Value::Null);
-    let active = put(&base, true, &Value::Null, 200).await;
+    // Two readers see the same disabled state. An old enable must not undo a later disable.
+    let disabled = get(&base).await;
+    assert_eq!(disabled["enabled"], false);
+    assert!(disabled["revision"].is_string());
+    put(&base, true, &Value::Null, 400).await;
+    let active = put(&base, true, &disabled["revision"], 200).await;
     assert_eq!(active["interval_seconds"], 10800);
-    assert!(active["revision"].is_string());
-    put(&base, false, &Value::Null, 409).await;
+    assert_eq!(active["enabled"], true);
+    put(&base, false, &disabled["revision"], 409).await;
+    let stopped = put(&base, false, &active["revision"], 200).await;
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["next_run_at"], Value::Null);
+    put(&base, true, &disabled["revision"], 409).await;
+    assert!(!driver.step().await.unwrap());
+    assert_eq!(get(&base).await, stopped);
+    put(&base, true, &stopped["revision"], 200).await;
     let before = preserved_metadata(&db).await;
     // Failure to record progress must roll back the episode updates too.
     c.execute_batch("CREATE TRIGGER refuse_scene BEFORE UPDATE OF outcome ON scene_refresh_schedules WHEN NEW.outcome='succeeded'
@@ -242,7 +255,9 @@ async fn scheduled_scene_refresh_keeps_only_full_unique_tv_mappings_and_survives
             }
         };
         // Re-enable the same target. Even a successful prior response is now stale.
-        put(&base, true, &Value::Null, 200).await;
+        let disabled = get(&base).await;
+        assert_eq!(disabled["enabled"], false);
+        put(&base, true, &disabled["revision"], 200).await;
         put(&base, false, &running["revision"], 409).await;
         state.release.add_permits(1);
         assert!(task.await.unwrap());
@@ -250,7 +265,18 @@ async fn scheduled_scene_refresh_keeps_only_full_unique_tv_mappings_and_survives
         assert_eq!(preserved_metadata(&db).await, changed);
     }
     let revision = get(&base).await["revision"].clone();
-    put(&base, false, &revision, 200).await;
+    let stopped = put(&base, false, &revision, 200).await;
+    // Reverting a preference or identity while disabled must still retire earlier forms.
+    for change in [
+        "UPDATE library_settings SET use_scene_numbering=0 WHERE series_id=1;
+         UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;",
+        "UPDATE series SET tvdb_id=102; UPDATE series SET tvdb_id=101;",
+    ] {
+        let stale = get(&base).await;
+        c.execute_batch(change).await.unwrap();
+        put(&base, true, &stale["revision"], 409).await;
+    }
+    assert_ne!(get(&base).await["revision"], stopped["revision"]);
     assert!(!driver.step().await.unwrap());
     assert_eq!(preserved_metadata(&db).await, changed);
     stop(server).await;

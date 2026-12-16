@@ -80,7 +80,7 @@
     if (busy || !scene?.scene_numbering || scene.tvdb_id === null || target.media_type !== 'tv') return;
     busy = true;
     clearTimeout(timer);
-    const enabled = scene.revision === null;
+    const enabled = !scene.enabled;
     const result = await updateSceneRefresh(target.series_id, {
       tvdb_id: scene.tvdb_id, revision: scene.revision, enabled
     });
@@ -135,7 +135,7 @@
   {/if}
   {#if target.media_type === 'tv'}
     <details>
-      <summary>Scene mapping refresh{scene ? (scene.revision ? ' enabled' : ' disabled') : ''}</summary>
+      <summary>Scene mapping refresh{scene ? (scene.enabled ? ' enabled' : ' disabled') : ''}</summary>
       {#if sceneNotice}<p role="alert">{sceneNotice}</p>{/if}
       {#if !scene}
         <p role="status">{busy ? 'Checking scene schedule…' : 'Could not read the scene schedule.'}</p>
@@ -145,7 +145,7 @@
         <p>Enable scene numbering under Library settings to use this schedule.</p>
       {:else}
         <p>Send TVDB ID {scene.tvdb_id} to TheXEM every {scene.interval_seconds / 3600} hours. A complete match replaces this series’ saved scene numbers.</p>
-        {#if scene.revision}
+        {#if scene.enabled}
           <p role="status">{scene.running ? 'Refreshing scene numbers…' : 'Next scene refresh ' + date(scene.next_run_at)}</p>
           {#if scene.outcome}
             <p>Last check {date(scene.completed_at)}</p>
@@ -156,7 +156,7 @@
             {/if}
           {/if}
         {/if}
-        <button disabled={busy} onclick={toggleSceneRefresh}>{scene.revision ? 'Disable scene refresh' : 'Enable scene refresh'}</button>
+        <button disabled={busy} onclick={toggleSceneRefresh}>{scene.enabled ? 'Disable scene refresh' : 'Enable scene refresh'}</button>
       {/if}
     </details>
   {/if}

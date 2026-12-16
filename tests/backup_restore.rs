@@ -1883,6 +1883,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 DROP TRIGGER scene_refresh_preference;
                 DROP TRIGGER scene_refresh_identity;
                 DROP TRIGGER scene_refresh_target;
+                DROP TRIGGER scene_refresh_created;
                 DROP TABLE scene_refresh_schedules;",
             "library_refresh_schedules" => "DROP TRIGGER library_refresh_settle;
                 DROP TRIGGER library_refresh_owner;

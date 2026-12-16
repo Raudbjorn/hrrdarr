@@ -193,8 +193,15 @@ async fn access(tv: bool) -> Result<(), Error> {
     connection
         .execute_batch(
             "INSERT INTO series(id,tvdb_id,title,path) VALUES(771,12345,'Scene fixture','/scene');
-        INSERT INTO library_settings(media_type,series_id,use_scene_numbering) VALUES('tv',771,1);
-        INSERT INTO scene_refresh_schedules(series_id,tvdb_id,revision,next_run_at)
+        INSERT INTO library_settings(media_type,series_id,use_scene_numbering) VALUES('tv',771,1);",
+        )
+        .await?;
+    // Disabled revisions remain durable without creating a scheduled task.
+    let disabled = response(&client, &format!("{api}/system/task"), 200).await;
+    assert_eq!(disabled, tasks);
+    connection
+        .execute_batch(
+            "INSERT OR REPLACE INTO scene_refresh_schedules(series_id,tvdb_id,revision,next_run_at)
         VALUES(771,12345,'4ba34021-51dc-4b0b-88ad-938b28dcd718',10800);",
         )
         .await?;
