@@ -96,8 +96,8 @@ async fn access(tv: bool) -> Result<(), Error> {
                 .body(json!({"listSyncLevel":"remove","bindAddress":"*"}).to_string())
                 .send()
                 .await?;
-            // Only the list endpoint accepts edits. Neither mount can change host settings.
-            assert_eq!(r.status(), if section == "host" { 405 } else { 400 });
+            // Host policy also needs an installed operator. This router has none.
+            assert_eq!(r.status(), if section == "host" { 403 } else { 400 });
             assert_eq!(response(&client, &route, 200).await, item);
         }
         match section {
@@ -585,7 +585,7 @@ async fn settings_writes(
         409,
     )
     .await;
-    // Both mounts expose the same backup schedule. Neither can edit its retention.
+    // A bare client router has no operator confirmation for the shared schedule.
     let host = format!("{api}/config/host/1");
     let before = response(client, &host, 200).await;
     for patch in [
@@ -598,7 +598,7 @@ async fn settings_writes(
             .body(patch.to_string())
             .send()
             .await?;
-        assert_eq!(reply.status(), 405);
+        assert_eq!(reply.status(), 403);
         assert!(!reply.text().await?.contains("should-not-echo"));
         assert_eq!(response(client, &host, 200).await, before);
     }

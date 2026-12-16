@@ -6,7 +6,7 @@ mod providers;
 mod system;
 use std::collections::BTreeSet;
 
-fn check_inventory(domain: &str, variable: &str, expected_count: usize, expected_hash: &str) {
+fn manifest_operations(domain: &str) -> BTreeSet<String> {
     // The public controller table is the versioned operation manifest. Compare it to a
     // digest computed independently from the pinned OpenAPI methods, even in offline CI.
     let ledger = include_str!("../../docs/parity-ledger.md")
@@ -32,6 +32,11 @@ fn check_inventory(domain: &str, variable: &str, expected_count: usize, expected
             }
         }
     }
+    keys
+}
+
+fn check_inventory(domain: &str, variable: &str, expected_count: usize, expected_hash: &str) {
+    let keys = manifest_operations(domain);
     assert_eq!(keys.len(), expected_count);
     if let Some(file) = std::env::var_os(variable) {
         let spec: serde_json::Value =

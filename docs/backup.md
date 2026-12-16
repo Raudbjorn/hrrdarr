@@ -131,10 +131,20 @@ mount before issuing a write. The following routes are relative to
 
 | Request | Response |
 | --- | --- |
+| `GET config/host/1` | The mount identity and shared `backupInterval`, `backupRetention` and `backupRevision`. |
+| `PUT config/host/1` | Update the shared schedule. Both pinned controllers return HTTP 202 with a Location and updated projection. The Sonarr OpenAPI file lists 200. |
 | `GET system/backup` | The shared inventory with mount-specific IDs, generated names, type, size and UTC time. Paths and native download handles are omitted. |
 | `DELETE system/backup/{id}` | HTTP 200 with `{}` after explicit removal. The archive disappears from both inventories. |
 | `POST system/backup/restore/{id}` | HTTP 200 with `{"restartRequired":true}` after successful staging. |
 | `POST system/backup/restore/upload` | The same staging response for a validated upload. |
+
+For a schedule edit, send the current `backupRevision` and at least one of
+`backupInterval` (1 to 7 days) and `backupRetention` (1 to 90 days). A stale
+revision returns 409 even when the other mount or native settings made the
+change. Read the policy again before retrying. The response omits the folder
+and credentials. Neither mount can change the folder, listener, identity or
+authentication settings. The operator requirement applies to schedule changes
+because shortening retention affects backups of both libraries.
 
 The matching application key permits listing. Every write also requires a
 signed-in administrator session, its `X-CSRF-Token` and an explicit same-origin

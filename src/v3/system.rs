@@ -211,7 +211,7 @@ use axum::{
 // Bound the entire form, including parser buffering of metadata. Raw ZIP
 // uploads retain the native streaming limit.
 pub(super) const FORM_LIMIT: usize = 64 * 1024 * 1024;
-type Confirmation = Option<Extension<ConfirmedBackupOperation>>;
+pub(super) type Confirmation = Option<Extension<ConfirmedBackupOperation>>;
 
 async fn archive(app: &Application, raw: &str, headers: &HeaderMap) -> Result<Path<String>> {
     let wanted = parse_id(raw)?;
@@ -241,7 +241,7 @@ async fn archive(app: &Application, raw: &str, headers: &HeaderMap) -> Result<Pa
     Err(missing())
 }
 
-fn backup_state(
+pub(super) fn backup_state(
     app: &Application,
     operator: Confirmation,
     query: RawQuery,

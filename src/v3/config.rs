@@ -58,7 +58,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
     ] {
         routes.push((list, get(settings).layer(Extension(section))));
         let resource = if matches!(section, Section::Host) {
-            get(settings)
+            get(settings).put(save::host)
         } else {
             get(settings).put(save::update)
         };
@@ -106,6 +106,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
 
 pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
     let mut out = vec![
+        ("PUT", "/api/v3/config/host/{id}"),
         ("PUT", "/api/v3/config/importlist/{id}"),
         ("PUT", "/api/v3/config/downloadclient/{id}"),
         ("PUT", "/api/v3/config/mediamanagement/{id}"),
@@ -248,6 +249,11 @@ async fn list_settings(c: &libsql::Connection, app: &Application) -> Result<(Str
     Ok((row.get(0)?, wire_id(row.get(1)?)?, row.get::<i64>(2)? != 0))
 }
 
+fn host_view(app: &Application, revision: i64, interval: i64, retention: i64) -> Value {
+    json!({"id":1,"instanceName":"hrrdarr","urlBase":app.prefix(),"authenticationMethod":"external",
+        "backupRevision":revision,"backupInterval":interval,"backupRetention":retention})
+}
+
 async fn settings(
     State(app): State<Application>,
     Extension(section): Extension<Section>,
@@ -269,8 +275,12 @@ async fn settings(
             let policy = crate::backup::read_settings(&tx)
                 .await
                 .map_err(|_| unavailable())?;
-            json!({"id":1,"instanceName":"hrrdarr","urlBase":app.prefix(),"authenticationMethod":"external",
-                "backupInterval":policy.interval_days,"backupRetention":policy.retention_days})
+            host_view(
+                &app,
+                policy.revision,
+                policy.interval_days,
+                policy.retention_days,
+            )
         }
         Section::Metadata => {
             let country = tx
