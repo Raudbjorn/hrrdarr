@@ -498,7 +498,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | fnd.005 | Frontend type checks and unit tests | 0 | Verified | Verified | `frontend/package.json` | [#106][i106] |
 | fnd.006 | Embedded libSQL migration capabilities | 0 | Verified | Verified | `tests/libsql_capabilities.rs` | [#106][i106] |
 | fnd.007 | Series, season, episode and file relationships | 0 | Partial | — | `tv/series` | [#107][i107] |
-| fnd.008 | Movie, catalog, file and collection relationships | 0 | — | Partial | `movies` | [#107][i107] |
+| fnd.008 | Movie, catalog, file and collection relationships | 0 | — | Partial | `movies` and [early PR #32 member conversion](../src/db/indexer_breadth_tests.rs) | [#107][i107] |
 | fnd.009 | Media targets on shared operations | 0 | Partial | Partial | `commands`, `tests/cdh_default_flow.rs`, `tests/rss_commands.rs::observed_receipts_allow_fresh_rss_and_replay_then_recover_across_pages`, `tests/search_commands.rs::retained_selections_and_observed_hashes_leave_search_and_grab_capacity` | [#108][i108] |
 | fnd.010 | Snapshot import and collision handling | 0–1 | Partial | Partial | `migrations` | [#107][i107] |
 | fnd.011 | Preserve existing data on failed migration | 1 | Partial | — | `migrations` | [#107][i107] |

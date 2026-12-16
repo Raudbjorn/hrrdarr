@@ -596,6 +596,7 @@ async fn early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_s
              INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'movies','HD');
              INSERT INTO tags(id,media_type,label) VALUES(1,'tv','anime');
              INSERT INTO movie_collections(id,tmdb_id,title,metadata_revision) VALUES(1,900,'Saga',2);
+             INSERT INTO movie_collection_members(collection_id,metadata_id,origin,metadata_revision) VALUES(1,1,'graph',2);
              INSERT INTO movie_collection_settings(collection_id,monitored,root_folder_id,quality_profile_id,minimum_availability,search_on_add,local_edit,snapshot_owned)
                VALUES(1,1,1,1,'released',1,1,0);
              INSERT INTO movie_collection_intents(tmdb_id,local_edit,removed,removal_reason) VALUES(901,1,1,'user');
@@ -691,6 +692,11 @@ async fn early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_s
         .await
         .expect_err("publication race must fail without replacing destination");
         assert!(!race_err.to_string().is_empty());
+        // Distinguish a converter failure before publication from a lost race.
+        assert!(
+            raced.exists(),
+            "publication hook was never reached: {race_err}"
+        );
         assert_eq!(std::fs::read(&raced)?, b"raced-destination");
         assert_eq!(file_digest(&source)?, source_before);
         assert_clean(&scratch, &["old.db", "raced.db"]);
@@ -783,6 +789,8 @@ async fn early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_s
                 .await?,
                 1
             );
+            // The old graph has membership and revision evidence but no release status.
+            assert_eq!(count(&c, "SELECT count(*) FROM movie_collection_members WHERE collection_id=1 AND metadata_id=1 AND origin='graph' AND metadata_revision=2 AND release_status IS NULL").await?, 1);
             assert_eq!(count(&c, "SELECT count(*) FROM movie_collection_settings WHERE collection_id=1 AND monitored=1 AND search_on_add=1 AND local_edit=1").await?, 1);
             assert_eq!(
                 count(

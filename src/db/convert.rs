@@ -310,6 +310,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
             // No historical evidence distinguishes outages from missing collections.
             "collection_refresh_commands" => &["unavailable"],
+            // 0106 leaves release status unknown for historical memberships.
+            "movie_collection_members" => &["release_status"],
             _ => &[],
         };
         let mut expected = old
