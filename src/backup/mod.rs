@@ -863,7 +863,7 @@ pub(crate) fn validate(input: &BackupSettingsUpdate) -> Result<Option<String>> {
     normalize(input.folder.as_deref())
 }
 
-async fn update_settings(
+pub(crate) async fn update_settings(
     State(state): State<ApiState>,
     body: std::result::Result<Json<BackupSettingsUpdate>, JsonRejection>,
 ) -> Result<Json<BackupSettings>> {

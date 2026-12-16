@@ -606,7 +606,9 @@ async fn require(
                 // Backups and process controls affect both libraries.
                 let backup_write = !request.method().is_safe()
                     && (path.starts_with("/sonarr/api/v3/system/backup/")
-                        || path.starts_with("/radarr/api/v3/system/backup/"));
+                        || path.starts_with("/radarr/api/v3/system/backup/")
+                        || path.starts_with("/sonarr/api/v3/config/host/")
+                        || path.starts_with("/radarr/api/v3/config/host/"));
                 let process_control = matches!(
                     path,
                     "/sonarr/api/v3/system/restart"
