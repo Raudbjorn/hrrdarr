@@ -156,6 +156,9 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
         ("vuze", "download_client", "torrent"),
         // 0105 keeps DSM's NZB provider distinct from its torrent registry entry.
         ("usenetdownloadstation", "download_client", "usenet"),
+        // Migration 0112 registers separate handoff protocols for the local clients.
+        ("torrentblackhole", "download_client", "torrent"),
+        ("usenetblackhole", "download_client", "usenet"),
         ("torrentrss", "indexer", "torrent"),
         // Reasoning: 0090 (indexer breadth) registers the nine tracker indexers; Fanzub is Usenet.
         ("nyaa", "indexer", "torrent"),

@@ -195,7 +195,7 @@ pub fn validate_path(path: &str) -> Result<()> {
 pub(super) fn directory(path: &Path) -> Result<File> {
     directory_io(path).map_err(io)
 }
-pub(super) fn directory_io(path: &Path) -> std::io::Result<File> {
+pub(crate) fn directory_io(path: &Path) -> std::io::Result<File> {
     let mut fd: File = fs::open(
         "/",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,

@@ -1,0 +1,209 @@
+#[path = "support/paired_rss_seed.rs"]
+mod paired_rss_seed;
+use hrrdarr::{commands, db::Database, providers};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    sync::Arc,
+    time::Duration,
+};
+use uuid::Uuid;
+
+struct Scratch(std::path::PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+struct Server(tokio::task::JoinHandle<()>);
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn post(base: &str, path: &str, input: Value, expected: u16) -> Value {
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap()
+        .post(format!("{base}{path}"))
+        .header("content-type", "application/json")
+        .body(input.to_string())
+        .send()
+        .await
+        .unwrap();
+    let code = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    assert_eq!(code, expected, "{path} {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn shared(kind: &str) {
+    let root = Scratch(std::env::temp_dir().join(format!("handoff-{}", Uuid::new_v4())));
+    for parent in ["in", "out"] {
+        for category in ["tv", "movies"] {
+            let path = root.0.join(parent).join(category);
+            fs::create_dir_all(&path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let db = Arc::new(Database::open_local(root.0.join("db")).await.unwrap());
+    paired_rss_seed::seed(&db).await;
+    let (router, client) = providers::router_with_refresh(
+        db.clone(),
+        Some(Arc::new(
+            providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap(),
+        )),
+    );
+    const NZB: &str = r#"<nzb><file subject="test"><segments><segment bytes="1" number="1">stub@example.invalid</segment></segments></file></nzb>"#;
+    let app = router
+        .merge(hrrdarr::search::router(db.clone(), client.clone()))
+        .route("/fixture.nzb", axum::routing::get(|| async { NZB }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }));
+    let torrent = kind == "torrentblackhole";
+    let provider = |settings: Value| json!({"name":"local owned","enabled":true,"priority":1,"settings":settings});
+    let mut settings = json!({"implementation":kind,"handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),"tv":{"category":"tv"},"movies":{"category":"movies"}});
+    if torrent {
+        settings["save_magnet_files"] = json!(true);
+    }
+    let download = post(&base, "/api/v1/providers", provider(settings), 201).await;
+    let test = post(
+        &base,
+        &format!(
+            "/api/v1/providers/{}/test",
+            download["id"].as_str().unwrap()
+        ),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(test["result"]["read_only"], true);
+    let preview = format!(
+        "/api/v1/providers/{}/path-preview",
+        download["id"].as_str().unwrap()
+    );
+    post(
+        &base,
+        &preview,
+        json!({"media_type":"tv","remote_path":root.0.join("out/tv/job/release.mkv")}),
+        200,
+    )
+    .await;
+    post(
+        &base,
+        &preview,
+        json!({"media_type":"tv","remote_path":root.0.join("out/movies/job/release.mkv")}),
+        400,
+    )
+    .await;
+    let indexer=post(&base,"/api/v1/providers",provider(json!({"implementation":if torrent{"torznab"}else{"newznab"},"endpoint":base,"tv":{"categories":[5030],"anime_categories":[]},"movies":{"categories":[2030]}})),201).await;
+    let c = db.connect().await.unwrap();
+    c.execute(
+        "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600",
+        (),
+    )
+    .await
+    .unwrap();
+    let driver = commands::start_driven(db.clone(), client.clone())
+        .await
+        .unwrap();
+    let mut submitted = vec![];
+    for (media, title, category, target) in [
+        (
+            "tv",
+            "Harbor.S01E01.1080p.WEB-DL",
+            5030,
+            json!({"media_type":"tv","series_id":1,"episode_ids":[1]}),
+        ),
+        (
+            "movies",
+            "Harbor.2020.1080p.WEB-DL",
+            2030,
+            json!({"media_type":"movies","movie_id":1}),
+        ),
+    ] {
+        let magnet = format!(
+            "magnet:?xt=urn:btih:{}",
+            if media == "tv" {
+                "a".repeat(40)
+            } else {
+                "b".repeat(40)
+            }
+        );
+        let locator = if torrent {
+            magnet.clone()
+        } else {
+            format!("{base}/fixture.nzb")
+        };
+        let body = json!({"request_id":Uuid::new_v4(),"source":{"media_type":media,"indexer_id":indexer["id"],"indexer_revision":1,"client_selection":{"kind":"explicit","provider_id":download["id"],"provider_revision":1}},"target":target,
+            "release":{"title":title,"guid":format!("owned-{media}"),"download_url":locator,"category":category,"size_bytes":1073741824,"published_at":"2024-01-01T12:00:00Z"}});
+        let receipt = post(&base, "/api/v1/release-push", body.clone(), 202).await;
+        assert_eq!(receipt["status"], "pending", "{receipt}");
+        for _ in 0..6 {
+            assert!(driver.step().await.unwrap());
+            if !fs::read_dir(root.0.join("in").join(media))
+                .unwrap()
+                .collect::<Vec<_>>()
+                .is_empty()
+            {
+                break;
+            }
+        }
+        let replay = post(&base, "/api/v1/release-push", body.clone(), 200).await;
+        assert_eq!(replay["status"], "observed", "{replay}");
+        let handoff = root.0.join("in").join(media);
+        let ext = if torrent { "magnet" } else { "nzb" };
+        let paths = fs::read_dir(&handoff)
+            .unwrap()
+            .map(|v| v.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|s| s == ext))
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 1);
+        let id = paths[0].file_stem().unwrap().to_str().unwrap().to_owned();
+        assert_eq!(
+            fs::read_to_string(&paths[0]).unwrap(),
+            if torrent { magnet.as_str() } else { NZB }
+        );
+        // Only the fixture consumer removes its own handoff to simulate pickup.
+        fs::remove_file(&paths[0]).unwrap();
+        submitted.push((media, body, id));
+    }
+    drop(driver);
+    let _restart = commands::start_driven(db.clone(), client).await.unwrap();
+    for (media, body, id) in submitted {
+        let replay = post(&base, "/api/v1/release-push", body, 200).await;
+        assert_eq!(replay["status"], "observed");
+        assert_eq!(
+            fs::read_dir(root.0.join("in").join(media)).unwrap().count(),
+            1
+        );
+        let path = format!(
+            "/api/v1/providers/{}/downloads",
+            download["id"].as_str().unwrap()
+        );
+        let q = json!({"domain":media,"offset":0,"limit":100,"imported":false});
+        let page = post(&base, &path, q.clone(), 200).await;
+        assert_eq!(page["page"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["page"]["items"][0]["hash"], id);
+        assert_eq!(page["page"]["items"][0]["completed"], false);
+        let output = root.0.join("out").join(media).join(&id);
+        symlink(root.0.join("in"), &output).unwrap();
+        post(&base, &path, q, 502).await;
+    }
+}
+
+#[tokio::test]
+async fn torrent_blackhole_mixed_domains_restart_and_replay() {
+    shared("torrentblackhole").await
+}
+#[tokio::test]
+async fn usenet_blackhole_mixed_domains_restart_and_replay() {
+    shared("usenetblackhole").await
+}

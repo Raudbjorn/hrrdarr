@@ -162,7 +162,14 @@ pub(super) fn read(
             if !matches!(
                 (table_name, implementation),
                 ("Indexers", "Torznab" | "Newznab")
-                    | ("DownloadClients", "QBittorrent" | "NzbVortex" | "Hadouken")
+                    | (
+                        "DownloadClients",
+                        "QBittorrent"
+                            | "NzbVortex"
+                            | "Hadouken"
+                            | "TorrentBlackhole"
+                            | "UsenetBlackhole"
+                    )
             ) {
                 unsupported.push(Unsupported {
                     table: table_name.into(),
@@ -184,6 +191,8 @@ pub(super) fn read(
                 "Newznab" => "NewznabSettings",
                 "NzbVortex" => "NzbVortexSettings",
                 "Hadouken" => "HadoukenSettings",
+                "TorrentBlackhole" => "TorrentBlackholeSettings",
+                "UsenetBlackhole" => "UsenetBlackholeSettings",
                 _ => "QBittorrentSettings",
             };
             if row
@@ -313,6 +322,85 @@ pub(super) fn read(
                     }
                 };
                 (config, secret)
+            } else if matches!(implementation, "TorrentBlackhole" | "UsenetBlackhole") {
+                let torrent = implementation == "TorrentBlackhole";
+                let key = if torrent {
+                    "torrentFolder"
+                } else {
+                    "nzbFolder"
+                };
+                let handoff = string(settings, key)?.ok_or(INVALID)?;
+                let watch = string(settings, "watchFolder")?.ok_or(INVALID)?;
+                let split = |path: &str| {
+                    path.rsplit_once('/')
+                        .map(|(parent, leaf)| (parent.to_owned(), leaf.to_owned()))
+                };
+                let pair = split(handoff).zip(split(watch));
+                // Never invent a category or silently change the archived folders.
+                // Unsupported layouts remain in the snapshot reconciliation report.
+                let Some(((handoff_folder, category), (watch_folder, _))) =
+                    pair.filter(|((a, x), (b, y))| {
+                        x == y
+                            && !a.is_empty()
+                            && !b.is_empty()
+                            && !x.is_empty()
+                            && x.len() <= 64
+                            && !matches!(x.as_str(), "." | "..")
+                            && x.bytes().all(|c| {
+                                c.is_ascii_lowercase()
+                                    || c.is_ascii_digit()
+                                    || matches!(c, b'.' | b'_' | b'-')
+                            })
+                            && crate::import::validate_path(handoff).is_ok()
+                            && crate::import::validate_path(watch).is_ok()
+                            && !crate::providers::blackhole::overlap(a, b)
+                    })
+                else {
+                    unsupported.push(Unsupported {
+                        table: table_name.into(),
+                        rows: 1,
+                        columns: vec!["Settings (incompatible watch folders)".into()],
+                    });
+                    continue;
+                };
+                used = vec![key, "watchFolder"];
+                let scope = UsenetScope {
+                    category,
+                    tags: Some(client_tags(row)?),
+                    ..Default::default()
+                };
+                let (tv, movies) = (tv.then(|| scope.clone()), (!tv).then_some(scope));
+                let config = if torrent {
+                    if string(settings, "magnetFileExtension")?
+                        .is_some_and(|v| !matches!(v, ".magnet" | "magnet"))
+                    {
+                        unsupported.push(Unsupported {
+                            table: table_name.into(),
+                            rows: 1,
+                            columns: vec!["Settings (unsupported magnet extension)".into()],
+                        });
+                        continue;
+                    }
+                    used.extend(["saveMagnetFiles", "magnetFileExtension"]);
+                    if flag(settings, "readOnly")? {
+                        used.push("readOnly");
+                    }
+                    ProviderSettings::TorrentBlackhole {
+                        handoff_folder,
+                        watch_folder,
+                        tv,
+                        movies,
+                        save_magnet_files: flag(settings, "saveMagnetFiles")?,
+                    }
+                } else {
+                    ProviderSettings::UsenetBlackhole {
+                        handoff_folder,
+                        watch_folder,
+                        tv,
+                        movies,
+                    }
+                };
+                (config, None)
             } else {
                 let vortex = implementation == "NzbVortex";
                 let hadouken = implementation == "Hadouken";
@@ -615,7 +703,9 @@ pub(super) async fn write(
             ProviderSettings::Hadouken { tv, movies, .. } => {
                 Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
             }
-            ProviderSettings::NzbVortex { tv, movies, .. } => {
+            ProviderSettings::TorrentBlackhole { tv, movies, .. }
+            | ProviderSettings::UsenetBlackhole { tv, movies, .. }
+            | ProviderSettings::NzbVortex { tv, movies, .. } => {
                 Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
             }
             _ => None,

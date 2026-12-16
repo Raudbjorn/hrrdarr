@@ -1,6 +1,7 @@
 //! Persisted first-pair configuration. Saving configuration performs no network requests.
 pub mod administration;
 pub(crate) mod backoff;
+pub mod blackhole;
 pub mod categories;
 mod credentials;
 pub(crate) mod download;
@@ -705,13 +706,16 @@ pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 8] = [
 impl Protocol {
     pub(crate) fn of_implementation(implementation: &str) -> Option<Self> {
         match implementation {
-            "torznab" | "torrentrss" | "qbittorrent" | "transmission" | "vuze" => {
-                Some(Self::Torrent)
-            }
+            "torrentblackhole" | "torznab" | "torrentrss" | "qbittorrent" | "transmission"
+            | "vuze" => Some(Self::Torrent),
             label if LABEL_IMPLEMENTATIONS.contains(&label) => Some(Self::Torrent),
-            "newznab" | "sabnzbd" | "nzbvortex" | "usenetdownloadstation" | "nzbget" | "fanzub" => {
-                Some(Self::Usenet)
-            }
+            "usenetblackhole"
+            | "newznab"
+            | "sabnzbd"
+            | "nzbvortex"
+            | "usenetdownloadstation"
+            | "nzbget"
+            | "fanzub" => Some(Self::Usenet),
             tracker if TrackerKind::from_name(tracker).is_some() => Some(Self::Torrent),
             _ => None,
         }
@@ -720,6 +724,23 @@ impl Protocol {
 #[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "implementation", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ProviderSettings {
+    TorrentBlackhole {
+        handoff_folder: String,
+        watch_folder: String,
+        save_magnet_files: bool,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<UsenetScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<UsenetScope>,
+    },
+    UsenetBlackhole {
+        handoff_folder: String,
+        watch_folder: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<UsenetScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<UsenetScope>,
+    },
     Torznab {
         endpoint: String,
         #[serde(deserialize_with = "required_nullable")]
@@ -953,11 +974,20 @@ pub enum ProviderSettings {
     },
 }
 impl ProviderSettings {
+    pub(crate) fn is_blackhole(&self) -> bool {
+        matches!(
+            self,
+            Self::TorrentBlackhole { .. } | Self::UsenetBlackhole { .. }
+        )
+    }
+
     fn implementation(&self) -> &'static str {
         match self {
             Self::Torznab { .. } => "torznab",
             Self::Newznab { .. } => "newznab",
             Self::Qbittorrent { .. } => "qbittorrent",
+            Self::TorrentBlackhole { .. } => "torrentblackhole",
+            Self::UsenetBlackhole { .. } => "usenetblackhole",
             Self::NzbVortex { .. } => "nzbvortex",
             Self::UsenetDownloadStation { .. } => "usenetdownloadstation",
             Self::Sabnzbd { .. } => "sabnzbd",
@@ -986,6 +1016,9 @@ impl ProviderSettings {
     }
     fn endpoint(&self) -> &str {
         match self {
+            Self::TorrentBlackhole { handoff_folder, .. }
+            | Self::UsenetBlackhole { handoff_folder, .. } => handoff_folder,
+
             Self::Torznab { endpoint, .. }
             | Self::Newznab { endpoint, .. }
             | Self::Qbittorrent { endpoint, .. }
@@ -1033,6 +1066,7 @@ impl ProviderSettings {
             | Self::Deluge { .. }
             | Self::Rtorrent { .. }
             | Self::Downloadstation { .. }
+            | Self::TorrentBlackhole { .. }
             | Self::Hadouken { .. }
             | Self::Rqbit { .. }
             | Self::Flood { .. }
@@ -1042,6 +1076,7 @@ impl ProviderSettings {
             | Self::Fanzub { .. }
             | Self::Sabnzbd { .. }
             | Self::UsenetDownloadStation { .. }
+            | Self::UsenetBlackhole { .. }
             | Self::NzbVortex { .. }
             | Self::Nzbget { .. } => Protocol::Usenet,
         }
@@ -1056,7 +1091,8 @@ impl ProviderSettings {
                 | Self::Nzbget { .. }
                 | Self::Transmission { .. }
                 | Self::Vuze { .. }
-        ) || self.is_label_torrent()
+        ) || self.is_blackhole()
+            || self.is_label_torrent()
     }
     /// The tracker kind and its TV/movie scopes (one arm per tracker of the indexer-breadth family).
     pub(crate) fn tracker_parts(
@@ -1279,12 +1315,16 @@ impl ProviderSettings {
             (Self::Qbittorrent { movies, .. }, MediaDomain::Movies) => movies.is_some(),
             (
                 Self::Sabnzbd { tv, .. }
+                | Self::TorrentBlackhole { tv, .. }
+                | Self::UsenetBlackhole { tv, .. }
                 | Self::UsenetDownloadStation { tv, .. }
                 | Self::NzbVortex { tv, .. },
                 MediaDomain::Tv,
             ) => tv.is_some(),
             (
                 Self::Sabnzbd { movies, .. }
+                | Self::TorrentBlackhole { movies, .. }
+                | Self::UsenetBlackhole { movies, .. }
                 | Self::UsenetDownloadStation { movies, .. }
                 | Self::NzbVortex { movies, .. },
                 MediaDomain::Movies,
@@ -1308,7 +1348,11 @@ impl ProviderSettings {
             .filter(|domain| self.client_scoped(*domain))
     }
     fn validate(&self) -> Result<()> {
-        validate_endpoint(self.endpoint())?;
+        if self.is_blackhole() {
+            blackhole::validate(self).map_err(|_| bad())?;
+        } else {
+            validate_endpoint(self.endpoint())?;
+        }
         let categories = |c: &[u32]| {
             c.len() <= 64
                 && c.iter().all(|n| (1..=i32::MAX as u32).contains(n))
@@ -1427,6 +1471,8 @@ impl ProviderSettings {
                 }
             }
             Self::Sabnzbd { tv, movies, .. }
+            | Self::TorrentBlackhole { tv, movies, .. }
+            | Self::UsenetBlackhole { tv, movies, .. }
             | Self::UsenetDownloadStation { tv, movies, .. }
             | Self::NzbVortex { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
@@ -1455,11 +1501,15 @@ impl ProviderSettings {
                         .map_err(|_| bad())?;
                     }
                     if !category(&s.category)
-                        || (matches!(self, Self::UsenetDownloadStation { .. })
-                            && (!valid_torrent_label(&s.category)
-                                || matches!(s.category.as_str(), "." | "..")
-                                || s.recent_priority != UsenetPriority::Default
-                                || s.older_priority != UsenetPriority::Default))
+                        || (matches!(
+                            self,
+                            Self::UsenetDownloadStation { .. }
+                                | Self::TorrentBlackhole { .. }
+                                | Self::UsenetBlackhole { .. }
+                        ) && (!valid_torrent_label(&s.category)
+                            || matches!(s.category.as_str(), "." | "..")
+                            || s.recent_priority != UsenetPriority::Default
+                            || s.older_priority != UsenetPriority::Default))
                     {
                         return Err(bad());
                     }
@@ -1674,6 +1724,7 @@ pub enum ProviderTestOutcome {
     NzbgetClient(nzbget::NzbgetTest),
     TorrentClient(transmission::TransmissionTest),
     LabelClient(label_client::LabelClientTest),
+    WatchFolder(blackhole::FolderTest),
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct ProviderDownloadResult {
@@ -1966,6 +2017,7 @@ fn local_download_root(path: &str) -> Option<String> {
 
 /// Private download paths and file facts; never directly serialize these into an API response.
 pub(crate) struct OwnedDownloadDetails {
+    pub local_watch: bool,
     pub details: download::DownloadDetails,
     pub host: String,
 }
@@ -2024,11 +2076,16 @@ impl RefreshClient {
                 _ => Unevaluated("check_failed"),
             })?;
         let work = async {
-            let result =
-                refresh_items(&operation, &provider.settings, credentials.as_ref(), domain)
-                    .await
-                    .map(|_| ())
-                    .map_err(communication_error);
+            let result = refresh_items(
+                provider.id,
+                &operation,
+                &provider.settings,
+                credentials.as_ref(),
+                domain,
+            )
+            .await
+            .map(|_| ())
+            .map_err(communication_error);
             current_revision(&context.db, &provider)
                 .await
                 .map_err(|error| match error {
@@ -2115,6 +2172,9 @@ impl RefreshClient {
         domain: MediaDomain,
         deadline: tokio::time::Instant,
     ) -> std::result::Result<PathOutput, AutomationError> {
+        if provider.settings.is_blackhole() {
+            return Ok(PathOutput::Local(remote_root));
+        }
         let endpoint = url::Url::parse(provider.settings.endpoint())
             .map_err(|_| RefreshError::new("provider_unavailable", false))?;
         let host = crate::remote_paths::host(
@@ -2191,6 +2251,7 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let status = match &provider.settings {
+                settings if settings.is_blackhole() => blackhole::status(settings, domain).await,
                 ProviderSettings::NzbVortex { .. } => {
                     nzbvortex::client_status_snapshot(
                         &operation,
@@ -2291,14 +2352,19 @@ impl RefreshClient {
         if !provider.enabled || !provider.settings.is_download_client() {
             return Err(RefreshError::new("provider_unavailable", false));
         }
-        let endpoint = url::Url::parse(provider.settings.endpoint())
+        let host = if provider.settings.is_blackhole() {
+            "localhost".to_string()
+        } else {
+            let endpoint = url::Url::parse(provider.settings.endpoint())
+                .map_err(|_| RefreshError::new("provider_unavailable", false))?;
+            let host = crate::remote_paths::host(
+                endpoint
+                    .host_str()
+                    .ok_or(RefreshError::new("provider_unavailable", false))?,
+            )
             .map_err(|_| RefreshError::new("provider_unavailable", false))?;
-        let host = crate::remote_paths::host(
-            endpoint
-                .host_str()
-                .ok_or(RefreshError::new("provider_unavailable", false))?,
-        )
-        .map_err(|_| RefreshError::new("provider_unavailable", false))?;
+            host
+        };
         let transport = context
             .transport
             .as_ref()
@@ -2309,6 +2375,11 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let result = match &provider.settings {
+                settings if settings.is_blackhole() => {
+                    blackhole::details(provider.id, settings, target, remote_id)
+                        .await
+                        .map_err(|e| refresh_error(qbit_error(e).0))
+                }
                 ProviderSettings::NzbVortex { .. } => {
                     match nzbvortex::job(
                         &operation,
@@ -2405,6 +2476,7 @@ impl RefreshClient {
                 .ensure_active()
                 .map_err(|e| refresh_error(http_error(e).0))?;
             Ok(OwnedDownloadDetails {
+                local_watch: provider.settings.is_blackhole(),
                 details: result?,
                 host,
             })
@@ -2499,6 +2571,15 @@ impl RefreshClient {
             .map_err(|e| PreparationError::release(refresh_error(http_error(e).0)))?;
         let work = async {
             let prepared = match source {
+                source if provider.settings.is_blackhole() => blackhole::prepare_source(
+                    provider.id,
+                    &operation,
+                    &provider.settings,
+                    target,
+                    source,
+                )
+                .await
+                .map(download::PreparedSubmission::Blackhole),
                 download::ReleaseSource::Torrent { source, options }
                     if provider.settings.is_label_torrent() =>
                 {
@@ -2609,6 +2690,11 @@ impl RefreshClient {
             .map_err(|e| before_add(refresh_error(http_error(e).0)))?;
         let work = async {
             let result = match (&provider.settings, prepared) {
+                (settings, download::PreparedSubmission::Blackhole(prepared))
+                    if settings.is_blackhole() =>
+                {
+                    blackhole::submit(provider.id, settings, prepared).await
+                }
                 (
                     ProviderSettings::Qbittorrent { .. },
                     download::PreparedSubmission::Torrent(prepared),
@@ -2736,6 +2822,10 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
             let result = match &provider.settings {
+                settings if settings.is_blackhole() => {
+                    blackhole::reconcile(provider.id, settings, identity).await
+                }
+
                 ProviderSettings::NzbVortex { .. } => {
                     nzbvortex::reconcile(
                         &operation,
@@ -2927,16 +3017,21 @@ impl RefreshClient {
             .operation(id)
             .map_err(|e| refresh_error(http_error(e).0))?;
         let work = async {
-            let result =
-                refresh_items(&operation, &provider.settings, credentials.as_ref(), domain)
-                    .await
-                    .map_err(|error| {
-                        let client_failure =
-                            communication_error(error) == CommunicationProbeError::RemoteFailure;
-                        let mut mapped = refresh_error(qbit_error(error).0);
-                        mapped.client_failure = client_failure;
-                        mapped
-                    });
+            let result = refresh_items(
+                provider.id,
+                &operation,
+                &provider.settings,
+                credentials.as_ref(),
+                domain,
+            )
+            .await
+            .map_err(|error| {
+                let client_failure =
+                    communication_error(error) == CommunicationProbeError::RemoteFailure;
+                let mut mapped = refresh_error(qbit_error(error).0);
+                mapped.client_failure = client_failure;
+                mapped
+            });
             // Changed configuration invalidates failed observations too.
             current_revision(&context.db, &provider)
                 .await
@@ -2953,6 +3048,7 @@ impl RefreshClient {
 }
 /// Bounded scoped item observation for any configured download client.
 async fn refresh_items(
+    provider_id: Uuid,
     operation: &http::HttpOperation<'_>,
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
@@ -2970,6 +3066,9 @@ async fn refresh_items(
         }
         ProviderSettings::Nzbget { .. } => {
             nzbget::refresh_pages(operation, settings, credentials, domain).await
+        }
+        settings if settings.is_blackhole() => {
+            blackhole::refresh(provider_id, settings, domain).await
         }
         settings if settings.is_label_torrent() => {
             label_client::refresh_pages(operation, settings, credentials, domain).await
@@ -3239,7 +3338,11 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             }
         } else if matches!(
             implementation.as_str(),
-            "sabnzbd" | "nzbvortex" | "usenetdownloadstation"
+            "sabnzbd"
+                | "nzbvortex"
+                | "usenetdownloadstation"
+                | "torrentblackhole"
+                | "usenetblackhole"
         ) {
             let item = UsenetScope {
                 category: scope.get(3)?,
@@ -3369,6 +3472,25 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             tv_tracker,
             movie_tracker,
         ),
+        "torrentblackhole" | "usenetblackhole" => {
+            let root = conn.query("SELECT watch_folder,save_magnet_files FROM blackhole_roots WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
+            if implementation == "torrentblackhole" {
+                ProviderSettings::TorrentBlackhole {
+                    handoff_folder: endpoint,
+                    watch_folder: root.get(0)?,
+                    save_magnet_files: stored_bool(root.get(1)?)?,
+                    tv: tv_usenet,
+                    movies: movie_usenet,
+                }
+            } else {
+                ProviderSettings::UsenetBlackhole {
+                    handoff_folder: endpoint,
+                    watch_folder: root.get(0)?,
+                    tv: tv_usenet,
+                    movies: movie_usenet,
+                }
+            }
+        }
         "rqbit" => {
             let root = conn
                 .query(
@@ -3441,6 +3563,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             ("movies", movies.as_ref().map(|s| &s.tags)),
         ],
         ProviderSettings::Sabnzbd { tv, movies, .. }
+        | ProviderSettings::TorrentBlackhole { tv, movies, .. }
+        | ProviderSettings::UsenetBlackhole { tv, movies, .. }
         | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
         | ProviderSettings::NzbVortex { tv, movies, .. } => [
             ("tv", tv.as_ref().map(|s| &s.tags)),
@@ -3488,6 +3612,56 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
                 retained_tags.insert(media, tags);
             }
         }
+    }
+    if let ProviderSettings::TorrentBlackhole {
+        watch_folder,
+        tv,
+        movies,
+        ..
+    }
+    | ProviderSettings::UsenetBlackhole {
+        watch_folder,
+        tv,
+        movies,
+        ..
+    } = settings
+    {
+        // Compare the actual scoped folders. Two disabled snapshot clients
+        // may legitimately use different categories below the same parent.
+        let mut existing = conn
+            .query(
+                "SELECT p.endpoint,r.watch_folder,s.category FROM blackhole_roots r
+             JOIN providers p ON p.id=r.provider_id JOIN provider_scopes s ON s.provider_id=p.id
+             WHERE r.provider_id<>?",
+                [id],
+            )
+            .await?;
+        while let Some(row) = existing.next().await? {
+            let category = row.get::<String>(2)?;
+            for other in [row.get::<String>(0)?, row.get::<String>(1)?] {
+                let owned = format!("{other}/{category}");
+                for scope in tv.iter().chain(movies.iter()) {
+                    if blackhole::overlap(
+                        &format!("{}/{}", settings.endpoint(), scope.category),
+                        &owned,
+                    ) || blackhole::overlap(
+                        &format!("{watch_folder}/{}", scope.category),
+                        &owned,
+                    ) {
+                        return Err(bad());
+                    }
+                }
+            }
+        }
+        drop(existing);
+        let magnet = matches!(
+            settings,
+            ProviderSettings::TorrentBlackhole {
+                save_magnet_files: true,
+                ..
+            }
+        );
+        conn.execute("INSERT INTO blackhole_roots(provider_id,watch_folder,save_magnet_files) VALUES(?,?,?) ON CONFLICT(provider_id) DO UPDATE SET watch_folder=excluded.watch_folder,save_magnet_files=excluded.save_magnet_files", params![id,watch_folder.clone(),i64::from(magnet)]).await?;
     }
     conn.execute("DELETE FROM rqbit_roots WHERE provider_id=?", [id])
         .await?;
@@ -3608,6 +3782,8 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             }
         }
         ProviderSettings::Sabnzbd { tv, movies, .. }
+        | ProviderSettings::TorrentBlackhole { tv, movies, .. }
+        | ProviderSettings::UsenetBlackhole { tv, movies, .. }
         | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
         | ProviderSettings::NzbVortex { tv, movies, .. } => {
             for (domain, s) in tv
@@ -3761,6 +3937,8 @@ impl HealthConfigurationChanges {
                     (&mut self.clients, tv.is_some(), movies.is_some())
                 }
                 ProviderSettings::Sabnzbd { tv, movies, .. }
+                | ProviderSettings::TorrentBlackhole { tv, movies, .. }
+                | ProviderSettings::UsenetBlackhole { tv, movies, .. }
                 | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
                 | ProviderSettings::NzbVortex { tv, movies, .. } => {
                     client = true;
@@ -4529,7 +4707,12 @@ async fn probe(
     settings: &ProviderSettings,
     credentials: &Option<Credentials>,
 ) -> std::result::Result<ProviderTestOutcome, (Error, &'static str)> {
-    if matches!(settings, ProviderSettings::Sabnzbd { .. }) {
+    if settings.is_blackhole() {
+        blackhole::test(settings)
+            .await
+            .map(ProviderTestOutcome::WatchFolder)
+            .map_err(qbit_error)
+    } else if matches!(settings, ProviderSettings::Sabnzbd { .. }) {
         sabnzbd::test_connection(operation, settings, credentials.as_ref())
             .await
             .map(ProviderTestOutcome::UsenetClient)
@@ -4683,6 +4866,20 @@ async fn run_test(
                         .map_err(nzbget_test_error),
                     None,
                     observation,
+                )
+            } else if provider.settings.is_blackhole() {
+                let result = blackhole::test(&provider.settings).await;
+                let observation = if result.is_ok() {
+                    backoff::Observation::Success
+                } else {
+                    backoff::Observation::Failure
+                };
+                (
+                    result
+                        .map(ProviderTestOutcome::WatchFolder)
+                        .map_err(qbit_error),
+                    None,
+                    Some(observation),
                 )
             } else if provider.settings.is_label_torrent() {
                 let result = label_client::test_connection(
@@ -5095,6 +5292,9 @@ async fn downloads(
             ProviderSettings::Nzbget { .. } => {
                 nzbget::query(&operation, &provider.settings, credentials.as_ref(), &input).await
             }
+            settings if settings.is_blackhole() => {
+                blackhole::query(provider.id, settings, &input).await
+            }
             settings if settings.is_label_torrent() => {
                 label_client::query(&operation, &provider.settings, credentials.as_ref(), &input)
                     .await
@@ -5249,7 +5449,10 @@ pub(crate) async fn import_configuration(
         scope.tags = download_client_tags;
     } else if let ProviderSettings::Hadouken { tv, movies, .. } = &mut settings {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
-    } else if let ProviderSettings::NzbVortex { tv, movies, .. } = &mut settings {
+    } else if let ProviderSettings::NzbVortex { tv, movies, .. }
+    | ProviderSettings::TorrentBlackhole { tv, movies, .. }
+    | ProviderSettings::UsenetBlackhole { tv, movies, .. } = &mut settings
+    {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     }
     if input.enabled {
@@ -5285,6 +5488,16 @@ pub(crate) async fn import_configuration(
             movies: None,
             ..
         }
+        | ProviderSettings::TorrentBlackhole {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
+        | ProviderSettings::UsenetBlackhole {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
         | ProviderSettings::NzbVortex {
             tv: Some(_),
             movies: None,
@@ -5311,6 +5524,16 @@ pub(crate) async fn import_configuration(
             ..
         }
         | ProviderSettings::Hadouken {
+            tv: None,
+            movies: Some(_),
+            ..
+        }
+        | ProviderSettings::TorrentBlackhole {
+            tv: None,
+            movies: Some(_),
+            ..
+        }
+        | ProviderSettings::UsenetBlackhole {
             tv: None,
             movies: Some(_),
             ..
@@ -5431,11 +5654,19 @@ async fn path_preview(
     if !provider.settings.client_scoped(input.media_type) {
         return Err(bad().into_response());
     }
-    let url = url::Url::parse(provider.settings.endpoint()).map_err(|_| bad().into_response())?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| bad().into_response())?
-        .to_string();
+    let local_watch = provider.settings.is_blackhole();
+    let host = if local_watch {
+        if !blackhole::in_scope(&provider.settings, input.media_type, &input.remote_path) {
+            return Err(bad().into_response());
+        }
+        "localhost".to_owned()
+    } else {
+        let url =
+            url::Url::parse(provider.settings.endpoint()).map_err(|_| bad().into_response())?;
+        url.host_str()
+            .ok_or_else(|| bad().into_response())?
+            .to_owned()
+    };
     let resolution = crate::remote_paths::resolve(
         &tx,
         input.media_type,
@@ -5447,6 +5678,9 @@ async fn path_preview(
     )
     .await
     .map_err(IntoResponse::into_response)?;
+    if local_watch && resolution.input != resolution.output {
+        return Err(bad().into_response());
+    }
     tx.commit().await.map_err(|_| corrupt().into_response())?;
     Ok(Json(crate::remote_paths::ProviderPathPreview {
         provider_id: provider.id,

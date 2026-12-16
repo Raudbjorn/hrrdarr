@@ -449,6 +449,9 @@ fn valid_named_parameters(
 }
 impl Credentials {
     pub(super) fn valid(&self, implementation: &str) -> bool {
+        if matches!(implementation, "torrentblackhole" | "usenetblackhole") {
+            return false;
+        }
         let valid = |s: &str| !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control);
         if serde_json::to_vec(self).map_or(true, |v| v.len() > 16355) {
             return false;

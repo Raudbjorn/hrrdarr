@@ -35,6 +35,7 @@ pub(crate) enum PreparedSubmission {
     Nzbget(nzbget::PreparedNzb),
     Transmission(transmission::PreparedTorrent),
     Label(label_client::PreparedTorrent),
+    Blackhole(super::blackhole::Prepared),
 }
 impl PreparedSubmission {
     pub(crate) fn identity(&self) -> &qbittorrent::SubmissionIdentity {
@@ -44,6 +45,7 @@ impl PreparedSubmission {
             Self::Nzbget(prepared) => prepared.identity(),
             Self::Transmission(prepared) => prepared.identity(),
             Self::Label(prepared) => prepared.identity(),
+            Self::Blackhole(prepared) => &prepared.identity,
         }
     }
     pub(crate) fn into_identity(self) -> qbittorrent::SubmissionIdentity {
@@ -53,6 +55,7 @@ impl PreparedSubmission {
             Self::Nzbget(prepared) => prepared.into_identity(),
             Self::Transmission(prepared) => prepared.into_identity(),
             Self::Label(prepared) => prepared.into_identity(),
+            Self::Blackhole(prepared) => prepared.identity,
         }
     }
 }

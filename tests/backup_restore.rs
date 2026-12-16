@@ -1893,9 +1893,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             }
             // 0110 owns the scope markers and their table-local authority triggers.
             "wanted_tv_scopes" => "DROP TABLE wanted_tv_scopes;",
-            "rqbit" | "nzbvortex" | "hadouken" => {
+            "rqbit" | "nzbvortex" | "hadouken" | "blackhole" => {
                 // Restore exactly the six scope guards replaced by the latest client.
-                let (objects, predecessor) = if name == "hadouken" {
+                let (objects, predecessor) = if name == "blackhole" {
+                    (
+                        "DROP INDEX provider_blackhole_folders; DROP TABLE blackhole_roots;",
+                        include_str!("../migrations/0109_hadouken.sql"),
+                    )
+                } else if name == "hadouken" {
                     ("", include_str!("../migrations/0108_nzbvortex.sql"))
                 } else if name == "rqbit" {
                     (
@@ -1927,7 +1932,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_placement = format!(
                     "{objects}
                      DROP TRIGGER provider_implementation_retained;
-                     DELETE FROM provider_implementations WHERE implementation='{name}';
+                     DELETE FROM provider_implementations WHERE implementation='{name}' OR ('{name}'='blackhole' AND implementation IN ('torrentblackhole','usenetblackhole'));
                      {retained}
                      {}",
                     &predecessor[start..]

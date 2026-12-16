@@ -33,6 +33,8 @@ impl ProviderKind {
                 ProviderSettings::Qbittorrent { .. }
                     | ProviderSettings::Sabnzbd { .. }
                     | ProviderSettings::UsenetDownloadStation { .. }
+                    | ProviderSettings::TorrentBlackhole { .. }
+                    | ProviderSettings::UsenetBlackhole { .. }
                     | ProviderSettings::NzbVortex { .. }
                     | ProviderSettings::Nzbget { .. }
                     | ProviderSettings::Transmission { .. }
@@ -99,6 +101,8 @@ impl ProviderFilter {
                 settings @ (ProviderSettings::Qbittorrent { .. }
                 | ProviderSettings::Sabnzbd { .. }
                 | ProviderSettings::UsenetDownloadStation { .. }
+                | ProviderSettings::TorrentBlackhole { .. }
+                | ProviderSettings::UsenetBlackhole { .. }
                 | ProviderSettings::NzbVortex { .. }
                 | ProviderSettings::Nzbget { .. }
                 | ProviderSettings::Transmission { .. }
@@ -151,6 +155,11 @@ pub enum ProviderDefaults {
         add_tags: bool,
         tags: Vec<i64>,
     },
+    WatchFolder {
+        read_only: bool,
+        save_magnet_files: bool,
+        grace_seconds: u32,
+    },
     UsenetClient {
         recent_priority: UsenetPriority,
         older_priority: UsenetPriority,
@@ -190,6 +199,8 @@ pub enum ProviderImplementation {
     Sabnzbd,
     UsenetDownloadStation,
     NzbVortex,
+    TorrentBlackhole,
+    UsenetBlackhole,
     Torrentrss,
     Nyaa,
     Fanzub,
@@ -320,6 +331,8 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         ProviderImplementation::Qbittorrent
         | ProviderImplementation::Sabnzbd
         | ProviderImplementation::UsenetDownloadStation
+        | ProviderImplementation::TorrentBlackhole
+        | ProviderImplementation::UsenetBlackhole
         | ProviderImplementation::NzbVortex
         | ProviderImplementation::Nzbget
         | ProviderImplementation::Transmission
@@ -701,6 +714,30 @@ pub(super) async fn schema(
                     add_paused: false,
                     tags: vec![],
                     endpoint_hint: "http://hadouken.example:7070".into(),
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::TorrentBlackhole,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::WatchFolder {
+                    read_only: true,
+                    save_magnet_files: false,
+                    grace_seconds: blackhole::GRACE_SECONDS,
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::UsenetBlackhole,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::WatchFolder {
+                    read_only: true,
+                    save_magnet_files: false,
+                    grace_seconds: blackhole::GRACE_SECONDS,
                 },
             },
         ],

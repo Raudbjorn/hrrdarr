@@ -1168,3 +1168,42 @@ async fn hadouken_snapshot_rebinds_torznab_and_seals_credentials() -> Result<(),
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn blackhole_snapshot_preserves_exact_scoped_paths_without_activating_them()
+-> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"ab".repeat(32)).unwrap();
+    for (app, media, kind, key_name) in [
+        (
+            Application::Sonarr,
+            "tv",
+            "TorrentBlackhole",
+            "torrentFolder",
+        ),
+        (
+            Application::Radarr,
+            "movies",
+            "UsenetBlackhole",
+            "nzbFolder",
+        ),
+    ] {
+        let path = scratch.0.join(format!("{media}.db"));
+        fixture(&path, app, false).await;
+        let sql = format!(
+            r#"UPDATE DownloadClients SET Implementation='{kind}',ConfigContract='{kind}Settings', Settings='{{"{key_name}":"/fictional/requests/{media}","watchFolder":"/fictional/completed/{media}"}}'"#
+        );
+        let source = edit(&path, &sql).await;
+        let db = destination(&scratch.0.join(format!("{media}-dest.db"))).await;
+        for _ in 0..2 {
+            let report =
+                snapshots::import_with_providers(&db, app, source.clone(), false, Some(&key))
+                    .await?;
+            assert!(report.applied && report.provider_conflicts.is_empty());
+        }
+        let c = db.connect().await?;
+        assert_eq!(scalar(&c,&format!("SELECT count(*) FROM providers p JOIN blackhole_roots b ON b.provider_id=p.id JOIN provider_scopes s ON s.provider_id=p.id WHERE p.implementation=lower('{kind}') AND p.enabled=0 AND p.endpoint='/fictional/requests' AND b.watch_folder='/fictional/completed' AND s.category='{media}' AND s.media_type='{media}' AND p.credentials IS NULL")).await,1);
+    }
+    Ok(())
+}
