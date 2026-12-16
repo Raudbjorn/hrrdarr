@@ -292,10 +292,10 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         (),
     )
     .await?;
-    // Reasoning: 0053, 0060 and 0080 give fourteen TV identities; every admission retains generation1.
+    // Reasoning: 0127 brings the registry to sixteen TV identities; every admission retains generation1.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        14 // Reasoning: 0080 adds root_folder and mount_read_only to TV (12 -> 14).
+        16 // Reasoning: 0127 adds two TV identities.
     );
     assert_eq!(
         scalar(
@@ -303,7 +303,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_command_checks WHERE admitted_generation=1"
         )
         .await?,
-        14, // Reasoning: 0080 adds root_folder and mount_read_only to TV (12 -> 14).
+        16, // Reasoning: 0127 adds two TV identities.
         "later dirty generation is not cancellation ownership"
     );
     c.execute(
@@ -466,7 +466,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_checks WHERE scope='movies' AND severity=0"
         )
         .await?,
-        15 // Reasoning: 0080 adds root_folder, collection_root_folder and mount_read_only to movies (12 -> 15).
+        18 // Reasoning: 0127 adds three movie identities.
     );
     assert!(
         c.execute(
@@ -477,8 +477,8 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         .is_err(),
         "byte ceiling, not scalar count"
     );
-    // Reasoning: 0080 brings the registry to 29 rows, leaving 99 slots within the 128 cap.
-    for i in 0..99 {
+    // Reasoning: 0127 brings the registry to 34 rows, leaving 94 slots within the 128 cap.
+    for i in 0..94 {
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system',?,0,0,'FutureCheck')",[format!("check_{i}")]).await?;
     }
     assert!(c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system','overflow',0,0,'FutureCheck')",()).await.is_err());
@@ -497,7 +497,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        1792 // Reasoning: 0080 gives fourteen TV identities: 128 retained commands * 14.
+        2048 // Reasoning: 0127 gives sixteen TV identities per retained command (128 * 16).
     );
     // Migration43 requires explicit attempt provenance on all new diagnostic events.
     let event_command = uuid::Uuid::new_v4().to_string();
@@ -773,7 +773,7 @@ async fn health_communication_upgrade_rollback_reopen_and_attempt_identity() -> 
         assert_eq!(version(&c).await?, crate::db::latest_schema_version());
         assert_eq!(rows(&c, "health_transitions").await?, before);
         assert_eq!(rows(&c, "sqlite_sequence").await?, sequence);
-        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 29); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29).
+        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     }
     Ok(())
 }

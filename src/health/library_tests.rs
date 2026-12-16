@@ -560,7 +560,7 @@ async fn library_root_issue_publishes_and_restores_through_the_engine() {
     let cmd = take(&c, admit(&c, HealthScope::All, 100).await, 100).await;
     // Reasoning: 0077 registers root_folder (both), collection_root_folder (movies) and
     // mount_read_only (both); with the 24 earlier identities every registry member is selected.
-    assert_eq!(cmd.members.len(), 29);
+    assert_eq!(cmd.members.len(), 34); // 0127 adds five discovery checks.
     let results = outcomes(&db, &cmd, source.clone()).await;
     publish_outcomes(&c, &cmd, results, 101).await.unwrap();
     assert!(matches!(
@@ -596,7 +596,7 @@ async fn root_folder_mutations_mark_library_root_checks() {
             "SELECT count(*) FROM health_checks WHERE pending_reasons!=0"
         )
         .await,
-        3
+        5 // 0127 marks both list root checks on root changes.
     );
     // Marking outside the authoritative transaction is refused.
     assert!(library_roots_changed(&c).await.is_err());

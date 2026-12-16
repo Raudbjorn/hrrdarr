@@ -1890,6 +1890,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "INSERT INTO v3_wire_ids SELECT id,media_type,resource,identity_hash
                  FROM expanded_wire_ids WHERE resource!='alttitle'; DROP TABLE expanded_wire_ids;"
             ),
+            // 0127 adds only the two domain pairs and the movie webhook check.
+            "health_discovery" => {
+                "DELETE FROM health_checks WHERE check_key IN ('jackett_all','import_list_root','slack_url');"
+            }
             // Undo only 0126, including its triggers on older library and configuration tables.
             "list_cleanup" => {
                 "DROP TRIGGER list_cleanup_bin;

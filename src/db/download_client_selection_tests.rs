@@ -180,8 +180,8 @@ async fn selection_upgrade51_preserves_legacy_children_and_late_failure_rolls_ba
                 " WHERE version<=51"
             } else if *table == "health_checks" {
                 // 0053 and 0059 add two identities each; all schema51 observations remain exact.
-                // Reasoning: 0080 registers root_folder, collection_root_folder and mount_read_only after this predecessor; they are excluded like other later registrations.
-                " WHERE check_key NOT IN ('remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only')"
+                // Reasoning: 0080 and 0127 register root, mount and discovery checks after this predecessor; they are excluded like other later registrations.
+                " WHERE check_key NOT IN ('remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all')"
             } else {
                 ""
             };

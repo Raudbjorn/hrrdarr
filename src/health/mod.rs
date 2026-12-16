@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod api;
 mod client_backoff;
+mod discovery;
 mod download_roots;
 mod engine;
 mod indexers;
@@ -358,7 +359,7 @@ pub(crate) async fn library_roots_changed(c: &Connection) -> Result<()> {
     let keys = selection(
         c,
         HealthScope::All,
-        "check_key IN ('root_folder','collection_root_folder')",
+        "check_key IN ('root_folder','collection_root_folder','import_list_root')",
     )
     .await?;
     mark(c, &keys, CONFIG, now()?).await
@@ -396,7 +397,7 @@ pub(crate) async fn indexer_configuration_changed(
     let keys = selection(
         c,
         scope,
-        "check_key IN ('indexer_search','indexer_rss','indexer_status','indexer_failures')",
+        "check_key IN ('indexer_search','indexer_rss','indexer_status','indexer_failures','jackett_all')",
     )
     .await?;
     mark(c, &keys, CONFIG, now()?).await

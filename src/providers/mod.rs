@@ -2553,6 +2553,14 @@ impl RefreshClient {
             .await
             .map_err(|_| RefreshError::new("refresh_timeout", true))?
     }
+
+    pub(crate) fn notification_store(&self) -> crate::notifications::store::Store {
+        crate::notifications::store::Store {
+            db: self.0.db.clone(),
+            key: self.0.key.clone(),
+        }
+    }
+
     pub(crate) fn matches_database(&self, db: &Database) -> bool {
         std::ptr::eq(self.0.db.as_ref(), db)
     }
