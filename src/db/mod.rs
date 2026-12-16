@@ -513,6 +513,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "queue_grab",
         include_str!("../../migrations/0132_queue_grab.sql"),
     ),
+    ("freebox", include_str!("../../migrations/0133_freebox.sql")),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

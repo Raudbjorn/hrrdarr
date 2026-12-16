@@ -337,6 +337,7 @@ impl HttpOperation<'_> {
                     | "apiuser"
                     | "apikey"
                     | "x-api-key"
+                    | "x-fbx-app-auth"
                     | SESSION_HEADER
             ) || header_map.contains_key(&name)
                 || value.len() > 4096

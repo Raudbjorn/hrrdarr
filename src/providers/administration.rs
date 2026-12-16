@@ -44,6 +44,7 @@ impl ProviderKind {
                     | ProviderSettings::Rtorrent { .. }
                     | ProviderSettings::Downloadstation { .. }
                     | ProviderSettings::Rqbit { .. }
+                    | ProviderSettings::Freebox { .. }
                     | ProviderSettings::Hadouken { .. }
                     | ProviderSettings::Tribler { .. }
                     | ProviderSettings::Flood { .. }
@@ -114,6 +115,7 @@ impl ProviderFilter {
                 | ProviderSettings::Rtorrent { .. }
                 | ProviderSettings::Downloadstation { .. }
                 | ProviderSettings::Rqbit { .. }
+                | ProviderSettings::Freebox { .. }
                 | ProviderSettings::Hadouken { .. }
                 | ProviderSettings::Tribler { .. }
                 | ProviderSettings::Flood { .. }
@@ -226,6 +228,7 @@ pub enum ProviderImplementation {
     Flood,
     Downloadstation,
     Rqbit,
+    Freebox,
     Hadouken,
     Tribler,
 }
@@ -357,6 +360,7 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         | ProviderImplementation::Rtorrent
         | ProviderImplementation::Downloadstation
         | ProviderImplementation::Rqbit
+        | ProviderImplementation::Freebox
         | ProviderImplementation::Hadouken
         | ProviderImplementation::Tribler
         | ProviderImplementation::Flood
@@ -708,6 +712,20 @@ pub(super) async fn schema(
                     add_paused: false,
                     tags: vec![],
                     endpoint_hint: "http://rqbit.example:3030".into(),
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::Freebox,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::LabelTorrentClient {
+                    recent_priority: TorrentQueuePriority::Last,
+                    older_priority: TorrentQueuePriority::Last,
+                    add_paused: false,
+                    tags: vec![],
+                    endpoint_hint: "https://mafreebox.freebox.fr:443/api/v1".into(),
                 },
             },
             ProviderTemplate {
