@@ -31,7 +31,7 @@ impl Installation {
         fs::copy(env!("CARGO_BIN_EXE_hrrdarr"), root.join("hrrdarr")).unwrap();
         Self(root)
     }
-    fn start(&self, hosts: Option<&str>, trust_proxy: bool) -> Server {
+    fn start(&self, hosts: Option<&str>, trust_proxy: bool, oidc_secret: Option<&str>) -> Server {
         let mut cmd = Command::new(self.0.join("hrrdarr"));
         let log = fs::File::create(self.0.join("startup.log")).unwrap();
         cmd.env_clear()
@@ -46,6 +46,13 @@ impl Installation {
         if trust_proxy {
             cmd.env("HRRDARR_TRUSTED_NETWORKS", "127.0.0.1/32");
         }
+        if let Some(secret) = oidc_secret {
+            cmd.env("HRRDARR_OIDC_ISSUER", "https://issuer.test")
+                .env("HRRDARR_OIDC_ORIGIN", "https://library.test")
+                .env("HRRDARR_OIDC_CLIENT_ID", "test-client")
+                .env("HRRDARR_OIDC_CLIENT_SECRET", secret)
+                .env("HRRDARR_OIDC_SUBJECT", "test-operator");
+        }
         Server(cmd.spawn().unwrap())
     }
     fn log(&self) -> String {
@@ -57,7 +64,10 @@ impl Installation {
         hosts: Option<&str>,
         trust_proxy: bool,
     ) -> (Server, String) {
-        let mut server = self.start(hosts, trust_proxy);
+        self.wait_for_listener(client, self.start(hosts, trust_proxy, None))
+            .await
+    }
+    async fn wait_for_listener(&self, client: &Client, mut server: Server) -> (Server, String) {
         let origin = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 assert!(server.0.try_wait().unwrap().is_none(), "{}", self.log());
@@ -84,7 +94,7 @@ impl Installation {
         (server, origin)
     }
     async fn invalid(&self) {
-        let mut server = self.start(None, false);
+        let mut server = self.start(None, false, None);
         tokio::time::timeout(Duration::from_secs(30), async {
             while server.0.try_wait().unwrap().is_none() {
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -514,4 +524,82 @@ async fn installed_enrollment_survives_an_interruption_and_an_older_restore() {
     fs::write(&setup, b"unrelated data").unwrap();
     assert!(Auth::initialize(db, false).await.is_err());
     assert_eq!(fs::read(&setup).unwrap(), b"unrelated data");
+}
+
+#[tokio::test]
+async fn configured_oidc_requires_local_enrollment_and_only_advertises_on_its_origin() {
+    let install = Installation::new();
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let secret = uuid::Uuid::new_v4().to_string();
+    {
+        // No web bundle and no previous owner. Explicit identity configuration
+        // still requires local setup. Status must never contact the issuer.
+        let server = install.start(Some("127.0.0.1,library.test"), true, Some(&secret));
+        let (_server, origin) = install.wait_for_listener(&client, server).await;
+        assert_eq!(
+            client
+                .get(format!("{origin}/api/v1/config/host"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert!(install.0.join("data/library.db.setup").is_file());
+        for public in [false, true] {
+            let mut request = client.get(format!("{origin}/api/v1/auth/status"));
+            if public {
+                request = request
+                    .header("x-forwarded-host", "library.test")
+                    .header("x-forwarded-proto", "https")
+                    .header("x-forwarded-for", "192.0.2.12");
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            let text = response.text().await.unwrap();
+            assert!(!text.contains(&secret) && !text.contains("test-operator"));
+            let status: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(status["oidc"], public);
+            assert_eq!(status["basic"], false);
+            assert_eq!(status["configured"], false);
+            assert_eq!(status["authenticated"], false);
+        }
+        // Browser navigations must return to the app without echoing callback data.
+        for query in [
+            "error=access_denied&state=abandoned&error_description=private",
+            "code=expired&state=unknown",
+            "code=invalid",
+        ] {
+            let response = client
+                .get(format!("{origin}/api/v1/auth/oidc/callback?{query}"))
+                .header("x-forwarded-host", "library.test")
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-for", "192.0.2.12")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()["location"], "/?signin=oidc-failed");
+            assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+            assert!(!response.headers().contains_key("set-cookie"));
+        }
+        assert!(!install.log().contains(&secret));
+    }
+    // Disabling external sign-in cannot return the database to anonymous API access.
+    let (_server, origin) = install.ready(&client, None, false).await;
+    assert_eq!(
+        client
+            .get(format!("{origin}/api/v1/config/host"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
 }

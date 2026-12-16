@@ -1,0 +1,581 @@
+//! The operator binds one external (issuer, subject) to the installed administrator.
+use super::*;
+use axum::{extract::Query, response::Redirect};
+use openidconnect::{
+    AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
+    EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
+    RedirectUrl, TokenResponse,
+    core::{
+        CoreAuthenticationFlow, CoreClient, CoreClientAuthMethod, CoreGrantType, CoreIdToken,
+        CoreProviderMetadata, CoreResponseMode, CoreResponseType,
+    },
+};
+use url::Url;
+
+const FLOW_COOKIE: &str = "__Host-hrrdarr_oidc";
+const FLOW_SECONDS: u64 = 300;
+const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
+type Client = CoreClient<
+    EndpointSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointMaybeSet,
+    EndpointMaybeSet,
+>;
+
+#[derive(Clone)]
+pub(super) struct Config {
+    issuer: IssuerUrl,
+    origin: String,
+    client_id: ClientId,
+    secret: ClientSecret,
+    subject: String,
+    http: reqwest::Client,
+}
+
+pub(super) struct Provider {
+    config: Config,
+    pending: Mutex<VecDeque<Flow>>,
+}
+
+struct Flow {
+    generation: u64,
+    client: Client,
+    state: CsrfToken,
+    browser: String,
+    proof: String,
+    nonce: Nonce,
+    verifier: PkceCodeVerifier,
+    expires: Instant,
+}
+
+fn secure(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+}
+
+impl Config {
+    pub(super) fn from_env() -> Result<Option<Self>, &'static str> {
+        let read = super::super::environment_value;
+        Self::parse([
+            read("HRRDARR_OIDC_ISSUER")?,
+            read("HRRDARR_OIDC_ORIGIN")?,
+            read("HRRDARR_OIDC_CLIENT_ID")?,
+            read("HRRDARR_OIDC_CLIENT_SECRET")?,
+            read("HRRDARR_OIDC_SUBJECT")?,
+        ])
+    }
+    fn parse(values: [Option<String>; 5]) -> Result<Option<Self>, &'static str> {
+        const INVALID: &str = "invalid_oidc_configuration";
+        if values.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        if values
+            .iter()
+            .flatten()
+            .any(|v| v.trim().is_empty() || v.len() > 4096 || v.chars().any(char::is_control))
+        {
+            return Err(INVALID);
+        }
+        let [
+            Some(issuer),
+            Some(origin),
+            Some(id),
+            Some(secret),
+            Some(subject),
+        ] = values
+        else {
+            return Err(INVALID);
+        };
+        let issuer = IssuerUrl::new(issuer).map_err(|_| INVALID)?;
+        let base = Url::parse(&origin).map_err(|_| INVALID)?;
+        if !secure(issuer.url())
+            || issuer.url().query().is_some()
+            || !secure(&base)
+            || base.origin().ascii_serialization() != origin
+        {
+            return Err(INVALID);
+        }
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| INVALID)?;
+        Ok(Some(Self {
+            issuer,
+            origin,
+            client_id: ClientId::new(id),
+            secret: ClientSecret::new(secret),
+            subject,
+            http,
+        }))
+    }
+}
+
+impl Provider {
+    pub(super) fn new(config: Config) -> Self {
+        Self {
+            config,
+            pending: Mutex::default(),
+        }
+    }
+
+    pub(super) async fn clear(&self) {
+        self.pending.lock().await.clear();
+    }
+
+    async fn send(http: reqwest::Client, request: HttpRequest) -> io::Result<HttpResponse> {
+        let (parts, body) = request.into_parts();
+        let url = Url::parse(&parts.uri.to_string()).map_err(io::Error::other)?;
+        if !secure(&url) {
+            return Err(io::Error::other("invalid issuer endpoint"));
+        }
+        let mut res = http
+            .request(parts.method, url)
+            .headers(parts.headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(io::Error::other)?;
+        let mut output = axum::http::Response::builder().status(res.status());
+        if let Some(content) = res.headers().get("content-type") {
+            output = output.header("content-type", content);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(io::Error::other)? {
+            if chunk.len() > MAX_DOCUMENT_BYTES - bytes.len() {
+                return Err(io::Error::other("issuer document too large"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        output.body(bytes).map_err(io::Error::other)
+    }
+
+    pub(super) fn accepts(&self, ctx: &EffectiveRequestContext) -> bool {
+        ctx.authority
+            .as_ref()
+            .is_some_and(|host| super::super::same_origin(&self.config.origin, &ctx.scheme, host))
+    }
+    fn client(&self, metadata: CoreProviderMetadata) -> Result<Client, Response> {
+        let supports_code = metadata
+            .response_types_supported()
+            .iter()
+            .any(|types| types.as_slice() == [CoreResponseType::Code]);
+        if metadata.issuer() != &self.config.issuer
+            || !supports_code
+            || metadata
+                .scopes_supported()
+                .is_some_and(|scopes| !scopes.iter().any(|s| s.as_str() == "openid"))
+            || metadata
+                .response_modes_supported()
+                .is_some_and(|modes| !modes.contains(&CoreResponseMode::Query))
+            || metadata
+                .grant_types_supported()
+                .is_some_and(|grants| !grants.contains(&CoreGrantType::AuthorizationCode))
+            || metadata
+                .token_endpoint_auth_methods_supported()
+                .is_some_and(|methods| !methods.contains(&CoreClientAuthMethod::ClientSecretBasic))
+            || !secure(metadata.authorization_endpoint().url())
+            || !metadata
+                .token_endpoint()
+                .is_some_and(|url| secure(url.url()))
+        {
+            return Err(unavailable());
+        }
+        let callback =
+            RedirectUrl::new(format!("{}/api/v1/auth/oidc/callback", self.config.origin))
+                .map_err(|_| unavailable())?;
+        Ok(CoreClient::from_provider_metadata(
+            metadata,
+            self.config.client_id.clone(),
+            Some(self.config.secret.clone()),
+        )
+        .set_redirect_uri(callback))
+    }
+    async fn authorize(
+        &self,
+        metadata: CoreProviderMetadata,
+        generation: u64,
+    ) -> Result<Response, Response> {
+        let client = self.client(metadata)?;
+        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+        let (url, state, nonce) = client
+            .authorize_url(
+                CoreAuthenticationFlow::AuthorizationCode,
+                CsrfToken::new_random,
+                Nonce::new_random,
+            )
+            .set_pkce_challenge(challenge)
+            .url();
+        let browser = token();
+        // The same-origin client stores this proof before leaving the tab.
+        // Keep it independent of the provider's state, nonce and PKCE challenge.
+        let proof = token();
+        let cookie = format!(
+            "{FLOW_COOKIE}={browser}; Path=/; Max-Age={FLOW_SECONDS}; HttpOnly; Secure; SameSite=Lax"
+        );
+        let mut pending = self.pending.lock().await;
+        while pending.len() >= MAX_SESSIONS {
+            pending.pop_front();
+        }
+        pending.push_back(Flow {
+            generation,
+            client,
+            state,
+            nonce,
+            verifier,
+            browser,
+            proof: proof.clone(),
+            expires: Instant::now() + Duration::from_secs(FLOW_SECONDS),
+        });
+        Ok((
+            [(SET_COOKIE, cookie)],
+            Json(OidcStart {
+                authorization_url: url.into(),
+                csrf_token: proof,
+            }),
+        )
+            .into_response())
+    }
+
+    fn verify(&self, client: &Client, nonce: &Nonce, token: &CoreIdToken) -> Result<(), Response> {
+        let claims = token
+            .claims(&client.id_token_verifier(), nonce)
+            .map_err(|_| denied())?;
+        if claims.subject().as_str() != self.config.subject
+            || claims
+                .authorized_party()
+                .is_some_and(|id| id != &self.config.client_id)
+            || (claims.audiences().len() > 1 && claims.authorized_party().is_none())
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+    async fn exchange<F>(
+        &self,
+        flow: Flow,
+        code: String,
+        send: impl Fn(HttpRequest) -> F,
+    ) -> Result<(u64, String), Response>
+    where
+        F: Future<Output = io::Result<HttpResponse>>,
+    {
+        let response = flow
+            .client
+            .exchange_code(AuthorizationCode::new(code))
+            .map_err(|_| unavailable())?
+            .set_pkce_verifier(flow.verifier)
+            .request_async(&send)
+            .await
+            .map_err(|_| denied())?;
+        self.verify(
+            &flow.client,
+            &flow.nonce,
+            response.id_token().ok_or_else(denied)?,
+        )?;
+        if flow.expires <= Instant::now() {
+            return Err(denied());
+        }
+        Ok((flow.generation, flow.proof))
+    }
+
+    async fn take(&self, headers: &HeaderMap, state: &str) -> Option<Flow> {
+        let browser = unique_cookie(headers, FLOW_COOKIE)?;
+        let mut pending = self.pending.lock().await;
+        pending.retain(|v| v.expires > Instant::now());
+        let pos = pending.iter().position(|v| {
+            bool::from(v.state.secret().as_bytes().ct_eq(state.as_bytes()))
+                && bool::from(v.browser.as_bytes().ct_eq(browser.as_bytes()))
+        })?;
+        pending.remove(pos)
+    }
+}
+
+async fn owner(auth: &Auth) -> Result<String, Response> {
+    let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
+    c.query(
+        "SELECT username FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",
+        (),
+    )
+    .await
+    .map_err(|_| unavailable())?
+    .next()
+    .await
+    .map_err(|_| unavailable())?
+    .ok_or_else(denied)?
+    .get(0)
+    .map_err(|_| unavailable())
+}
+
+pub(super) async fn start(
+    State(auth): State<Auth>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let provider = auth.0.oidc.as_ref().ok_or_else(forbidden)?;
+    if !provider.accepts(&ctx)
+        || headers.get(ORIGIN).and_then(|v| v.to_str().ok()) != Some(&provider.config.origin)
+    {
+        return Err(forbidden());
+    }
+    let _permit = auth.begin().await?;
+    let generation = *auth.0.credentials.read().await;
+    owner(&auth).await?;
+    let metadata = CoreProviderMetadata::discover_async(provider.config.issuer.clone(), &|req| {
+        Provider::send(provider.config.http.clone(), req)
+    })
+    .await
+    .map_err(|_| unavailable())?;
+    provider.authorize(metadata, generation).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct Callback {
+    state: String,
+    code: String,
+    error: Option<String>,
+    iss: Option<String>,
+}
+
+pub(super) async fn callback(
+    State(auth): State<Auth>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    headers: HeaderMap,
+    query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Response> {
+    let provider = auth.0.oidc.as_ref().ok_or_else(forbidden)?;
+    if !provider.accepts(&ctx) {
+        return Err(forbidden());
+    }
+    // This is a browser navigation. Never reflect callback parameters or provider errors.
+    let mut redirect = complete(&auth, provider, &ctx, &headers, query)
+        .await
+        .unwrap_or_else(|_| Redirect::to("/?signin=oidc-failed").into_response());
+    redirect.headers_mut().insert(
+        "referrer-policy",
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
+    Ok(redirect)
+}
+
+async fn complete(
+    auth: &Auth,
+    provider: &Provider,
+    ctx: &EffectiveRequestContext,
+    headers: &HeaderMap,
+    query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Response> {
+    let Query(input) = query.map_err(|_| denied())?;
+    if input.error.is_some()
+        || input
+            .iss
+            .as_ref()
+            .is_some_and(|v| v != provider.config.issuer.as_str())
+        || input.code.is_empty()
+        || input.code.len() > 4096
+    {
+        return Err(forbidden());
+    }
+    let flow = provider
+        .take(headers, &input.state)
+        .await
+        .ok_or_else(denied)?;
+    let _permit = auth
+        .0
+        .hashing
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| limited())?;
+    let (issued_for, proof) = provider
+        .exchange(flow, input.code, |req| {
+            Provider::send(provider.config.http.clone(), req)
+        })
+        .await?;
+    let generation = auth.0.credentials.read().await;
+    if *generation != issued_for {
+        return Err(denied());
+    }
+    let mut session = auth.issue_with_proof(owner(auth).await?, ctx, proof).await;
+    let mut redirect = Redirect::to("/").into_response();
+    redirect.headers_mut().insert(
+        SET_COOKIE,
+        session
+            .headers_mut()
+            .remove(SET_COOKIE)
+            .ok_or_else(unavailable)?,
+    );
+    redirect.headers_mut().append(
+        SET_COOKIE,
+        axum::http::HeaderValue::from_static(
+            "__Host-hrrdarr_oidc=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+        ),
+    );
+    Ok(redirect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+
+    fn config() -> [Option<String>; 5] {
+        [
+            "https://issuer.test",
+            "https://library.test",
+            "test-client",
+            &token(),
+            "operator",
+        ]
+        .map(|s| Some(s.into()))
+    }
+    #[test]
+    fn incomplete_or_insecure_provider_is_never_enabled() {
+        assert!(Config::parse(Default::default()).unwrap().is_none());
+        for (i, value) in [
+            (0, "http://issuer.test"),
+            (1, "https://library.test/sub"),
+            (2, ""),
+            (3, " "),
+            (4, ""),
+        ] {
+            let mut settings = config();
+            settings[i] = Some(value.into());
+            assert!(Config::parse(settings).is_err());
+        }
+        let mut settings = config();
+        settings[4] = None;
+        assert!(Config::parse(settings).is_err());
+    }
+    fn metadata() -> serde_json::Value {
+        json!({
+            "issuer":"https://issuer.test","authorization_endpoint":"https://issuer.test/auth",
+            "token_endpoint":"https://issuer.test/token","jwks_uri":"https://issuer.test/keys",
+            "response_types_supported":["code"],"subject_types_supported":["public"],
+            "id_token_signing_alg_values_supported":["EdDSA"]
+        })
+    }
+
+    #[test]
+    fn discovery_requires_support_for_the_configured_code_flow() {
+        let provider = Provider::new(Config::parse(config()).unwrap().unwrap());
+        for (field, value) in [
+            ("issuer", json!("https://other.test")),
+            ("token_endpoint", json!("http://issuer.test/token")),
+            ("authorization_endpoint", json!("http://issuer.test/login")),
+            ("response_types_supported", json!(["id_token"])),
+            ("grant_types_supported", json!(["implicit"])),
+            ("response_modes_supported", json!(["form_post"])),
+            (
+                "token_endpoint_auth_methods_supported",
+                json!(["private_key_jwt"]),
+            ),
+            ("scopes_supported", json!(["profile"])),
+        ] {
+            let mut document = metadata();
+            document[field] = value;
+            let parsed = serde_json::from_value(document).unwrap();
+            assert!(provider.client(parsed).is_err(), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_bound_single_use_flow_validates_signed_identity_and_nonce() {
+        let provider = Provider::new(Config::parse(config()).unwrap().unwrap());
+        let key = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        let metadata: CoreProviderMetadata = serde_json::from_value(metadata()).unwrap();
+        let keys = serde_json::from_value(json!({"keys":[{
+            "kty":"OKP","crv":"Ed25519","use":"sig","alg":"EdDSA","kid":"fixture",
+            "x":B64.encode(key.public_key().as_ref())
+        }]}))
+        .unwrap();
+        let response = provider
+            .authorize(metadata.set_jwks(keys), 1)
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 16 * 1024).await.unwrap();
+        let start: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let proof = start["csrf_token"].as_str().unwrap();
+        let url = Url::parse(start["authorization_url"].as_str().unwrap()).unwrap();
+        assert!(!proof.is_empty() && !url.as_str().contains(proof));
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            query["redirect_uri"],
+            "https://library.test/api/v1/auth/oidc/callback"
+        );
+        assert_eq!(query["code_challenge_method"], "S256");
+        let mut headers = HeaderMap::new();
+        let state = &query["state"];
+        assert!(provider.take(&headers, state).await.is_none());
+        let cookie = parts.headers[SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        headers.insert(COOKIE, cookie.parse().unwrap());
+        assert!(provider.take(&headers, "wrong").await.is_none());
+        let flow = provider.take(&headers, state).await.unwrap();
+        assert!(provider.take(&headers, state).await.is_none());
+        let now = chrono::Utc::now().timestamp();
+        let signed = |subject: &str, nonce: &str, audience: &str, expires: i64| {
+            let h = B64.encode(br#"{"kid":"fixture","alg":"EdDSA"}"#);
+            let claims = json!({
+                "iss": "https://issuer.test", "sub": subject, "aud": audience,
+                "exp": expires, "iat": now, "nonce": nonce
+            });
+            let c = B64.encode(claims.to_string());
+            let input = format!("{h}.{c}");
+            let sig = B64.encode(key.sign(input.as_bytes()).as_ref());
+            format!("{input}.{sig}").parse::<CoreIdToken>().unwrap()
+        };
+        let nonce = query["nonce"].as_str();
+        let valid = |t: &CoreIdToken| provider.verify(&flow.client, &flow.nonce, t).is_ok();
+        assert!(valid(&signed("operator", nonce, "test-client", now + 60)));
+        assert!(!valid(&signed("other", nonce, "test-client", now + 60)));
+        assert!(!valid(&signed(
+            "operator",
+            "other",
+            "test-client",
+            now + 60
+        )));
+        assert!(!valid(&signed("operator", nonce, "other", now + 60)));
+        assert!(!valid(&signed("operator", nonce, "test-client", now - 60)));
+
+        // Supply the token endpoint in memory. Only a signed result for the local
+        // account can release the same proof returned to the initiating tab.
+        let id = signed("operator", nonce, "test-client", now + 60);
+        let (generation, returned) = provider
+            .exchange(flow, token(), |request| {
+                assert_eq!(request.uri(), "https://issuer.test/token");
+                assert_eq!(request.method(), axum::http::Method::POST);
+                let body = std::str::from_utf8(request.body()).unwrap();
+                assert!(body.contains("code_verifier=") && !body.contains(proof));
+                let response = json!({
+                    "access_token": token(), "token_type": "Bearer", "id_token": id.to_string()
+                });
+                async move {
+                    Ok(axum::http::Response::builder()
+                        .header("content-type", "application/json")
+                        .body(response.to_string().into_bytes())
+                        .unwrap())
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(generation, 1);
+        assert!(returned == proof);
+    }
+}

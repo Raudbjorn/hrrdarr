@@ -55,12 +55,14 @@ impl Fixture {
         .expect("previous listener retained the database");
     }
     async fn start(path: &Path) -> Self {
+        Self::with_host(path, HostConfig::from_values(None, None).unwrap()).await
+    }
+    async fn with_host(path: &Path, host: HostConfig) -> Self {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
         let app = backup::router(db.clone());
-        let protected = HostConfig::from_values(None, None)
-            .unwrap()
+        let protected = host
             .for_installed_ui()
             .apply_with_identity(app, bound, db.clone())
             .await
@@ -619,4 +621,127 @@ async fn local_reset_expires_consumes_once_and_revokes_other_access() {
         json!({"username":"recovered","password":"a new local password"}),
     );
     assert_eq!(login.send().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn basic_sign_in_exchanges_one_header_for_a_scoped_session() {
+    let root =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-basic-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("library.db");
+    let server = Fixture::start(&path).await;
+    server.admin(Some(&path)).await;
+    let status = value(server.get("/api/v1/auth/status").send().await.unwrap()).await;
+    assert_eq!(status["basic"], false);
+    assert_eq!(status["oidc"], false);
+    for action in ["basic", "oidc"] {
+        let response = server
+            .post(&format!("/api/v1/auth/{action}"), json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+        assert!(!response.headers().contains_key("www-authenticate"));
+    }
+    server.shutdown().await;
+    let server = Fixture::with_host(
+        &path,
+        HostConfig::from_values(None, None)
+            .unwrap()
+            .with_basic_login(),
+    )
+    .await;
+    let status = value(server.get("/api/v1/auth/status").send().await.unwrap()).await;
+    assert_eq!(status["basic"], true);
+    assert_eq!(status["oidc"], false);
+    let start = || {
+        server
+            .client
+            .post(format!("{}/api/v1/auth/basic", server.origin))
+    };
+    let same_origin = || start().header(ORIGIN, &server.origin);
+    let challenge = same_origin().send().await.unwrap();
+    assert_eq!(challenge.status(), 401);
+    assert_eq!(
+        challenge.headers()["www-authenticate"],
+        r#"Basic realm="hrrdarr", charset="UTF-8""#
+    );
+    for request in [
+        start(),
+        start().header(ORIGIN, "https://example.invalid"),
+        same_origin().header("x-forwarded-for", "127.0.0.1"),
+        same_origin().header("x-api-key", "test"),
+    ] {
+        assert_eq!(
+            request
+                .basic_auth("owner", Some("test only password"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+    }
+    for request in [
+        same_origin().header("authorization", "Basic invalid"),
+        same_origin().basic_auth("owner", Some("wrong password")),
+        same_origin()
+            .basic_auth("owner", Some("test only password"))
+            .header("authorization", "Basic invalid"),
+    ] {
+        let failure = request.send().await.unwrap();
+        assert_eq!(failure.status(), 401);
+        assert!(!failure.headers().contains_key(SET_COOKIE));
+    }
+    let response = same_origin()
+        .basic_auth("owner", Some("test only password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let cookie = response.headers()[SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let body = value(response).await;
+    assert_eq!(body["username"], "owner");
+    assert!(body["csrf_token"].is_string());
+    assert_eq!(
+        server
+            .get(LIST)
+            .header(COOKIE, &cookie)
+            .header("x-csrf-token", body["csrf_token"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    // The ordinary session still requires the separate tab proof after a Basic exchange.
+    assert_eq!(
+        server
+            .post("/api/v1/auth/logout", json!({}))
+            .header(COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    for (_, target) in TARGETS {
+        // A cached Authorization header never authorizes resources on its own.
+        assert_eq!(
+            server
+                .get(target)
+                .basic_auth("owner", Some("test only password"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
 }

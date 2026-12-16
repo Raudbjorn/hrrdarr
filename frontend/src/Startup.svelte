@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import App from './App.svelte';
-  import { authStatus, enableInstalledSession, rememberSessionProof, resumeInstalledSession, getUiSettings, resetOwner, setupOwner, signIn, signOut } from './lib/api';
+  import { authStatus, enableInstalledSession, rememberSessionProof, resumeInstalledSession, getUiSettings, resetOwner, setupOwner, signIn, signInBasic, signOut, startOidc } from './lib/api';
   import type { AuthStatus } from './lib/api.generated';
 
   const { installed }: { installed: boolean } = $props();
@@ -9,6 +9,9 @@
   let stage = $state<Stage>('checking');
   let username = $state('');
   let password = $state('');
+  let oidc = $state(false);
+  let basic = $state(false);
+  let useBasic = $state(false);
   let setupToken = $state('');
   let message = $state('');
   let busy = $state(false);
@@ -19,6 +22,7 @@
 
   async function switchAccessForm() {
     if (busy) return;
+    useBasic = false;
     const recovering = stage === 'login';
     message = password = setupToken = '';
     stage = recovering ? 'reset' : 'login';
@@ -60,6 +64,9 @@
   }
 
   function enter(status: AuthStatus) {
+    basic = status?.basic === true;
+    useBasic = false;
+    oidc = status?.oidc === true && location.protocol === 'https:';
     if (status?.configured === true && status.authenticated === true && typeof status.username === 'string' &&
         status.username.trim() && typeof status.csrf_token === 'string' && status.csrf_token.trim()) {
       username = status.username;
@@ -78,10 +85,16 @@
   async function check() {
     stage = 'checking';
     message = '';
+    const oidcFailed = location.search === '?signin=oidc-failed';
+    if (oidcFailed) history.replaceState(history.state, '', location.pathname + location.hash);
     resumeInstalledSession(expire);
     const result = await authStatus();
-    if (result.ok) enter(result.data);
-    else unavailable('Could not check sign-in status. Check your connection and try again.');
+    if (result.ok) {
+      enter(result.data);
+      if (oidcFailed && result.data?.configured && result.data.authenticated === false) {
+        message = 'OpenID Connect sign-in did not finish. Try again or sign in with your local account.';
+      }
+    } else unavailable('Could not check sign-in status. Check your connection and try again.');
   }
 
   const byteLength = (text: string) => new TextEncoder().encode(text).length;
@@ -104,11 +117,15 @@
       message = 'Use a password of 12 to 256 bytes.';
       return;
     }
+    if (!setup && useBasic && (username.includes(':') || byteLength(password) > 256)) {
+      message = 'HTTP Basic requires a username without a colon and a password of at most 256 bytes.';
+      return;
+    }
     busy = true;
     message = '';
     const result = setup
       ? await (reset ? resetOwner : setupOwner)({ username, password, setup_token: setupToken.trim() })
-      : await signIn({ username, password });
+      : await (useBasic ? signInBasic : signIn)({ username, password });
     password = setupToken = '';
     busy = false;
     if (result.ok) enter(result.data);
@@ -119,6 +136,25 @@
         : reset ? 'Reset failed. Check the one-use token, its expiry and your local connection.'
         : setup ? 'Setup failed. Check the setup token and use a direct localhost connection without a proxy.'
         : 'Sign-in failed. Check your username and password.';
+    }
+  }
+
+  async function externalSignIn() {
+    if (busy || !oidc || stage !== 'login') return;
+    busy = true;
+    message = password = '';
+    const result = await startOidc();
+    // Back may restore this page without mounting it again.
+    busy = false;
+    const url = result.ok && typeof result.data?.authorization_url === 'string' &&
+      URL.canParse(result.data.authorization_url) ? new URL(result.data.authorization_url) : null;
+    if (!result.ok || url?.protocol !== 'https:' || url.username || url.password ||
+        typeof result.data.csrf_token !== 'string' || !result.data.csrf_token.trim()) {
+      message = 'Could not start OpenID Connect. Try again or sign in with your local account.';
+    } else if (!rememberSessionProof(result.data.csrf_token)) {
+      message = 'OpenID Connect requires tab storage. Allow it or sign in with your local account.';
+    } else {
+      location.assign(url.href);
     }
   }
 
@@ -177,6 +213,9 @@
           <label>{setup ? 'New password' : 'Password'}
             <input type="password" required autocomplete={setup ? 'new-password' : 'current-password'} aria-describedby={setup ? 'password-help' : undefined} disabled={busy} bind:value={password} />
           </label>
+          {#if !setup && basic}
+            <label class="basic"><input type="checkbox" disabled={busy} bind:checked={useBasic} /> Use HTTP Basic for sign-in</label>
+          {/if}
           {#if setup}<small id="password-help">Use 12 to 256 bytes. Some characters use more than one byte.</small>{/if}
           {#if message}<p role="alert">{message}</p>{/if}
           <button type="submit" class="primary" disabled={busy}>{busy ? 'Please wait…' : reset ? 'Reset account and revoke keys' : setup ? 'Create administrator' : 'Sign in'}</button>
@@ -185,6 +224,9 @@
           {/if}
           {#if setup && message && !busy}<button type="button" onclick={check}>Check account status</button>{/if}
         </form>
+        {#if !setup && oidc}
+          <button type="button" onclick={externalSignIn} disabled={busy}>Sign in with OpenID Connect</button>
+        {/if}
       {/if}
     </section>
   </main>
@@ -198,6 +240,8 @@
   form,label{display:grid;gap:.4rem;min-width:0}
   form{gap:1rem}
   label{font-weight:600}
+  .basic{display:flex;align-items:center;font-weight:400}
+  .basic input{width:1.5rem;height:1.5rem}
   input{width:100%;min-width:0;font-weight:400}
   p{margin:0;overflow-wrap:anywhere}
   small{margin-top:-.65rem;color:#455f72}

@@ -79,6 +79,7 @@ pub struct HostSettings {
 
 #[derive(Clone, Debug)]
 pub struct HostConfig {
+    sign_in: auth::SignIn,
     bind: SocketAddr,
     installed_ui: bool,
     bind_source: HostSettingSource,
@@ -93,11 +94,13 @@ impl HostConfig {
         let bind = environment_value("HRRDARR_BIND")?;
         let hosts = environment_value("HRRDARR_ALLOWED_HOSTS")?;
         let networks = environment_value("HRRDARR_TRUSTED_NETWORKS")?;
-        Self::from_values_with_trusted_networks(
+        let mut config = Self::from_values_with_trusted_networks(
             bind.as_deref(),
             hosts.as_deref(),
             networks.as_deref(),
-        )
+        )?;
+        config.sign_in = auth::SignIn::from_env()?;
+        Ok(config)
     }
 
     /// Pure startup parser. Missing and explicitly empty lists preserve permissive behavior.
@@ -134,6 +137,7 @@ impl HostConfig {
             }
         }
         Ok(Self {
+            sign_in: auth::SignIn::default(),
             bind: bind_address,
             installed_ui: false,
             bind_source: if bind.is_some() {
@@ -156,6 +160,12 @@ impl HostConfig {
         })
     }
 
+    /// Explicitly allow a Basic exchange for a local administrator session.
+    pub fn with_basic_login(mut self) -> Self {
+        self.sign_in.basic = true;
+        self
+    }
+
     pub fn bind_address(&self) -> SocketAddr {
         self.bind
     }
@@ -174,12 +184,14 @@ impl HostConfig {
     }
 
     pub async fn apply_with_identity(
-        self,
+        mut self,
         app: Router,
         bound: SocketAddr,
         db: Arc<crate::db::Database>,
     ) -> Result<Router, crate::db::Error> {
-        let auth = auth::Auth::initialize(db, self.installed_ui).await?;
+        let auth =
+            auth::Auth::initialize_with(db, self.installed_ui, std::mem::take(&mut self.sign_in))
+                .await?;
         Ok(self.layers(app, bound, auth))
     }
 

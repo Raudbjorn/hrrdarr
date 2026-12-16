@@ -11,6 +11,63 @@ configuration control network reachability. **Allowed hosts validate the HTTP
 authority; they do not restrict client IP addresses.** Anyone who can reach the
 listener can send an allowed Host value.
 
+## HTTP Basic sign-in
+
+HTTP Basic is off by default. Set `HRRDARR_BASIC_LOGIN=true` in the server's
+environment and restart to enable it. Set it to `false` or remove it to disable it.
+On the installed sign-in screen, select **Use HTTP Basic for sign-in** to exchange
+credentials for the usual eight-hour administrator session. Clients can also send
+`POST /api/v1/auth/basic` with a matching `Origin` and one HTTP Basic
+`Authorization` header using UTF-8. A username containing a colon requires the form.
+Use direct loopback or a trusted HTTPS proxy. A direct HTTP connection outside
+loopback is refused. A missing header returns a Basic challenge. Sign-in shares
+the form's attempt budget and password verification. Subsequent native requests
+require both the cookie and the returned `X-CSRF-Token` proof. Writes also require
+a matching `Origin`.
+Both V3 applications still require their own API keys. Enabling either optional
+sign-in method also requires administrator enrollment on a fresh API-only installation.
+The identity requirement persists after removing the optional settings.
+
+## OpenID Connect sign-in
+
+First complete administrator setup locally. To add a second way to sign in to that account,
+register a confidential authorization-code client using `client_secret_basic`, the
+`openid` scope, a query response and a single HTTPS callback at
+`/api/v1/auth/oidc/callback` on the public origin. Set all five variables in the server's
+private deployment environment and restart. Leave all five unset to disable external sign-in.
+
+| Environment variable | Value |
+| --- | --- |
+| `HRRDARR_OIDC_ISSUER` | Exact HTTPS issuer from the provider's discovery document |
+| `HRRDARR_OIDC_ORIGIN` | Public HTTPS origin without a path or trailing slash |
+| `HRRDARR_OIDC_CLIENT_ID` | Registered application identifier |
+| `HRRDARR_OIDC_CLIENT_SECRET` | Client secret supplied at runtime |
+| `HRRDARR_OIDC_SUBJECT` | Exact subject identifier assigned to the administrator by this issuer for this client |
+
+Add the public hostname and the direct loopback hostname used for recovery to
+`HRRDARR_ALLOWED_HOSTS`. Set `HRRDARR_TRUSTED_NETWORKS` to the proxy source addresses.
+Use a trusted reverse proxy that forwards the configured authority and HTTPS scheme. Keep the
+local sign-in available for recovery. On the public sign-in page choose **Sign in with OpenID
+Connect**. The server starts discovery on demand and uses the authorization code flow with PKCE.
+Only the configured issuer and subject can sign in through this method. Each attempt
+expires in five minutes. The browser stores a separate proof in this tab's
+`sessionStorage` before navigating away. Return to the same tab to finish signing in.
+If tab storage is blocked, use the local account instead. Cancelling at the provider or
+returning with an expired attempt brings you back to local sign-in. The page shows a
+generic failure message and discards the status marker. You can also go back in the
+browser and use the local account or recovery form.
+A successful login creates the same local session as password sign-in. Signing out ends the
+local session only. Resetting the administrator cancels pending attempts and leaves the operator's
+configured external subject in place. To revoke that identity, remove the five variables and restart.
+
+The variables and the provider's keys are outside the database backup. Keep callback queries
+out of proxy logs. Discovery and token requests use HTTPS, reject redirects, and limit each
+response to 512 KiB and ten seconds. Incomplete local settings stop startup. Discovery failures
+leave local password sign-in available.
+
+Protocol references are [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowAuth)
+and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1).
+
 ## Deployment configuration
 
 These values are read once before opening or migrating the database and starting

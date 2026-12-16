@@ -1,5 +1,5 @@
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
-import type { AuthLogin, AuthSetup, AuthStatus } from './api.generated';
+import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
 import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
@@ -64,6 +64,13 @@ export const authStatus = () => request<AuthStatus>('/api/v1/auth/status', undef
 export const setupOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/auth/setup', input, 'POST', true);
 export const resetOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/auth/reset', input, 'POST', true);
 export const signIn = (input: AuthLogin) => request<AuthStatus>('/api/v1/auth/login', input, 'POST', true);
+// Discovery and signing-key retrieval each have a ten-second server timeout.
+export const startOidc = () => request<OidcStart>('/api/v1/auth/oidc', {}, 'POST', true, 25_000);
+export function signInBasic(input: AuthLogin) {
+  const bytes = new TextEncoder().encode(input.username + ':' + input.password);
+  const authorization = 'Basic ' + btoa(String.fromCharCode(...bytes));
+  return send<AuthStatus>('/api/v1/auth/basic', { method: 'POST', headers: { authorization } }, 'POST', true, REQUEST_TIMEOUT_MS);
+}
 export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
 
 export const listApplicationKeys = () => request<ApplicationKeyList>('/api/v1/auth/keys', undefined, undefined, true);
@@ -74,7 +81,8 @@ export const revokeApplicationKey = (app: KeyApplication, input: ApplicationKeyC
 
 async function fetchApi(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
   const session = installedSession;
-  const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup' || path === '/api/v1/auth/reset';
+  const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup' ||
+    path === '/api/v1/auth/reset' || path === '/api/v1/auth/basic' || path === '/api/v1/auth/oidc';
   if (session) {
     if (!session.csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
     const headers = new Headers(init.headers);
