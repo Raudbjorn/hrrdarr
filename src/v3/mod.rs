@@ -198,6 +198,9 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     routes.extend(config::routes(domain));
     routes.extend(activity::routes(domain));
     routes.extend(decision::routes());
+    const ARCHIVE: &str = "/api/v3/system/backup/{id}";
+    const RESTORE: &str = "/api/v3/system/backup/restore/{id}";
+    const UPLOAD: &str = "/api/v3/system/backup/restore/upload";
     const RESTART: &str = "/api/v3/system/restart";
     const SHUTDOWN: &str = "/api/v3/system/shutdown";
     let paths = Arc::new(
@@ -229,6 +232,9 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
                 ("POST", "/api/v3/tag"),
                 ("PUT", "/api/v3/tag/{id}"),
                 ("DELETE", "/api/v3/tag/{id}"),
+                ("DELETE", ARCHIVE),
+                ("POST", RESTORE),
+                ("POST", UPLOAD),
                 ("POST", RESTART),
                 ("POST", SHUTDOWN),
                 ("POST", "/api/v3/remotepathmapping"),
@@ -256,7 +262,15 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     for (path, handler) in routes {
         app = app.route(path, handler);
     }
+    // Restore staging has its own streaming budget and can outlast the
+    // ordinary eight-second V3 request timeout. Validate queries separately.
     app.layer(middleware::from_fn(boundary))
+        .route(ARCHIVE, axum::routing::delete(system::delete_archive))
+        .route(RESTORE, post(system::restore_archive))
+        .route(
+            UPLOAD,
+            post(system::restore_upload).layer(DefaultBodyLimit::max(system::FORM_LIMIT)),
+        )
         .with_state(Application {
             db,
             domain,

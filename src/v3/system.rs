@@ -177,23 +177,155 @@ fn instant(seconds: i64) -> Result<String> {
         .ok_or_else(unavailable)
 }
 
+async fn inventory(app: &Application) -> Result<Vec<crate::backup::BackupFile>> {
+    crate::backup::list_all(&app.db, MAX_SYSTEM_ROWS)
+        .await
+        .map_err(|_| unavailable())
+}
+
+fn archive_key(f: &crate::backup::BackupFile) -> Result<String> {
+    ids::digest(&("system/backup", &f.id))
+}
+
 pub(super) async fn backups(State(app): State<Application>, query: RawQuery) -> Result {
     config::no_arguments(query)?;
-    let files = crate::backup::list_all(&app.db, MAX_SYSTEM_ROWS)
-        .await
-        .map_err(|_| unavailable())?;
+    let files = inventory(&app).await?;
     // Backups cover the whole database. Never expose the host path, native
     // handle, manifest or a link to the separate administrative download.
-    let keys = files
-        .iter()
-        .map(|f| ids::digest(&("system/backup", &f.id)))
-        .collect::<Result<Vec<_>>>()?;
+    let keys = files.iter().map(archive_key).collect::<Result<Vec<_>>>()?;
     let mapped = ids::resolve(&app, ids::Resource::Command, &keys).await?;
     let mut items = vec![];
     for (f, id) in files.into_iter().zip(mapped) {
         items.push(json!({"id":id,"name":f.name,"type":f.backup_type.dir(),"size":f.size_bytes,"time":instant(f.created_at)?}));
     }
     Ok(Json(Value::Array(items)))
+}
+
+use crate::{backup, host::auth::ConfirmedBackupOperation};
+use axum::{
+    Extension,
+    extract::{FromRequest, Multipart},
+    http::{HeaderMap, header::IF_MATCH},
+};
+
+// Bound the entire form, including parser buffering of metadata. Raw ZIP
+// uploads retain the native streaming limit.
+pub(super) const FORM_LIMIT: usize = 64 * 1024 * 1024;
+type Confirmation = Option<Extension<ConfirmedBackupOperation>>;
+
+async fn archive(app: &Application, raw: &str, headers: &HeaderMap) -> Result<Path<String>> {
+    let wanted = parse_id(raw)?;
+    if wanted <= 0 || wanted.to_string() != raw {
+        return Err(missing());
+    }
+    // A restore rewinds the ID registry independently of the backup folder.
+    // Never issue IDs on writes, and verify the selected archive even after a relist.
+    let key = app.db.connect().await?.query(
+        "SELECT identity_hash FROM v3_wire_ids WHERE media_type=? AND resource='command' AND id=?",
+        libsql::params![app.media(), wanted],
+    ).await?.next().await?.ok_or_else(missing)?.get::<String>(0)?;
+    for file in inventory(app).await? {
+        if archive_key(&file)? != key {
+            continue;
+        }
+        let mut tags = headers.get_all(IF_MATCH).iter();
+        let tag = tags
+            .next()
+            .ok_or(Failure(StatusCode::PRECONDITION_REQUIRED))?;
+        let expected = format!(r#""{}/{}""#, file.backup_type.dir(), file.name);
+        if tags.next().is_some() || tag.as_bytes() != expected.as_bytes() {
+            return Err(Failure(StatusCode::PRECONDITION_FAILED));
+        }
+        return Ok(Path(file.id));
+    }
+    Err(missing())
+}
+
+fn backup_state(
+    app: &Application,
+    operator: Confirmation,
+    query: RawQuery,
+) -> Result<State<backup::ApiState>> {
+    if operator.is_none() {
+        return Err(Failure(StatusCode::FORBIDDEN));
+    }
+    config::no_arguments(query)?;
+    Ok(State(backup::ApiState {
+        db: app.db.clone(),
+        limits: backup::ApiLimits::default(),
+    }))
+}
+
+pub(super) async fn delete_archive(
+    State(app): State<Application>,
+    operator: Confirmation,
+    Path(raw): Path<String>,
+    query: RawQuery,
+    headers: HeaderMap,
+) -> Result {
+    let state = backup_state(&app, operator, query)?;
+    backup::delete_one(state, archive(&app, &raw, &headers).await?)
+        .await
+        .map_err(|e| Failure(e.status()))?;
+    Ok(Json(json!({})))
+}
+
+pub(super) async fn restore_archive(
+    State(app): State<Application>,
+    operator: Confirmation,
+    Path(raw): Path<String>,
+    query: RawQuery,
+    headers: HeaderMap,
+) -> Result {
+    let state = backup_state(&app, operator, query)?;
+    let (_, Json(staged)) = backup::restore_backup(state, archive(&app, &raw, &headers).await?)
+        .await
+        .map_err(|e| Failure(e.status()))?;
+    Ok(Json(json!({"restartRequired":staged.restart_required})))
+}
+
+pub(super) async fn restore_upload(
+    State(app): State<Application>,
+    operator: Confirmation,
+    query: RawQuery,
+    request: Request,
+) -> Result {
+    use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+    let state = backup_state(&app, operator, query)?;
+    let headers = request.headers();
+    let mut types = headers.get_all(CONTENT_TYPE).iter();
+    let media = types
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .unwrap_or("")
+        .trim();
+    if types.next().is_some() {
+        return Err(Failure(StatusCode::BAD_REQUEST));
+    }
+    let staged = if media.eq_ignore_ascii_case("multipart/form-data") {
+        if headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|n| n > FORM_LIMIT as u64)
+        {
+            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let form = Multipart::from_request(request, &())
+            .await
+            .map_err(|_| Failure(StatusCode::BAD_REQUEST))?;
+        backup::restore_form(state, form)
+            .await
+            .map_err(|e| Failure(e.status()))?
+    } else {
+        let (parts, body) = request.into_parts();
+        let (_, Json(staged)) = backup::restore_upload(state, parts.headers, body)
+            .await
+            .map_err(|e| Failure(e.status()))?;
+        staged
+    };
+    Ok(Json(json!({"restartRequired":staged.restart_required})))
 }
 
 pub(super) async fn tasks(

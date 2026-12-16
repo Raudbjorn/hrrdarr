@@ -1,6 +1,7 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
 mod access;
+mod backups;
 mod commands;
 mod extras;
 mod library;
