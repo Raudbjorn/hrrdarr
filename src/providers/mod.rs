@@ -3318,7 +3318,31 @@ fn stored_bool(value: i64) -> Result<bool> {
     }
 }
 async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)> {
-    let row=conn.query("SELECT implementation,name,enabled,priority,revision,endpoint,credentials FROM providers WHERE id=?",[id]).await?.next().await?.ok_or_else(missing)?;
+    read_configuration(conn, id, true).await
+}
+
+/// The client projection has no access to sealed bytes. Only the owning
+/// native path may retrieve the encrypted payload for operational use.
+pub(crate) async fn read_public(conn: &Connection, id: &str) -> Result<Provider> {
+    Ok(read_configuration(conn, id, false).await?.0)
+}
+
+async fn read_configuration(
+    conn: &Connection,
+    id: &str,
+    include_credentials: bool,
+) -> Result<(Provider, Option<Vec<u8>>)> {
+    let sql = if include_credentials {
+        "SELECT implementation,name,enabled,priority,revision,endpoint,credentials,credentials IS NOT NULL FROM providers WHERE id=?"
+    } else {
+        "SELECT implementation,name,enabled,priority,revision,endpoint,NULL,credentials IS NOT NULL FROM providers WHERE id=?"
+    };
+    let row = conn
+        .query(sql, [id])
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?;
     let implementation: String = row.get(0)?;
     let endpoint: String = row.get(5)?;
     let mut scopes=conn.query("SELECT media_type,categories,anime_categories,category,imported_category,recent_priority,older_priority,anime_standard_format_search,remove_year,initial_state,content_layout,sequential_order,first_last_first,add_tags,enable_rss,enable_automatic_search,enable_interactive_search,download_client_id,minimum_seeders FROM provider_scopes WHERE provider_id=?",[id]).await?;
@@ -3685,7 +3709,7 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             enabled: row.get::<i64>(2)? == 1,
             priority: row.get::<i64>(3)?.try_into().map_err(|_| corrupt())?,
             settings,
-            has_credentials: credentials.is_some(),
+            has_credentials: row.get::<i64>(7)? != 0,
             test_supported: true,
             test_status,
             last_test,

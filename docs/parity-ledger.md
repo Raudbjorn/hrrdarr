@@ -618,6 +618,10 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 - `api.075` and `api.087` serve [existing artwork](../tests/v3_contract/library/covers.rs) beneath registered roots. `api.076`, `api.078`, `api.090` and `api.092` reuse native root registration and [revision-checked mapping writes](../tests/v3_contract/catalog/mappings.rs). `api.077` and `api.091` provide [folder and rename previews](../src/v3/library/rename.rs) without moving files.
 - `api.081–084` separate movie and catalog identities for aliases, [collection policy and exclusions](../tests/v3_contract/library/collections.rs), [credits](../tests/v3_contract/library/credits.rs) and [local companion files](../tests/v3_contract/system/extras.rs). No external client or complete provider equivalence is established.
 
+**Release decisions and profiles ([#136][i136]).** The [decision routes](../src/v3/decision.rs) register 35 operations per application. The [system fixture](../tests/v3_contract/system.rs) compares those route declarations with this table. The [parser fixture](../tests/v3_contract/library/parse.rs) exercises local title matching and ambiguous selectors. [Profile edits](../tests/v3_contract/activity/edits.rs), [quality profiles](../tests/v3_contract/catalog.rs) and [format edits](../tests/v3_contract/catalog/formats.rs) cover both application prefixes, native validation, wrong-domain requests, ordering and bulk changes. Restricted release profiles and movie profiles with hidden size settings cannot be replaced through these projections. Older reads can still overwrite newer settings.
+
+[Interactive offers](../src/v3/releases.rs) return 202 with Retry-After until native searches finish. Polls can reuse a command for 120 seconds. Release profile edits invalidate that domain's reusable searches. The request limit is 32 target and indexer pairs and 500 offers. A selection uses the private stored locator. Its response confirms the native selection and leaves download progress to Activity. [Push](../src/v3/releases/push.rs) needs an issued indexer ID, one configured category and an explicit movie or single episode. [Loopback contracts](../tests/v3_contract/releases.rs) run under `cargo test --locked --test search_commands v3_releases`. They exercise a shared client, conflicting replay, profile changes, expiration and interrupted submission across database reopen. Synchronous feed listing, explicit download client overrides, every upstream response field and external application acceptance remain open.
+
 | ID | Domain | Reference controllers | Module | Native ID | Slice | Status | Method and path |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | api.052 | TV | S `Commands/CommandController.cs` | access | api.005 | 6 | Partial | `GET,POST command`; `DELETE,GET command/{id}` |
@@ -670,22 +674,22 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 | api.099 | Movie | R `ImportLists/ImportListMoviesController.cs` | discovery | api.050 | 6 | Partial | `GET,POST importlist/movie` |
 | api.100 | Movie | R `Metadata/MetadataController.cs` | discovery | api.020 | 6 | Missing | `GET,POST metadata`; `DELETE,GET,PUT metadata/{id}`; `POST metadata/action/{name}`; `GET metadata/schema`; `POST metadata/test`; `POST metadata/testall` |
 | api.101 | Movie | R `Notifications/NotificationController.cs` | discovery | api.021 | 6 | Missing | `GET,POST notification`; `DELETE,GET,PUT notification/{id}`; `POST notification/action/{name}`; `GET notification/schema`; `POST notification/test`; `POST notification/testall` |
-| api.102 | TV | S `CustomFormats/CustomFormatController.cs` | decision | api.008 | 6 | Missing | `GET,POST customformat`; `DELETE,GET,PUT customformat/{id}`; `DELETE,PUT customformat/bulk`; `GET customformat/schema` |
-| api.103 | TV | S `Profiles/Delay/DelayProfileController.cs` | decision | api.046 | 6 | Missing | `GET,POST delayprofile`; `DELETE,GET,PUT delayprofile/{id}`; `PUT delayprofile/reorder/{id}` |
-| api.104 | TV | S `Indexers/IndexerFlagController.cs` | decision | api.045 | 6 | Missing | `GET indexerflag` |
-| api.105 | TV | S `Parse/ParseController.cs` | decision | api.022 | 6 | Missing | `GET parse` |
+| api.102 | TV | S `CustomFormats/CustomFormatController.cs` | decision | api.008 | 6 | Partial | `GET,POST customformat`; `DELETE,GET,PUT customformat/{id}`; `DELETE,PUT customformat/bulk`; `GET customformat/schema` |
+| api.103 | TV | S `Profiles/Delay/DelayProfileController.cs` | decision | api.046 | 6 | Partial | `GET,POST delayprofile`; `DELETE,GET,PUT delayprofile/{id}`; `PUT delayprofile/reorder/{id}` |
+| api.104 | TV | S `Indexers/IndexerFlagController.cs` | decision | api.045 | 6 | Partial | `GET indexerflag` |
+| api.105 | TV | S `Parse/ParseController.cs` | decision | api.022 | 6 | Partial | `GET parse` |
 | api.106 | TV | S `Qualities/QualityDefinitionController.cs` | decision | api.024 | 6 | Partial | `GET qualitydefinition`; `GET,PUT qualitydefinition/{id}`; `GET qualitydefinition/limits`; `PUT qualitydefinition/update` |
-| api.107 | TV | S `Profiles/Quality/QualityProfileController.cs`, `Profiles/Quality/QualityProfileSchemaController.cs` | decision | api.023 | 6 | Missing | `GET,POST qualityprofile`; `DELETE,GET,PUT qualityprofile/{id}`; `GET qualityprofile/schema` |
-| api.108 | TV | S `Indexers/ReleaseController.cs`, `Indexers/ReleasePushController.cs` | decision | api.042 | 6 | Missing | `GET,POST release`; `POST release/push` |
-| api.109 | TV | S `Profiles/Release/ReleaseProfileController.cs` | decision | api.047 | 6 | Missing | `GET,POST releaseprofile`; `DELETE,GET,PUT releaseprofile/{id}` |
-| api.110 | Movie | R `CustomFormats/CustomFormatController.cs` | decision | api.008 | 6 | Missing | `GET,POST customformat`; `DELETE,GET,PUT customformat/{id}`; `DELETE,PUT customformat/bulk`; `GET customformat/schema` |
-| api.111 | Movie | R `Profiles/Delay/DelayProfileController.cs` | decision | api.046 | 6 | Missing | `GET,POST delayprofile`; `DELETE,GET,PUT delayprofile/{id}`; `PUT delayprofile/reorder/{id}` |
-| api.112 | Movie | R `Indexers/IndexerFlagController.cs` | decision | api.045 | 6 | Missing | `GET indexerflag` |
-| api.113 | Movie | R `Parse/ParseController.cs` | decision | api.022 | 6 | Missing | `GET parse` |
+| api.107 | TV | S `Profiles/Quality/QualityProfileController.cs`, `Profiles/Quality/QualityProfileSchemaController.cs` | decision | api.023 | 6 | Partial | `GET,POST qualityprofile`; `DELETE,GET,PUT qualityprofile/{id}`; `GET qualityprofile/schema` |
+| api.108 | TV | S `Indexers/ReleaseController.cs`, `Indexers/ReleasePushController.cs` | decision | api.042 | 6 | Partial | `GET,POST release`; `POST release/push` |
+| api.109 | TV | S `Profiles/Release/ReleaseProfileController.cs` | decision | api.047 | 6 | Partial | `GET,POST releaseprofile`; `DELETE,GET,PUT releaseprofile/{id}` |
+| api.110 | Movie | R `CustomFormats/CustomFormatController.cs` | decision | api.008 | 6 | Partial | `GET,POST customformat`; `DELETE,GET,PUT customformat/{id}`; `DELETE,PUT customformat/bulk`; `GET customformat/schema` |
+| api.111 | Movie | R `Profiles/Delay/DelayProfileController.cs` | decision | api.046 | 6 | Partial | `GET,POST delayprofile`; `DELETE,GET,PUT delayprofile/{id}`; `PUT delayprofile/reorder/{id}` |
+| api.112 | Movie | R `Indexers/IndexerFlagController.cs` | decision | api.045 | 6 | Partial | `GET indexerflag` |
+| api.113 | Movie | R `Parse/ParseController.cs` | decision | api.022 | 6 | Partial | `GET parse` |
 | api.114 | Movie | R `Qualities/QualityDefinitionController.cs` | decision | api.024 | 6 | Partial | `GET qualitydefinition`; `GET,PUT qualitydefinition/{id}`; `GET qualitydefinition/limits`; `PUT qualitydefinition/update` |
-| api.115 | Movie | R `Profiles/Quality/QualityProfileController.cs`, `Profiles/Quality/QualityProfileSchemaController.cs` | decision | api.023 | 6 | Missing | `GET,POST qualityprofile`; `DELETE,GET,PUT qualityprofile/{id}`; `GET qualityprofile/schema` |
-| api.116 | Movie | R `Indexers/ReleaseController.cs`, `Indexers/ReleasePushController.cs` | decision | api.042 | 6 | Missing | `GET,POST release`; `POST release/push` |
-| api.117 | Movie | R `Profiles/Release/ReleaseProfileController.cs` | decision | api.047 | 6 | Missing | `GET,POST releaseprofile`; `DELETE,GET,PUT releaseprofile/{id}` |
+| api.115 | Movie | R `Profiles/Quality/QualityProfileController.cs`, `Profiles/Quality/QualityProfileSchemaController.cs` | decision | api.023 | 6 | Partial | `GET,POST qualityprofile`; `DELETE,GET,PUT qualityprofile/{id}`; `GET qualityprofile/schema` |
+| api.116 | Movie | R `Indexers/ReleaseController.cs`, `Indexers/ReleasePushController.cs` | decision | api.042 | 6 | Partial | `GET,POST release`; `POST release/push` |
+| api.117 | Movie | R `Profiles/Release/ReleaseProfileController.cs` | decision | api.047 | 6 | Partial | `GET,POST releaseprofile`; `DELETE,GET,PUT releaseprofile/{id}` |
 | api.118 | TV | S `AutoTagging/AutoTaggingController.cs` | activity | api.002 | 6 | Partial | `GET,POST autotagging`; `DELETE,GET,PUT autotagging/{id}`; `GET autotagging/schema` |
 | api.119 | TV | S `Blocklist/BlocklistController.cs` | activity | api.003 | 6 | Partial | `GET blocklist`; `DELETE blocklist/{id}`; `DELETE blocklist/bulk` |
 | api.120 | TV | S `Calendar/CalendarController.cs`, `Calendar/CalendarFeedController.cs` | activity | api.004 | 6 | Partial | `GET calendar`; `GET calendar/{id}` |

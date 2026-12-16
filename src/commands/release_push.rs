@@ -8,26 +8,26 @@ const MAX_PUSH_RECEIPTS: i64 = 4096;
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReleasePushInput {
-    request_id: Uuid,
-    source: RssTargetInput,
-    target: ReleaseTarget,
-    release: PushRelease,
+    pub(crate) request_id: Uuid,
+    pub(crate) source: RssTargetInput,
+    pub(crate) target: ReleaseTarget,
+    pub(crate) release: PushRelease,
 }
 
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PushRelease {
-    guid: String,
-    title: String,
-    published_at: String,
-    size_bytes: u64,
-    category: u32,
-    download_url: String,
+    pub(crate) guid: String,
+    pub(crate) title: String,
+    pub(crate) published_at: String,
+    pub(crate) size_bytes: u64,
+    pub(crate) category: u32,
+    pub(crate) download_url: String,
     #[ts(optional)]
-    seeders: Option<u32>,
+    pub(crate) seeders: Option<u32>,
     #[serde(default)]
     #[ts(as = "Option<Vec<String>>", optional)]
-    languages: Vec<String>,
+    pub(crate) languages: Vec<String>,
 }
 
 pub(crate) fn router(db: Arc<Database>, client: RefreshClient) -> Router {
@@ -146,7 +146,7 @@ impl PushRelease {
     }
 }
 
-async fn push(
+pub(crate) async fn push(
     State((db, client)): State<(Arc<Database>, RefreshClient)>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
     input: std::result::Result<Json<ReleasePushInput>, JsonRejection>,

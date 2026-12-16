@@ -4,7 +4,7 @@ pub(crate) mod grab;
 #[path = "rss_pending.rs"]
 mod pending;
 #[path = "release_push.rs"]
-mod push;
+pub(crate) mod push;
 use super::*;
 use crate::providers::{IndexerOperation, RefreshClient, indexer, qbittorrent};
 use crate::search::{Disposition, ReleaseTarget, SearchContext};

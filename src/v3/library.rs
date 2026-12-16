@@ -21,7 +21,8 @@ mod file_deletion;
 mod file_edits;
 mod lookup;
 mod manual;
-mod parse;
+pub(super) mod parse;
+pub(super) mod profile;
 mod removal;
 mod rename;
 pub(super) mod schedule;
@@ -247,12 +248,15 @@ struct Output {
     bytes: usize,
 }
 impl Output {
-    fn push(&mut self, mut v: Value) -> Result<()> {
+    fn push(&mut self, v: Value) -> Result<()> {
+        self.push_bounded(v, MAX_ITEMS as usize)
+    }
+    fn push_bounded(&mut self, mut v: Value, max_items: usize) -> Result<()> {
         if let Some(map) = v.as_object_mut() {
             map.retain(|_, value| !value.is_null());
         }
         self.bytes += serde_json::to_vec(&v).map_err(|_| unavailable())?.len() + 1;
-        if self.bytes + 2 > MAX_BYTES || self.items.len() >= MAX_ITEMS as usize {
+        if self.bytes + 2 > MAX_BYTES || self.items.len() >= max_items {
             return Err(unavailable());
         }
         self.items.push(v);

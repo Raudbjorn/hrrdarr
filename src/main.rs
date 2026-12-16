@@ -293,7 +293,9 @@ async fn run() -> Result<(), ProcessFailure> {
         .await
         .map_err(|e| ProcessFailure::at("identity", e))?
         .layer(axum::Extension(control))
-        .layer(axum::Extension(state.metadata.clone()));
+        .layer(axum::Extension(state.metadata.clone()))
+        // Both V3 release mounts share the native provider client and operation limits.
+        .layer(axum::Extension(refresh.clone()));
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;

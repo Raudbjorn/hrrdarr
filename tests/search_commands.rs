@@ -2870,3 +2870,7 @@ async fn caught_indexer_failure_records_but_refusal_or_cancel_before_completion_
         remote_server.stop().await;
     }
 }
+
+// Share the owned HTTP peers with the mounted client contract.
+#[path = "v3_contract/releases.rs"]
+mod v3_releases;

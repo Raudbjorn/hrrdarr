@@ -234,7 +234,7 @@ fn default_limit() -> u16 {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Empty {}
+pub(crate) struct Empty {}
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct RefreshScheduleInput {

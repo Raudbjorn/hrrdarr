@@ -886,12 +886,13 @@ fn proposed(all: &Catalog, id: Option<i64>, value: Option<&Definition>) -> Resul
     }
     Ok(definitions)
 }
-async fn save(
+pub(crate) async fn save_bounded(
     db: Arc<Database>,
     m: MediaDomain,
     id: Option<i64>,
     revision: i64,
     value: Option<Definition>,
+    maximum_id: i64,
 ) -> Result<Json<Catalog>> {
     bounded(async {
         let c = db.connect().await?;
@@ -918,7 +919,9 @@ async fn save(
                 .map_err(matcher_error)?;
             match value {
                 Some(v) => {
-                    store(&tx, m, id, v, false).await?;
+                    if store(&tx, m, id, v, false).await? > maximum_id {
+                        return Err(conflict());
+                    }
                 }
                 None => {
                     let id = id.ok_or_else(invalid)?;
@@ -956,7 +959,15 @@ async fn create(
     let v = body(v)?;
     Ok((
         StatusCode::CREATED,
-        save(db, m, None, v.revision, Some(input(m, v.profile)?)).await?,
+        save_bounded(
+            db,
+            m,
+            None,
+            v.revision,
+            Some(input(m, v.profile)?),
+            i64::MAX,
+        )
+        .await?,
     ))
 }
 async fn update(
@@ -968,7 +979,15 @@ async fn update(
 ) -> Result<Json<Catalog>> {
     no_query(&q)?;
     let v = body(v)?;
-    save(db, m, Some(id), v.revision, Some(input(m, v.profile)?)).await
+    save_bounded(
+        db,
+        m,
+        Some(id),
+        v.revision,
+        Some(input(m, v.profile)?),
+        i64::MAX,
+    )
+    .await
 }
 async fn delete(
     State(db): State<Arc<Database>>,
@@ -976,7 +995,7 @@ async fn delete(
     Path(id): Path<i64>,
     Query(q): Query<RevisionQuery>,
 ) -> Result<Json<Catalog>> {
-    save(db, m, Some(id), q.revision, None).await
+    save_bounded(db, m, Some(id), q.revision, None, i64::MAX).await
 }
 
 #[cfg(test)]

@@ -4,6 +4,8 @@ mod access;
 mod commands;
 mod extras;
 mod library;
+#[path = "library/parse.rs"]
+mod parse;
 mod removal;
 use axum::Router;
 use hrrdarr::{
@@ -66,6 +68,7 @@ async fn check(tv: bool) -> Result<(), Error> {
         let changed=connection.execute("UPDATE health_checks SET severity=2,reason='fixture',message=?,wiki_url='https://example.invalid/health',observed_generation=generation,observed_epoch='11111111-1111-4111-8111-111111111111',checked_at=1 WHERE scope=? AND check_key='completed_download_handling'",[media,media]).await?;
         assert_eq!(changed, 1);
     }
+    connection.execute_batch("INSERT INTO release_profiles(id,media_type,name,enabled,required_json,ignored_json,air_date_restriction,air_date_grace_period_days,allow_season_pack_without_all_episodes_aired) VALUES(11,'tv','series',1,'[\"web\"]','[]',1,3,0); INSERT INTO release_profiles(id,media_type,name,enabled,required_json,ignored_json) VALUES(12,'movies','films',1,'[\"disc\"]','[]');").await?;
     let router = Router::new()
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
@@ -137,6 +140,28 @@ async fn check(tv: bool) -> Result<(), Error> {
             405
         );
     }
+    // Verify the decision subset against the versioned per-application manifest.
+    // A write-only path must not advertise an invented GET operation.
+    let mut decisions = 0;
+    let manifest = include_str!("../../docs/parity-ledger.md");
+    for row in manifest.lines().filter(|r| r.contains(" | decision | ")) {
+        let fields: Vec<_> = row.split('|').map(str::trim).collect();
+        if fields[2] != if tv { "TV" } else { "Movie" } {
+            continue;
+        }
+        for entry in fields[8].split("; ") {
+            let (verbs, path) = entry.trim_matches('`').split_once(' ').unwrap();
+            for verb in verbs.split(',') {
+                decisions += 1;
+                let edge = format!("\"{verb} /{name}/api/v3/{path}\"");
+                assert!(routes.contains(&edge), "absent route {edge}");
+            }
+            if !verbs.split(',').any(|v| v == "GET") {
+                assert!(!routes.contains(&format!("\"GET /{name}/api/v3/{path}\"")));
+            }
+        }
+    }
+    assert_eq!(decisions, 35);
     filters(&client, &api, &other_api, tv).await?;
     assert!(!routes.contains(if tv { "/radarr/" } else { "/sonarr/" }));
     assert_eq!(
@@ -266,6 +291,28 @@ async fn check(tv: bool) -> Result<(), Error> {
         json!({"min":0,"max":limit})
     );
 
+    let flags = response(&client, &format!("{api}/indexerflag"), 200).await;
+    assert_eq!(flags[3]["id"], 8);
+    assert_eq!(flags[3]["name"], if tv { "Internal" } else { "PTP_Golden" });
+    assert_eq!(flags.as_array().unwrap().iter().any(|f| f["id"] == 64), tv);
+    let delays = response(&client, &format!("{api}/delayprofile"), 200).await;
+    let own_delay = if tv { 1 } else { 2 };
+    let delay = response(&client, &format!("{api}/delayprofile/{own_delay}"), 200).await;
+    assert_eq!(delays, json!([delay]));
+    assert_eq!(delay["preferredProtocol"], "usenet");
+    assert_eq!(delay["order"], i32::MAX);
+    response(
+        &client,
+        &format!("{api}/delayprofile/{}", 3 - own_delay),
+        404,
+    )
+    .await;
+    let releases = response(&client, &format!("{api}/releaseprofile"), 200).await;
+    let release = response(&client, &format!("{api}/releaseprofile/{id}"), 200).await;
+    assert_eq!(releases, json!([release]));
+    assert_eq!(release["required"][0], if tv { "web" } else { "disc" });
+    assert_eq!(release.get("airDateGracePeriod").is_some(), tv);
+    response(&client, &format!("{api}/releaseprofile/{foreign}"), 404).await;
     // Every implemented read rejects an attempted domain override.
     for endpoint in [
         "api",
@@ -284,6 +331,11 @@ async fn check(tv: bool) -> Result<(), Error> {
         "api/v3/qualitydefinition",
         "api/v3/qualitydefinition/1",
         "api/v3/qualitydefinition/limits",
+        "api/v3/indexerflag",
+        "api/v3/delayprofile",
+        "api/v3/delayprofile/1",
+        "api/v3/releaseprofile",
+        "api/v3/releaseprofile/11",
     ] {
         let other = if tv { "movies" } else { "tv" };
         let failure = response(
