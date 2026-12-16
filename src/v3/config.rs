@@ -1,0 +1,304 @@
+//! V3 access operations are fixed to a single application mount.
+mod naming;
+use super::*;
+use axum::{
+    extract::{DefaultBodyLimit, Path, RawQuery, rejection::JsonRejection},
+    routing::MethodRouter,
+};
+
+pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<Application>)> {
+    let mut routes = vec![
+        ("/api/v3/config/naming", get(naming::settings)),
+        ("/api/v3/config/naming/{id}", get(naming::settings)),
+        ("/api/v3/config/naming/examples", get(naming::examples)),
+        ("/api/v3/localization", get(localization)),
+        ("/api/v3/localization/language", get(locale)),
+        ("/api/v3/system/backup", get(system::backups)),
+        ("/api/v3/system/task", get(system::tasks)),
+        ("/api/v3/system/task/{id}", get(system::tasks)),
+    ];
+    for (section, list, detail) in [
+        (
+            Section::Host,
+            "/api/v3/config/host",
+            "/api/v3/config/host/{id}",
+        ),
+        (
+            Section::Usability,
+            "/api/v3/config/ui",
+            "/api/v3/config/ui/{id}",
+        ),
+        (
+            Section::Downloads,
+            "/api/v3/config/downloadclient",
+            "/api/v3/config/downloadclient/{id}",
+        ),
+        (
+            Section::Media,
+            "/api/v3/config/mediamanagement",
+            "/api/v3/config/mediamanagement/{id}",
+        ),
+        (
+            Section::Lists,
+            "/api/v3/config/importlist",
+            "/api/v3/config/importlist/{id}",
+        ),
+        (
+            Section::Indexers,
+            "/api/v3/config/indexer",
+            "/api/v3/config/indexer/{id}",
+        ),
+    ] {
+        for endpoint in [list, detail] {
+            routes.push((endpoint, get(settings).layer(axum::Extension(section))));
+        }
+    }
+    if domain == MediaDomain::Tv {
+        routes.extend([
+            ("/api/v3/localization/{id}", get(localization)),
+            (
+                "/api/v3/languageprofile",
+                get(profile_list)
+                    .post(echo)
+                    .layer(DefaultBodyLimit::max(65536)),
+            ),
+            ("/api/v3/languageprofile/schema", get(profile)),
+            (
+                "/api/v3/languageprofile/{id}",
+                get(profile)
+                    .put(echo)
+                    .delete(remove)
+                    .layer(DefaultBodyLimit::max(65536)),
+            ),
+        ]);
+    }
+    routes
+}
+
+pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
+    if domain == MediaDomain::Tv {
+        vec![
+            ("POST", "/api/v3/languageprofile"),
+            ("PUT", "/api/v3/languageprofile/{id}"),
+            ("DELETE", "/api/v3/languageprofile/{id}"),
+        ]
+    } else {
+        vec![]
+    }
+}
+
+pub(super) fn no_arguments(RawQuery(query): RawQuery) -> Result<()> {
+    if query.is_some_and(|s| !s.is_empty()) {
+        return Err(Failure(StatusCode::BAD_REQUEST));
+    }
+    Ok(())
+}
+
+async fn locale(query: RawQuery) -> Result {
+    no_arguments(query)?;
+    // frontend/index.html declares the sole installed UI language.
+    Ok(Json(json!({"identifier":"en"})))
+}
+async fn localization(path: Option<Path<String>>, query: RawQuery) -> Result {
+    no_arguments(query)?;
+    if let Some(Path(raw)) = path {
+        parse_id(&raw)?;
+    }
+    // English application labels, independently maintained here. The
+    // frontend does not ship alternate locale bundles.
+    Ok(Json(json!({"id":0,"strings":{
+        "Activity":"Activity","Add":"Add","Apply":"Apply","Backup":"Backup",
+        "Calendar":"Calendar","Cancel":"Cancel","Close":"Close","Delete":"Delete",
+        "DownloadClients":"Download clients","Edit":"Edit","Enabled":"Enabled",
+        "General":"General","Health":"Health","History":"History","Indexers":"Indexers",
+        "ImportLists":"Import lists","Language":"Language","Library":"Library",
+        "MediaManagement":"Media management","Metadata":"Metadata","Movies":"Movies",
+        "Name":"Name","Notifications":"Notifications","Profiles":"Profiles",
+        "Quality":"Quality","Queue":"Queue","Refresh":"Refresh","RootFolders":"Root folders",
+        "Save":"Save","Search":"Search","Series":"Series","Settings":"Settings",
+        "System":"System","Tags":"Tags","Tasks":"Tasks","Title":"Title","Wanted":"Wanted"
+    }})))
+}
+
+// The retired Sonarr facade accepts changes without allocating an entity,
+// modifying matching policy or touching movie profile languages.
+fn deprecated_profile() -> Value {
+    let english = json!({"id":1,"name":"English"});
+    json!({"id":1,"name":"Deprecated","upgradeAllowed":true,"cutoff":english,
+        "languages":[{"id":0,"language":english,"allowed":true}]})
+}
+async fn profile_list(query: RawQuery) -> Result {
+    no_arguments(query)?;
+    Ok(Json(json!([deprecated_profile()])))
+}
+async fn profile(path: Option<Path<String>>, query: RawQuery) -> Result {
+    no_arguments(query)?;
+    if let Some(Path(raw)) = path {
+        parse_id(&raw)?;
+    }
+    Ok(Json(deprecated_profile()))
+}
+fn invalid() -> Failure {
+    Failure(StatusCode::BAD_REQUEST)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LegacyProfile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<i32>,
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upgrade_allowed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cutoff: Option<LegacyLanguage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    languages: Option<Vec<LegacyItem>>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyLanguage {
+    id: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<i32>,
+    language: LegacyLanguage,
+    allowed: bool,
+}
+async fn echo(
+    path: Option<Path<String>>,
+    query: RawQuery,
+    body: std::result::Result<Json<LegacyProfile>, JsonRejection>,
+) -> Result<(StatusCode, Json<LegacyProfile>)> {
+    no_arguments(query)?;
+    if let Some(Path(raw)) = path {
+        parse_id(&raw)?;
+    }
+    let resource = body.map_err(|_| invalid())?;
+    Ok((StatusCode::ACCEPTED, resource))
+}
+async fn remove(Path(raw): Path<String>, query: RawQuery) -> Result<StatusCode> {
+    no_arguments(query)?;
+    parse_id(&raw)?;
+    Ok(StatusCode::OK)
+}
+
+use axum::{Extension, extract::State};
+#[derive(Clone, Copy)]
+enum Section {
+    Host,
+    Usability,
+    Downloads,
+    Media,
+    Lists,
+    Indexers,
+}
+fn unavailable() -> Failure {
+    Failure(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn settings(
+    State(app): State<Application>,
+    Extension(section): Extension<Section>,
+    path: Option<Path<String>>,
+    query: RawQuery,
+) -> Result {
+    no_arguments(query)?;
+    // The historical singleton controllers always return resource 1.
+    if let Some(Path(raw)) = path {
+        parse_id(&raw)?;
+    }
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let item = match section {
+        Section::Host => {
+            // Restrict the projection to host information already exposed by
+            // system status and the non-path backup policy. Never echo secrets.
+            let policy = crate::backup::read_settings(&tx)
+                .await
+                .map_err(|_| unavailable())?;
+            json!({"id":1,"instanceName":"hrrdarr","urlBase":app.prefix(),"authenticationMethod":"external",
+                "backupInterval":policy.interval_days,"backupRetention":policy.retention_days})
+        }
+        Section::Usability => json!({"id":1,"uiLanguage":1}),
+        Section::Lists => {
+            // Per-list consent has no global representation. Do not suggest cleanup is
+            // disabled when even one native grant is active.
+            let active = tx
+                .query(
+                    "SELECT EXISTS(SELECT 1 FROM list_cleanup_policies WHERE media_type=?)",
+                    [app.media()],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(unavailable)?
+                .get::<i64>(0)?;
+            if active == 0 {
+                json!({"id":1,"listSyncLevel":"disabled"})
+            } else {
+                json!({"id":1})
+            }
+        }
+        Section::Downloads => {
+            let policy = crate::import_policy::read(&tx, app.domain)
+                .await
+                .map_err(|_| unavailable())?;
+            let completed = crate::completed_download_handling::read(&tx, app.domain)
+                .await
+                .map_err(|_| unavailable())?;
+            json!({"id":1,"enableCompletedDownloadHandling":completed.enabled,
+                "downloadClientWorkingFolders":policy.download_client_working_folders})
+        }
+        Section::Media => {
+            use crate::revision_policy::{self, Mode};
+            let policy = crate::import_policy::read(&tx, app.domain)
+                .await
+                .map_err(|_| unavailable())?;
+            let revision = revision_policy::read(&tx, app.domain)
+                .await
+                .map_err(|_| unavailable())?;
+            let recycle = crate::recycle_bin::read(&tx, app.domain)
+                .await
+                .map_err(|_| unavailable())?;
+            let proper = match revision.mode {
+                Mode::PreferAndUpgrade => "preferAndUpgrade",
+                Mode::DoNotUpgrade => "doNotUpgrade",
+                Mode::DoNotPrefer => "doNotPrefer",
+            };
+            json!({"id":1,"downloadPropersAndRepacks":proper,"recycleBin":recycle.path,
+                "recycleBinCleanupDays":recycle.cleanup_days,"skipFreeSpaceCheckWhenImporting":policy.skip_free_space_check_when_importing,
+                "minimumFreeSpaceWhenImporting":wire_id(policy.minimum_free_space_mib)?})
+        }
+        Section::Indexers => {
+            // Per-indexer schedules can only be summarized by one V3 value
+            // when every enabled schedule uses the same whole-minute cadence.
+            let row = tx
+                .query(
+                    "SELECT min(interval_seconds),max(interval_seconds)
+                 FROM rss_schedules WHERE enabled=1 AND media_type=?",
+                    [app.media()],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(unavailable)?;
+            let mut item = json!({"id":1});
+            match (row.get::<Option<i64>>(0)?, row.get::<Option<i64>>(1)?) {
+                (None, None) => item["rssSyncInterval"] = json!(0),
+                (Some(min), Some(max)) if min == max && min % 60 == 0 => {
+                    item["rssSyncInterval"] = json!(wire_id(min / 60)?)
+                }
+                _ => {}
+            }
+            item
+        }
+    };
+    tx.commit().await?;
+    Ok(Json(item))
+}

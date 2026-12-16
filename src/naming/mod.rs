@@ -566,6 +566,43 @@ pub struct MovieNamingExamples {
 struct Context {
     db: Arc<Database>,
 }
+// Reuse validated settings and representative rendering in compatibility
+// routes without exposing private naming errors or accepting raw paths.
+pub(crate) async fn tv_config(
+    db: Arc<Database>,
+) -> std::result::Result<TvNamingConfig, StatusCode> {
+    get_tv(State(Context { db }))
+        .await
+        .map(|v| v.0)
+        .map_err(|e| e.status)
+}
+pub(crate) async fn movie_config(
+    db: Arc<Database>,
+) -> std::result::Result<MovieNamingConfig, StatusCode> {
+    get_movies(State(Context { db }))
+        .await
+        .map(|v| v.0)
+        .map_err(|e| e.status)
+}
+pub(crate) async fn tv_samples(
+    db: Arc<Database>,
+    query: TvNamingExamplesQuery,
+) -> std::result::Result<TvNamingExamples, StatusCode> {
+    examples_tv(State(Context { db }), Ok(Query(query)))
+        .await
+        .map(|v| v.0)
+        .map_err(|e| e.status)
+}
+pub(crate) async fn movie_samples(
+    db: Arc<Database>,
+    query: MovieNamingExamplesQuery,
+) -> std::result::Result<MovieNamingExamples, StatusCode> {
+    examples_movies(State(Context { db }), Ok(Query(query)))
+        .await
+        .map(|v| v.0)
+        .map_err(|e| e.status)
+}
+
 pub fn router(db: Arc<Database>) -> Router {
     let previews = movie_preview::router(db.clone()).merge(plan::router(db.clone()));
     let tv = Router::new()

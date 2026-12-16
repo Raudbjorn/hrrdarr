@@ -1,0 +1,324 @@
+//! Separate scoped API fixtures for singleton reads and schedule/backup projections.
+use super::*;
+
+#[tokio::test]
+async fn sonarr_settings_tasks_and_backup_inventory() -> Result<(), Error> {
+    access(true).await
+}
+#[tokio::test]
+async fn radarr_settings_tasks_and_backup_inventory() -> Result<(), Error> {
+    access(false).await
+}
+
+async fn access(tv: bool) -> Result<(), Error> {
+    let sandbox = Sandbox(std::env::temp_dir().join(format!("v3-system-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&sandbox.0)?;
+    let db = Arc::new(Database::open_local(sandbox.0.join("instance.db")).await?);
+    let connection = db.connect().await?;
+    let router = Router::new()
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let (name, domain, other) = if tv {
+        ("sonarr", "tv", "radarr")
+    } else {
+        ("radarr", "movies", "sonarr")
+    };
+    let api = format!("http://{}/{name}/api/v3", socket.local_addr()?);
+    let peer = format!("http://{}/{other}/api/v3", socket.local_addr()?);
+    let _server = Listener(tokio::spawn(async move {
+        axum::serve(socket, router).await.unwrap()
+    }));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()?;
+
+    let localization = response(&client, &format!("{api}/localization"), 200).await;
+    assert_eq!(localization["strings"]["Library"], "Library");
+    assert_eq!(
+        response(&client, &format!("{api}/localization/language"), 200).await,
+        json!({"identifier":"en"})
+    );
+    let legacy = format!("{api}/languageprofile");
+    if tv {
+        assert_eq!(
+            response(&client, &format!("{api}/localization/1"), 200).await,
+            localization
+        );
+        let initial = response(&client, &legacy, 200).await;
+        assert_eq!(initial[0]["cutoff"], json!({"id":1,"name":"English"}));
+        assert_eq!(initial[0]["name"], "Deprecated");
+        for suffix in ["1", "schema"] {
+            assert_eq!(
+                response(&client, &format!("{legacy}/{suffix}"), 200).await,
+                initial[0]
+            );
+        }
+        let detail = format!("{legacy}/1");
+        let mut changed = initial[0].clone();
+        changed["name"] = json!("Does not persist");
+        for request in [client.post(&legacy), client.put(&detail)] {
+            let echo = request
+                .header("content-type", "application/json")
+                .body(changed.to_string())
+                .send()
+                .await?;
+            assert_eq!(echo.status(), 202);
+            assert_eq!(serde_json::from_str::<Value>(&echo.text().await?)?, changed);
+        }
+        assert_eq!(client.delete(&detail).send().await?.status(), 200);
+        assert_eq!(response(&client, &legacy, 200).await, initial);
+    } else {
+        for route in [legacy, format!("{api}/localization/1")] {
+            assert_eq!(client.get(route).send().await?.status(), 404);
+        }
+    }
+    connection.execute_batch("UPDATE import_policies SET minimum_free_space_mib=321,download_client_working_folders='SeriesWork',revision=revision+1 WHERE media_type='tv'; UPDATE import_policies SET minimum_free_space_mib=456,download_client_working_folders='FilmWork',revision=revision+1 WHERE media_type='movies';").await?;
+    for section in [
+        "downloadclient",
+        "mediamanagement",
+        "indexer",
+        "importlist",
+        "ui",
+        "host",
+    ] {
+        let route = format!("{api}/config/{section}");
+        let item = response(&client, &route, 200).await;
+        assert_eq!(item["id"], 1);
+        assert_eq!(response(&client, &format!("{route}/1"), 200).await, item);
+        response(&client, &format!("{route}?media_type=tv"), 400).await;
+        // A client read must never grant list cleanup or relax host restrictions.
+        if matches!(section, "host" | "importlist") {
+            let r = client
+                .put(format!("{route}/1"))
+                .header("content-type", "application/json")
+                .body(json!({"listSyncLevel":"remove","bindAddress":"*"}).to_string())
+                .send()
+                .await?;
+            assert_eq!(r.status(), 405);
+            assert_eq!(response(&client, &route, 200).await, item);
+        }
+        match section {
+            "downloadclient" => {
+                assert_eq!(
+                    item["downloadClientWorkingFolders"],
+                    if tv { "SeriesWork" } else { "FilmWork" }
+                );
+                assert_eq!(item["enableCompletedDownloadHandling"], true);
+            }
+            "mediamanagement" => {
+                assert_eq!(
+                    item["minimumFreeSpaceWhenImporting"],
+                    if tv { 321 } else { 456 }
+                );
+                assert_eq!(item["downloadPropersAndRepacks"], "preferAndUpgrade");
+            }
+            "indexer" => assert_eq!(item["rssSyncInterval"], 0),
+            "importlist" => assert_eq!(item["listSyncLevel"], "disabled"),
+            "ui" => assert_eq!(item["uiLanguage"], 1),
+            "host" => {
+                assert_eq!(item["urlBase"], format!("/{name}"));
+                for secret in [
+                    "apiKey",
+                    "username",
+                    "password",
+                    "proxyPassword",
+                    "sslCertPassword",
+                    "backupFolder",
+                ] {
+                    assert!(item.get(secret).is_none());
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    let route = format!("{api}/config/naming");
+    let naming = response(&client, &route, 200).await;
+    assert_eq!(naming, response(&client, &format!("{route}/1"), 200).await);
+    let (key, template, example, expected, foreign_query) = if tv {
+        (
+            "standardEpisodeFormat",
+            "{Series Title} - S{season:00}E{episode:00}",
+            "singleEpisodeExample",
+            "Halcyon Vale - S03E07",
+            "standardMovieFormat",
+        )
+    } else {
+        (
+            "standardMovieFormat",
+            "{Movie Title} ({Release Year})",
+            "movieExample",
+            "The Wandering Harbor (2023)",
+            "standardEpisodeFormat",
+        )
+    };
+    assert_eq!(
+        naming["colonReplacementFormat"],
+        if tv { json!(4) } else { json!("smart") }
+    );
+    assert!(naming[key].is_null() && naming.get(foreign_query).is_none());
+    let mut url = reqwest::Url::parse(&format!("{route}/examples"))?;
+    url.query_pairs_mut().append_pair(key, template);
+    let rendered = response(&client, url.as_str(), 200).await;
+    assert_eq!(rendered[example], expected);
+    url.query_pairs_mut().append_pair(foreign_query, "invalid");
+    response(&client, url.as_str(), 400).await;
+    // Preview renders a draft only. An unset naming policy stays unset.
+    assert_eq!(response(&client, &route, 200).await, naming);
+    use hrrdarr::backup::{self, BackupLimits, BackupType};
+    connection
+        .execute(
+            "UPDATE backup_settings SET interval_days=2,next_backup_at=172800 WHERE id=1",
+            (),
+        )
+        .await?;
+    for (media, seconds) in [("tv", 123_i64), ("movies", 600_i64)] {
+        let provider = uuid::Uuid::new_v4().to_string();
+        connection.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'qbittorrent',?,1,1,1,1,'http://127.0.0.1:9')",libsql::params![provider.clone(),media]).await?;
+        connection.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",libsql::params![provider.clone(),media,media]).await?;
+        connection.execute("INSERT INTO download_refresh_schedules(provider_id,media_type,provider_revision,enabled,interval_seconds,next_run_at,intent,requested_enabled)VALUES(?,?,1,1,?,100,'explicit',1)",libsql::params![provider,media,seconds]).await?;
+    }
+    let tasks = response(&client, &format!("{api}/system/task"), 200).await;
+    assert_eq!(tasks.as_array().unwrap().len(), 2);
+    let policy = &tasks[0];
+    assert_eq!(policy["taskName"], "Backup");
+    assert_eq!(policy["interval"], 2880);
+    assert_eq!(policy["nextExecution"], "1970-01-03T00:00:00Z");
+    assert_eq!(tasks[1]["interval"], if tv { 3 } else { 10 });
+    let task_id = tasks[1]["id"].as_i64().unwrap();
+    assert_eq!(
+        response(&client, &format!("{api}/system/task/{task_id}"), 200).await,
+        tasks[1]
+    );
+    response(&client, &format!("{api}/system/task/999999"), 404).await;
+    let recycle_path = sandbox.0.join("recycle");
+    std::fs::create_dir(&recycle_path)?;
+    connection.execute("UPDATE recycle_bin_settings SET path=?,next_cleanup_at=86400,revision=revision+1 WHERE media_type=?",libsql::params![recycle_path.to_str().unwrap(),domain]).await?;
+    let store = hrrdarr::import_lists::store::Store {
+        db: db.clone(),
+        key: None,
+    };
+    let list=store.create(&serde_json::from_value(json!({
+        "name":"Schedule test","implementation":"custom","media_type":domain,"interval_minutes":90,
+        "enable_automatic_add":false,"settings":{"url":"http://127.0.0.1:9/private-list"}
+    }))?).await.unwrap();
+    connection
+        .execute(
+            "UPDATE import_lists SET last_sync_at=3600 WHERE id=?",
+            [list.id.to_string()],
+        )
+        .await?;
+    let expanded = response(&client, &format!("{api}/system/task"), 200).await;
+    assert!(!expanded.to_string().contains("private-list"));
+    let expanded = expanded.as_array().unwrap();
+    let recycle = expanded
+        .iter()
+        .find(|t| t["taskName"] == "CleanUpRecycleBin")
+        .unwrap();
+    assert_eq!(recycle["interval"], 1440);
+    let sync = expanded
+        .iter()
+        .find(|t| t["taskName"] == "ImportListSync")
+        .unwrap();
+    assert_eq!(sync["interval"], 90);
+    assert_eq!(sync["lastExecution"], "1970-01-01T01:00:00Z");
+    assert_eq!(sync["nextExecution"], "1970-01-01T02:30:00Z");
+    // Introducing two new tasks must not shift a previously issued ID.
+    assert_eq!(
+        response(&client, &format!("{api}/system/task/{task_id}"), 200).await,
+        tasks[1]
+    );
+    // A per-list grant cannot be represented by the singleton level. Omit
+    // it only on the owning mount and prove reads cannot change the grant.
+    connection.execute("INSERT INTO list_cleanup_policies(list_id,media_type,revision,grant_id,mode,scope) VALUES(?,?,1,?,'log','attributed')",
+        libsql::params![list.id.to_string(),domain,uuid::Uuid::new_v4().to_string()]).await?;
+    assert_eq!(
+        response(&client, &format!("{api}/config/importlist"), 200).await,
+        json!({"id":1})
+    );
+    assert_eq!(
+        response(&client, &format!("{peer}/config/importlist"), 200).await["listSyncLevel"],
+        "disabled"
+    );
+    let count = connection
+        .query(
+            "SELECT count(*) FROM list_cleanup_policies WHERE media_type=? AND mode='log'",
+            [domain],
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(count.get::<i64>(0)?, 1);
+    rss_schedules(&connection, &client, &api, &peer, tv).await?;
+
+    let published = backup::create_backup(&db, BackupType::Manual, BackupLimits::command()).await?;
+    let route = format!("{api}/system/backup");
+    let files = response(&client, &route, 200).await;
+    assert_eq!(files.as_array().unwrap().len(), 1);
+    assert_eq!(files[0]["type"], "manual");
+    assert_eq!(files[0]["name"], published.backup.name);
+    assert_eq!(files[0]["size"], published.backup.size_bytes);
+    assert!(!files.to_string().contains(&published.backup.id));
+    assert!(files[0].get("path").is_none());
+    assert_eq!(response(&client, &route, 200).await, files);
+    let shared = response(&client, &format!("{peer}/system/backup"), 200).await;
+    assert_eq!(shared[0]["name"], files[0]["name"]);
+    assert_ne!(shared[0]["id"], files[0]["id"]);
+    response(&client, &format!("{peer}/system/task/{task_id}"), 404).await;
+    // An unpaged list must explicitly fail rather than misrepresenting a
+    // partial inventory as complete. Only generated regular names qualify.
+    let folder = sandbox.0.join("Backups/manual");
+    for i in 0..1_000 {
+        std::fs::write(
+            folder.join(format!("hrrdarr_backup_20200101T000000Z_{i:08x}.zip")),
+            [],
+        )?;
+    }
+    response(&client, &route, 503).await;
+    for endpoint in [
+        "system/task",
+        "system/backup",
+        "localization",
+        "localization/language",
+        "config/naming/examples",
+    ] {
+        response(&client, &format!("{api}/{endpoint}?media_type=other"), 400).await;
+    }
+    Ok(())
+}
+
+async fn rss_schedules(
+    c: &libsql::Connection,
+    client: &reqwest::Client,
+    api: &str,
+    peer: &str,
+    tv: bool,
+) -> Result<(), Error> {
+    let indexer = uuid::Uuid::new_v4().to_string();
+    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/')",[indexer.clone()]).await?;
+    for (domain, seconds) in [("tv", 300_i64), ("movies", 600_i64)] {
+        c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES(?,'torznab',?,'[5000]','[]',?,?)",libsql::params![indexer.clone(),domain,(domain=="tv").then_some(0),(domain=="movies").then_some(0)]).await?;
+        c.execute("INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,client_id,client_revision,interval_seconds,enabled,next_run_at,created_at) SELECT ?,media_type,?,1,provider_id,1,?,1,100,100 FROM download_refresh_schedules WHERE media_type=?",libsql::params![uuid::Uuid::new_v4().to_string(),indexer.clone(),seconds,domain]).await?;
+    }
+    for (base, minutes) in [
+        (api, if tv { 5 } else { 10 }),
+        (peer, if tv { 10 } else { 5 }),
+    ] {
+        assert_eq!(
+            response(client, &format!("{base}/config/indexer/1"), 200).await["rssSyncInterval"],
+            minutes
+        );
+        let tasks = response(client, &format!("{base}/system/task"), 200).await;
+        let feed = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["taskName"] == "RssSync")
+            .unwrap();
+        assert_eq!(feed["interval"], minutes);
+        assert!(feed.get("lastExecution").is_none());
+    }
+    Ok(())
+}

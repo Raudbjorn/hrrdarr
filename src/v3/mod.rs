@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 mod catalog;
+mod config;
 mod diagnostics;
 mod ids;
 mod library;
@@ -81,6 +82,7 @@ async fn boundary(request: Request, next: Next) -> Response {
         )
         && !path.starts_with("/api/v3/log/file/")
         && path != "/api/v3/importlist/movie"
+        && path != "/api/v3/config/naming/examples"
         && request.uri().query().is_some_and(|q| !q.is_empty())
     {
         return Failure(StatusCode::BAD_REQUEST).into_response();
@@ -92,7 +94,18 @@ async fn boundary(request: Request, next: Next) -> Response {
 }
 
 pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
+    use axum::extract::DefaultBodyLimit;
     let mut routes = vec![
+        (
+            "/api/v3/command",
+            get(library::command::list)
+                .post(library::command::start)
+                .layer(DefaultBodyLimit::max(8192)),
+        ),
+        (
+            "/api/v3/command/{id}",
+            get(library::command::one).delete(library::command::cancel),
+        ),
         (
             "/api/v3/customfilter",
             get(preferences::filters).post(preferences::save_filter),
@@ -130,6 +143,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         routes.push(("/api/v3/alttitle/{id}", get(library::alttitle::read)));
     }
     routes.extend(diagnostics::routes());
+    routes.extend(config::routes(domain));
     let (one, many) = match domain {
         MediaDomain::Tv => ("/api/v3/series/{id}", "/api/v3/series/editor"),
         MediaDomain::Movies => ("/api/v3/movie/{id}", "/api/v3/movie/editor"),
@@ -149,10 +163,13 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
                 ("DELETE", many),
                 ("POST", RESTART),
                 ("POST", SHUTDOWN),
+                ("POST", "/api/v3/command"),
+                ("DELETE", "/api/v3/command/{id}"),
                 ("POST", "/api/v3/customfilter"),
                 ("PUT", "/api/v3/customfilter/{id}"),
                 ("DELETE", "/api/v3/customfilter/{id}"),
             ])
+            .chain(config::writes(domain))
             .collect(),
     );
     let mut app = Router::new()
