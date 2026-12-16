@@ -62,6 +62,7 @@ export function enableInstalledSession(csrf: string | null, expired: () => void)
 
 export const authStatus = () => request<AuthStatus>('/api/v1/auth/status', undefined, undefined, true);
 export const setupOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/auth/setup', input, 'POST', true);
+export const resetOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/auth/reset', input, 'POST', true);
 export const signIn = (input: AuthLogin) => request<AuthStatus>('/api/v1/auth/login', input, 'POST', true);
 export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
 
@@ -73,7 +74,7 @@ export const revokeApplicationKey = (app: KeyApplication, input: ApplicationKeyC
 
 async function fetchApi(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
   const session = installedSession;
-  const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup';
+  const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup' || path === '/api/v1/auth/reset';
   if (session) {
     if (!session.csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
     const headers = new Headers(init.headers);

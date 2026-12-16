@@ -139,6 +139,19 @@ async fn run() -> Result<(), ProcessFailure> {
     {
         return convert_command(&args[1..]).await;
     }
+    if args.first().is_some_and(|arg| arg == "issue-admin-reset") {
+        let [_, path] = args.as_slice() else {
+            return Err(ProcessFailure::at(
+                "administrator_reset",
+                "expected an explicit local database path",
+            ));
+        };
+        hrrdarr::host::auth::issue_reset(std::path::Path::new(path))
+            .await
+            .map_err(|e| ProcessFailure::at("administrator_reset", e))?;
+        println!("event=administrator_reset_issued");
+        return Ok(());
+    }
     // Validate host inputs before database migration or worker side effects.
     let mut host = hrrdarr::host::HostConfig::from_env()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
