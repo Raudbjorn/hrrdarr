@@ -78,5 +78,31 @@ try {
   await page.unroute(pattern);await panel.getByRole('button',{name:'Reload saved settings',exact:true}).click();await panel.getByRole('button',{name:'Save quality settings',exact:true}).waitFor();
   if(domain==='tv'){await navigate(page, 'Profiles');await editProfile('Propagation tv');await navigate(page, 'Quality');}
  }
+ await page.setViewportSize({width:390,height:844});
+ for (const domain of ['Movies','TV']) {
+  if (domain==='TV') await panel.getByRole('button',{name:'TV',exact:true}).click();
+  await panel.getByRole('group',{name:domain==='TV'?'TV quality definitions':'Movie quality definitions',exact:true}).waitFor();
+  // A visible Save button can still belong to the disabled draft while
+  // reload replaces it. Wait for the readback before testing disclosure state.
+  await panel.locator('form > fieldset:enabled').waitFor();
+  // Narrow rows must remain keyboard editable. Collapsing a draft must not lose its value.
+  const summary=panel.locator('summary').filter({hasText:'SDTV'}).first();
+  const field=panel.getByLabel('SDTV display title',{exact:true});
+  await summary.waitFor();
+  await field.waitFor({state:'hidden'});
+  await summary.press('Enter');await field.fill('Compact draft');
+  await summary.press('Enter');await field.waitFor({state:'hidden'});
+  await summary.press('Enter');assert.equal(await field.inputValue(),'Compact draft');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  // A hidden row with an invalid custom value must reopen and explain the failure.
+  const size=panel.getByLabel('SDTV minimum size',{exact:true});
+  await size.fill('invalid');
+  await summary.press('Enter');await size.waitFor({state:'hidden'});
+  await panel.getByRole('button',{name:'Save quality settings',exact:true}).click();
+  await size.waitFor({state:'visible'});
+  await panel.getByRole('alert').filter({hasText:'sizes must be blank'}).waitFor();
+  await page.waitForFunction(()=>document.activeElement?.getAttribute('role')==='alert');
+  assert.equal(await field.inputValue(),'Compact draft');
+ }
  assert.deepEqual(errors,[]);console.log('Global quality settings browser workflow passed for TV and movies.');
 }finally{await browser.close();}
