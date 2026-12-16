@@ -311,7 +311,7 @@ impl Auth {
             "/radarr",
             crate::v3::router(self.0.db.clone(), MediaDomain::Movies),
         )
-        .merge(credentials::router(self.0.db.clone()))
+        .merge(credentials::router(self.clone()))
         .route_layer(middleware::from_fn_with_state(self.clone(), require))
         .merge(routes)
         .layer(middleware::from_fn(no_store))
@@ -373,6 +373,20 @@ impl Auth {
         sessions.push_back(session);
         ([(SET_COOKIE, cookie)], Json(response)).into_response()
     }
+    pub(super) fn database(&self) -> &Database {
+        &self.0.db
+    }
+
+    pub(super) async fn key_write(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Response> {
+        // Recheck after body extraction and exclude account replacement through the write.
+        let guard = self.0.credentials.read().await;
+        self.identify(headers, false).await.ok_or_else(denied)?;
+        Ok(guard)
+    }
+
     async fn begin(&self) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
         let mut attempts = self.0.attempts.lock().await;
         attempts.retain(|when| when.elapsed() < Duration::from_secs(60));

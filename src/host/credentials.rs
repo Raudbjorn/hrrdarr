@@ -1,7 +1,7 @@
 //! Explicitly issued application keys. Only their application-bound digest
 //! and a revision survive the issuing response. All administration routes
 //! live behind the administrator session and mutation-origin checks.
-use super::host_error;
+use super::{auth::Auth, host_error};
 use crate::db::{Database, sha256_hex};
 use axum::{
     Json, Router,
@@ -13,7 +13,7 @@ use axum::{
 use libsql::params;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use ts_rs::TS;
 
@@ -74,13 +74,13 @@ pub(crate) struct ApplicationKeyIssued {
     key: String,
 }
 
-pub(super) fn router(db: Arc<Database>) -> Router {
+pub(super) fn router(auth: Auth) -> Router {
     Router::new()
         .route("/api/v1/auth/keys", get(list))
         .route("/api/v1/auth/keys/{application}/rotate", post(rotate))
         .route("/api/v1/auth/keys/{application}/revoke", post(revoke))
         .layer(DefaultBodyLimit::max(1024))
-        .with_state(db)
+        .with_state(auth)
 }
 
 fn unavailable() -> Response {
@@ -91,9 +91,9 @@ fn unavailable() -> Response {
     )
 }
 
-async fn list(State(db): State<Arc<Database>>) -> Result<Json<ApplicationKeyList>, Response> {
+async fn list(State(auth): State<Auth>) -> Result<Json<ApplicationKeyList>, Response> {
     tokio::time::timeout(DB_TIMEOUT, async {
-        let c=db.connect().await.map_err(|_|unavailable())?;
+        let c=auth.database().connect().await.map_err(|_|unavailable())?;
         let sql="SELECT application,revision,key_digest IS NOT NULL FROM application_credentials ORDER BY application";
         let mut rows=c.query(sql,()).await.map_err(|_|unavailable())?;
         let mut items=Vec::with_capacity(3);
@@ -110,7 +110,8 @@ async fn list(State(db): State<Arc<Database>>) -> Result<Json<ApplicationKeyList
 }
 
 async fn change(
-    db: &Database,
+    auth: &Auth,
+    headers: &HeaderMap,
     application: KeyApplication,
     input: ApplicationKeyChange,
     digest: Option<String>,
@@ -122,8 +123,9 @@ async fn change(
             "Invalid application key revision",
         ));
     }
+    let _guard = auth.key_write(headers).await?;
     let changed = tokio::time::timeout(DB_TIMEOUT, async {
-        let c=db.connect().await?;
+        let c=auth.database().connect().await?;
         c.execute(
             "UPDATE application_credentials SET revision=revision+1,key_digest=?1
              WHERE application=?2 AND revision=?3 AND (?1 IS NOT NULL OR key_digest IS NOT NULL)
@@ -142,7 +144,8 @@ async fn change(
 }
 
 async fn rotate(
-    State(db): State<Arc<Database>>,
+    State(auth): State<Auth>,
+    headers: HeaderMap,
     Path(application): Path<KeyApplication>,
     Json(input): Json<ApplicationKeyChange>,
 ) -> Result<Json<ApplicationKeyIssued>, Response> {
@@ -151,7 +154,14 @@ async fn rotate(
         .fill(&mut bytes)
         .map_err(|_| unavailable())?;
     let key = uuid::Uuid::from_bytes(bytes).simple().to_string();
-    let revision = change(&db, application, input, Some(application.digest(&key))).await?;
+    let revision = change(
+        &auth,
+        &headers,
+        application,
+        input,
+        Some(application.digest(&key)),
+    )
+    .await?;
     Ok(Json(ApplicationKeyIssued {
         application,
         revision,
@@ -159,11 +169,12 @@ async fn rotate(
     }))
 }
 async fn revoke(
-    State(db): State<Arc<Database>>,
+    State(auth): State<Auth>,
+    headers: HeaderMap,
     Path(application): Path<KeyApplication>,
     Json(input): Json<ApplicationKeyChange>,
 ) -> Result<Json<ApplicationKeyStatus>, Response> {
-    let revision = change(&db, application, input, None).await?;
+    let revision = change(&auth, &headers, application, input, None).await?;
     Ok(Json(ApplicationKeyStatus {
         application,
         revision,
