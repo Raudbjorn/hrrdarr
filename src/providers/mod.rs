@@ -11,6 +11,7 @@ mod indexer_backoff;
 pub mod label_client;
 pub mod nzbget;
 pub mod qbittorrent;
+pub mod rqbit;
 pub mod sabnzbd;
 pub(crate) mod selection;
 pub mod transmission;
@@ -689,13 +690,14 @@ pub(crate) enum Protocol {
     Usenet,
 }
 /// Implementations on the shared label-torrent engine, in registry order.
-pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 6] = [
+pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 7] = [
     "deluge",
     "rtorrent",
     "utorrent",
     "aria2",
     "flood",
     "downloadstation",
+    "rqbit",
 ];
 impl Protocol {
     pub(crate) fn of_implementation(implementation: &str) -> Option<Self> {
@@ -914,6 +916,15 @@ pub enum ProviderSettings {
         #[serde(deserialize_with = "required_nullable")]
         movies: Option<TorrentLabelScope>,
     },
+    /// RQBit API base and a dedicated absolute output root.
+    Rqbit {
+        endpoint: String,
+        download_root: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<TorrentLabelScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<TorrentLabelScope>,
+    },
     Torrentrss {
         endpoint: String,
         #[serde(deserialize_with = "required_nullable")]
@@ -948,6 +959,7 @@ impl ProviderSettings {
             Self::Aria2 { .. } => "aria2",
             Self::Flood { .. } => "flood",
             Self::Downloadstation { .. } => "downloadstation",
+            Self::Rqbit { .. } => "rqbit",
             Self::Torrentrss { .. } => "torrentrss",
         }
     }
@@ -973,6 +985,7 @@ impl ProviderSettings {
             | Self::Deluge { endpoint, .. }
             | Self::Rtorrent { endpoint, .. }
             | Self::Downloadstation { endpoint, .. }
+            | Self::Rqbit { endpoint, .. }
             | Self::Flood { endpoint, .. }
             | Self::Aria2 { endpoint, .. }
             | Self::Utorrent { endpoint, .. }
@@ -997,6 +1010,7 @@ impl ProviderSettings {
             | Self::Deluge { .. }
             | Self::Rtorrent { .. }
             | Self::Downloadstation { .. }
+            | Self::Rqbit { .. }
             | Self::Flood { .. }
             | Self::Aria2 { .. }
             | Self::Utorrent { .. } => Protocol::Torrent,
@@ -1100,6 +1114,7 @@ impl ProviderSettings {
             Self::Deluge { tv, movies, .. }
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
+            | Self::Rqbit { tv, movies, .. }
             | Self::Flood { tv, movies, .. }
             | Self::Aria2 { tv, movies, .. }
             | Self::Utorrent { tv, movies, .. } => Some((tv, movies)),
@@ -1176,6 +1191,16 @@ impl ProviderSettings {
             }),
             Self::Flood { endpoint, .. } => Some(Self::Flood {
                 endpoint: endpoint.clone(),
+                tv,
+                movies,
+            }),
+            Self::Rqbit {
+                endpoint,
+                download_root,
+                ..
+            } => Some(Self::Rqbit {
+                endpoint: endpoint.clone(),
+                download_root: download_root.clone(),
                 tv,
                 movies,
             }),
@@ -1434,6 +1459,7 @@ impl ProviderSettings {
             Self::Deluge { tv, movies, .. }
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
+            | Self::Rqbit { tv, movies, .. }
             | Self::Flood { tv, movies, .. }
             | Self::Aria2 { tv, movies, .. }
             | Self::Utorrent { tv, movies, .. } => {
@@ -1448,9 +1474,19 @@ impl ProviderSettings {
                         })
                         .map_err(|_| bad())?;
                     }
+                    if let Self::Rqbit { download_root, .. } = self
+                        && (!rqbit::valid_root(download_root)
+                            || s.add_paused
+                            || s.recent_priority != TorrentQueuePriority::Last
+                            || s.older_priority != TorrentQueuePriority::Last)
+                    {
+                        return Err(bad());
+                    }
                     if !valid_torrent_label(&s.category)
-                        || (matches!(self, Self::Aria2 { .. } | Self::Downloadstation { .. })
-                            && matches!(s.category.as_str(), "." | ".."))
+                        || (matches!(
+                            self,
+                            Self::Aria2 { .. } | Self::Downloadstation { .. } | Self::Rqbit { .. }
+                        ) && matches!(s.category.as_str(), "." | ".."))
                     {
                         return Err(bad());
                     }
@@ -3241,6 +3277,23 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             tv_tracker,
             movie_tracker,
         ),
+        "rqbit" => {
+            let root = conn
+                .query(
+                    "SELECT download_root FROM rqbit_roots WHERE provider_id=?",
+                    [id],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(corrupt)?;
+            ProviderSettings::Rqbit {
+                endpoint,
+                download_root: root.get(0)?,
+                tv: tv_label,
+                movies: movie_label,
+            }
+        }
         label => ProviderSettings::from_label_parts(label, endpoint, tv_label, movie_label)
             .ok_or_else(corrupt)?,
     };
@@ -3312,6 +3365,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Deluge { tv, movies, .. }
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
+        | ProviderSettings::Rqbit { tv, movies, .. }
         | ProviderSettings::Flood { tv, movies, .. }
         | ProviderSettings::Aria2 { tv, movies, .. }
         | ProviderSettings::Utorrent { tv, movies, .. } => [
@@ -3340,6 +3394,15 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
                 retained_tags.insert(media, tags);
             }
         }
+    }
+    conn.execute("DELETE FROM rqbit_roots WHERE provider_id=?", [id])
+        .await?;
+    if let ProviderSettings::Rqbit { download_root, .. } = settings {
+        conn.execute(
+            "INSERT INTO rqbit_roots(provider_id,download_root) VALUES(?,?)",
+            params![id, download_root.clone()],
+        )
+        .await?;
     }
     // Directory placements reference their scope row; remove them explicitly before the scopes.
     conn.execute(
@@ -3473,6 +3536,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Deluge { tv, movies, .. }
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
+        | ProviderSettings::Rqbit { tv, movies, .. }
         | ProviderSettings::Flood { tv, movies, .. }
         | ProviderSettings::Aria2 { tv, movies, .. }
         | ProviderSettings::Utorrent { tv, movies, .. } => {
@@ -3617,6 +3681,7 @@ impl HealthConfigurationChanges {
                 ProviderSettings::Deluge { tv, movies, .. }
                 | ProviderSettings::Rtorrent { tv, movies, .. }
                 | ProviderSettings::Downloadstation { tv, movies, .. }
+                | ProviderSettings::Rqbit { tv, movies, .. }
                 | ProviderSettings::Flood { tv, movies, .. }
                 | ProviderSettings::Aria2 { tv, movies, .. }
                 | ProviderSettings::Utorrent { tv, movies, .. } => {

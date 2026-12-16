@@ -196,8 +196,8 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
             assert_eq!(code, 200);
             let templates = schema["templates"].as_array().unwrap();
             // Reasoning: download clients are qBittorrent, SABnzbd (dlc.014), NZBGet (dlc.009) and
-            // Transmission (dlc.015), path-only Vuze, Usenet Download Station, Deluge (dlc.004), rTorrent (dlc.013), uTorrent (dlc.017), Aria2 (dlc.002), Flood (dlc.006) and DownloadStation (dlc.005); indexers are Torznab, Newznab, the 0068 torrentrss feed and the nine 0090 trackers (indexer breadth).
-            assert_eq!(templates.len(), 12);
+            // Transmission (dlc.015), path-only Vuze, Usenet Download Station, RQBit, Deluge (dlc.004), rTorrent (dlc.013), uTorrent (dlc.017), Aria2 (dlc.002), Flood (dlc.006) and DownloadStation (dlc.005); indexers are Torznab, Newznab, the 0068 torrentrss feed and the nine 0090 trackers (indexer breadth).
+            assert_eq!(templates.len(), if kind == "indexer" { 12 } else { 13 });
             assert_eq!(
                 templates
                     .iter()
@@ -232,6 +232,7 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                         "aria2",
                         "flood",
                         "downloadstation",
+                        "rqbit",
                     ]
                 }
             );
@@ -287,6 +288,7 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                     "aria2",
                     "flood",
                     "downloadstation",
+                    "rqbit",
                 ]
                 .contains(&t["implementation"].as_str().unwrap())
                 {

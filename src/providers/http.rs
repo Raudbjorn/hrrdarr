@@ -39,6 +39,8 @@ const SESSION_HEADER: &str = "x-transmission-session-id";
 // Private protocol payloads must never acquire a Debug or public serialization implementation.
 pub enum HttpRequestBody {
     Empty,
+    /// Raw metainfo, magnet or empty action body.
+    TorrentPost(Vec<u8>),
     Form(Vec<(String, String)>),
     Multipart {
         fields: Vec<(String, String)>,
@@ -361,6 +363,16 @@ impl HttpOperation<'_> {
         };
         let request = match body {
             HttpRequestBody::Empty => self.client.client.get(url),
+            HttpRequestBody::TorrentPost(bytes) => {
+                if bytes.len() > MAX_BODY_BYTES {
+                    return Err(HttpError::InvalidRequest);
+                }
+                self.client
+                    .client
+                    .post(url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(bytes)
+            }
             HttpRequestBody::Form(fields) => {
                 validate_fields(&fields)?;
                 let encoded = url::form_urlencoded::Serializer::new(String::new())

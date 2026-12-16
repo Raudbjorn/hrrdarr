@@ -39,6 +39,7 @@ impl ProviderKind {
                     | ProviderSettings::Deluge { .. }
                     | ProviderSettings::Rtorrent { .. }
                     | ProviderSettings::Downloadstation { .. }
+                    | ProviderSettings::Rqbit { .. }
                     | ProviderSettings::Flood { .. }
                     | ProviderSettings::Aria2 { .. }
                     | ProviderSettings::Utorrent { .. }
@@ -102,6 +103,7 @@ impl ProviderFilter {
                 | ProviderSettings::Deluge { .. }
                 | ProviderSettings::Rtorrent { .. }
                 | ProviderSettings::Downloadstation { .. }
+                | ProviderSettings::Rqbit { .. }
                 | ProviderSettings::Flood { .. }
                 | ProviderSettings::Aria2 { .. }
                 | ProviderSettings::Utorrent { .. }),
@@ -202,6 +204,7 @@ pub enum ProviderImplementation {
     Aria2,
     Flood,
     Downloadstation,
+    Rqbit,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "media_type", rename_all = "snake_case")]
@@ -326,6 +329,7 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         | ProviderImplementation::Deluge
         | ProviderImplementation::Rtorrent
         | ProviderImplementation::Downloadstation
+        | ProviderImplementation::Rqbit
         | ProviderImplementation::Flood
         | ProviderImplementation::Aria2
         | ProviderImplementation::Utorrent
@@ -649,6 +653,20 @@ pub(super) async fn schema(
                     add_paused: false,
                     tags: vec![],
                     endpoint_hint: "https://nas.example:5001".into(),
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::Rqbit,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::LabelTorrentClient {
+                    recent_priority: TorrentQueuePriority::Last,
+                    older_priority: TorrentQueuePriority::Last,
+                    add_paused: false,
+                    tags: vec![],
+                    endpoint_hint: "http://rqbit.example:3030".into(),
                 },
             },
         ],

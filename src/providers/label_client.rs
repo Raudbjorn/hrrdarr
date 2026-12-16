@@ -827,6 +827,19 @@ macro_rules! with_wire {
                 )?;
                 $body
             }
+            ProviderSettings::Rqbit {
+                endpoint,
+                download_root,
+                ..
+            } => {
+                let mut $wire = $crate::providers::rqbit::RqbitWire::new(
+                    $operation,
+                    endpoint,
+                    download_root,
+                    $credentials,
+                )?;
+                $body
+            }
             ProviderSettings::Downloadstation { endpoint, .. } => {
                 let mut $wire =
                     $crate::providers::label_client::downloadstation::DownloadStationWire::new(

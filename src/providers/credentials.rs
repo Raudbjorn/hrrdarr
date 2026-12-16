@@ -474,6 +474,7 @@ impl Credentials {
                         | "utorrent"
                         | "flood"
                         | "downloadstation"
+                        | "rqbit"
                         | "usenetdownloadstation"
                 ) && valid(api_key)
             }
@@ -525,6 +526,7 @@ impl Credentials {
                         | "utorrent"
                         | "flood"
                         | "downloadstation"
+                        | "rqbit"
                         | "usenetdownloadstation"
                 ) && valid(username)
                     && valid(password)

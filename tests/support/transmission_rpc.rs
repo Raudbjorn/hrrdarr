@@ -1,4 +1,4 @@
-//! HTTP + worker end-to-end flow through an owned Torznab + Transmission RPC mock on
+//! HTTP + worker end-to-end flow through owned Torznab and torrent client mocks on
 //! 127.0.0.1:0: release → grab → torrent-add → torrent-get refresh → completed handoff → import,
 //! for one TV episode (category placement, `.torrent` upload) and one movie (directory placement,
 //! magnet) that share native ID 1. No live services, port 9091 or real media are used.
@@ -85,6 +85,12 @@ fn tv_torrent() -> (Vec<u8>, String) {
         format!("d8:announce17:http://t.invalid/4:info{info}e").into_bytes(),
         hash,
     )
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Client {
+    Transmission,
+    Vuze,
+    Rqbit,
 }
 #[derive(Default)]
 struct Remote {
@@ -249,6 +255,40 @@ async fn remote(
             .into_owned()
             .collect();
     match uri.path() {
+        path if path.starts_with("/rqbit/")=>{
+            assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(),format!("Basic {}",b64(format!("{USER}:{PASSWORD}").as_bytes())));
+            if path=="/rqbit/"{return axum::Json(json!({"version":"8.1.1"})).into_response()}
+            if method==Method::GET {
+                let torrents=s.torrents.lock().unwrap();
+                if path=="/rqbit/torrents"{
+                    assert_eq!(q["with_stats"],"true");
+                    return axum::Json(json!({"torrents":*torrents})).into_response()
+                }
+                let hash=path.strip_prefix("/rqbit/torrents/").unwrap();
+                return axum::Json(torrents.iter().find(|t|t["info_hash"]==hash).unwrap().clone()).into_response()
+            }
+            assert_eq!(path,"/rqbit/torrents");
+            assert_eq!(q["overwrite"],"false");
+            let tv=q["is_url"]=="false";
+            let hash=if tv {
+                let (torrent,hash)=tv_torrent();assert_eq!(body.as_ref(),torrent.as_slice());hash
+            } else {
+                assert!(body.starts_with(format!("magnet:?xt=urn:btih:{MOVIE_HASH}").as_bytes()));MOVIE_HASH.to_string()
+            };
+            let media=if tv{"tv"}else{"movies"};
+            let category=if tv{"tv-hrrdarr"}else{"films"};
+            let dir=format!("/remote/{category}/{hash}");
+            assert_eq!(q["output_folder"],dir);
+            let local=s.local_roots.lock().unwrap().iter().find(|(m,_)|m==media).unwrap().1.join(category).join(&hash);
+            std::fs::create_dir_all(&local).unwrap();
+            let name=title(tv);
+            std::fs::write(local.join(format!("{name}.mkv")),vec![if tv{1}else{2};FILE_BYTES]).unwrap();
+            let torrent=json!({"info_hash":hash,"name":name,"output_folder":dir,"files":[{"name":format!("{name}.mkv"),"length":FILE_BYTES,"included":true}],"stats":{"state":"live","finished":true,"total_bytes":FILE_BYTES,"progress_bytes":FILE_BYTES,"file_progress":[FILE_BYTES]}});
+            s.adds.lock().unwrap().push(torrent.clone());
+            s.torrents.lock().unwrap().push(torrent.clone());
+            if s.lose_add_response.load(Ordering::SeqCst){return StatusCode::BAD_GATEWAY.into_response()}
+            axum::Json(json!({"output_folder":dir,"details":torrent})).into_response()
+        }
         "/shows/en/101" => axum::Json(json!({"tvdbId":101,"title":"Harbor","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","runtime":45,"airDate":"2020-01-01","airDateUtc":"2020-01-01T00:00:00Z","absoluteEpisodeNumber":1}]})).into_response(),
         "/movie/201" => axum::Json(json!({"tmdbId":201,"title":"Harbor","year":2020,"runtime":100,"digitalRelease":"2020-01-01T00:00:00Z"})).into_response(),
         "/transmission/rpc" => {
@@ -334,13 +374,19 @@ struct App {
     roots: Vec<PathBuf>,
     _servers: (Server, Server),
 }
-fn rpc_settings(origin: &str, vuze: bool) -> Value {
+fn rpc_settings(origin: &str, client: Client) -> Value {
+    if client == Client::Rqbit {
+        return json!({"implementation":"rqbit","endpoint":format!("{origin}/rqbit"),"download_root":"/remote",
+        "tv":{"category":"tv-hrrdarr","recent_priority":"last","older_priority":"last"},
+        "movies":{"category":"films","recent_priority":"last","older_priority":"last"}});
+    }
+    let vuze = client == Client::Vuze;
     // TV by category (subfolder + label), movies by explicit directory, on one shared client.
     json!({"implementation":if vuze {"vuze"} else {"transmission"},"endpoint":format!("{origin}/transmission"),
         "tv":{"placement":{"strategy":"category","category":"tv-hrrdarr"},"recent_priority":"first","older_priority":"last"},
         "movies":{"placement":{"strategy":"directory","directory":"/remote/films"},"recent_priority":"last","older_priority":"first"}})
 }
-async fn rpc_app(label: &str, vuze: bool) -> App {
+async fn rpc_app(label: &str, client_kind: Client) -> App {
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "hrrdarr-transmission-{label}-{}",
         uuid::Uuid::new_v4()
@@ -348,7 +394,7 @@ async fn rpc_app(label: &str, vuze: bool) -> App {
     std::fs::create_dir(&scratch.0).unwrap();
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
     let state = Arc::new(Remote {
-        vuze,
+        vuze: client_kind == Client::Vuze,
         ..Default::default()
     });
     *state.password.lock().unwrap() = PASSWORD.into();
@@ -391,7 +437,7 @@ async fn rpc_app(label: &str, vuze: bool) -> App {
             Value::Null,
         ),
         (
-            rpc_settings(&origin, vuze),
+            rpc_settings(&origin, client_kind),
             json!({"kind":"username_password","username":USER,"password":PASSWORD}),
         ),
         // A usenet client exists only to prove releases never cross protocols.
@@ -504,8 +550,8 @@ async fn count(db: &Database, sql: &str) -> i64 {
         .unwrap()
 }
 
-pub async fn mixed_import(vuze: bool) {
-    let app = rpc_app("flow", vuze).await;
+pub async fn mixed_import(client_kind: Client) {
+    let app = rpc_app("flow", client_kind).await;
     let base = &app.base.clone();
     let id = app.transmission["id"].as_str().unwrap().to_owned();
     // The saved Test performs the session handshake and validates both placements.
@@ -517,15 +563,22 @@ pub async fn mixed_import(vuze: bool) {
     )
     .await;
     assert_eq!(code, 200, "{tested}");
-    assert_eq!(tested["result"]["transmission_version"], "4.0.6 (owned)");
-    assert_eq!(tested["result"]["rpc_version"], 17);
-    assert_eq!(tested["result"]["domains"], json!(["tv", "movies"]));
-    assert_eq!(tested["result"]["labels_supported"], !vuze);
+    if client_kind == Client::Rqbit {
+        assert_eq!(tested["result"]["client_version"], "8.1.1");
+    } else {
+        assert_eq!(tested["result"]["transmission_version"], "4.0.6 (owned)");
+        assert_eq!(tested["result"]["rpc_version"], 17);
+        assert_eq!(tested["result"]["domains"], json!(["tv", "movies"]));
+        assert_eq!(
+            tested["result"]["labels_supported"],
+            client_kind == Client::Transmission
+        );
+    }
     // The stored password is write-only.
     let (_, saved) = request(base, "GET", &format!("/api/v1/providers/{id}"), Value::Null).await;
     assert_eq!(saved["has_credentials"], true);
     // Server readback includes the defaulted add-paused flag and the (empty) eligibility tags.
-    let mut expected = rpc_settings(app.state.origin.lock().unwrap().as_str(), vuze);
+    let mut expected = rpc_settings(app.state.origin.lock().unwrap().as_str(), client_kind);
     for media in ["tv", "movies"] {
         expected[media]["add_paused"] = json!(false);
         expected[media]["tags"] = json!([]);
@@ -597,7 +650,15 @@ pub async fn mixed_import(vuze: bool) {
     let tv_hash = tv_torrent().1;
     for (media, hash, category) in [
         ("tv", tv_hash.as_str(), "tv-hrrdarr"),
-        ("movies", MOVIE_HASH, ""),
+        (
+            "movies",
+            MOVIE_HASH,
+            if client_kind == Client::Rqbit {
+                "films"
+            } else {
+                ""
+            },
+        ),
     ] {
         let (code, page) = request(
             base,
@@ -666,8 +727,8 @@ pub async fn mixed_import(vuze: bool) {
     );
 }
 
-pub async fn lost_response(vuze: bool) {
-    let app = rpc_app("lost", vuze).await;
+pub async fn lost_response(client_kind: Client) {
+    let app = rpc_app("lost", client_kind).await;
     let base = &app.base;
     app.state.lose_add_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.transmission, "movies")).await;
@@ -715,9 +776,10 @@ pub async fn lost_response(vuze: bool) {
     runtime.shutdown().await;
 }
 
-pub async fn provider_configuration(vuze: bool) {
+pub async fn provider_configuration(client_kind: Client) {
+    let vuze = client_kind == Client::Vuze;
     let implementation = if vuze { "vuze" } else { "transmission" };
-    let app = rpc_app("config", vuze).await;
+    let app = rpc_app("config", client_kind).await;
     let base = &app.base;
     let origin = app.state.origin.lock().unwrap().clone();
     let create = |settings: Value, credentials: Value| {
@@ -753,7 +815,7 @@ pub async fn provider_configuration(vuze: bool) {
     }
     // Transmission authenticates with HTTP basic credentials only.
     let (code, v) = create(
-        rpc_settings(&origin, vuze),
+        rpc_settings(&origin, client_kind),
         json!({"kind":"api_key","api_key":"k"}),
     )
     .await;
@@ -793,7 +855,7 @@ pub async fn provider_configuration(vuze: bool) {
         .await
     };
     let (code, wrong) = create(
-        rpc_settings(&origin, vuze),
+        rpc_settings(&origin, client_kind),
         json!({"kind":"username_password","username":USER,"password":"not-the-password"}),
     )
     .await;
@@ -835,7 +897,7 @@ pub async fn provider_configuration(vuze: bool) {
     assert_eq!(code, 200, "{v}");
     // Unsaved drafts use the same Transmission probe without persisting anything.
     let before = count(&app.db, "SELECT count(*) FROM providers").await;
-    let (code, v) = request(base, "POST", "/api/v1/providers/test-draft", json!({"source":null,"config":{"name":"draft","enabled":false,"priority":1,"settings":rpc_settings(&origin,vuze),"credentials":login}})).await;
+    let (code, v) = request(base, "POST", "/api/v1/providers/test-draft", json!({"source":null,"config":{"name":"draft","enabled":false,"priority":1,"settings":rpc_settings(&origin,client_kind),"credentials":login}})).await;
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["result"]["domains"], json!(["tv", "movies"]));
     assert_eq!(
@@ -860,8 +922,8 @@ pub async fn provider_configuration(vuze: bool) {
     );
 }
 
-pub async fn cross_protocol(vuze: bool) {
-    let app = rpc_app("binding", vuze).await;
+pub async fn cross_protocol(client_kind: Client) {
+    let app = rpc_app("binding", client_kind).await;
     let base = &app.base;
     // A Torznab preference for the usenet client is stored, not erased.
     let path = format!("/api/v1/providers/{}", app.indexer["id"].as_str().unwrap());
@@ -898,7 +960,7 @@ pub async fn cross_protocol(vuze: bool) {
         app.state.adds.lock().unwrap().is_empty(),
         "nothing is sent to the torrent client"
     );
-    // The unbound TV domain's default selection chooses Transmission (the only torrent client).
+    // The unbound TV domain's default selection chooses the only configured torrent client.
     let (code, command) = request(base, "POST", "/api/v1/rss/commands", json!({"target":{"media_type":"tv","indexer_id":indexer["id"],"indexer_revision":indexer["revision"],"client_selection":{"kind":"default"}},"priority":"high"})).await;
     assert_eq!(code, 202, "{command}");
     let runtime =
@@ -912,9 +974,18 @@ pub async fn cross_protocol(vuze: bool) {
         }
     })
     .await
-    .expect("default selection dispatches the torrent release to Transmission");
+    .expect("default selection dispatches the torrent release to the configured client");
     runtime.shutdown().await;
     let adds = app.state.adds.lock().unwrap().clone();
     assert_eq!(adds.len(), 1);
-    assert_eq!(adds[0]["download-dir"], "/remote/tv-hrrdarr");
+    // RQBit isolates each torrent below the category, including its info hash.
+    match client_kind {
+        Client::Rqbit => assert_eq!(
+            adds[0]["output_folder"],
+            format!("/remote/tv-hrrdarr/{}", tv_torrent().1)
+        ),
+        Client::Transmission | Client::Vuze => {
+            assert_eq!(adds[0]["download-dir"], "/remote/tv-hrrdarr");
+        }
+    }
 }
