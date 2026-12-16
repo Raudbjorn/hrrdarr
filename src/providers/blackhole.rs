@@ -158,7 +158,6 @@ impl Folders {
                 self.domain,
                 &self.handoff,
                 &self.watch,
-                self.magnets,
                 a.dev(),
                 a.ino(),
                 b.dev(),
@@ -370,6 +369,10 @@ impl OpenFolders {
             return Ok(AddOutcome::AlreadyPresent {
                 hash: id.to_owned(),
             });
+        }
+        // A format change only restricts new handoffs, never receipt observation.
+        if prepared.extension == "magnet" && !self.paths.magnets {
+            return Err(Error::ScopeConflict);
         }
         if exists(dir, &claim)? || exists(dir, &dest)? || exists(&self.watch, id)? {
             return Err(Error::ScopeConflict);
@@ -693,6 +696,22 @@ mod tests {
         assert_eq!(std::fs::read(&handoff).unwrap(), metainfo);
         std::fs::remove_file(&handoff).unwrap();
         let identity = serde_json::from_slice(&journal).unwrap();
+        // A format preference must not hide an earlier pickup or cause resubmission.
+        let mut settings = settings;
+        let ProviderSettings::TorrentBlackhole {
+            save_magnet_files, ..
+        } = &mut settings
+        else {
+            unreachable!()
+        };
+        *save_magnet_files = true;
+        assert_eq!(
+            refresh(provider, &settings, MediaDomain::Tv)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(
             reconcile(provider, &settings, &identity).await.unwrap(),
             Reconciliation::Observed { hash: id.clone() }
@@ -714,6 +733,39 @@ mod tests {
             reconcile(Uuid::new_v4(), &settings, &identity)
                 .await
                 .is_err()
+        );
+
+        // Revoking opt-in after preparation still prevents a new magnet handoff.
+        let magnet = prepare_source(
+            provider,
+            &operation,
+            &settings,
+            target(),
+            ReleaseSource::Torrent {
+                source: AddSource::Magnet(format!("magnet:?xt=urn:btih:{}", "a".repeat(40))),
+                options: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+        let path = root
+            .0
+            .join("in/tv")
+            .join(format!("{}.magnet", token(&magnet.identity).unwrap()));
+        if let ProviderSettings::TorrentBlackhole {
+            save_magnet_files, ..
+        } = &mut settings
+        {
+            *save_magnet_files = false;
+        }
+        assert!(submit(provider, &settings, magnet).await.is_err());
+        assert!(!path.exists());
+        assert_eq!(
+            refresh(provider, &settings, MediaDomain::Tv)
+                .await
+                .unwrap()
+                .len(),
+            1
         );
 
         let output = root.0.join("out/tv").join(&id);

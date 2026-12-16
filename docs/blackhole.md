@@ -44,6 +44,8 @@ For NZBs, choose `usenetblackhole` and omit `save_magnet_files`. An unused domai
 
 The worker records the submission identity before handoff. The adapter reserves a private claim, syncs the staged payload, publishes without overwriting an existing file and finalizes a private receipt. The receipt binds the provider, domain, target, payload and directory identities. Once finalized, the receipt survives immediate downloader pickup and allows reconciliation without another submission. Publication confirms handoff only. It does not prove that the downloader processed or completed a job.
 
+Changing `save_magnet_files` only affects new submissions. Existing receipts remain valid when the setting changes.
+
 Keep hidden receipts intact. An interruption can leave a claim or private staging file. A claim without a completed receipt is ambiguous. Review it against the downloader and the database before intervening. The adapter preserves these artifacts and refuses blind re-publication. Replacing a configured folder changes its identity and blocks old receipts. A refresh is bounded to 1,000 receipts and 10,000 total entries. Each job can contain up to 2,048 files. There is no automated receipt pruning.
 
 Snapshot reconstruction imports compatible folder pairs as disabled configurations. Both source paths must end in the same supported category component. Unsupported layouts and custom magnet extensions stay in the reconciliation report. Check the downstream token-directory convention before enabling an imported client.
