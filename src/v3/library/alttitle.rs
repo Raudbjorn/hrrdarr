@@ -2,6 +2,9 @@
 //! when a catalog refresh replaces all rows for that movie.
 use super::*;
 
+// Keep the established alias scan bound independent of the library list cap.
+const MAX_ALIASES: i64 = 64;
+
 pub(in crate::v3) async fn read(
     State(app): State<Application>,
     path: Option<Path<String>>,
@@ -37,7 +40,7 @@ pub(in crate::v3) async fn read(
     let mut rows = tx
         .query(
             "SELECT title FROM movie_alternative_titles WHERE metadata_id=? ORDER BY title LIMIT ?",
-            libsql::params![metadata, MAX_ITEMS + 1],
+            libsql::params![metadata, MAX_ALIASES + 1],
         )
         .await?;
     let mut titles = vec![];
@@ -45,7 +48,7 @@ pub(in crate::v3) async fn read(
     let mut scanned = 0;
     while let Some(row) = rows.next().await? {
         scanned += 1;
-        if scanned > MAX_ITEMS {
+        if scanned > MAX_ALIASES {
             return Err(unavailable());
         }
         let title: String = row.get(0)?;

@@ -99,7 +99,7 @@ async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Out
     let outcome = async {
         let Some(row) = tx
             .query(
-                "SELECT m.monitored,EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1) FROM collection_search_requests r JOIN movies m ON m.id=r.movie_id JOIN movie_metadata d ON d.id=m.metadata_id WHERE r.movie_id=? AND r.status='pending'",
+                "SELECT m.monitored,EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1) OR EXISTS(SELECT 1 FROM import_list_exclusions x WHERE x.media_type='movies' AND x.external_id=d.tmdb_id) FROM collection_search_requests r JOIN movies m ON m.id=r.movie_id JOIN movie_metadata d ON d.id=m.metadata_id WHERE r.movie_id=? AND r.status='pending'",
                 [movie_id],
             )
             .await?

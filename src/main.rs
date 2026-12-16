@@ -292,7 +292,8 @@ async fn run() -> Result<(), ProcessFailure> {
         .apply_with_identity(app, bound, state.db.clone())
         .await
         .map_err(|e| ProcessFailure::at("identity", e))?
-        .layer(axum::Extension(control));
+        .layer(axum::Extension(control))
+        .layer(axum::Extension(state.metadata.clone()));
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;

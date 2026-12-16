@@ -1,0 +1,97 @@
+//! Read-only native parser diagnostics, without filesystem access or remote lookup.
+use super::*;
+use crate::qualities;
+use crate::search::parser::{Numbering, ParsedRelease};
+
+pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value> {
+    let mut result = json!({"title":title});
+    if app.is_tv() {
+        let matched = crate::parse::tv_diagnostic(app.db.clone(), title.clone())
+            .await
+            .map_err(Failure)?;
+        if let Some(parsed) = matched.parsed {
+            let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
+            quality_info(app, &parsed, &mut info).await?;
+            match parsed.numbering {
+                Some(Numbering::Episodes { season, episodes }) => {
+                    info["seasonNumber"] = json!(wire_id(season)?);
+                    info["seasonNumbers"] = json!([wire_id(season)?]);
+                    info["episodeNumbers"] = json!(
+                        episodes
+                            .iter()
+                            .copied()
+                            .map(wire_id)
+                            .collect::<Result<Vec<_>>>()?
+                    );
+                    info["releaseType"] = json!(if episodes.len() > 1 {
+                        "multiEpisode"
+                    } else {
+                        "singleEpisode"
+                    });
+                    info["fullSeason"] = json!(false);
+                }
+                Some(Numbering::Season { season }) => {
+                    info["seasonNumber"] = json!(wire_id(season)?);
+                    info["seasonNumbers"] = json!([wire_id(season)?]);
+                    info["fullSeason"] = json!(true);
+                    info["releaseType"] = json!("seasonPack");
+                }
+                Some(Numbering::Daily { date }) => {
+                    info["airDate"] = json!(date);
+                    info["isDaily"] = json!(true);
+                }
+                Some(Numbering::Absolute { episode }) => {
+                    info["absoluteEpisodeNumbers"] = json!([wire_id(episode)?]);
+                    info["isAbsoluteNumbering"] = json!(true);
+                }
+                None => {}
+            }
+            result["parsedEpisodeInfo"] = info;
+        }
+        if let Some(series) = matched.series {
+            let id = wire_id(series.id)?;
+            result["series"] = json!({"id":id,"title":series.title});
+            let mut episodes = vec![];
+            for e in matched.episodes {
+                episodes.push(json!({"id":wire_id(e.id)?,"seriesId":id,"seasonNumber":wire_id(e.season)?,"episodeNumber":wire_id(e.number)?}));
+            }
+            result["episodes"] = json!(episodes);
+        }
+    } else {
+        let matched = crate::parse::movie_diagnostic(app.db.clone(), title.clone())
+            .await
+            .map_err(Failure)?;
+        if let Some(parsed) = matched.parsed {
+            let mut info = json!({"releaseTitle":title,"movieTitle":parsed.title,"movieTitles":[parsed.title],"primaryMovieTitle":parsed.title,"year":parsed.year,"edition":parsed.edition});
+            quality_info(app, &parsed, &mut info).await?;
+            result["parsedMovieInfo"] = info;
+        }
+        if let Some(movie) = matched.movie {
+            result["movie"] =
+                json!({"id":wire_id(movie.id)?,"title":movie.title,"year":movie.year});
+        }
+    }
+    Ok(result)
+}
+
+async fn quality_info(app: &Application, parsed: &ParsedRelease, info: &mut Value) -> Result<()> {
+    let Some(name) = &parsed.quality_name else {
+        return Ok(());
+    };
+    let c = app.db.connect().await?;
+    let catalog = qualities::fetch(&c, app.media(), false)
+        .await
+        .map_err(|_| unavailable())?;
+    if let Some(definition) = catalog
+        .iter()
+        .find(|entry| entry.quality.name.eq_ignore_ascii_case(name))
+    {
+        let mut model = json!({"quality":definition.quality});
+        if let Some(rev) = &parsed.revision {
+            model["revision"] =
+                json!({"version":rev.version,"real":rev.real,"isRepack":rev.is_repack});
+        }
+        info["quality"] = model;
+    }
+    Ok(())
+}

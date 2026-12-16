@@ -1670,7 +1670,56 @@ async fn editor(
         .collect();
     Ok(Json(persist(&ctx, items).await?))
 }
+pub(crate) async fn edit_memberships(
+    db: Arc<Database>,
+    domain: Domain,
+    ids: Vec<i64>,
+    patch: Patch,
+) -> Result<Vec<LibraryItem>> {
+    let updates = ids
+        .into_iter()
+        .map(|id| Update {
+            id,
+            patch: patch.clone(),
+        })
+        .collect();
+    persist(&Context { db, domain }, updates).await
+}
+pub(crate) async fn edit_tv_monitoring(
+    db: Arc<Database>,
+    edits: Vec<(i64, Patch)>,
+    preset: Option<EpisodeMonitor>,
+) -> Result<()> {
+    let updates = edits
+        .into_iter()
+        .map(|(id, mut patch)| {
+            if patch.seasons.is_none() {
+                patch.episode_monitor = preset;
+            }
+            Update { id, patch }
+        })
+        .collect();
+    persist_with_season_pass(
+        &Context {
+            db,
+            domain: Domain::Tv,
+        },
+        updates,
+        preset,
+    )
+    .await
+    .map(|_| ())
+}
+
 async fn persist(ctx: &Context, items: Vec<Update>) -> Result<Vec<LibraryItem>> {
+    persist_with_season_pass(ctx, items, None).await
+}
+
+async fn persist_with_season_pass(
+    ctx: &Context,
+    items: Vec<Update>,
+    preset: Option<EpisodeMonitor>,
+) -> Result<Vec<LibraryItem>> {
     let selected = ids(items.iter().map(|i| i.id).collect())?;
     for i in &items {
         patch_fields(ctx.domain, &i.patch)?;
@@ -1692,6 +1741,10 @@ async fn persist(ctx: &Context, items: Vec<Update>) -> Result<Vec<LibraryItem>> 
             }
             drop(rows);
             patch(&tx, ctx.domain, item.id, &item.patch, false).await?;
+            // V3 season passes validate and apply explicit seasons before the episode preset.
+            if let Some(mode) = preset.filter(|_| item.patch.seasons.is_some()) {
+                apply_episode_monitor(&tx, item.id, mode).await?;
+            }
             // An explicit tag assignment in the same request is the user's decision for that request.
             if !changed(&item.patch.tags) {
                 crate::autotagging::apply_item(&tx, ctx.domain, item.id)
@@ -1762,18 +1815,57 @@ async fn create(
     b: std::result::Result<Json<Create>, JsonRejection>,
 ) -> Result<(StatusCode, Json<LibraryItem>)> {
     no_query(query)?;
-    let mut req = body(b)?;
-    let d = ctx.domain;
-    let path = validate_create(d, &req)?;
-    let c = ctx.db.connect().await?;
+    let item = add_membership(&ctx.db, ctx.domain, body(b)?, i64::MAX).await?;
+    Ok((StatusCode::CREATED, Json(item)))
+}
+
+pub(crate) async fn add_membership(
+    db: &Database,
+    d: Domain,
+    req: Create,
+    max_id: i64,
+) -> Result<LibraryItem> {
+    add_memberships(db, d, vec![req], max_id)
+        .await?
+        .pop()
+        .ok_or_else(missing)
+}
+
+/// Admit a bounded set of declared library memberships in one transaction.
+/// No source files are transferred or provider requests made.
+pub(crate) async fn add_memberships(
+    db: &Database,
+    d: Domain,
+    requests: Vec<Create>,
+    max_id: i64,
+) -> Result<Vec<LibraryItem>> {
+    if requests.is_empty() || requests.len() > MAX_IDS {
+        return Err(bad("Invalid membership batch size"));
+    }
+    let paths = requests
+        .iter()
+        .map(|req| validate_create(d, req))
+        .collect::<Result<Vec<_>>>()?;
+    let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let outcome = create_record(&tx, d, &mut req, &path).await;
+    let outcome: Result<Vec<LibraryItem>> = async {
+        let mut items = Vec::with_capacity(requests.len());
+        for (mut req, path) in requests.into_iter().zip(paths) {
+            let item = create_record(&tx, d, &mut req, &path).await?;
+            if item.id > max_id {
+                return Err(conflict());
+            }
+            items.push(item);
+        }
+        Ok(items)
+    }
+    .await;
     match outcome {
         Ok(item) => {
             tx.commit().await?;
-            Ok((StatusCode::CREATED, Json(item)))
+            Ok(item)
         }
         Err(e) => {
             tx.rollback().await?;
@@ -2203,6 +2295,7 @@ async fn selected(
         None,
         collection_enable,
         destination,
+        None,
     )
     .await
     .map(|item| (StatusCode::CREATED, Json(item)))
@@ -2255,6 +2348,7 @@ pub async fn add_from_catalog(
         list,
         None,
         None,
+        None,
     )
     .await
     .map_err(AddFailure::from)
@@ -2268,6 +2362,39 @@ impl From<Response> for AddFailure {
         }
     }
 }
+/// Facts supplied by a catalog client are assertions, never authority for the
+/// fetched record. Keep both provider and generated IDs representable by the client.
+pub(crate) struct CatalogSelection {
+    pub title: Option<String>,
+    pub year: Option<i64>,
+    pub imdb_id: Option<String>,
+    pub max_id: i64,
+}
+
+pub(crate) async fn add_selected(
+    db: &Arc<Database>,
+    client: &crate::metadata::MetadataClient,
+    domain: Domain,
+    external_id: i64,
+    path: String,
+    settings: Patch,
+    selection: CatalogSelection,
+) -> LookupHttp<LibraryItem> {
+    add_inner(
+        db,
+        client,
+        domain,
+        external_id,
+        path,
+        settings,
+        None,
+        None,
+        None,
+        Some(selection),
+    )
+    .await
+}
+
 async fn add_inner(
     db: &Arc<Database>,
     client: &crate::metadata::MetadataClient,
@@ -2278,6 +2405,7 @@ async fn add_inner(
     list: Option<&ListAdd>,
     collection_enable: Option<Option<i64>>,
     destination: Option<(i64, bool)>,
+    selection: Option<CatalogSelection>,
 ) -> LookupHttp<LibraryItem> {
     if !(1..=9007199254740991).contains(&external_id) {
         return Err(bad("Invalid selected metadata identity").into_response());
@@ -2357,6 +2485,25 @@ async fn add_inner(
             movie_facts = Some(detail);
         }
     }
+    if let Some(expected) = &selection {
+        let imdb = tv_facts
+            .as_ref()
+            .and_then(|series| series.imdb_id.as_ref())
+            .or(req.imdb_id.as_ref());
+        if external_id > expected.max_id
+            || expected
+                .title
+                .as_ref()
+                .is_some_and(|title| Some(title) != req.title.as_ref())
+            || expected.year.is_some_and(|year| Some(year) != req.year)
+            || expected.imdb_id.as_ref().is_some_and(|id| Some(id) != imdb)
+            || episodes
+                .iter()
+                .any(|episode| episode.tvdb_id > expected.max_id)
+        {
+            return Err(conflict().into_response());
+        }
+    }
     validate_create(domain, &req).map_err(IntoResponse::into_response)?;
     let c = db
         .connect()
@@ -2399,6 +2546,12 @@ async fn add_inner(
             }
         }
         let item = create_record(&tx, domain, &mut req, &path).await?;
+        if selection
+            .as_ref()
+            .is_some_and(|expected| item.id > expected.max_id)
+        {
+            return Err(conflict());
+        }
         if let Some(list) = list {
             crate::import_lists::record_addition(&tx, domain, item.id, external_id, list).await?;
         }
@@ -2482,6 +2635,9 @@ async fn add_inner(
         for episode in episodes {
             let monitored=monitoring.get(&episode.season).ok_or_else(||bad("Episode season is absent from selected catalog"))?;
             tx.execute("INSERT INTO episodes(series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type]).await?;
+            if selection.as_ref().is_some_and(|expected| tx.last_insert_rowid() > expected.max_id) {
+                return Err(conflict());
+            }
         }
         if let Some(mode) = preset {
             apply_episode_monitor(&tx,item.id,mode).await?;

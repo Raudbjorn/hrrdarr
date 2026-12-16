@@ -1,0 +1,100 @@
+use super::*;
+
+#[tokio::test]
+async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring_files()
+-> Result<(), Error> {
+    let dir = Sandbox(std::env::temp_dir().join(format!("v3-preview-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&dir.0)?;
+    let db = Arc::new(Database::open_local(dir.0.join("db")).await?);
+    db.connect().await?.execute_batch("
+    INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/Harbor');
+    INSERT INTO seasons(series_id,number) VALUES(1,1);
+    INSERT INTO episodes(id,series_id,season,number,title) VALUES(2,1,1,2,'Pilot');
+    INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(7,101,'Harbor',1982),(8,102,'Harbor',2011);
+    INSERT INTO movies(id,metadata_id,path) VALUES(1,7,'/movies/Harbor'),(2,8,'/movies/Harbor2');
+    ").await?;
+    let router = Router::new()
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db, MediaDomain::Movies));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let tv = format!("http://{}/sonarr/api/v3/manualimport", socket.local_addr()?);
+    let movies = tv.replace("sonarr", "radarr");
+    let _server = Listener(tokio::spawn(async move {
+        axum::serve(socket, router).await.unwrap();
+    }));
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()?;
+    let _guard = ROOT_FIXTURES.lock().await;
+    for (endpoint, name, kind) in [
+        (&tv, "Harbor.S01E02.1080p.WEB-DL.mkv", "series"),
+        (&movies, "Harbor.1982.1080p.Bluray.mkv", "movie"),
+    ] {
+        let folder = dir.0.join(kind);
+        std::fs::create_dir(&folder)?;
+        let path = folder.join(name);
+        std::fs::write(&path, b"unchanged")?;
+        std::fs::write(folder.join("unknown.mkv"), b"unknown")?;
+        let mut listing = reqwest::Url::parse(endpoint)?;
+        listing
+            .query_pairs_mut()
+            .append_pair("folder", folder.to_str().unwrap());
+        response(&http, &format!("{endpoint}?filterExistingFiles=true"), 400).await;
+        let candidates = response(&http, listing.as_str(), 200).await;
+        assert_eq!(candidates[0][kind]["id"], 1);
+        assert_eq!(candidates[0]["size"], 9);
+        assert_eq!(candidates[1]["rejections"][0]["type"], "permanent");
+        // A snapshot ID cannot silently select a second file, and a preview
+        // cannot be promoted into an import by adding an execution option.
+        write(
+            http.post(endpoint),
+            json!([{"id":candidates[1]["id"],"path":path}]),
+            400,
+        )
+        .await;
+        write(
+            http.post(endpoint),
+            json!([{"path":path,"importMode":"move"}]),
+            400,
+        )
+        .await;
+        let recheck = json!([{"id":candidates[0]["id"],"path":path}]);
+        assert_eq!(
+            write(http.post(endpoint), recheck.clone(), 200).await,
+            json!([candidates[0]])
+        );
+        assert_eq!(std::fs::read(&path)?, b"unchanged");
+        // A recursive preview can select both a parent and a child file without selecting siblings.
+        let nested = folder.join("sub").join(name);
+        std::fs::create_dir(folder.join("sub"))?;
+        std::fs::write(&nested, b"nested")?;
+        let all = response(&http, listing.as_str(), 200).await;
+        let selected = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["name"] == name)
+            .map(|row| json!({"path":row["path"],"id":row["id"]}))
+            .collect::<Vec<_>>();
+        assert_eq!(selected.len(), 2);
+        let batch = write(http.post(endpoint), json!(selected), 200).await;
+        assert_eq!(batch.as_array().unwrap().len(), 2);
+        for item in &selected {
+            assert!(
+                batch
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["path"] == item["path"] && r["id"] == item["id"])
+            );
+        }
+        write(http.post(endpoint), json!([selected[0], selected[0]]), 400).await;
+        std::fs::remove_file(nested)?;
+        write(http.post(endpoint), json!(selected), 404).await;
+        // Reprocessing must observe a disappeared file, even with its old preview ID.
+        std::fs::remove_file(&path)?;
+        write(http.post(endpoint), recheck, 404).await;
+    }
+    Ok(())
+}

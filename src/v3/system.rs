@@ -124,7 +124,7 @@ pub(super) async fn disks(State(app): State<Application>) -> Result {
         "id":0,"path":disk.path,"label":null,"freeSpace":disk.free,"totalSpace":disk.total,
     })).collect())))
 }
-fn root_item(root: RootFolder) -> Result<Value> {
+pub(super) fn root_item(root: RootFolder) -> Result<Value> {
     let accessible = root
         .accessible
         .ok_or(Failure(StatusCode::SERVICE_UNAVAILABLE))?;

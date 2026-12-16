@@ -465,9 +465,9 @@ pub(crate) async fn observed_roots(
         State(db),
         Extension(media),
         Ok(Query(RootQuery {
+            path: None,
             limit: 100,
             offset: 0,
-            path: None,
         })),
     )
     .await
@@ -485,6 +485,14 @@ async fn create(
 ) -> Result<(StatusCode, Json<RootFolder>)> {
     q.map_err(|_| bad())?;
     let input = input.map_err(|_| bad())?.0;
+    insert(&db, media, input, i64::MAX).await
+}
+async fn insert(
+    db: &Database,
+    media: MediaDomain,
+    input: RootInput,
+    maximum_id: i64,
+) -> Result<(StatusCode, Json<RootFolder>)> {
     let path = crate::library::normalized_path(&input.path).ok_or_else(bad)?;
     let mut roots = observe(
         vec![RootFolder::unknown(
@@ -493,7 +501,7 @@ async fn create(
             path.clone(),
             RootObservationStatus::Busy,
         )],
-        mapped(&db, media).await?,
+        mapped(db, media).await?,
         true,
     )
     .await?;
@@ -517,6 +525,10 @@ async fn create(
         return Err(Error(StatusCode::CONFLICT, "root_exists"));
     }
     root.id = tx.last_insert_rowid();
+    if root.id > maximum_id {
+        tx.rollback().await?;
+        return Err(Error(StatusCode::CONFLICT, "root_id_exhausted"));
+    }
     let response = match bounded(root) {
         Ok(response) => response,
         Err(error) => {
@@ -528,6 +540,31 @@ async fn create(
     crate::health::library_roots_changed(&tx).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, response))
+}
+pub(crate) async fn add_for_client(
+    db: &Database,
+    media: MediaDomain,
+    input: RootInput,
+) -> std::result::Result<RootFolder, StatusCode> {
+    insert(db, media, input, i64::from(i32::MAX))
+        .await
+        .map(|(_, Json(root))| root)
+        .map_err(|e| e.0)
+}
+pub(crate) async fn remove_for_client(
+    db: Arc<Database>,
+    media: MediaDomain,
+    key: i32,
+) -> std::result::Result<(), StatusCode> {
+    delete(
+        State(db),
+        Extension(media),
+        Path(key.to_string()),
+        Ok(Query(EmptyQuery {})),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.0)
 }
 async fn delete(
     State(db): State<Arc<Database>>,

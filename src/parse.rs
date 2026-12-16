@@ -271,6 +271,25 @@ async fn parse_movies(
     }))
 }
 
+pub(crate) async fn tv_diagnostic(
+    db: Arc<Database>,
+    title: String,
+) -> std::result::Result<TvParseResult, StatusCode> {
+    parse_tv(State(Context { db }), Ok(Query(ParseQuery { title })))
+        .await
+        .map(|Json(v)| v)
+        .map_err(|e| e.0)
+}
+pub(crate) async fn movie_diagnostic(
+    db: Arc<Database>,
+    title: String,
+) -> std::result::Result<MovieParseResult, StatusCode> {
+    parse_movies(State(Context { db }), Ok(Query(ParseQuery { title })))
+        .await
+        .map(|Json(v)| v)
+        .map_err(|e| e.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

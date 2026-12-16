@@ -218,3 +218,33 @@ async fn detail(
     .await
     .map_err(|_| storage())?
 }
+
+/// A V3 list cannot advertise a partial cast as complete.
+pub(crate) async fn read_for_client(
+    db: Arc<Database>,
+    id: Option<i64>,
+    movie_id: Option<i64>,
+    metadata_id: Option<i64>,
+) -> std::result::Result<Vec<Credit>, StatusCode> {
+    if let Some(id) = id {
+        return detail(State(db), Ok(Path(id)))
+            .await
+            .map(|Json(item)| vec![item])
+            .map_err(|e| e.0);
+    }
+    let Json(page) = list(
+        State(db),
+        Ok(Query(CreditQuery {
+            movie_id,
+            metadata_id,
+            limit: Some(MAX_LIMIT),
+            offset: None,
+        })),
+    )
+    .await
+    .map_err(|e| e.0)?;
+    if page.total != page.items.len() as i64 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(page.items)
+}
