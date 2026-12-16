@@ -1,5 +1,5 @@
 //! Only native, singleton RSS releases with no client attempt can be
-//! cancelled here. A client observation has a distinct, read-only ID.
+//! cancelled or explicitly requested here. A client observation has a distinct, read-only ID.
 use super::*;
 use axum::extract::Path;
 use libsql::{Connection, params};
@@ -77,6 +77,11 @@ pub(super) async fn bulk(
     query: Filters,
     input: std::result::Result<Json<removals::Batch>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode> {
+    cancel(&app, query, batch_ids(input)?).await
+}
+fn batch_ids(
+    input: std::result::Result<Json<removals::Batch>, axum::extract::rejection::JsonRejection>,
+) -> Result<Vec<i32>> {
     let Json(batch) = input.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             Failure(e.status())
@@ -84,7 +89,7 @@ pub(super) async fn bulk(
             bad()
         }
     })?;
-    cancel(&app, query, batch.ids).await
+    Ok(batch.ids)
 }
 async fn cancel(app: &Application, query: Filters, requested: Vec<i32>) -> Result<StatusCode> {
     let mut args = Args::new(query)?;
@@ -98,6 +103,34 @@ async fn cancel(app: &Application, query: Filters, requested: Vec<i32>) -> Resul
         }
     }
     args.finish()?;
+    act(app, requested, Action::Cancel).await
+}
+
+pub(super) async fn grab_one(
+    State(app): State<Application>,
+    Path(raw): Path<String>,
+    query: Filters,
+) -> Result<StatusCode> {
+    Args::new(query)?.finish()?;
+    act(&app, vec![parse_id(&raw)?], Action::Grab).await
+}
+
+pub(super) async fn grab_bulk(
+    State(app): State<Application>,
+    query: Filters,
+    input: std::result::Result<Json<removals::Batch>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode> {
+    Args::new(query)?.finish()?;
+    act(&app, batch_ids(input)?, Action::Grab).await
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Cancel,
+    Grab,
+}
+
+async fn act(app: &Application, requested: Vec<i32>, action: Action) -> Result<StatusCode> {
     if requested.is_empty()
         || requested.len() > 100
         || requested.iter().any(|id| *id <= 0)
@@ -115,9 +148,12 @@ async fn cancel(app: &Application, query: Filters, requested: Vec<i32>) -> Resul
         while let Some(row)=rows.next().await? {keys.insert(row.get::<String>(0)?);}
         drop(rows);
         if keys.len()!=requested.len(){return Err(missing());}
-        for row in load(&tx,app,true).await? {
+        for row in load(&tx,app,matches!(action,Action::Cancel)).await? {
             if keys.remove(&row.key) && !row.cancelled {
-                crate::commands::rss::cancel_pending_in_transaction(&tx,row.id,app.domain).await.map_err(|e|Failure(e.0))?;
+                match action {
+                    Action::Cancel => crate::commands::rss::cancel_pending_in_transaction(&tx,row.id,app.domain).await,
+                    Action::Grab => crate::commands::rss::grab::request(&tx,row.id,app.domain).await,
+                }.map_err(|e|Failure(e.0))?;
             }
         }
         if !keys.is_empty(){return Err(Failure(StatusCode::CONFLICT));}

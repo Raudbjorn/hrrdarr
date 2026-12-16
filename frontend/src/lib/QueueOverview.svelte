@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PendingReleases from './PendingReleases.svelte';
   import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
@@ -144,6 +145,8 @@
       <span>Clients {offset + 1}–{Math.min(total, offset + limit)} of {total}</span>
       <button disabled={busy || offset + limit >= total} onclick={() => page(offset + limit)}>Next queue clients</button></footer>
   {/if}
+  {#if !media || media === 'tv'}<PendingReleases domain="tv" {term} />{/if}
+  {#if !media || media === 'movies'}<PendingReleases domain="movies" {term} />{/if}
 </section>
 
 <style>

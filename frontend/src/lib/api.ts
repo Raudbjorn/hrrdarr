@@ -481,6 +481,16 @@ export const listRssCommands = (domain:MediaDomain, offset=0) => request<ApiPage
 export const createRssCommand = (input:RssInput) => validRssTarget(input.target)?request<RssCommand>('/api/v1/rss/commands',input,'POST',true):invalidProvider<RssCommand>();
 export const cancelRssCommand = (id:string) => validOperation(id)?request<RssCommand>(`/api/v1/rss/commands/${id}/cancel`,undefined,'POST',true):invalidProvider<RssCommand>();
 export const listRssCandidates = (domain:MediaDomain,offset=0) => request<ApiPage<RssCandidate>>(`/api/v1/rss/candidates?media_type=${domain}&limit=25&offset=${offset}`,undefined,undefined,true);
+export const pendingQueue = (domain: MediaDomain, offset: number) =>
+  request<ApiPage<RssCandidate>>(`/api/v1/rss/candidates?media_type=${domain}&status=pending&limit=25&offset=${offset}`, undefined, undefined, true);
+export function grabPending(domain: MediaDomain, ids: string[]): Promise<Result<number>> {
+  if (!ids.length || ids.length > 100 || new Set(ids).size !== ids.length || !ids.every(validOperation)) {
+    return Promise.resolve({ok:false, error:'Choose distinct pending releases.'});
+  }
+  const base = `/api/v1/${domain}/queue/grab`;
+  return ids.length === 1 ? request<number>(`${base}/${ids[0]}`, undefined, 'POST', true)
+    : request<number>(`${base}/bulk`, {ids}, 'POST', true);
+}
 export const getRssCandidate = (id:string) => validOperation(id) ? request<RssCandidate>(`/api/v1/rss/candidates/${id}`,undefined,undefined,true) : invalidProvider<RssCandidate>();
 export const getDownloadProcessing = (id:string) => validOperation(id) ? request<DownloadProcessing>(`/api/v1/download-processing/${id}`,undefined,undefined,true) : invalidProvider<DownloadProcessing>();
 export const listRssSchedules = () => request<RssSchedule[]>('/api/v1/rss/schedules',undefined,undefined,true);

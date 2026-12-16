@@ -325,6 +325,14 @@ async fn full_history_converts_populated_state_without_touching_the_source() -> 
     let c = raw.connect()?;
     populate_library(&c, 76).await?;
     populate_providers(&c, 76).await?;
+    let command = rss_tests::command(
+        &c,
+        "00000000-0000-4000-8000-0000000000c1",
+        "00000000-0000-4000-8000-0000000000c2",
+        "tv",
+    )
+    .await?;
+    let candidate = rss_tests::candidate(&c, &command, "tv", Some(29), true).await?;
     populate_notifications(&c).await?;
     assert_eq!(
         count(
@@ -444,6 +452,13 @@ async fn full_history_converts_populated_state_without_touching_the_source() -> 
         )
         .await?,
         0
+    );
+
+    // Conversion must preserve the candidate without inventing an operator grab.
+    assert_eq!(
+        c.query("SELECT count(*) FROM rss_candidates WHERE id=? AND series_id=1 AND status='pending' AND queue_grab_requested=0", [candidate])
+            .await?.next().await?.unwrap().get::<i64>(0)?,
+        1
     );
 
     // Notifications: the fixture now includes two separate terminal system events; pending

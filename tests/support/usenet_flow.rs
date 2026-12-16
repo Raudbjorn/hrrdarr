@@ -45,6 +45,7 @@ struct Remote {
     pending_visibility: AtomicBool,
     next_id: AtomicU32,
     fail_original: AtomicBool,
+    recent_release: AtomicBool,
 }
 fn caps() -> &'static str {
     r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#
@@ -159,7 +160,12 @@ async fn remote(
             let (title, category, id) = if tv { (title(true), 5030, 1) } else { (title(false), 2030, 2) };
             let link = format!("{}/getnzb/{id}.nzb?apikey=PRIVATE_RSS_LOCATOR", s.origin.lock().unwrap());
             let link = link.replace('&', "&amp;");
-            let feed=format!(r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>{title}</title><guid isPermaLink="false">PRIVATE_RSS_GUID-{id}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{link}</link><enclosure url="{link}" length="1073741824" type="application/x-nzb"/><newznab:attr name="category" value="{category}"/><newznab:attr name="size" value="1073741824"/></item></channel></rss>"#);
+            let published = if s.recent_release.load(Ordering::SeqCst) {
+                (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc2822()
+            } else {
+                "Mon, 01 Jan 2024 12:00:00 +0000".to_owned()
+            };
+            let feed=format!(r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>{title}</title><guid isPermaLink="false">PRIVATE_RSS_GUID-{id}</guid><pubDate>{published}</pubDate><link>{link}</link><enclosure url="{link}" length="1073741824" type="application/x-nzb"/><newznab:attr name="category" value="{category}"/><newznab:attr name="size" value="1073741824"/></item></channel></rss>"#);
             if s.fail_original.load(Ordering::SeqCst) && !s.history.lock().unwrap().is_empty() {
                 let item=feed.split_once("<item>").unwrap().1.split_once("</item>").unwrap().0;
                 // Separate the alternative from WEB-DL so it remains an eligible quality.

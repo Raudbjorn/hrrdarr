@@ -307,6 +307,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "episodes" | "movies" => &["native_last_search_at"],
             // 0113 cannot infer a historical movie certification.
             "movie_metadata" => &["certification"],
+            // 0132 requires explicit consent to bypass a pending delay.
+            "rss_candidates" => &["queue_grab_requested"],
             "search_commands" => &["dispatch_completed_at"],
             "file_deletions" | "upgrade_recycles" => &["recovery_attempts", "recovery_next_at"],
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],

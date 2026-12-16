@@ -1,4 +1,6 @@
 //! Durable RSS decisions and guarded qBittorrent submission receipts.
+#[path = "rss_grab.rs"]
+pub(crate) mod grab;
 #[path = "rss_pending.rs"]
 mod pending;
 #[path = "release_push.rs"]
@@ -150,6 +152,7 @@ pub struct RssCommand {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct RssCandidate {
+    pub queue_grab_requested: bool,
     pub client_attempts: Vec<ClientAttempt>,
     pub origin: super::search::CandidateOrigin,
     pub id: Uuid,
@@ -287,6 +290,7 @@ pub(super) async fn valid_target(
 }
 pub(super) fn router(db: Arc<Database>) -> Router {
     Router::new()
+        .merge(grab::routes())
         .route("/api/v1/rss/commands", get(list).post(create))
         .route("/api/v1/rss/commands/{id}", get(detail).delete(delete))
         .route("/api/v1/rss/commands/{id}/cancel", post(cancel))
@@ -834,11 +838,12 @@ pub(super) async fn client_attempts(c: &Connection, id: Uuid) -> Result<Vec<Clie
     Ok(result)
 }
 async fn candidate(c: &Connection, id: Uuid) -> Result<CandidateWork> {
-    let row=c.query("SELECT command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,title,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,error_code,private_payload,submission_identity_json,selection_kind FROM rss_candidates WHERE id=?",[id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"rss_candidate_not_found"))?;
+    let row=c.query("SELECT command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,title,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,error_code,private_payload,submission_identity_json,selection_kind,queue_grab_requested FROM rss_candidates WHERE id=?",[id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"rss_candidate_not_found"))?;
     let source = target_row(&row, 1, 18)?;
     let series: Option<i64> = row.get(7)?;
     let movie: Option<i64> = row.get(8)?;
     let mut public = RssCandidate {
+        queue_grab_requested: row.get(19)?,
         client_attempts: client_attempts(c, id).await?,
         origin: super::search::origin(c, id).await?,
         id,
@@ -1000,7 +1005,7 @@ async fn settle_local(
         candidate_state(c, expected.id, "rejected", Some("provider_changed"), None).await?;
         return Ok(None);
     }
-    let decision = pending::evaluate(
+    let mut decision = pending::evaluate(
         c,
         client,
         current.public.source.media_type,
@@ -1011,6 +1016,7 @@ async fn settle_local(
         operation,
     )
     .await?;
+    grab::apply(&current.public, &mut decision);
     if !singleton(&decision.target) || matches!(decision.disposition, Disposition::Reject) {
         let reasons = if singleton(&decision.target) {
             decision.reasons

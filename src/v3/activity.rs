@@ -6,12 +6,14 @@ mod receipts;
 mod removals;
 mod schedule;
 
-pub(super) const WRITES: [(&str, &str); 5] = [
+pub(super) const WRITES: [(&str, &str); 7] = [
     ("DELETE", "/api/v3/blocklist/{id}"),
     ("DELETE", "/api/v3/blocklist/bulk"),
     ("POST", "/api/v3/history/failed/{id}"),
     ("DELETE", "/api/v3/queue/{id}"),
     ("DELETE", "/api/v3/queue/bulk"),
+    ("POST", "/api/v3/queue/grab/{id}"),
+    ("POST", "/api/v3/queue/grab/bulk"),
 ];
 // Each of these handlers parses and rejects unknown query parameters itself.
 pub(super) fn accepts_query(path: &str) -> bool {
@@ -54,6 +56,12 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
         (
             WRITES[4].1,
             axum::routing::delete(pending::bulk).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        ),
+        (WRITES[5].1, axum::routing::post(pending::grab_one)),
+        (
+            WRITES[6].1,
+            axum::routing::post(pending::grab_bulk)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
         ),
         ("/api/v3/queue/details", get(queue)),
         ("/api/v3/queue/status", get(queue)),
