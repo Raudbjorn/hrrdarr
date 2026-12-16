@@ -2,6 +2,14 @@
 
 This native consumer refreshes the catalog facts currently supported by `MetadataClient` for one existing TV series or movie. It uses the same locally owned worker as download polling, with no second queue runtime. It does not perform a disk scan, import, search, grab, or remote mutation.
 
+## Library schedules
+
+The worker checks each library separately. TV refresh runs every 12 hours and movie refresh every 24 hours. The first interval starts at migration 0138. A late worker runs one pass, then schedules the next interval from completion. A targeted refresh leaves the schedule intact.
+
+Each pass records the largest existing library ID and advances in ID order, admitting at most one active refresh per domain. A restart resumes at the saved cursor. A missing or invalid catalog ID counts as skipped. When the active command pool is full, the worker waits for capacity without advancing that target. Items added above the recorded maximum wait for the next pass.
+
+`GET /api/v1/metadata-refresh/schedules` returns both schedules, including the current run ID, timing, last outcome and progress. Each V3 mount lists its own task. Use **Cancel library refresh** on a library detail page or `POST /api/v1/metadata-refresh/schedules/{run_id}/cancel`. A stale run ID returns 404. Cancellation preserves completed changes and any active refresh shared with a separate request.
+
 ## API
 
 All routes below start with `/api/v1/metadata-refresh/commands` and use the generated Rust DTOs.
@@ -24,7 +32,7 @@ Validation fails with 400; missing command UUIDs with 404; active deletion, chan
 
 ## Execution and reconciliation
 
-One shared worker chooses across the three concrete command tables by priority descending, then creation time and UUID ascending. Claims increment attempts exactly once. It fetches validated catalog detail through the same metadata client used by lookup, sharing service admission lanes and cooldowns. No database transaction spans HTTP. The worker has a 45-second step deadline; the existing HTTP transport bounds its own operation and response. Cancellation is checked every 250 milliseconds while the read is pending.
+One shared worker chooses across the command tables by priority descending, then creation time and UUID ascending. Claims increment attempts exactly once. It fetches validated catalog detail through the same metadata client used by lookup, sharing service admission lanes and cooldowns. No database transaction spans HTTP. The worker has a 45-second step deadline; the existing HTTP transport bounds its own operation and response. Cancellation is checked every 250 milliseconds while the read is pending.
 
 The final immediate transaction rechecks running status and the captured identity, reconciles metadata, and marks the command succeeded together. The writer preserves existing local IDs, monitoring, paths, profiles, settings and file associations. It updates supported catalog and episode facts and adds unambiguous new seasons/episodes. Ambiguous renumbering, removed existing episodes or identity conflicts fail the whole reconciliation instead of deleting or reassigning existing library records. Current graph state is read after HTTP, so concurrent local policy edits are preserved.
 

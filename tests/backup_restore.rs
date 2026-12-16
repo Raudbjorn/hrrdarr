@@ -1878,6 +1878,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "library_refresh_schedules" => "DROP TRIGGER library_refresh_settle;
+                DROP TRIGGER library_refresh_owner;
+                DROP TABLE library_refresh_children;
+                DROP TABLE library_refresh_schedules;",
             "tv_search_groups" => "DROP TRIGGER tv_search_member_status;
                 DROP TRIGGER tv_search_member_removed;
                 DROP TABLE tv_search_members;

@@ -122,11 +122,14 @@ fn row(r: libsql::Row) -> Result<MetadataCommand> {
     })
 }
 pub(crate) async fn scoped_commands(c: &Connection, media: &str) -> Result<Vec<MetadataCommand>> {
+    // V3 exposes the pass as one task. Its private children would exhaust the bounded command list.
     let mut rows = c
         .query(
             &format!(
                 "SELECT {COLUMNS} FROM metadata_refresh_commands
-                  WHERE media_type=? ORDER BY created_at DESC,id LIMIT ?"
+                  WHERE media_type=?
+                    AND NOT EXISTS(SELECT 1 FROM library_refresh_children WHERE command_id=metadata_refresh_commands.id)
+                  ORDER BY created_at DESC,id LIMIT ?"
             ),
             params![media, MAX_COMMANDS + 1],
         )
@@ -173,6 +176,11 @@ fn capture_error(error: refresh::Error) -> Error {
 }
 pub(super) fn router(db: Arc<Database>) -> Router {
     Router::new()
+        .route("/api/v1/metadata-refresh/schedules", get(schedules))
+        .route(
+            "/api/v1/metadata-refresh/schedules/{id}/cancel",
+            post(cancel_pass),
+        )
         .route("/api/v1/metadata-refresh/commands", get(list).post(create))
         .route(
             "/api/v1/metadata-refresh/commands/{id}",
@@ -193,6 +201,15 @@ pub(crate) async fn enqueue(
     priority: CommandPriority,
     timestamp: i64,
 ) -> Result<MetadataCommand> {
+    admit(tx, target, priority, timestamp, false).await
+}
+async fn admit(
+    tx: &Connection,
+    target: MetadataRefreshTarget,
+    priority: CommandPriority,
+    timestamp: i64,
+    scheduled: bool,
+) -> Result<MetadataCommand> {
     let (media, series, movie, name) = target.parts();
     let captured = refresh::capture(tx, target.writer())
         .await
@@ -202,6 +219,9 @@ pub(crate) async fn enqueue(
         if existing.captured() != captured {
             return Err(conflict());
         }
+        if !scheduled {
+            tx.execute("DELETE FROM library_refresh_children WHERE command_id=?", [existing.id.to_string()]).await?;
+        }
         return Ok(existing);
     }
     if command_capacity(tx).await? >= MAX_COMMANDS {
@@ -209,6 +229,13 @@ pub(crate) async fn enqueue(
     }
     let id = Uuid::new_v4();
     tx.execute("INSERT INTO metadata_refresh_commands(id,name,media_type,series_id,movie_id,external_id,metadata_id,priority,status,attempts,next_attempt_at,created_at,records_updated)VALUES(?,?,?,?,?,?,?,?,'queued',0,?,?,0)",params![id.to_string(),name,media,series,movie,captured.external_id,captured.metadata_id,priority.number(),timestamp,timestamp]).await?;
+    if scheduled {
+        tx.execute(
+            "INSERT INTO library_refresh_children(command_id) VALUES(?)",
+            [id.to_string()],
+        )
+        .await?;
+    }
     read(tx, id).await
 }
 async fn create(
@@ -333,6 +360,163 @@ pub(super) async fn sweep(c: &Connection, timestamp: i64) -> Result<()> {
     c.execute(&format!("UPDATE metadata_refresh_commands SET status='failed',completed_at=?,error_code='target_changed' WHERE status IN ('queued','retry_wait') AND NOT {CURRENT}"),[timestamp]).await?;
     Ok(())
 }
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct MetadataRefreshSchedule {
+    pub media_type: MediaDomain,
+    pub interval_seconds: i64,
+    pub next_run_at: Option<i64>,
+    pub run_id: Option<Uuid>,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+    pub last_result: Option<CommandStatus>,
+    pub refreshed: i64,
+    pub failed: i64,
+    pub skipped: i64,
+}
+async fn schedules(
+    State(db): State<Arc<Database>>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+) -> Result<Json<Vec<MetadataRefreshSchedule>>> {
+    q.map_err(|_| bad())?;
+    let c = connection(&db).await?;
+    let mut rows = c.query(
+        "SELECT media_type,interval_seconds,CASE WHEN run_id IS NULL THEN next_run_at END,run_id,
+         started_at,completed_at,last_result,refreshed,failed,skipped FROM library_refresh_schedules ORDER BY media_type",
+        (),
+    ).await?;
+    let mut items = vec![];
+    while let Some(r) = rows.next().await? {
+        items.push(MetadataRefreshSchedule {
+            media_type: MediaDomain::parse(&r.get::<String>(0)?).map_err(|_| bad())?,
+            interval_seconds: r.get(1)?,
+            next_run_at: r.get(2)?,
+            run_id: r
+                .get::<Option<String>>(3)?
+                .map(|s| Uuid::parse_str(&s).map_err(|_| bad()))
+                .transpose()?,
+            started_at: r.get(4)?,
+            completed_at: r.get(5)?,
+            last_result: r
+                .get::<Option<String>>(6)?
+                .as_deref()
+                .map(CommandStatus::parse)
+                .transpose()?,
+            refreshed: r.get(7)?,
+            failed: r.get(8)?,
+            skipped: r.get(9)?,
+        });
+    }
+    bounded(items)
+}
+
+async fn cancel_pass(
+    State(db): State<Arc<Database>>,
+    Path(id): Path<String>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+) -> Result<Json<Uuid>> {
+    q.map_err(|_| bad())?;
+    let id = Uuid::parse_str(&id).map_err(|_| bad())?;
+    let c = connection(&db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        let at = now()?;
+        tx.execute("UPDATE metadata_refresh_commands SET status='cancelled',completed_at=?,error_code=NULL
+            WHERE id=(SELECT s.command_id FROM library_refresh_schedules s JOIN library_refresh_children b
+                ON b.command_id=s.command_id WHERE s.run_id=?)", params![at,id.to_string()]).await?;
+        let changed=tx.execute("UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
+            last_result='cancelled',run_id=NULL,cursor_id=0,upper_id=NULL,command_id=NULL WHERE run_id=?2",
+            params![at,id.to_string()]).await?;
+        if changed==0 {
+            return Err(Error(StatusCode::NOT_FOUND,"metadata_pass_not_found"));
+        }
+        Ok(Json(id))
+    }.await;
+    finish(tx, outcome).await
+}
+
+// The worker's immediate transaction owns both command admission and cursor advancement.
+pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
+    let mut due = c
+        .query(
+            "SELECT media_type,cursor_id,upper_id FROM library_refresh_schedules
+         WHERE next_run_at<=? AND command_id IS NULL ORDER BY next_run_at,media_type",
+            [timestamp],
+        )
+        .await?;
+    let mut passes = Vec::new();
+    while let Some(row) = due.next().await? {
+        passes.push((
+            row.get::<String>(0)?,
+            row.get::<i64>(1)?,
+            row.get::<Option<i64>>(2)?,
+        ));
+    }
+    drop(due);
+    for (media, cursor, prior_upper) in passes {
+        let (table, select) = match media.as_str() {
+            "tv" => ("series", "SELECT id,typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND ?3
+                FROM series WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1"),
+            "movies" => ("movies", "SELECT m.id,typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3 AND d.id BETWEEN 1 AND ?3
+                FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id>?1 AND m.id<=?2 ORDER BY m.id LIMIT 1"),
+            _ => return Err(bad()),
+        };
+        let upper = match prior_upper {
+            Some(id) => id,
+            None => {
+                let id = c
+                    .query(
+                        &format!(
+                            "SELECT coalesce(max(id),0) FROM {table} WHERE id BETWEEN 1 AND ?"
+                        ),
+                        [MAX_REVISION],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .ok_or_else(bad)?
+                    .get::<i64>(0)?;
+                c.execute("UPDATE library_refresh_schedules SET started_at=?,upper_id=?,run_id=?,refreshed=0,failed=0,skipped=0
+                    WHERE media_type=?", params![timestamp,id,Uuid::new_v4().to_string(),media.clone()]).await?;
+                id
+            }
+        };
+        let Some(row) = c
+            .query(select, [cursor, upper, MAX_REVISION])
+            .await?
+            .next()
+            .await?
+        else {
+            c.execute("UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
+                last_result=CASE WHEN failed>0 THEN 'failed' ELSE 'succeeded' END,
+                run_id=NULL,cursor_id=0,upper_id=NULL WHERE media_type=?2",
+                params![timestamp,media]).await?;
+            continue;
+        };
+        let id = row.get::<i64>(0)?;
+        // Legacy rows without a usable catalog ID must not stall the rest of the library.
+        let command = if row.get::<i64>(1)? != 0 {
+            let target = if media == "tv" {
+                MetadataRefreshTarget::Tv { series_id: id }
+            } else {
+                MetadataRefreshTarget::Movies { movie_id: id }
+            };
+            match admit(c, target, CommandPriority::Normal, timestamp, true).await {
+                Ok(cmd) => Some(cmd.id.to_string()),
+                Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full")) => continue,
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+        c.execute("UPDATE library_refresh_schedules SET cursor_id=?1,command_id=?2,skipped=skipped+(?2 IS NULL)
+            WHERE media_type=?3",params![id,command,media]).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn claim(c: &Connection, id: Uuid, timestamp: i64) -> Result<MetadataCommand> {
     c.execute("UPDATE metadata_refresh_commands SET status='running',attempts=attempts+1,started_at=?,error_code=NULL WHERE id=?",params![timestamp,id.to_string()]).await?;
     read(c, id).await

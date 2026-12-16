@@ -214,6 +214,9 @@ pub(super) async fn tasks(
            (SELECT max(completed_at) FROM backup_commands
             WHERE backup_type='scheduled' AND started_at IS NOT NULL)
         FROM backup_settings WHERE id=1 AND ?2
+        UNION ALL SELECT CASE media_type WHEN 'tv' THEN 'RefreshSeries' ELSE 'RefreshMovie' END,
+            media_type,interval_seconds,CASE WHEN upper_id IS NULL THEN next_run_at END,started_at,completed_at
+            FROM library_refresh_schedules WHERE media_type=?1 AND ?2
         UNION ALL SELECT 'RssSync',id,interval_seconds,next_run_at,NULL,NULL FROM rss_schedules WHERE media_type=?1 AND enabled=1
         UNION ALL SELECT 'RefreshMonitoredDownloads',provider_id,interval_seconds,next_run_at,NULL,NULL FROM download_refresh_schedules WHERE media_type=?1 AND enabled=1
         UNION ALL SELECT 'CleanUpRecycleBin',media_type,?4,next_cleanup_at,NULL,NULL
@@ -246,6 +249,8 @@ pub(super) async fn tasks(
         keys.push(ids::digest(&("system/task", &task, key))?);
         let label = match task.as_str() {
             "Backup" => "Backup",
+            "RefreshSeries" => "Refresh Series",
+            "RefreshMovie" => "Refresh Movie",
             "RssSync" => "RSS Sync",
             "CleanUpRecycleBin" => "Clean Up Recycle Bin",
             "ImportListSync" => "Import List Sync",

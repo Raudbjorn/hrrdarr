@@ -771,6 +771,7 @@ async function verifyMetadataRefresh() {
   await libraryType.getByRole('button',{name:'TV',exact:true}).click();
   await page.getByRole('button',{name:/Fixture series.*\b1 file\b/}).click();
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).waitFor();
+  await panel.getByText('TV library refresh every 12 hours',{exact:true}).waitFor();
   await page.getByText('Library settings',{exact:true}).click();
   await page.getByLabel('Series type').selectOption('daily');
   await mode(1);
@@ -803,6 +804,7 @@ async function verifyMetadataRefresh() {
   await panel.getByRole('button',{name:'Reload library details',exact:true}).click();
   await page.getByRole('article').getByRole('heading',{name:'Refreshed movie',exact:true}).waitFor();
   await page.getByRole('button',{name:'Monitor movie',exact:true}).waitFor();
+  await panel.getByText('Movie library refresh every 24 hours',{exact:true}).waitFor();
   assert.match(await page.getByRole('article').innerText(),/1 associated files/);
   await mode(3);
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).click();

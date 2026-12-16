@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { getUiSettings, saveUiSettings } from '../src/lib/api.ts';
 import assert from 'node:assert/strict';
-import { listSearchCommands, getSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, getProcessingPolicy, saveProcessingPolicy, listDownloadProcessing, processDownloads, cancelDownloadProcessing, listQualityProfiles, getReleasePolicy, saveReleasePolicy, searchReleases, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand, loadSeries, loadEpisodes, previewImport, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, previewManualImport, getImport, executeImport, listProviders, getProviderSchema, getProvider, createProvider, updateProvider, deleteProvider, testProvider, listCommands, getCommand, createCommand, cancelCommand, deleteCommand, listRefreshSchedules, saveRefreshSchedule, deleteRefreshSchedule, getQueueSnapshot, listMetadataCommands, createMetadataCommand, getMetadataCommand, cancelMetadataCommand, deleteMetadataCommand, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from '../src/lib/api.ts';
+import { listSearchCommands, getSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, getProcessingPolicy, saveProcessingPolicy, listDownloadProcessing, processDownloads, cancelDownloadProcessing, listQualityProfiles, getReleasePolicy, saveReleasePolicy, searchReleases, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand, loadSeries, loadEpisodes, previewImport, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, previewManualImport, getImport, executeImport, listProviders, getProviderSchema, getProvider, createProvider, updateProvider, deleteProvider, testProvider, listCommands, getCommand, createCommand, cancelCommand, deleteCommand, listRefreshSchedules, saveRefreshSchedule, deleteRefreshSchedule, getQueueSnapshot, listMetadataSchedules, cancelMetadataPass, listMetadataCommands, createMetadataCommand, getMetadataCommand, cancelMetadataCommand, deleteMetadataCommand, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from '../src/lib/api.ts';
 
 // These stubs verify client behavior; Rust handler tests establish the wire specimens.
 async function withFetch(stub, run) {
@@ -272,6 +272,20 @@ test('activity requests retain typed targets, schedule revisions and command-onl
   });
 });
 
+
+test('library refresh cancellation addresses only the displayed pass', async () => {
+  const id='0d3a11d1-4aba-4dd7-913d-d4b50a9065b3';
+  const calls=[];
+  await withFetch(async(path,options)=>{
+    calls.push([path,options.method]);
+    return options.method==='POST'?json(id):json([{run_id:id}]);
+  },async()=>{
+    const schedules=await listMetadataSchedules();
+    assert.deepEqual(await cancelMetadataPass(schedules.data[0].run_id),{ok:true,data:id});
+    assert.equal((await cancelMetadataPass('../elsewhere')).ok,false);
+  });
+  assert.deepEqual(calls,[['/api/v1/metadata-refresh/schedules',undefined],[`/api/v1/metadata-refresh/schedules/${id}/cancel`,'POST']]);
+});
 
 test('metadata refresh keeps equal TV/movie IDs distinct and never retries uncertain writes', async () => {
   const id='0d3a11d1-4aba-4dd7-913d-d4b50a9065b3';
