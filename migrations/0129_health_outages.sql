@@ -6,6 +6,11 @@ INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type) 
  ('tv','import_list_status',1,1,'ImportListStatusCheck'),
  ('movies','import_list_status',1,1,'ImportListStatusCheck');
 
+-- Only an uninterrupted series of transport failures on the same revision
+-- can pause other work. Pre-upgrade retries have no such evidence.
+ALTER TABLE notification_deliveries ADD COLUMN outage_revision INTEGER;
+ALTER TABLE import_list_runs ADD COLUMN outage_revision INTEGER;
+
 CREATE TABLE notification_outages (
  notification_id TEXT NOT NULL,
  media_type TEXT NOT NULL,

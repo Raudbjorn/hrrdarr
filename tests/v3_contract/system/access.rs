@@ -96,8 +96,8 @@ async fn access(tv: bool) -> Result<(), Error> {
                 .body(json!({"listSyncLevel":"remove","bindAddress":"*"}).to_string())
                 .send()
                 .await?;
-            // Both endpoints accept a restricted patch. Neither permits destructive settings.
-            assert_eq!(r.status(), 400);
+            // Only the list endpoint accepts edits. Neither mount can change host settings.
+            assert_eq!(r.status(), if section == "host" { 405 } else { 400 });
             assert_eq!(response(&client, &route, 200).await, item);
         }
         match section {
@@ -386,7 +386,6 @@ async fn settings_writes(
         serde_json::from_str(&reply.text().await.unwrap()).unwrap()
     }
     for (section, patch) in [
-        ("host", json!({"backupInterval":3,"backupRetention":21})),
         (
             "downloadclient",
             json!({"enableCompletedDownloadHandling":false,"downloadClientWorkingFolders":"_V3_"}),
@@ -520,14 +519,23 @@ async fn settings_writes(
         409,
     )
     .await;
-    let failed = put(
-        client,
-        &format!("{api}/config/host/1"),
+    // Both mounts expose the same backup schedule. Neither can edit its retention.
+    let host = format!("{api}/config/host/1");
+    let before = response(client, &host, 200).await;
+    for patch in [
+        json!({"backupInterval":1,"backupRetention":1}),
         json!({"port":8000,"password":"should-not-echo"}),
-        400,
-    )
-    .await;
-    assert!(!failed.to_string().contains("should-not-echo"));
+    ] {
+        let reply = client
+            .put(&host)
+            .header("content-type", "application/json")
+            .body(patch.to_string())
+            .send()
+            .await?;
+        assert_eq!(reply.status(), 405);
+        assert!(!reply.text().await?.contains("should-not-echo"));
+        assert_eq!(response(client, &host, 200).await, before);
+    }
     Ok(())
 }
 
@@ -568,6 +576,8 @@ async fn radarr_settings_drive_native_calendar_and_movie_add() -> Result<(), Err
         ("metadata", json!({"certificationCountry":"gb"})),
         ("ui", json!({"enableColorImpairedMode":true})),
     ] {
+        let native = format!("{base}/api/v1/config/ui");
+        let stale = response(&client, &native, 200).await;
         let reply = client
             .put(format!("{base}/radarr/api/v3/config/{section}/1"))
             .header("content-type", "application/json")
@@ -575,6 +585,18 @@ async fn radarr_settings_drive_native_calendar_and_movie_add() -> Result<(), Err
             .send()
             .await?;
         assert_eq!(reply.status(), 200);
+        // Cover both revision zero and an already persisted native layout.
+        let current = response(&client, &native, 200).await;
+        assert_eq!(current["revision"], stale["revision"].as_i64().unwrap() + 1);
+        assert_eq!(current["library"], stale["library"]);
+        let save = client
+            .put(&native)
+            .header("content-type", "application/json")
+            .body(stale.to_string())
+            .send()
+            .await?;
+        assert_eq!(save.status(), 409);
+        assert_eq!(response(&client, &native, 200).await, current);
     }
     assert_eq!(
         response(&client, &format!("{base}/api/v1/config/ui"), 200).await["color_impaired_domains"],
