@@ -53,6 +53,7 @@ impl Drop for Server {
 }
 #[derive(Default)]
 struct Remote {
+    stop: Mutex<interruptions::Stop>,
     items: Mutex<Vec<Value>>,
     adds: Mutex<Vec<String>>,
     indexer_requests: Mutex<Vec<String>>,
@@ -226,6 +227,11 @@ async fn remote(
         .into_response();
     }
     if uri.path().ends_with("torrents/info") {
+        // On the fixture's v2-capable API the pre-add identity scan reads
+        // all aliases. Category and settings probes also run during startup.
+        if q.len() == 1 && q.get("limit").is_some_and(|v| v == "500") {
+            s.pause(interruptions::Stop::BeforeAdd).await;
+        }
         if s.mode.load(Ordering::SeqCst) == 11 && !s.adds.lock().unwrap().is_empty() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -305,6 +311,7 @@ async fn remote(
             }
             s.items.lock().unwrap().push(added);
         }
+        s.pause(interruptions::Stop::AfterAdd).await;
         if matches!(mode, 1 | 2) {
             s.started.notify_one();
             s.release.notified().await;
@@ -4594,3 +4601,8 @@ async fn release_push_bounds_rejected_receipts_across_domains_without_losing_rep
         4096
     );
 }
+
+#[path = "rss_commands/interruptions.rs"]
+mod interruptions;
+#[path = "support/worker_interrupt.rs"]
+mod worker_interrupt;
