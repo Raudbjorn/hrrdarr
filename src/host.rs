@@ -189,9 +189,18 @@ impl HostConfig {
         bound: SocketAddr,
         db: Arc<crate::db::Database>,
     ) -> Result<Router, crate::db::Error> {
-        let auth =
-            auth::Auth::initialize_with(db, self.installed_ui, std::mem::take(&mut self.sign_in))
-                .await?;
+        let auth = auth::Auth::initialize_with(
+            db.clone(),
+            self.installed_ui,
+            std::mem::take(&mut self.sign_in),
+        )
+        .await?;
+        // Only an authenticated operator may request a local release check.
+        let app = if auth.is_some() {
+            app.merge(crate::diagnostics::releases::router(db.local_path()))
+        } else {
+            app
+        };
         Ok(self.layers(app, bound, auth))
     }
 

@@ -303,6 +303,7 @@ pub fn render() -> String {
         crate::diagnostics::LogCatalog,
         crate::diagnostics::LogClear,
         crate::diagnostics::UpdateStatus,
+        crate::diagnostics::releases::ReleaseChecks,
         crate::import_lists::cleanup::CleanupMode,
         crate::import_lists::cleanup::CleanupScope,
         crate::import_lists::cleanup::CleanupRequest,

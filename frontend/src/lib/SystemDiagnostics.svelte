@@ -3,6 +3,7 @@
   import type {EventPage,LogCatalog,UpdateStatus} from './api.generated';
   import {downloadFile,installedFiles,systemEvents,diagnosticLog,readLog,logPath,clearDiagnostics,updateStatus} from './api';
   import {hashFor} from './routes';
+  import UpdateChecks from './UpdateChecks.svelte';
 
   let {view}:{view:'events'|'logs'|'update-logs'|'updates'}=$props();
   const stream=$derived(view==='update-logs'?'update':'application');
@@ -110,10 +111,11 @@
   {:else if view==='updates'}
     {#if status}
       <h2>Running hrrdarr {status.version}</h2>
-      <p>Updates are managed by the operator. Use the deployment process to check releases, install a version or roll back. This server has no configured release feed or in-app installer.</p>
+      <p>Updates are managed by the operator. In-app installation is unavailable. Use your deployment process to install a release or roll back.</p>
+      <UpdateChecks />
       <a href={hashFor('update-logs')}>View update logs</a>
       <h2>Observed at startup</h2>
-      <p>These timestamps show when a version started. Installation dates and newer release availability are unknown.</p>
+      <p>These timestamps show when a version started. Installation dates are unknown.</p>
       {#if status.observations.length}
         <ul>{#each status.observations as item}<li>{stamp(item.observed_at)} · hrrdarr {item.version}</li>{/each}</ul>
       {:else}<p>No recorded startup versions.</p>{/if}
@@ -121,7 +123,10 @@
   {:else}
     {#if stream==='update'}
       <p>Version observations from the last 64 starts. External package manager logs are unavailable.</p>
-      <a href={hashFor('logs')}>View application logs</a>
+      <div class="controls">
+        <a href={hashFor('updates')}>View recent release checks</a>
+        <a href={hashFor('logs')}>View application logs</a>
+      </div>
     {:else}
       <p>Structured startup, health and command records. Exports omit raw requests, paths and provider messages.</p>
       <a href={hashFor('update-logs')}>View update logs</a>

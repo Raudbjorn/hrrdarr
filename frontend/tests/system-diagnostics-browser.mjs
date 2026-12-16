@@ -30,6 +30,9 @@ try {
       const items=empty.has(stream)?[]:[{id:5,recorded_at:1800000000,scope:'movies',source:'list',level:'error',message:'Import list sync failed'}];
       return route.fulfill({json:{items,offset:Number(query.offset),limit:50,through:items.length?5:0,total:items.length?51:0}});
     }
+    if(stream==='updates/check')return route.fulfill({json:{
+      channel:null,target:'x86_64-unknown-linux-gnu',unsupported:'No local release source configured.',checking:false,history:[]
+    }});
     if(stream==='updates')return route.fulfill({json:{version:'0.1.0',operator_managed:true,installable:false,observations:[{version:'0.1.0',observed_at:1800000000}]}});
     for(const name of ['application','update']){
       if(stream==='logs/'+name){
@@ -72,9 +75,12 @@ try {
     await button('Clear '+name+' log').click();
     await page.getByText('No '+name+' log records.').waitFor();
   }
-  await page.goto(origin+'/#/system/updates');
+  // The update log links to the independent release-check view even after clearing.
+  await page.getByRole('link',{name:'View recent release checks'}).click();
   await page.getByText('Running hrrdarr 0.1.0').waitFor();
   await page.getByText(/Updates are managed by the operator/).waitFor();
+  await page.getByText(/No local release source configured/).waitFor();
+  assert.equal(await button('Check for updates').count(),0);
   assert.equal(await page.getByRole('button',{name:/install|rollback/i}).count(),0);
   assert.deepEqual(clears,[['events',{through:5,confirm:true}],['events',{through:5,confirm:true}],
     ['logs/application',{through:2,confirm:true}],['logs/update',{through:2,confirm:true}]]);
