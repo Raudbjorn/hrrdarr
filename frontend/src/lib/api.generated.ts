@@ -1086,7 +1086,7 @@ export type ProviderBulkResult = { items: Array<Provider>, };
 
 export type ProviderBulkUpdate = { changes: ProviderChanges, media_type: MediaDomain, kind: ProviderKind, items: Array<ProviderSelectionItem>, };
 
-export type ProviderChanges = { enabled?: boolean | null, priority?: number | null, };
+export type ProviderChanges = { enabled?: boolean | null, priority?: number | null, tags?: TagAssignment | null, };
 
 export type ProviderCredentials = { "kind": "api_key", api_key: string, } | { "kind": "username_password", username: string, password: string, } | { "kind": "indexer", api_key?: string | null, tv_parameters?: Array<IndexerParameter>, movie_parameters?: Array<IndexerParameter>, } | { "kind": "feed", cookie?: string | null, tv_parameters?: Array<IndexerParameter>, movie_parameters?: Array<IndexerParameter>, };
 
