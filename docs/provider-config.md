@@ -193,6 +193,10 @@ NZB location. The NZB is published first and the STRM second, with exclusive
 renames. Neither file is overwritten. A private receipt records ownership.
 Refresh lists only matching receipt-backed pairs and checks both artifacts.
 A completed pointer is available to Kodi and supplies no local media for import.
+The queue retains the completed observation and receipt. Enabled completed-download
+handling still refreshes the pair, but repeated refreshes never enqueue a media
+import. Explicit processing of a Pneumatic receipt returns HTTP 409
+(`invalid_processing_receipt`).
 Full TV seasons, unrecognized TV numbering and removal are unsupported.
 
 Publication across the two folders cannot be atomic. A crash between renames

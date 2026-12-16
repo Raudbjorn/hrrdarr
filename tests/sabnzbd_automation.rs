@@ -414,3 +414,8 @@ async fn failed_history_replays_once_and_only_authorized_domain_replaces() {
         assert!(adds[2]["nzbname"].contains(".ALT"));
     }
 }
+
+#[path = "sabnzbd_automation/ordering.rs"]
+mod ordering;
+#[path = "support/worker_interrupt.rs"]
+mod worker_interrupt;

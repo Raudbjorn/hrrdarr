@@ -234,7 +234,13 @@ pub(crate) async fn evaluate_with_pending(
                 parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
                     ids.len() == 1
                 }
-                _ => !ids.is_empty(),
+                parser::Numbering::Season { .. } => {
+                    if scene && !incomplete_scene && matched_numbers.len() < ids.len() {
+                        scene_refusal.get_or_insert("ambiguous_scene_number");
+                        continue;
+                    }
+                    !ids.is_empty()
+                }
             };
             if !complete {
                 continue;
