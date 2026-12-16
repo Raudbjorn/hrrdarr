@@ -583,6 +583,13 @@ async fn require(
     if let Err(response) = client_query(&mut request, &uri) {
         return response;
     }
+    // Keep restore authorization current through publication, including the
+    // interval before the staging code acquires its filesystem lock.
+    let _restore = if !request.method().is_safe() && path.split('/').any(|part| part == "restore") {
+        Some(auth.0.credentials.read().await)
+    } else {
+        None
+    };
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
             Ok(true) => {
@@ -702,14 +709,24 @@ async fn setup(
     .await
     .map_err(|_| unavailable())?
     .ok_or_else(unavailable)?;
-    let path = auth
+    let db_path = auth
         .0
         .db
         .local_path()
         .ok_or_else(unavailable)?
-        .with_added_extension(if reset { "reset" } else { "setup" });
-    let mut generation = auth.0.credentials.write().await;
+        .to_path_buf();
+    let path = db_path.with_added_extension(if reset { "reset" } else { "setup" });
+    // A slow restore upload must not keep a reset waiting until its token expires.
+    let mut generation = if reset {
+        auth.0.credentials.try_write().map_err(|_| unavailable())?
+    } else {
+        auth.0.credentials.write().await
+    };
     if reset {
+        let _restore = tokio::task::spawn_blocking(move || crate::backup::lock_for_reset(&db_path))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
         // A restore can bring back the pending digest. Retire the file before committing.
         retire_token(path, expected.clone()).await?;
         // There must be no cancellation point between commit and session revocation.

@@ -154,8 +154,10 @@ token digests. Protect backups as private data and review credentials after rest
 
 #### Recover the local administrator
 
-Resolve any staged restore first. An offline reset refuses to issue a token
-while a restore is pending and leaves the staged archive intact.
+Resolve any staged restore first. A pending restore blocks both issuing and
+using a reset token. If a restore starts after issuance, recovery leaves the
+token file and staged archive intact. Review the pending restore before
+restarting. If you cancel the restore, retry with the same unexpired token.
 Stop the service and run `hrrdarr issue-admin-reset /absolute/path/to/library.db` as
 the database owner. Use the path to the existing local installation. This creates
 a private `library.db.reset` file and leaves the current login and API keys active.

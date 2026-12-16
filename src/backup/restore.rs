@@ -577,7 +577,7 @@ fn read_marker(path: &Path) -> io::Result<PendingRestore> {
     serde_json::from_slice(&bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "marker"))
 }
 
-/// Hold the same lock as staging and startup until the offline request commits.
+/// Hold the same lock as staging and startup through reset issuance or redemption.
 pub(crate) fn lock_for_reset(db_path: &Path) -> io::Result<ExclusiveFileLock> {
     let paths = Paths::new(db_path)?;
     let guard = paths.lock()?;
