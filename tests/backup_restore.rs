@@ -1890,6 +1890,13 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "INSERT INTO v3_wire_ids SELECT id,media_type,resource,identity_hash
                  FROM expanded_wire_ids WHERE resource!='alttitle'; DROP TABLE expanded_wire_ids;"
             ),
+            // Remove the 0128 writers on command and health tables before removing their destinations.
+            "system_events" => {
+                "DROP TRIGGER system_event_list; DROP TRIGGER system_event_metadata;
+                DROP TRIGGER system_event_search; DROP TRIGGER system_event_rss;
+                DROP TRIGGER system_event_download; DROP TRIGGER system_event_health;
+                DROP TABLE system_events; DROP TABLE system_versions;"
+            }
             // 0127 adds only the two domain pairs and the movie webhook check.
             "health_discovery" => {
                 "DELETE FROM health_checks WHERE check_key IN ('jackett_all','import_list_root','slack_url');"

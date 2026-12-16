@@ -248,6 +248,12 @@ async fn run() -> Result<(), ProcessFailure> {
         metadata,
         script_allowlist,
     });
+    if hrrdarr::diagnostics::record_startup(&state.db)
+        .await
+        .is_err()
+    {
+        eprintln!("event=diagnostics_startup_record_failed");
+    }
     let (app, refresh) = router_parts(state.clone());
     let listener = tokio::net::TcpListener::bind(host.bind_address())
         .await
@@ -493,6 +499,7 @@ fn router_parts(state: Arc<AppState>) -> (Router, hrrdarr::providers::RefreshCli
             hrrdarr::import_lists::Deps::production(state.metadata.clone()),
         ))
         .merge(hrrdarr::commands::router(state.db.clone()))
+        .merge(hrrdarr::diagnostics::router(state.db.clone()))
         .merge(hrrdarr::backup::router(state.db.clone()))
         .merge(hrrdarr::health::router(state.db.clone()))
         .merge(hrrdarr::history::router(state.db.clone()))

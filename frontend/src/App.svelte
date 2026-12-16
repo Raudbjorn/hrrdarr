@@ -17,6 +17,7 @@
   import type { UiSettings, LibraryLayout, LibrarySavedFilter, MetadataRefreshTarget } from './lib/api.generated';
   import { createMetadataCommand, type Result as UiResult } from './lib/api';
   import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
+  import SystemDiagnostics from './lib/SystemDiagnostics.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
   import EpisodePreset from './lib/EpisodePreset.svelte';
@@ -79,6 +80,7 @@
   let seasonChoices = $state<SeasonChoices>({});
   const seasonDirty = $derived(Object.values(seasonChoices).some(Boolean));
   const labels: Partial<Record<ViewId,string>> = {
+    events:'System events',logs:'Application logs','update-logs':'Update logs',updates:'Updates',
     statistics:'Statistics',
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
     'import-existing':'Import existing', calendar:'Calendar', collections:'Collections',
@@ -612,6 +614,9 @@
   {#if providersVisited}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
   {#if activityVisited}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state} onscan={openScan}/></div>{/if}
   {#if healthVisited}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
+  {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
+    {#key view}<SystemDiagnostics {view}/>{/key}
+  {/if}
   {#if view==='status'}<SystemStatusPanel/>{/if}
   {#if view==='backup'}<BackupPanel/>{/if}
   {#if healthNavigation&&view==='activity'}<p role="status">{healthNavigation}</p>{/if}
