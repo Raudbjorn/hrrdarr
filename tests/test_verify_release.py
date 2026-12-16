@@ -9,6 +9,13 @@ import verify_release as runner
 
 
 class ReportTests(unittest.TestCase):
+    def test_navigation_checks_use_the_binary_built_for_each_profile(self) -> None:
+        # An unassigned release step would silently exercise target/debug/hrrdarr.
+        for steps, profile in [(runner.INSTALLED, "debug"), (runner.RELEASE, "release")]:
+            checks = [name for name, cmd in steps if "installed-navigation-browser" in cmd]
+            self.assertEqual(len(checks), 1)
+            self.assertEqual(runner.installed_profile(checks[0]), profile)
+
     def test_preserves_existing_assessments_for_each_applicable_domain(self) -> None:
         ledger = (runner.ROOT / "docs/parity-ledger.md").read_text()
         native = runner.native_register(ledger)

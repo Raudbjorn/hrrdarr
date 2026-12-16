@@ -929,6 +929,18 @@ try {
   await focused(mainHeading);
   assert.equal(writes.length, beforeNavigation, 'Navigating must never submit a form');
 
+  step('An immediate link activation still closes the mobile Workspace');
+  // The native disclosure opens synchronously, but its toggle event is queued.
+  // Exercise both activations in one task to reproduce the keyboard race reliably.
+  await closedWorkspace.evaluate(summary => {
+    summary.click();
+    summary.closest('details').querySelector('a[href="#/movies"]').click();
+  });
+  await page.getByRole('heading', { name: 'Movies', level: 1, exact: true }).waitFor();
+  await focused(mainHeading);
+  await closedWorkspace.waitFor({ timeout: 3000 });
+  assert.equal(writes.length, beforeNavigation, 'A quick keyboard transition must not submit a form');
+
   const unexpectedWrites = unknown.filter((u) => !u.startsWith('GET '));
   assert.deepEqual(unexpectedWrites, [], 'no unmocked writes');
   assert.deepEqual(pageErrors, [], 'no page errors');
