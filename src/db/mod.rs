@@ -449,6 +449,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "tribler_settings",
         include_str!("../../migrations/0116_tribler_settings.sql"),
     ),
+    (
+        "pneumatic",
+        include_str!("../../migrations/0117_pneumatic.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

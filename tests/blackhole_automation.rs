@@ -60,6 +60,7 @@ async fn shared(kind: &str) {
     );
     const NZB: &str = r#"<nzb><file subject="test"><segments><segment bytes="1" number="1">stub@example.invalid</segment></segments></file></nzb>"#;
     let app = router
+        .merge(commands::router(db.clone()))
         .merge(hrrdarr::search::router(db.clone(), client.clone()))
         .route("/fixture.nzb", axum::routing::get(|| async { NZB }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -68,6 +69,7 @@ async fn shared(kind: &str) {
         axum::serve(listener, app).await.unwrap()
     }));
     let torrent = kind == "torrentblackhole";
+    let pneumatic = kind == "pneumatic";
     let provider = |settings: Value| json!({"name":"local owned","enabled":true,"priority":1,"settings":settings});
     let mut settings = json!({"implementation":kind,"handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),"tv":{"category":"tv"},"movies":{"category":"movies"}});
     if torrent {
@@ -84,7 +86,8 @@ async fn shared(kind: &str) {
         200,
     )
     .await;
-    assert_eq!(test["result"]["read_only"], true);
+    // Pneumatic publishes both artifacts. Blackhole only observes its second folder.
+    assert_eq!(test["result"]["read_only"], !pneumatic);
     let preview = format!(
         "/api/v1/providers/{}/path-preview",
         download["id"].as_str().unwrap()
@@ -171,18 +174,42 @@ async fn shared(kind: &str) {
             fs::read_to_string(&paths[0]).unwrap(),
             if torrent { magnet.as_str() } else { NZB }
         );
-        // Only the fixture consumer removes its own handoff to simulate pickup.
-        fs::remove_file(&paths[0]).unwrap();
+        if pneumatic {
+            // The Kodi pointer must survive replay and reference this exact NZB.
+            let path = root.0.join("out").join(media).join(format!("{id}.strm"));
+            let pointer = url::Url::parse(&fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(pointer.scheme(), "plugin");
+            assert_eq!(pointer.host_str(), Some("plugin.program.pneumatic"));
+            let query = pointer
+                .query_pairs()
+                .into_owned()
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(query["mode"], "strm");
+            assert_eq!(query["type"], "add_file");
+            assert_eq!(query["nzb"], paths[0].to_str().unwrap());
+            assert_eq!(query["nzbname"], title);
+            // Model a crash after the two no-replace renames but before the
+            // final receipt rename. A read-only refresh can verify the pair.
+            fs::rename(
+                handoff.join(format!(".hrrdarr-{id}.receipt")),
+                handoff.join(format!(".hrrdarr-{id}.claim")),
+            )
+            .unwrap();
+        } else {
+            // Only the fixture consumer removes its own handoff to simulate pickup.
+            fs::remove_file(&paths[0]).unwrap();
+        }
         submitted.push((media, body, id));
     }
     drop(driver);
-    let _restart = commands::start_driven(db.clone(), client).await.unwrap();
+    let restart = commands::start_driven(db.clone(), client).await.unwrap();
     for (media, body, id) in submitted {
         let replay = post(&base, "/api/v1/release-push", body, 200).await;
         assert_eq!(replay["status"], "observed");
         assert_eq!(
             fs::read_dir(root.0.join("in").join(media)).unwrap().count(),
-            1
+            // Pneumatic retains both receipt and NZB for Kodi.
+            if pneumatic { 2 } else { 1 }
         );
         let path = format!(
             "/api/v1/providers/{}/downloads",
@@ -192,10 +219,83 @@ async fn shared(kind: &str) {
         let page = post(&base, &path, q.clone(), 200).await;
         assert_eq!(page["page"]["items"].as_array().unwrap().len(), 1);
         assert_eq!(page["page"]["items"][0]["hash"], id);
-        assert_eq!(page["page"]["items"][0]["completed"], false);
-        let output = root.0.join("out").join(media).join(&id);
+        // A verified STRM is complete, while a consumed watch request awaits output.
+        assert_eq!(page["page"]["items"][0]["completed"], pneumatic);
+        let mut output = root.0.join("out").join(media).join(&id);
+        if pneumatic {
+            verify_handoff(&base, &restart, &download, media, &replay, &id).await;
+            assert!(
+                root.0
+                    .join("in")
+                    .join(media)
+                    .join(format!(".hrrdarr-{id}.claim"))
+                    .exists()
+            );
+            output.set_extension("strm");
+            fs::remove_file(&output).unwrap();
+        }
         symlink(root.0.join("in"), &output).unwrap();
         post(&base, &path, q, 502).await;
+    }
+}
+
+// A completed STRM means the handoff succeeded. Neither repeated refreshes
+// nor explicit processing of the same observed receipt may queue an import.
+async fn verify_handoff(
+    base: &str,
+    driver: &commands::Driver,
+    provider: &Value,
+    media: &str,
+    receipt: &Value,
+    hash: &str,
+) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let get = async |path: &str| -> Value {
+        let response = client
+            .get(format!("{base}/api/v1/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+    };
+    let id = provider["id"].as_str().unwrap();
+    // Exercise the admission guard with both masters and the policy enabled.
+    let policy = get(&format!("download-processing/policies/{id}/{media}")).await;
+    assert_eq!(policy["enabled"], true);
+    let target = json!({"provider_id": id, "media_type": media});
+    let refresh = json!({"name":"refresh_downloads","target":target,"provider_revision":provider["revision"],"priority":"normal"});
+    let receipt_id = receipt["id"].as_str().unwrap();
+    for _ in 0..2 {
+        let command = post(base, "/api/v1/commands", refresh.clone(), 202).await;
+        let path = format!("commands/{}", command["id"].as_str().unwrap());
+        for _ in 0..6 {
+            assert!(driver.step().await.unwrap());
+            if get(&path).await["status"] == "succeeded" {
+                break;
+            }
+        }
+        let queue = get(&format!("queue?provider_id={id}&media_type={media}")).await;
+        assert_eq!(queue["command_id"], command["id"]);
+        let item = &queue["items"][0];
+        assert_eq!(item["receipt_id"], receipt_id);
+        assert_eq!(item["download"]["hash"], hash);
+        assert_eq!(item["download"]["completed"], true);
+        assert_eq!(item["failed"], false);
+        assert_eq!(
+            item["processing"],
+            Value::Null,
+            "{media} handoff entered processing"
+        );
+        let input = json!({"provider_id":id,"provider_revision":provider["revision"],"media_type":media,"receipt_ids":[receipt_id]});
+        let rejected = post(base, "/api/v1/download-processing", input, 409).await;
+        assert_eq!(rejected["error"]["code"], "invalid_processing_receipt");
+        let rows = get(&format!("download-processing?receipt_id={receipt_id}")).await;
+        assert_eq!(rows["total"], 0);
     }
 }
 
@@ -206,4 +306,9 @@ async fn torrent_blackhole_mixed_domains_restart_and_replay() {
 #[tokio::test]
 async fn usenet_blackhole_mixed_domains_restart_and_replay() {
     shared("usenetblackhole").await
+}
+
+#[tokio::test]
+async fn pneumatic_mixed_domains_restart_and_replay() {
+    shared("pneumatic").await
 }

@@ -23,14 +23,15 @@ async fn isolated_directories_only_and_no_destructive_probe() {
     symlink(root.0.join("out"), root.0.join("alias")).unwrap();
     let foreign = root.0.join("out/tv/foreign.mkv");
     std::fs::write(&foreign, b"must stay").unwrap();
-    for kind in ["torrentblackhole", "usenetblackhole"] {
+    for kind in ["torrentblackhole", "usenetblackhole", "pneumatic"] {
         let mut settings = json!({"implementation":kind,"handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),"tv":{"category":"tv"},"movies":{"category":"film"}});
         if kind == "torrentblackhole" {
             settings["save_magnet_files"] = json!(true);
         }
         let parsed: ProviderSettings = serde_json::from_value(settings.clone()).unwrap();
         let probe = blackhole::test(&parsed).await.unwrap();
-        assert!(probe.read_only);
+        // The Kodi folder receives STRM files, unlike watch-only Blackhole folders.
+        assert_eq!(probe.read_only, kind != "pneumatic");
         assert_eq!(probe.domains.len(), 2);
         for path in ["in", "out/tv", "alias", "out/../out", "missing"] {
             let mut bad = settings.clone();

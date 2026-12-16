@@ -178,3 +178,32 @@ pause/resume are unsupported. This is
 partial coverage from the December Sonarr reference at
 `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`. The December Radarr reference at
 `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425` has no Tribler client.
+
+### Pneumatic (TV and movies)
+
+Choose Pneumatic and configure separate absolute paths for the NZB and Kodi
+STRM folders. Create a lowercase category subfolder under each path for each
+enabled domain. The service must own these subfolders. Keep them inaccessible
+to other writers. Kodi and the Pneumatic plugin must be able to read the same
+absolute NZB path as the service. Test checks access without writing a probe.
+
+A grab stages a validated NZB and a Kodi plugin pointer under a common
+target-specific identifier. The encoded pointer includes the release title and
+NZB location. The NZB is published first and the STRM second, with exclusive
+renames. Neither file is overwritten. A private receipt records ownership.
+Refresh lists only matching receipt-backed pairs and checks both artifacts.
+A completed pointer is available to Kodi and supplies no local media for import.
+The queue retains the completed observation and receipt. Enabled completed-download
+handling still refreshes the pair, but repeated refreshes never enqueue a media
+import. Explicit processing of a Pneumatic receipt returns HTTP 409
+(`invalid_processing_receipt`).
+Full TV seasons, unrecognized TV numbering and removal are unsupported.
+
+Publication across the two folders cannot be atomic. A crash between renames
+can leave a claim, staged data or one published file. Preserve these artifacts
+for inspection. A claim blocks automatic resubmission. When both published
+files match the claim, read-only reconciliation can recognize completion
+without changing the claim or publishing a file again. Snapshot recovery
+restores disabled providers only when both paths share a valid category leaf.
+Other layouts are reported as unsupported. Existing unrelated Kodi pointers
+are ignored.

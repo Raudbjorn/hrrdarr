@@ -1896,9 +1896,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             }
             // 0110 owns the scope markers and their table-local authority triggers.
             "wanted_tv_scopes" => "DROP TABLE wanted_tv_scopes;",
-            "rqbit" | "nzbvortex" | "hadouken" | "blackhole" | "tribler" => {
+            "rqbit" | "nzbvortex" | "hadouken" | "blackhole" | "tribler" | "pneumatic" => {
                 // Restore exactly the six scope guards replaced by the latest client.
-                let (objects, predecessor) = if name == "tribler" {
+                let (objects, predecessor) = if name == "pneumatic" {
+                    (
+                        "DROP INDEX provider_pneumatic_folders;",
+                        include_str!("../migrations/0114_tribler.sql"),
+                    )
+                } else if name == "tribler" {
                     ("", include_str!("../migrations/0112_blackhole.sql"))
                 } else if name == "blackhole" {
                     (

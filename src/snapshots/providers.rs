@@ -171,6 +171,7 @@ pub(super) fn read(
                                 | "TriblerDownloadClient"
                                 | "TorrentBlackhole"
                                 | "UsenetBlackhole"
+                                | "Pneumatic"
                         )
                 )
             {
@@ -197,6 +198,7 @@ pub(super) fn read(
                 "TriblerDownloadClient" => "TriblerDownloadSettings",
                 "TorrentBlackhole" => "TorrentBlackholeSettings",
                 "UsenetBlackhole" => "UsenetBlackholeSettings",
+                "Pneumatic" => "PneumaticSettings",
                 _ => "QBittorrentSettings",
             };
             if row
@@ -326,7 +328,10 @@ pub(super) fn read(
                     }
                 };
                 (config, secret)
-            } else if matches!(implementation, "TorrentBlackhole" | "UsenetBlackhole") {
+            } else if matches!(
+                implementation,
+                "TorrentBlackhole" | "UsenetBlackhole" | "Pneumatic"
+            ) {
                 let torrent = implementation == "TorrentBlackhole";
                 let key = if torrent {
                     "torrentFolder"
@@ -334,7 +339,12 @@ pub(super) fn read(
                     "nzbFolder"
                 };
                 let handoff = string(settings, key)?.ok_or(INVALID)?;
-                let watch = string(settings, "watchFolder")?.ok_or(INVALID)?;
+                let watch_key = if implementation == "Pneumatic" {
+                    "strmFolder"
+                } else {
+                    "watchFolder"
+                };
+                let watch = string(settings, watch_key)?.ok_or(INVALID)?;
                 let split = |path: &str| {
                     path.rsplit_once('/')
                         .map(|(parent, leaf)| (parent.to_owned(), leaf.to_owned()))
@@ -367,7 +377,7 @@ pub(super) fn read(
                     });
                     continue;
                 };
-                used = vec![key, "watchFolder"];
+                used = vec![key, watch_key];
                 let scope = UsenetScope {
                     category,
                     tags: Some(client_tags(row)?),
@@ -395,6 +405,13 @@ pub(super) fn read(
                         tv,
                         movies,
                         save_magnet_files: flag(settings, "saveMagnetFiles")?,
+                    }
+                } else if implementation == "Pneumatic" {
+                    ProviderSettings::Pneumatic {
+                        handoff_folder,
+                        watch_folder,
+                        tv,
+                        movies,
                     }
                 } else {
                     ProviderSettings::UsenetBlackhole {
@@ -727,7 +744,7 @@ pub(super) async fn write(
     {
         let download_client_id = if let Some(source_id) = record.download_client_source_id {
             let mapped = if reconciled_clients.contains(&source_id) {
-                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex','hadouken','tribler') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
+                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex','hadouken','tribler','pneumatic') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
             } else {
                 None
             };
@@ -764,6 +781,7 @@ pub(super) async fn write(
             }
             ProviderSettings::TorrentBlackhole { tv, movies, .. }
             | ProviderSettings::UsenetBlackhole { tv, movies, .. }
+            | ProviderSettings::Pneumatic { tv, movies, .. }
             | ProviderSettings::NzbVortex { tv, movies, .. } => {
                 Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
             }

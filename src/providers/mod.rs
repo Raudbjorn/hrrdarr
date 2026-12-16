@@ -712,6 +712,7 @@ impl Protocol {
             | "vuze" => Some(Self::Torrent),
             label if LABEL_IMPLEMENTATIONS.contains(&label) => Some(Self::Torrent),
             "usenetblackhole"
+            | "pneumatic"
             | "newznab"
             | "sabnzbd"
             | "nzbvortex"
@@ -736,6 +737,14 @@ pub enum ProviderSettings {
         movies: Option<UsenetScope>,
     },
     UsenetBlackhole {
+        handoff_folder: String,
+        watch_folder: String,
+        #[serde(deserialize_with = "required_nullable")]
+        tv: Option<UsenetScope>,
+        #[serde(deserialize_with = "required_nullable")]
+        movies: Option<UsenetScope>,
+    },
+    Pneumatic {
         handoff_folder: String,
         watch_folder: String,
         #[serde(deserialize_with = "required_nullable")]
@@ -993,7 +1002,7 @@ impl ProviderSettings {
     pub(crate) fn is_blackhole(&self) -> bool {
         matches!(
             self,
-            Self::TorrentBlackhole { .. } | Self::UsenetBlackhole { .. }
+            Self::TorrentBlackhole { .. } | Self::UsenetBlackhole { .. } | Self::Pneumatic { .. }
         )
     }
 
@@ -1004,6 +1013,7 @@ impl ProviderSettings {
             Self::Qbittorrent { .. } => "qbittorrent",
             Self::TorrentBlackhole { .. } => "torrentblackhole",
             Self::UsenetBlackhole { .. } => "usenetblackhole",
+            Self::Pneumatic { .. } => "pneumatic",
             Self::NzbVortex { .. } => "nzbvortex",
             Self::UsenetDownloadStation { .. } => "usenetdownloadstation",
             Self::Sabnzbd { .. } => "sabnzbd",
@@ -1034,7 +1044,8 @@ impl ProviderSettings {
     fn endpoint(&self) -> &str {
         match self {
             Self::TorrentBlackhole { handoff_folder, .. }
-            | Self::UsenetBlackhole { handoff_folder, .. } => handoff_folder,
+            | Self::UsenetBlackhole { handoff_folder, .. }
+            | Self::Pneumatic { handoff_folder, .. } => handoff_folder,
 
             Self::Torznab { endpoint, .. }
             | Self::Newznab { endpoint, .. }
@@ -1096,6 +1107,7 @@ impl ProviderSettings {
             | Self::Sabnzbd { .. }
             | Self::UsenetDownloadStation { .. }
             | Self::UsenetBlackhole { .. }
+            | Self::Pneumatic { .. }
             | Self::NzbVortex { .. }
             | Self::Nzbget { .. } => Protocol::Usenet,
         }
@@ -1351,6 +1363,7 @@ impl ProviderSettings {
                 Self::Sabnzbd { tv, .. }
                 | Self::TorrentBlackhole { tv, .. }
                 | Self::UsenetBlackhole { tv, .. }
+                | Self::Pneumatic { tv, .. }
                 | Self::UsenetDownloadStation { tv, .. }
                 | Self::NzbVortex { tv, .. },
                 MediaDomain::Tv,
@@ -1359,6 +1372,7 @@ impl ProviderSettings {
                 Self::Sabnzbd { movies, .. }
                 | Self::TorrentBlackhole { movies, .. }
                 | Self::UsenetBlackhole { movies, .. }
+                | Self::Pneumatic { movies, .. }
                 | Self::UsenetDownloadStation { movies, .. }
                 | Self::NzbVortex { movies, .. },
                 MediaDomain::Movies,
@@ -1507,6 +1521,7 @@ impl ProviderSettings {
             Self::Sabnzbd { tv, movies, .. }
             | Self::TorrentBlackhole { tv, movies, .. }
             | Self::UsenetBlackhole { tv, movies, .. }
+            | Self::Pneumatic { tv, movies, .. }
             | Self::UsenetDownloadStation { tv, movies, .. }
             | Self::NzbVortex { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
@@ -1540,6 +1555,7 @@ impl ProviderSettings {
                             Self::UsenetDownloadStation { .. }
                                 | Self::TorrentBlackhole { .. }
                                 | Self::UsenetBlackhole { .. }
+                                | Self::Pneumatic { .. }
                         ) && (!valid_torrent_label(&s.category)
                             || matches!(s.category.as_str(), "." | "..")
                             || s.recent_priority != UsenetPriority::Default
@@ -3395,6 +3411,7 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
                 | "usenetdownloadstation"
                 | "torrentblackhole"
                 | "usenetblackhole"
+                | "pneumatic"
         ) {
             let item = UsenetScope {
                 category: scope.get(3)?,
@@ -3524,13 +3541,20 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
             tv_tracker,
             movie_tracker,
         ),
-        "torrentblackhole" | "usenetblackhole" => {
+        "torrentblackhole" | "usenetblackhole" | "pneumatic" => {
             let root = conn.query("SELECT watch_folder,save_magnet_files FROM blackhole_roots WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
             if implementation == "torrentblackhole" {
                 ProviderSettings::TorrentBlackhole {
                     handoff_folder: endpoint,
                     watch_folder: root.get(0)?,
                     save_magnet_files: stored_bool(root.get(1)?)?,
+                    tv: tv_usenet,
+                    movies: movie_usenet,
+                }
+            } else if implementation == "pneumatic" {
+                ProviderSettings::Pneumatic {
+                    handoff_folder: endpoint,
+                    watch_folder: root.get(0)?,
                     tv: tv_usenet,
                     movies: movie_usenet,
                 }
@@ -3628,6 +3652,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Sabnzbd { tv, movies, .. }
         | ProviderSettings::TorrentBlackhole { tv, movies, .. }
         | ProviderSettings::UsenetBlackhole { tv, movies, .. }
+        | ProviderSettings::Pneumatic { tv, movies, .. }
         | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
         | ProviderSettings::NzbVortex { tv, movies, .. } => [
             ("tv", tv.as_ref().map(|s| &s.tags)),
@@ -3678,6 +3703,12 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         }
     }
     if let ProviderSettings::TorrentBlackhole {
+        watch_folder,
+        tv,
+        movies,
+        ..
+    }
+    | ProviderSettings::Pneumatic {
         watch_folder,
         tv,
         movies,
@@ -3859,6 +3890,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Sabnzbd { tv, movies, .. }
         | ProviderSettings::TorrentBlackhole { tv, movies, .. }
         | ProviderSettings::UsenetBlackhole { tv, movies, .. }
+        | ProviderSettings::Pneumatic { tv, movies, .. }
         | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
         | ProviderSettings::NzbVortex { tv, movies, .. } => {
             for (domain, s) in tv
@@ -4015,6 +4047,7 @@ impl HealthConfigurationChanges {
                 ProviderSettings::Sabnzbd { tv, movies, .. }
                 | ProviderSettings::TorrentBlackhole { tv, movies, .. }
                 | ProviderSettings::UsenetBlackhole { tv, movies, .. }
+                | ProviderSettings::Pneumatic { tv, movies, .. }
                 | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
                 | ProviderSettings::NzbVortex { tv, movies, .. } => {
                     client = true;
@@ -5530,7 +5563,8 @@ pub(crate) async fn import_configuration(
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::NzbVortex { tv, movies, .. }
     | ProviderSettings::TorrentBlackhole { tv, movies, .. }
-    | ProviderSettings::UsenetBlackhole { tv, movies, .. } = &mut settings
+    | ProviderSettings::UsenetBlackhole { tv, movies, .. }
+    | ProviderSettings::Pneumatic { tv, movies, .. } = &mut settings
     {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     }
@@ -5582,6 +5616,11 @@ pub(crate) async fn import_configuration(
             movies: None,
             ..
         }
+        | ProviderSettings::Pneumatic {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
         | ProviderSettings::NzbVortex {
             tv: Some(_),
             movies: None,
@@ -5618,6 +5657,11 @@ pub(crate) async fn import_configuration(
             ..
         }
         | ProviderSettings::UsenetBlackhole {
+            tv: None,
+            movies: Some(_),
+            ..
+        }
+        | ProviderSettings::Pneumatic {
             tv: None,
             movies: Some(_),
             ..
