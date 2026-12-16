@@ -122,7 +122,7 @@ async fn indexer_client_upgrade48_rollback_defaults_and_reopen_preserve_history(
         assert_eq!(rows(&c, "provider_scopes").await?, expected);
         let registry = rows(&c, "health_checks").await?;
         assert_eq!(&registry[..12], before[2].as_slice());
-        assert_eq!(registry.len(), 29); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29).
+        assert_eq!(registry.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
         assert_eq!(rows(&c, "health_lifecycle").await?, before[3]);
         let history = rows(&c, "schema_migrations").await?;
         assert_eq!(&history[..48], before[4].as_slice());

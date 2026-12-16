@@ -545,31 +545,37 @@ async fn generations(c: &libsql::Connection) -> Vec<(String, String, i64)> {
 // per domain so unexpected sibling markers fail; client saves invalidate their path check too.
 // Reasoning: 0060 adds recycle_bin per domain; provider edits never mark it.
 // Reasoning: 0080 adds root_folder/mount_read_only per domain and movies collection_root_folder (24 -> 29); provider edits never mark them.
-const IDENTITIES: [(&str, &str); 29] = [
+// 0127 adds list roots, Slack and Jackett checks. Only Jackett follows indexer edits.
+const IDENTITIES: [(&str, &str); 34] = [
     ("movies", "collection_root_folder"),
     ("movies", "completed_download_handling"),
     ("movies", "download_client_backoff"),
     ("movies", "download_client_communication"),
     ("movies", "download_client_root_folder"),
+    ("movies", "import_list_root"),
     ("movies", "indexer_download_client"),
     ("movies", "indexer_failures"),
     ("movies", "indexer_rss"),
     ("movies", "indexer_search"),
     ("movies", "indexer_status"),
+    ("movies", "jackett_all"),
     ("movies", "mount_read_only"),
     ("movies", "recycle_bin"),
     ("movies", "remote_path_mapping"),
     ("movies", "removed_metadata"),
     ("movies", "root_folder"),
+    ("movies", "slack_url"),
     ("tv", "completed_download_handling"),
     ("tv", "download_client_backoff"),
     ("tv", "download_client_communication"),
     ("tv", "download_client_root_folder"),
+    ("tv", "import_list_root"),
     ("tv", "indexer_download_client"),
     ("tv", "indexer_failures"),
     ("tv", "indexer_rss"),
     ("tv", "indexer_search"),
     ("tv", "indexer_status"),
+    ("tv", "jackett_all"),
     ("tv", "mount_read_only"),
     ("tv", "recycle_bin"),
     ("tv", "remote_path_mapping"),
@@ -587,6 +593,7 @@ fn indexer_keys(domains: &[&'static str]) -> Vec<(&'static str, &'static str)> {
                 (*d, "indexer_rss"),
                 (*d, "indexer_search"),
                 (*d, "indexer_status"),
+                (*d, "jackett_all"),
             ]
         })
         .collect()

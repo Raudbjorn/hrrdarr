@@ -95,7 +95,7 @@ try{
  const diagnostics=communication.locator('summary');
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor();
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor({state:'hidden'});
- // The combined registry spans two API pages. Tracking requires every requested generation.
+ // The combined registry spans three API pages. Tracking requires every requested generation.
  await run('movies');await current();await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();
  // First lazy Activity mount, both domains, equal-true explicit save and observed issue/restore.
  for(const domain of ['movies','tv']){
@@ -129,7 +129,8 @@ try{
  // Item-only503 therefore leaves both CDH checks current/healthy and communication current/Error.
  assert.equal((await page.request.post(remote+'/fixture-mode?mode=1')).status(),204);await run('all');
  const failed=await until(fullHealth,snapshot=>!snapshot.active_command&&['tv','movies'].every(domain=>issueFor(snapshot,domain,'download_client_communication')?.reason==='download_client_communication_failed'),'Both scoped item-list failures were not published');
- assert.equal(failed.summary.total,identities.length);assert.deepEqual(failed.checks.map(identity).sort(),identities);for(const domain of ['tv','movies']){assert.equal(failed.checks.find(check=>identity(check)===`${domain}:completed_download_handling`).evaluation,'current');assert.equal(issueFor(failed,domain,'completed_download_handling'),undefined);}assert.equal(failed.summary.current,29);assert.equal(failed.summary.failed,0);// Reasoning: both absent-indexer errors remain alongside the two communication errors.
+ // Every registered identity must settle, including the five checks added in 0127.
+ assert.equal(failed.summary.total,identities.length);assert.deepEqual(failed.checks.map(identity).sort(),identities);for(const domain of ['tv','movies']){assert.equal(failed.checks.find(check=>identity(check)===`${domain}:completed_download_handling`).evaluation,'current');assert.equal(issueFor(failed,domain,'completed_download_handling'),undefined);}assert.equal(failed.summary.current,identities.length);assert.equal(failed.summary.failed,0);// Reasoning: both absent-indexer errors remain alongside the two communication errors.
  // Reasoning: since 0053 each domain also reports remote_path_mapping path_output_local_unavailable, because the mock client advertises a save path that does not exist locally.
  assert.equal(failed.summary.non_ok,6);
  for(const domain of ['tv','movies']){

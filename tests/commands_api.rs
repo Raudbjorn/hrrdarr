@@ -725,6 +725,26 @@ async fn durable_refresh_preserves_domains_retries_cancellation_schedules_and_re
     stop(upstream).await;
 }
 
+// Registry membership is checked in provider_indexer_api. Wait for the entire
+// current registry so a new check cannot end the wait early or make it infinite.
+async fn startup_health_settled(conn: &libsql::Connection) -> bool {
+    let row = conn
+        .query(
+            "SELECT count(*), count(*) FILTER (WHERE h.observed_epoch=l.epoch
+            AND h.observed_generation=h.generation AND h.last_error IS NULL AND h.pending_reasons=0)
+         FROM health_checks h JOIN health_lifecycle l ON l.id=1",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let total = row.get::<i64>(0).unwrap();
+    total > 0 && row.get::<i64>(1).unwrap() == total
+}
+
 #[tokio::test]
 async fn priority_shared_transport_future_retries_and_history_admission_are_bounded() {
     let scratch = Scratch::new();
@@ -874,12 +894,14 @@ async fn priority_shared_transport_future_retries_and_history_admission_are_boun
     // though capacity correctly rejects every NEW refresh/health admission below.
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
-            let current = conn.query("SELECT count(*) FROM health_checks h JOIN health_lifecycle l ON l.id=1 WHERE h.observed_epoch=l.epoch AND h.observed_generation=h.generation AND h.last_error IS NULL AND h.pending_reasons=0",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap();
-            // Reasoning: library_root_health adds five library root/mount checks; startup must settle all twenty-nine identities.
-            if current == 29 { break; }
+            if startup_health_settled(&conn).await {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     runtime.shutdown().await;
     assert_eq!(
         state.refresh_reads_for("/config-2/"),
@@ -1174,13 +1196,16 @@ async fn provider_edits_during_successful_and_failed_reads_invalidate_both_domai
             let conn = db.connect().await.unwrap();
             tokio::time::timeout(Duration::from_secs(12), async {
                 loop {
-                    let current = conn.query("SELECT count(*) FROM health_checks h JOIN health_lifecycle l ON l.id=1 WHERE h.observed_epoch=l.epoch AND h.observed_generation=h.generation AND h.last_error IS NULL AND h.pending_reasons=0",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap();
-                    // Reasoning: all twenty-nine checks (library_root_health adds root_folder/mount_read_only per domain and movies collection_root_folder) must settle
-                    // without changing the exact communication traffic assertion below.
-                    if current == 29 && state.refresh_reads_for(&new_prefix) >= 2 { break; }
+                    if startup_health_settled(&conn).await
+                        && state.refresh_reads_for(&new_prefix) >= 2
+                    {
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             assert_eq!(
                 request(&base, "GET", &format!("/api/v1/commands/{id}"), Value::Null)
                     .await

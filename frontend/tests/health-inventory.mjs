@@ -1,5 +1,4 @@
-// Use the exact production registry through migration 0080. The 14 TV checks
-// and 15 movie checks each fit a single page, while the combined scope needs two.
+// Migration 0127 registers 16 TV and 18 movie checks, spanning three combined pages.
 // Deriving these names from the API would hide omitted or mis-scoped checks.
 import assert from 'node:assert/strict';
 
@@ -7,10 +6,10 @@ const common = [
   'completed_download_handling','download_client_backoff','download_client_communication',
   'download_client_root_folder','indexer_download_client','indexer_failures','indexer_rss',
   'indexer_search','indexer_status','mount_read_only','recycle_bin','remote_path_mapping',
-  'removed_metadata','root_folder',
+  'removed_metadata','root_folder','jackett_all','import_list_root',
 ];
 export const identities = ['movies','tv'].flatMap(domain=>common.map(key=>domain+':'+key))
-  .concat('movies:collection_root_folder').sort();
+  .concat('movies:collection_root_folder','movies:slack_url').sort();
 const keyOf = value => value.scope+':'+value.check_key;
 const expected = scope => identities.filter(value=>scope==='all'||value.startsWith(scope+':'));
 export const identity = check => keyOf(check.identity);

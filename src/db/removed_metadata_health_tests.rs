@@ -372,8 +372,8 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
     }
     // Reasoning: preserve predecessor (version<=45) health rows; exclude later registrations,
     // including the two 0053 path diagnostics and two 0060 recycle_bin identities covered by their migration tests.
-    // Reasoning: 0080 registers root_folder, collection_root_folder and mount_read_only after this predecessor; they are excluded like other later registrations.
-    out.push(rows(c,"SELECT * FROM health_checks WHERE check_key NOT IN ('removed_metadata','indexer_search','indexer_rss','indexer_download_client','indexer_status','indexer_failures','download_client_backoff','remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only') ORDER BY scope,check_key").await?);
+    // Reasoning: 0080 and 0127 register root, mount and discovery checks after this predecessor; they are excluded like other later registrations.
+    out.push(rows(c,"SELECT * FROM health_checks WHERE check_key NOT IN ('removed_metadata','indexer_search','indexer_rss','indexer_download_client','indexer_status','indexer_failures','download_client_backoff','remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all') ORDER BY scope,check_key").await?);
     out.push(
         rows(
             c,

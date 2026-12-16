@@ -503,9 +503,10 @@ async fn indexer_client_snapshots_remap_both_domains_and_preserve_unknown_intent
         // Reasoning: 0053 adds one client path key (5 indexer + 5 client = 10), and 0080 adds
         // library-root health checks (tv/root_folder, movies/root_folder,
         // movies/collection_root_folder = +3) invalidated when a snapshot imports library items.
+        // 0127 adds Jackett for the imported domain and list-root checks for both libraries.
         assert_eq!(
             scalar(&c, "SELECT sum(generation) FROM health_checks").await,
-            before + 13
+            before + 16
         );
         let row=c.query("SELECT provider_id FROM snapshot_provider_mappings WHERE application=? AND fingerprint=? AND source_table='DownloadClients' AND source_id=1",params![if matches!(app,Application::Sonarr){"sonarr"}else{"radarr"},report.fingerprint.clone()]).await?.next().await?.unwrap();
         let client: String = row.get(0)?;

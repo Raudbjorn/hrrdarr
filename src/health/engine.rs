@@ -573,6 +573,9 @@ async fn evaluate_check(
             client_backoff::evaluate(&c, &member.identity, now().map_err(|_| "check_failed")?).await
         }
         "removed_metadata" => removed_metadata::evaluate(db, &member.identity).await,
+        "jackett_all" | "import_list_root" | "slack_url" => {
+            discovery::evaluate(db, client, &member.identity).await
+        }
         "recycle_bin" => recycle_bin::evaluate(db, &member.identity).await,
         "root_folder" | "collection_root_folder" => {
             library_roots::evaluate(db, &member.identity).await

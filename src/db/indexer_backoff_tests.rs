@@ -171,6 +171,10 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
     }
     drop(c);
     drop(raw);
+    // Compare later registrations with a fresh installation, including the scoped
+    // checks from 0127. The historical prefix must still survive byte for byte.
+    let fresh = Database::open_local(&scratch.0.join("fresh")).await?;
+    let registry = rows(&fresh.connect().await?, "health_checks").await?;
     for _ in 0..2 {
         let db = Database::open_local(&path).await?;
         let c = db.connect().await?;
@@ -179,15 +183,11 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
             let actual = rows(&c, table).await?;
             if matches!(*table, "health_checks" | "schema_migrations") {
                 assert_eq!(&actual[..expected.len()], expected);
-                assert_eq!(
-                    actual.len(),
-                    expected.len()
-                        + if *table == "health_checks" {
-                            15
-                        } else {
-                            MIGRATIONS.len() - 49
-                        } // The merged health migration adds five identities; all old ledger rows stay exact.
-                );
+                if *table == "health_checks" {
+                    assert_eq!(&actual[expected.len()..], &registry[expected.len()..]);
+                } else {
+                    assert_eq!(actual.len(), expected.len() + MIGRATIONS.len() - 49);
+                }
             } else if *table == "provider_scopes" {
                 // 0068 appends the nullable minimum_seeders column; every predecessor value stays exact.
                 let mut expected = expected.clone();
@@ -195,9 +195,9 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                     row.push(libsql::Value::Null);
                 }
                 assert_eq!(actual, expected);
-            } else if matches!(*table, "series" | "episodes" | "movies") {
-                // 0055 appends unknown runtime and 0079 a NULL episode/movie
-                // native_last_search_at; every predecessor value remains exact.
+            } else if matches!(*table, "series" | "episodes" | "movies" | "movie_metadata") {
+                // 0055 adds series runtime, 0079 appends last-search times and
+                // 0113 adds movie certification. Only the new fields default to NULL.
                 let mut expected = expected.clone();
                 for row in &mut expected {
                     row.push(libsql::Value::Null);

@@ -814,7 +814,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
     for attempt in 1..=3 {
         let cmd = take(&c, id, 110 + attempt * 10).await;
         // Reasoning: registry now contains nine checks per domain (0050 adds indexer_status/indexer_failures); retry must retain all eighteen.
-        assert_eq!(cmd.members.len(), 29); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+        assert_eq!(cmd.members.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
         assert_eq!(i64::from(cmd.attempts), attempt);
         publish_outcomes(&c, &cmd, mixed(&cmd, attempt != 2), 111 + attempt * 10)
             .await
@@ -828,7 +828,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
                 "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
             )
             .await,
-            if attempt < 3 { 29 } else { 0 } // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+            if attempt < 3 { 34 } else { 0 } // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
         );
         assert_eq!(
             lifecycle(&c).await.unwrap().last_batch_completed_at,
@@ -881,7 +881,7 @@ async fn communication_partial_grace_exhaustion_preserves_other_reasons_and_late
             "SELECT count(*) FROM health_checks WHERE pending_reasons=1"
         )
         .await,
-        29 // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+        34 // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     );
     tick(&c, 1032).await;
     let ordinary = take(&c, active(&c).await.unwrap().unwrap().id, 1032).await;
@@ -944,7 +944,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
     let id = admit(&c, HealthScope::All, 100).await;
     let cmd = take(&c, id, 100).await;
     // Reasoning: the full registry now has twenty members (0051 adds one client backoff check per domain), so every member needs an outcome.
-    publish(&c, &cmd, Ok(vec![None; 29]), 101).await.unwrap(); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+    publish(&c, &cmd, Ok(vec![None; 34]), 101).await.unwrap(); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     for at in 200..212 {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -998,7 +998,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
             "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
         )
         .await,
-        29 // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+        34 // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     );
 }
 
@@ -1192,7 +1192,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
             "SELECT count(*) FROM health_checks WHERE scope='tv' AND pending_reasons>0"
         )
         .await,
-        14 // Reasoning: 0080 adds root_folder and mount_read_only to TV (12 -> 14); all fourteen newly admitted TV generations survive cancellation of the older batch.
+        16 // Reasoning: 0127 adds two TV identities.
     );
     assert_eq!(
         count(
@@ -1213,7 +1213,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
     tick(&c, 106).await;
     let next = active(&c).await.unwrap().unwrap();
     assert_ne!(next.id, id);
-    assert_eq!(next.members.len(), 14); // Reasoning: 0080 adds root_folder and mount_read_only to TV (12 -> 14); the next batch must cover all fourteen pending TV members.
+    assert_eq!(next.members.len(), 16); // Reasoning: 0127 adds two TV identities.
     assert!(
         next.members
             .iter()
@@ -1510,7 +1510,7 @@ async fn indexer_marker_state(c: &Connection) -> Vec<(String, String, i64, i64, 
 async fn indexer_configuration_marker_is_scoped_transactional_and_debounced() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 29); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+    assert_eq!(initial.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(indexer_configuration_changed(&c, media).await.is_err());
     }
@@ -1538,7 +1538,11 @@ async fn indexer_configuration_marker_is_scoped_transactional_and_debounced() {
             if current.0 == scope
                 && matches!(
                     current.1.as_str(),
-                    "indexer_search" | "indexer_rss" | "indexer_status" | "indexer_failures"
+                    "indexer_search"
+                        | "indexer_rss"
+                        | "indexer_status"
+                        | "indexer_failures"
+                        | "jackett_all"
                 )
             {
                 assert_eq!(current.2, prior.2 + 1);
@@ -1578,7 +1582,7 @@ async fn indexer_configuration_exhaustion_preflights_all_keys_and_rolls_back_aut
             .await
             .unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 29); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+        assert_eq!(before.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -1681,7 +1685,7 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
 async fn indexer_client_marker_scoped_transaction_and_rollback() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 29); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+    assert_eq!(initial.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(
             indexer_client_configuration_changed(&c, media)
@@ -1793,7 +1797,7 @@ async fn indexer_client_marker_exhaustion_rolls_back_binding_authority() {
         .unwrap();
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,generation,compatibility_type) VALUES(?,'indexer_download_client',1,1,?,'IndexerDownloadClientCheck')",params![scope,MAX_INTEGER]).await.unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 29); // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder (24 -> 29); all 29 registry members remain covered.
+        assert_eq!(before.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -2879,4 +2883,159 @@ async fn health_escalation_rollback_and_retry_publish_exactly_once() {
         drain_deliveries(&db, &c).await.is_empty(),
         "retry repeats neither the TV escalation nor the unchanged movies error"
     );
+}
+
+#[tokio::test]
+async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_settings() {
+    use crate::{
+        notifications::model::NotificationInput,
+        providers::{CredentialKey, router_with_refresh},
+    };
+    use std::sync::Arc;
+    async fn generation(c: &Connection, scope: &str, key: &str) -> i64 {
+        count(
+            c,
+            &format!(
+                "SELECT generation FROM health_checks WHERE scope='{scope}' AND check_key='{key}'"
+            ),
+        )
+        .await
+    }
+
+    let (scratch, db, c) = fixture_all().await;
+    let db = Arc::new(db);
+    let key = CredentialKey::from_hex(&"a1".repeat(32)).unwrap();
+    let (_, client) = router_with_refresh(db.clone(), Some(Arc::new(key)));
+    let lists = crate::import_lists::store::Store {
+        db: db.clone(),
+        key: None,
+    };
+    backoff_provider(&c).await;
+    for (scope, endpoint) in [
+        (HealthScope::Tv, "http://example.invalid/Torznab/All/API"),
+        (
+            HealthScope::Movies,
+            "http://example.invalid/api/v2.0/indexers/ALL/results/torznab",
+        ),
+    ] {
+        let jackett = HealthIdentity {
+            scope,
+            check_key: "jackett_all".into(),
+        };
+        c.execute(
+            "UPDATE providers SET endpoint=?,revision=revision+1",
+            [endpoint],
+        )
+        .await
+        .unwrap();
+        let warning = discovery::evaluate(&db, &client, &jackett)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(warning.severity, HealthSeverity::Warning);
+        assert!(!warning.message.contains("example.invalid"));
+        c.execute(
+            "UPDATE providers SET endpoint='http://example.invalid/all',revision=revision+1",
+            (),
+        )
+        .await
+        .unwrap();
+        assert!(
+            discovery::evaluate(&db, &client, &jackett)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let media = scope.text();
+        let root = scratch.0.join(media);
+        c.execute(
+            "INSERT INTO root_folders(media_type,path) VALUES(?,?)",
+            params![media, root.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        // A change to one list must fence an earlier observation only in its domain.
+        let peer = if media == "tv" { "movies" } else { "tv" };
+        let other = generation(&c, peer, "import_list_root").await;
+        let before = generation(&c, media, "import_list_root").await;
+        let mut draft: crate::import_lists::model::ImportListInput =
+            serde_json::from_value(serde_json::json!({
+                "name":"scoped","implementation":"custom","enabled":false,"media_type":media,
+                "settings":{"url":"https://example.invalid/list"}
+            }))
+            .unwrap();
+        let created = lists.create(&draft).await.unwrap();
+        assert_eq!(generation(&c, media, "import_list_root").await, before + 1);
+        draft.revision = Some(created.revision);
+        draft.root_folder_id = Some(c.last_insert_rowid());
+        lists.update(&created.id.to_string(), &draft).await.unwrap();
+        assert_eq!(generation(&c, media, "import_list_root").await, before + 2);
+        lists.delete(&created.id.to_string()).await.unwrap();
+        assert_eq!(generation(&c, media, "import_list_root").await, before + 3);
+        assert_eq!(generation(&c, peer, "import_list_root").await, other);
+        let check = HealthIdentity {
+            scope,
+            check_key: "import_list_root".into(),
+        };
+        for n in 0..2 {
+            c.execute("INSERT INTO import_lists(id,media_type,name,implementation,enabled,root_folder_id,series_type,season_folder,minimum_availability,settings_json,created_at,updated_at) VALUES(?,?,?,'fixture',0,(SELECT id FROM root_folders WHERE media_type=?),?,?,?,'{}',1,1)",params![Uuid::new_v4().to_string(),media,format!("list-{n}"),media,(media=="tv").then_some("standard"),(media=="tv").then_some(1),(media=="movies").then_some("released")]).await.unwrap();
+        }
+        let issue = discovery::evaluate(&db, &client, &check)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(issue.severity, HealthSeverity::Error);
+        assert!(issue.message.starts_with("1 import list root location is"));
+        std::fs::create_dir(root).unwrap();
+        assert!(
+            discovery::evaluate(&db, &client, &check)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let store = client.notification_store();
+    let mut input:NotificationInput=serde_json::from_value(serde_json::json!({"name":"fixture","implementation":"slack","movies":{"triggers":{"on_grab":true}},"secrets":{"webhook_url":"https://discord.invalid/private-path"}})).unwrap();
+    let before = generation(&c, "movies", "slack_url").await;
+    let target = store.create(&input).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 1);
+    let check = HealthIdentity {
+        scope: HealthScope::Movies,
+        check_key: "slack_url".into(),
+    };
+    let warning = discovery::evaluate(&db, &client, &check)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(warning.reason, "slack_discord_url");
+    assert!(!warning.message.contains("private-path"));
+    input.revision = Some(target.revision);
+    input.secrets.insert(
+        "webhook_url".to_owned(),
+        Some("https://example.invalid/Discord".into()),
+    );
+    let corrected = store.update(&target.id.to_string(), &input).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 2);
+    assert!(
+        discovery::evaluate(&db, &client, &check)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Removing movie scope needs the pre-edit scopes. A TV-only deletion must not
+    // supersede a movie observation, while deleting a movie destination must.
+    input.revision = Some(corrected.revision);
+    input.tv =
+        Some(serde_json::from_value(serde_json::json!({"triggers":{"on_grab":true}})).unwrap());
+    let movies = input.movies.take();
+    store.update(&target.id.to_string(), &input).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 3);
+    store.delete(&target.id.to_string()).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 3);
+    input.revision = None;
+    input.movies = movies;
+    let target = store.create(&input).await.unwrap();
+    store.delete(&target.id.to_string()).await.unwrap();
+    assert_eq!(generation(&c, "movies", "slack_url").await, before + 5);
+    assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE check_key IN ('import_list_root','slack_url') AND (pending_reasons & 8)!=0 AND due_at IS NOT NULL").await,3);
 }

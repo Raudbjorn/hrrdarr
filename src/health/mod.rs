@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod api;
 mod client_backoff;
+mod discovery;
 mod download_roots;
 mod engine;
 mod indexers;
@@ -349,6 +350,20 @@ pub(crate) async fn recycle_bin_changed(c: &Connection, media: MediaDomain) -> R
     mark(c, &keys, CONFIG, now()?).await
 }
 
+pub(crate) async fn import_list_changed(c: &Connection, media: MediaDomain) -> Result<()> {
+    let scope = match media {
+        MediaDomain::Tv => HealthScope::Tv,
+        MediaDomain::Movies => HealthScope::Movies,
+    };
+    let keys = selection(c, scope, "check_key='import_list_root'").await?;
+    mark(c, &keys, CONFIG, now()?).await
+}
+
+pub(crate) async fn movie_slack_changed(c: &Connection) -> Result<()> {
+    let keys = selection(c, HealthScope::Movies, "check_key='slack_url'").await?;
+    mark(c, &keys, CONFIG, now()?).await
+}
+
 /// Root folder declarations change hc.034 best-root derivation and collection roots, both domains.
 /// Shares the authoritative root mutation's transaction; marking never touches the filesystem.
 pub(crate) async fn library_roots_changed(c: &Connection) -> Result<()> {
@@ -358,7 +373,7 @@ pub(crate) async fn library_roots_changed(c: &Connection) -> Result<()> {
     let keys = selection(
         c,
         HealthScope::All,
-        "check_key IN ('root_folder','collection_root_folder')",
+        "check_key IN ('root_folder','collection_root_folder','import_list_root')",
     )
     .await?;
     mark(c, &keys, CONFIG, now()?).await
@@ -396,7 +411,7 @@ pub(crate) async fn indexer_configuration_changed(
     let keys = selection(
         c,
         scope,
-        "check_key IN ('indexer_search','indexer_rss','indexer_status','indexer_failures')",
+        "check_key IN ('indexer_search','indexer_rss','indexer_status','indexer_failures','jackett_all')",
     )
     .await?;
     mark(c, &keys, CONFIG, now()?).await

@@ -33,9 +33,9 @@ async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
             let (status, v) =
                 request(client, base, reqwest::Method::GET, "/api/v1/health", None).await;
             assert_eq!(status, 200);
-            // Reasoning: 0080 adds root_folder and mount_read_only per domain plus movies collection_root_folder; all 29 checks must settle.
-            if v["summary"]["current"] == 29 {
-                // Reasoning: twenty-nine checks span two pages; issue assertions cover both complete domains.
+            // Reasoning: 0127 adds five discovery checks which must also settle.
+            if v["summary"]["current"] == 34 {
+                // Reasoning: thirty-four checks span three pages; issue assertions cover both complete domains.
                 let (_, second) = request(
                     client,
                     base,
@@ -44,12 +44,24 @@ async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
                     None,
                 )
                 .await;
+                let (_, third) = request(
+                    client,
+                    base,
+                    reqwest::Method::GET,
+                    "/api/v1/health?offset=32",
+                    None,
+                )
+                .await;
                 let mut v = v;
                 for key in ["checks", "issues"] {
-                    v[key]
-                        .as_array_mut()
-                        .unwrap()
-                        .extend(second[key].as_array().unwrap().iter().cloned());
+                    v[key].as_array_mut().unwrap().extend(
+                        second[key]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .chain(third[key].as_array().unwrap())
+                            .cloned(),
+                    );
                 }
                 return v;
             }
@@ -81,7 +93,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
     assert_eq!(status, 200);
     // Reasoning: 0051 adds download_client_backoff per domain to the eighteen existing identities.
-    assert_eq!(fresh["summary"]["never_run"], 29); // Reasoning: 0080 adds five initially unobserved checks (24 -> 29).
+    assert_eq!(fresh["summary"]["never_run"], 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     let identities = |rows: &Value| {
         rows.as_array()
             .unwrap()
@@ -103,6 +115,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
                 "download_client_backoff",
                 "download_client_communication",
                 "download_client_root_folder",
+                "jackett_all",
+                "import_list_root",
                 "indexer_download_client",
                 "indexer_failures",
                 "indexer_rss",
@@ -118,9 +132,12 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
             .map(move |key| (scope.to_owned(), key.to_owned()))
         })
         // Reasoning: 0080 registers the collection root check only in the movies scope.
-        .chain([("movies".to_owned(), "collection_root_folder".to_owned())])
+        .chain([
+            ("movies".to_owned(), "collection_root_folder".to_owned()),
+            ("movies".to_owned(), "slack_url".to_owned()),
+        ])
         .collect::<std::collections::BTreeSet<_>>();
-    // Reasoning: 0080 gives twenty-nine identities across two sixteen-row API pages (16 + 13).
+    // Reasoning: 0127 spans three API pages (16 + 16 + 2).
     let (_, second_page) = request(
         &client,
         &base,
@@ -130,9 +147,19 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     )
     .await;
     assert_eq!(fresh["checks"].as_array().unwrap().len(), 16);
-    assert_eq!(second_page["checks"].as_array().unwrap().len(), 13);
+    assert_eq!(second_page["checks"].as_array().unwrap().len(), 16);
+    let (_, third) = request(
+        &client,
+        &base,
+        reqwest::Method::GET,
+        "/api/v1/health?offset=32",
+        None,
+    )
+    .await;
+    assert_eq!(third["checks"].as_array().unwrap().len(), 2);
     let mut actual = identities(&fresh["checks"]);
     actual.extend(identities(&second_page["checks"]));
+    actual.extend(identities(&third["checks"]));
     assert_eq!(actual, expected);
     assert_eq!(fresh["summary"]["current"], 0);
     assert_eq!(fresh["coverage"]["registered_only"], true);
@@ -203,8 +230,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         None,
     )
     .await;
-    // Reasoning: 0080 adds five identities; compare all twenty-nine members exactly.
-    assert_eq!(detail["members"].as_array().unwrap().len(), 29); // Reasoning: 0080 adds five selected identities (24 -> 29).
+    // Reasoning: 0127 adds five identities; compare all thirty-four members exactly.
+    assert_eq!(detail["members"].as_array().unwrap().len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
     assert_eq!(identities(&detail["members"]), expected);
     let (_, filtered) = request(
         &client,
@@ -528,8 +555,9 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     let message = "\u{0001}".repeat(4096);
     let wiki = "\u{0001}".repeat(2048);
     c.execute("UPDATE health_checks SET severity=2,reason='bounded',message=?,wiki_url=? WHERE scope='tv' AND check_key='completed_download_handling'",libsql::params![message,wiki]).await.unwrap();
+    // Movie checks now fill the first page. Request the domain whose payload we seeded.
     let response = client
-        .get(format!("{base}/api/v1/health"))
+        .get(format!("{base}/api/v1/health?scope=tv"))
         .send()
         .await
         .unwrap();
@@ -610,8 +638,8 @@ async fn indexer_download_client_binding_is_reported_and_cleared_through_the_own
         loop {
             let (_, v) =
                 request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
-            // Reasoning: 0060 recycle_bin identities are healthy while no bin is configured; 0080 adds five checks (24 -> 29).
-            if v["summary"]["current"] == 29 && issues(&v).is_empty() {
+            // Reasoning: 0060 recycle_bin identities are healthy while no bin is configured; 0127 adds five checks.
+            if v["summary"]["current"] == 34 && issues(&v).is_empty() {
                 return v;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
