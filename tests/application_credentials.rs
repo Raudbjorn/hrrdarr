@@ -433,15 +433,14 @@ async fn local_reset_expires_consumes_once_and_revokes_other_access() {
     .await
     .unwrap();
     let stage = format!("/api/v1/system/backups/{}/restore", backup.backup.id);
-    assert_eq!(
+    let stage_backup = |server: &Fixture, admin: &Admin| {
         server
             .post(&stage, json!({}))
             .header(COOKIE, &admin.cookie)
             .header("x-csrf-token", &admin.csrf)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+    };
+    assert_eq!(
+        stage_backup(&server, &admin).send().await.unwrap().status(),
         StatusCode::ACCEPTED
     );
     server.shutdown().await;
@@ -503,6 +502,30 @@ async fn local_reset_expires_consumes_once_and_revokes_other_access() {
     )
     .await
     .unwrap();
+    // A restore can also arrive after the offline command. Recovery must not
+    // report success if the next startup would undo the credential changes.
+    assert_eq!(
+        stage_backup(&server, &admin).send().await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        submit().send().await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(reset.exists());
+    assert_eq!(
+        server
+            .client
+            .delete(format!("{}/api/v1/system/restore", server.origin))
+            .header(ORIGIN, &server.origin)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
     // A non-root owner can read the token but cannot unlink it in this directory.
     // Recovery must leave both the pending request and the old account intact.
     if !rustix::process::geteuid().is_root() {
