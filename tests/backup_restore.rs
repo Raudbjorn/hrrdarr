@@ -1878,6 +1878,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "v3_import_list" => "DROP TRIGGER v3_import_list_report;
+                ALTER TABLE system_events DROP COLUMN list_missing_count;
+                DROP TABLE v3_import_list_settings;",
             "library_moves" => "DROP TRIGGER library_move_active_retained;
                  DROP TRIGGER library_move_transition;
                  DROP TRIGGER library_move_stage_immutable;

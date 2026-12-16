@@ -273,3 +273,63 @@ async fn cleanup_movie_retirement_keeps_local_media_and_catalog() {
     );
     assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
 }
+
+#[tokio::test]
+async fn v3_log_only_reports_complete_absence_without_authorizing_cleanup() {
+    for media in ["tv", "movies"] {
+        let h = Harness::new().await;
+        let (key, table) = if media == "tv" {
+            h.meta.show(81, "Series", Some(2024));
+            h.meta.show(82, "Other", Some(2023));
+            ("tvdb_id", "series")
+        } else {
+            h.meta.movie(81, "Film", Some(2024), Some("tt1000001"));
+            h.meta.movie(82, "Other", Some(2023), Some("tt1000002"));
+            ("tmdb_id", "movies")
+        };
+        let id = h
+            .create(h.input(
+                "Inventory",
+                "custom",
+                media,
+                json!({"url":format!("{}/report",h.feed_base)}),
+            ))
+            .await;
+        h.sql(&format!(
+            "UPDATE v3_import_list_settings SET level='logOnly' WHERE media_type='{media}'"
+        ))
+        .await;
+        h.feed.json("/report", json!([{(key):81},{(key):82}]));
+        sync(&h, &id).await;
+        h.feed.json("/report", json!([]));
+        sync(&h, &id).await;
+        let logs = "SELECT count(*) FROM system_events WHERE list_missing_count IS NOT NULL";
+        assert_eq!(h.count(logs).await, 0, "empty feed cannot prove absence");
+        h.feed.json("/report", json!([{(key):82}]));
+        sync(&h, &id).await;
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM system_events WHERE scope='{media}' AND list_missing_count=1"
+            ))
+            .await,
+            1
+        );
+        h.sql("UPDATE v3_import_list_settings SET level='disabled'")
+            .await;
+        sync(&h, &id).await;
+        assert_eq!(h.count(logs).await, 1);
+        assert_eq!(
+            h.count(&format!("SELECT count(*) FROM {table} WHERE monitored=1"))
+                .await,
+            2
+        );
+        assert_eq!(
+            h.count("SELECT count(*) FROM list_cleanup_policies").await,
+            0
+        );
+        assert_eq!(
+            h.count("SELECT count(*) FROM list_cleanup_effects").await,
+            0
+        );
+    }
+}

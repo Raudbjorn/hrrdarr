@@ -96,8 +96,8 @@ async fn access(tv: bool) -> Result<(), Error> {
                 .body(json!({"listSyncLevel":"remove","bindAddress":"*"}).to_string())
                 .send()
                 .await?;
-            // Host settings now accept a restricted patch. List reporting remains read-only.
-            assert_eq!(r.status(), if section == "host" { 400 } else { 405 });
+            // Both endpoints accept a restricted patch. Neither permits destructive settings.
+            assert_eq!(r.status(), 400);
             assert_eq!(response(&client, &route, 200).await, item);
         }
         match section {
@@ -167,6 +167,11 @@ async fn access(tv: bool) -> Result<(), Error> {
     response(&client, url.as_str(), 400).await;
     // Preview renders a draft only. An unset naming policy stays unset.
     assert_eq!(response(&client, &route, 200).await, naming);
+    connection
+        .execute_batch(
+            "INSERT INTO tags(id,media_type,label) VALUES(11,'tv','show'),(12,'movies','film')",
+        )
+        .await?;
     settings_writes(&client, &api, key, template, foreign_query, &peer, tv).await?;
     use hrrdarr::backup::{self, BackupLimits, BackupType};
     connection
@@ -235,9 +240,24 @@ async fn access(tv: bool) -> Result<(), Error> {
     // it only on the owning mount and prove reads cannot change the grant.
     connection.execute("INSERT INTO list_cleanup_policies(list_id,media_type,revision,grant_id,mode,scope) VALUES(?,?,1,?,'log','attributed')",
         libsql::params![list.id.to_string(),domain,uuid::Uuid::new_v4().to_string()]).await?;
+    // A retained TV tag is independent of cleanup authority.
     assert_eq!(
         response(&client, &format!("{api}/config/importlist"), 200).await,
-        json!({"id":1})
+        if tv {
+            json!({"id":1,"listSyncTag":0})
+        } else {
+            json!({"id":1})
+        }
+    );
+    assert_eq!(
+        client
+            .put(format!("{api}/config/importlist/1"))
+            .header("content-type", "application/json")
+            .body(r#"{"listSyncLevel":"logOnly"}"#)
+            .send()
+            .await?
+            .status(),
+        409
     );
     assert_eq!(
         response(&client, &format!("{peer}/config/importlist"), 200).await["listSyncLevel"],
@@ -398,6 +418,59 @@ async fn settings_writes(
         response(client, &format!("{other}/config/ui"), 200).await["enableColorImpairedMode"],
         false
     );
+    let list = format!("{api}/config/importlist/1");
+    let mut patch = json!({"id":1,"listSyncLevel":"logOnly"});
+    if tv {
+        patch["listSyncTag"] = json!(11);
+    }
+    assert_eq!(put(client, &list, patch.clone(), 200).await, patch);
+    assert_eq!(
+        response(client, &format!("{other}/config/importlist"), 200).await["listSyncLevel"],
+        "disabled"
+    );
+    for level in [
+        "removeAndDelete",
+        "removeAndKeep",
+        "keepAndTag",
+        "keepAndUnmonitor",
+        "unknown",
+    ] {
+        put(client, &list, json!({"listSyncLevel":level}), 400).await;
+    }
+    // A foreign or unsupported tag must reject the entire level change.
+    put(
+        client,
+        &list,
+        json!({"listSyncLevel":"disabled","listSyncTag":12}),
+        400,
+    )
+    .await;
+    put(
+        client,
+        &list,
+        json!({"listSyncLevel":"disabled","mediaType":"tv"}),
+        400,
+    )
+    .await;
+    put(
+        client,
+        &format!("{api}/config/importlist/2"),
+        patch.clone(),
+        404,
+    )
+    .await;
+    assert_eq!(response(client, &list, 200).await, patch);
+    patch["listSyncLevel"] = json!("disabled");
+    assert_eq!(
+        put(client, &list, json!({"listSyncLevel":"disabled"}), 200).await,
+        patch
+    );
+    if tv {
+        assert_eq!(
+            put(client, &list, json!({"listSyncTag":0}), 200).await["listSyncTag"],
+            0
+        );
+    }
     let metadata = format!("{api}/config/metadata");
     if !tv {
         assert_eq!(

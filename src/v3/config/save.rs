@@ -193,6 +193,41 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 return Err(unavailable());
             }
         }
+        Section::Lists => {
+            let (level, tag, active) = list_settings(c, app).await?;
+            let level = field(v, "listSyncLevel", level)?;
+            // All library mutations require native per-list preview and consent.
+            if !matches!(level.as_str(), "disabled" | "logOnly") {
+                return Err(invalid());
+            }
+            let tag = if app.is_tv() {
+                field(v, "listSyncTag", tag)?
+            } else {
+                0
+            };
+            complete(v)?;
+            if active {
+                return Err(Failure(StatusCode::CONFLICT));
+            }
+            if tag < 0
+                || (tag > 0
+                    && c.query(
+                        "SELECT 1 FROM tags WHERE id=? AND media_type='tv'",
+                        [i64::from(tag)],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .is_none())
+            {
+                return Err(invalid());
+            }
+            c.execute(
+                "UPDATE v3_import_list_settings SET level=?,tag_id=nullif(?,0) WHERE media_type=?",
+                params![level, i64::from(tag), app.media()],
+            )
+            .await?;
+        }
         Section::Usability => {
             unchanged(v, "uiLanguage", 1i32)?;
             let mode = v
