@@ -18,7 +18,8 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
     let db = Arc::new(Database::open_local(dir.0.join("instance.db")).await?);
     // The selected movie and the pilot share ID 1. Its metadata ID differs.
     db.connect().await?.execute_batch(r#"
-        INSERT INTO tags(id,media_type,label) VALUES(1,'tv','show'),(2,'movies','film'),(3,'tv','empty'),(4,'movies','empty');
+        INSERT INTO tags(id,media_type,label) VALUES(1,'tv','show'),(2,'movies','film'),(3,'tv','empty'),(4,'movies','empty'),
+          (5,'tv','2026'),(6,'movies','2026'),(7,'tv','1'),(8,'movies','2');
         INSERT INTO series(id,title,path,runtime) VALUES(1,'Series, Test','/tv',42);
         INSERT INTO seasons VALUES(1,0,1),(1,1,1),(1,2,1),(1,3,1);
         INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc) VALUES
@@ -27,13 +28,13 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
          (3,1,0,1,'Special',1,date('now')||'T14:00:00Z'),
          (4,1,2,1,'Later',0,date('now')||'T15:00:00Z'),
          (5,1,3,1,'Remote',1,date('now','+90 days')||'T12:00:00Z');
-        INSERT INTO series_tags(series_id,tag_id) VALUES(1,1);
+        INSERT INTO series_tags(series_id,tag_id) VALUES(1,1),(1,5);
         INSERT INTO movie_metadata(id,title,in_cinemas,digital_release,physical_release) VALUES
          (7,'Movie, Test',date('now')||'T00:00:00Z',date('now','+35 days')||'T00:00:00Z',date('now','+50 days')||'T00:00:00Z'),
          (8,'Unmonitored',date('now')||'T00:00:00Z',NULL,NULL),
          (9,'Remote',date('now','+90 days')||'T00:00:00Z',NULL,NULL);
         INSERT INTO movies(id,metadata_id,path,monitored) VALUES(1,7,'/film',1),(2,8,'/other',0),(3,9,'/remote',1);
-        INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,2);
+        INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,2),(1,6);
     "#).await?;
     let router = Router::new()
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
@@ -119,7 +120,12 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
         .await?;
     assert_eq!(alias.status(), 200);
     assert_eq!(alias.text().await?.matches("BEGIN:VEVENT").count(), 3);
-    for query in [format!("?tags={tag}"), format!("?tags={label}")] {
+    // An existing ID wins over a numeric label. Otherwise 2026 is a label like any other.
+    for query in [
+        format!("?tags={tag}"),
+        format!("?tags={label}"),
+        "?tags=2026".into(),
+    ] {
         assert_eq!(read(&query).await.matches("BEGIN:VEVENT").count(), 3);
     }
     assert_eq!(

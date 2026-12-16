@@ -71,15 +71,14 @@ async fn resolve_tags(c: &Connection, selection: &mut Selector, raw: &str) -> Re
         .await
         .map_err(|_| unavailable())?;
     for name in raw.split(',') {
-        let tag = if name.bytes().all(|b| b.is_ascii_digit()) {
-            let id = digits(name, 16).ok_or_else(|| invalid("Invalid tag ID"))?;
-            catalog.iter().find(|tag| tag.id == id)
-        } else {
-            catalog
-                .iter()
-                .find(|tag| tag.label.eq_ignore_ascii_case(name))
-        };
-        let tag = tag.ok_or_else(|| invalid("Unknown calendar tag"))?;
+        let tag = digits(name, 16)
+            .and_then(|id| catalog.iter().find(|tag| tag.id == id))
+            .or_else(|| {
+                catalog
+                    .iter()
+                    .find(|tag| tag.label.eq_ignore_ascii_case(name))
+            })
+            .ok_or_else(|| invalid("Unknown calendar tag"))?;
         if !selection.tags.insert(tag.id) || selection.tags.len() > MAX_TAGS {
             return Err(invalid("Expected at most 64 distinct tags"));
         }

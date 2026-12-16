@@ -88,7 +88,7 @@ Use the matching application key with each installed [calendar subscription](../
 The lower-case filenames also work. The route graph advertises one canonical path per application. Each response is a complete UTF-8 calendar, including when the selection is empty. The TV UID uses the episode ID. Each movie UID uses the movie metadata ID and release type.
 
 - `pastDays` defaults to 7 and `futureDays` to 28. The inclusive bounds are midnight UTC on the first and last dates. The span can cover up to 366 dates.
-- `unmonitored=true` includes unmonitored entries. `tags` accepts up to 64 distinct comma-separated tag IDs or labels from this application. Entries matching any supplied tag qualify.
+- `unmonitored=true` includes unmonitored entries. `tags` accepts up to 64 distinct comma-separated tag IDs or labels from this application. A number selects a tag by ID first. If that ID is absent in this application, the number is matched as a label. Entries matching any supplied tag qualify.
 - Repeat `releaseTypes` on Radarr to select `cinemaRelease`, `digitalRelease` or `physicalRelease`. All three are enabled by default. The Radarr link generator can send `asAllDay` and movie entries remain all-day.
 - Invalid filters return 400. Missing or sibling keys return 401 on the installed host. The 10,000-event and 4 MiB limits apply, with an eight-second client request deadline.
 
