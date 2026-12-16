@@ -453,6 +453,10 @@ impl Store {
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
+        self.delete_revision(id, None).await
+    }
+
+    pub(crate) async fn delete_revision(&self, id: &str, revision: Option<i64>) -> Result<()> {
         let id = parse_id(id)?.to_string();
         let c = self.db.connect().await?;
         let tx = c
@@ -462,7 +466,10 @@ impl Store {
             crate::health::movie_slack_changed(&tx).await?;
         }
         if tx
-            .execute("DELETE FROM notifications WHERE id=?", [id])
+            .execute(
+                "DELETE FROM notifications WHERE id=?1 AND (?2 IS NULL OR revision=?2)",
+                params![id, revision],
+            )
             .await?
             == 0
         {
@@ -640,7 +647,7 @@ async fn write_scopes(c: &Connection, id: &str, v: &Validated) -> Result<()> {
     Ok(())
 }
 
-async fn read(c: &Connection, id: &str) -> Result<Option<Notification>> {
+pub(crate) async fn read(c: &Connection, id: &str) -> Result<Option<Notification>> {
     let mut rows = c
         .query(
             "SELECT name,implementation,enabled,revision,settings_json,secret_names,created_at,updated_at FROM notifications WHERE id=?",

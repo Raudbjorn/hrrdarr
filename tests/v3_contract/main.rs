@@ -2,6 +2,7 @@
 mod activity;
 mod catalog;
 mod library;
+mod providers;
 mod system;
 use std::collections::BTreeSet;
 

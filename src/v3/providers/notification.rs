@@ -1,0 +1,215 @@
+//! A mounted edit must own every scope on the native connection. Revision
+//! checks on update and delete protect against concurrent scope changes.
+use super::{edits::*, *};
+use notify::{
+    model::{FieldKind, NotificationInput},
+    store::Store,
+};
+
+pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<Notification> {
+    let expected = hash(app, id).await?;
+    for n in store.list().await.map_err(|e| Failure(e.status))? {
+        if ids::digest(&("notification", n.id))? != expected {
+            continue;
+        }
+        if (app.is_tv() && n.tv.is_none()) || (!app.is_tv() && n.movies.is_none()) {
+            return Err(missing());
+        }
+        if n.tv.is_some() && n.movies.is_some() {
+            return Err(conflict());
+        }
+        return Ok(n);
+    }
+    Err(missing())
+}
+pub(super) fn draft(
+    app: &Application,
+    mut input: Resource,
+    old: Option<&Notification>,
+) -> Result<NotificationInput> {
+    let schemas = notify::catalog::schemas();
+    let schema = schemas
+        .iter()
+        .find(|s| {
+            s.domains.contains(&app.domain)
+                && notification_contract(s.implementation)
+                    .is_ok_and(|(key, _)| key == input.implementation)
+        })
+        .ok_or_else(invalid)?;
+    let template = notification_item(app, schema, None)?;
+    if old.is_some_and(|n| n.implementation != schema.implementation)
+        || input
+            .config_contract
+            .is_some_and(|s| template["configContract"] != s)
+        || schema.kind == ImplementationKind::Script
+    {
+        return Err(invalid());
+    }
+    let mut settings = old.map(|n| n.settings.clone()).unwrap_or_default();
+    let mut secrets = BTreeMap::new();
+    for f in input.fields {
+        let field = schema
+            .fields
+            .iter()
+            .find(|e| camel(e.name) == f.name)
+            .ok_or_else(invalid)?;
+        if field.secret {
+            secrets.insert(field.name.to_owned(), secret(f.value)?);
+            continue;
+        }
+        let value = match field.name {
+            "method" if schema.implementation == "webhook" => SettingValue::Text(
+                match f.value.as_i64() {
+                    Some(1) => "POST",
+                    Some(2) => "PUT",
+                    _ => return Err(invalid()),
+                }
+                .into(),
+            ),
+            "priority" if field.kind == FieldKind::Select && f.value.is_i64() => {
+                SettingValue::Text(f.value.to_string())
+            }
+            _ => serde_json::from_value(f.value).map_err(|_| invalid())?,
+        };
+        // An omitted secret is bound to its existing destination. Reject changes
+        // to unprojected fields rather than redirecting a stored bearer or password.
+        if old.is_some()
+            && !matches!(
+                field.name,
+                "method"
+                    | "notify"
+                    | "priority"
+                    | "retry"
+                    | "expire"
+                    | "display_time"
+                    | "send_silently"
+                    | "update_library"
+            )
+            && settings.get(field.name) != Some(&value)
+        {
+            return Err(conflict());
+        }
+        if field.name == "clean_library" && value == SettingValue::Bool(true) {
+            return Err(invalid());
+        }
+        settings.insert(field.name.to_owned(), value);
+    }
+    let warnings = old.is_some_and(|n| {
+        n.tv.as_ref()
+            .is_some_and(|s| s.triggers.include_health_warnings)
+            || n.movies
+                .as_ref()
+                .is_some_and(|s| s.triggers.include_health_warnings)
+    });
+    // This modifier is projected separately from on*/supportsOn* pairs.
+    let warnings = match input.options.remove("includeHealthWarnings") {
+        Some(Value::Bool(v)) if !v || schema.kind != ImplementationKind::LibraryUpdate => v,
+        Some(_) => return Err(invalid()),
+        None => warnings,
+    };
+    let mut triggers = json!({"include_health_warnings":warnings});
+    let mut enabled = false;
+    let mut any = false;
+    for (key, supported) in template.as_object().ok_or_else(unavailable)? {
+        let Some(suffix) = key.strip_prefix("supportsOn") else {
+            continue;
+        };
+        let name = format!("on{suffix}");
+        if input.options.remove(key).is_some_and(|v| v != *supported) {
+            return Err(invalid());
+        }
+        let Some(v) = input.options.remove(&name) else {
+            continue;
+        };
+        any = true;
+        let flag = v.as_bool().ok_or_else(invalid)?;
+        if flag && supported != true {
+            return Err(invalid());
+        }
+        enabled |= flag;
+        let mut native = String::new();
+        for ch in name.chars() {
+            if ch.is_ascii_uppercase() {
+                native.push('_')
+            }
+            native.push(ch.to_ascii_lowercase())
+        }
+        if native == "on_download" {
+            native = "on_import".to_string()
+        }
+        triggers[&native] = json!(flag);
+    }
+    if !any || !input.options.is_empty() {
+        return Err(invalid());
+    }
+    let scope = json!({"tag_ids":input.tags,"triggers":triggers});
+    let mut result = NotificationInput {
+        name: input.name.ok_or_else(invalid)?,
+        implementation: schema.implementation.into(),
+        enabled,
+        settings,
+        secrets,
+        tv: None,
+        movies: None,
+        revision: old.map(|n| n.revision),
+    };
+    if app.is_tv() {
+        result.tv = Some(serde_json::from_value(scope).map_err(|_| invalid())?)
+    } else {
+        result.movies = Some(serde_json::from_value(scope).map_err(|_| invalid())?)
+    }
+    Ok(result)
+}
+
+pub(super) async fn save(
+    State(app): State<Application>,
+    client: Client,
+    path: Option<Path<String>>,
+    query: RawQuery,
+    input: Input,
+) -> Result<Response> {
+    operation_flag(query, "forceSave")?;
+    let input = body(input)?;
+    let id = selected(path, &input)?;
+    let store = Store {
+        db: app.db.clone(),
+        key: key(&app, client)?,
+    };
+    let old = if let Some(id) = id {
+        Some(owned(&app, &store, id).await?)
+    } else {
+        None
+    };
+    let input = draft(&app, input, old.as_ref())?;
+    let saved = match old {
+        Some(n) => store.update(&n.id.to_string(), &input).await,
+        None => store.create(&input).await,
+    }
+    .map_err(|e| Failure(e.status))?;
+    let wire = item_id(&app, "notification", saved.id).await?;
+    let row = notifications(
+        State(app.clone()),
+        Some(Path(wire.to_string())),
+        RawQuery(None),
+    )
+    .await?;
+    super::saved(&app, "notification", id.is_some(), row)
+}
+pub(super) async fn remove(
+    State(app): State<Application>,
+    client: Client,
+    Path(raw): Path<String>,
+    query: RawQuery,
+) -> Result {
+    no_parameters(query)?;
+    let store = Store {
+        db: app.db.clone(),
+        key: key(&app, client)?,
+    };
+    let n = owned(&app, &store, parse_id(&raw)?).await?;
+    store
+        .delete_revision(&n.id.to_string(), Some(n.revision))
+        .await
+        .map_err(|e| Failure(e.status))?;
+    Ok(Json(json!({})))
+}

@@ -1,0 +1,503 @@
+//! Translate mounted list settings. A list edit never starts a sync or
+//! selects a cleanup mode. Preserve opaque destinations and sync intervals.
+use super::{edits::*, *};
+use crate::library::{Availability, SeriesType};
+use lists::{
+    model::{ImportListInput, SettingValue as Setting},
+    store::Store,
+};
+use serde::Deserialize;
+
+pub(super) fn selectors(key: &str) -> &'static [&'static str] {
+    match key {
+        "trakt" => &["popular", "user_watchlist", "user_list", "smart_list"],
+        "tmdb" => &["popular", "list", "company", "keyword"],
+        _ => &[""],
+    }
+}
+
+pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<ImportList> {
+    let expected = hash(app, id).await?;
+    for list in store.list().await.map_err(|e| Failure(e.status))? {
+        if list.media_type == app.domain && ids::digest(&("importlist", list.id))? == expected {
+            return Ok(list);
+        }
+    }
+    Err(missing())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Options {
+    list_type: Option<String>,
+    min_refresh_interval: Option<String>,
+    enable_automatic_add: Option<bool>,
+    search_for_missing_episodes: Option<bool>,
+    should_monitor: Option<String>,
+    monitor_new_items: Option<String>,
+    tag_existing: Option<String>,
+    series_type: Option<SeriesType>,
+    season_folder: Option<bool>,
+    enabled: Option<bool>,
+    enable_auto: Option<bool>,
+    search_on_add: Option<bool>,
+    monitor: Option<String>,
+    minimum_availability: Option<String>,
+    quality_profile_id: Option<i32>,
+    root_folder_path: Option<String>,
+}
+async fn root(app: &Application, path: &str) -> Result<i64> {
+    Ok(app
+        .db
+        .connect()
+        .await?
+        .query(
+            "SELECT id FROM root_folders WHERE media_type=? AND path=?",
+            params![app.media(), path],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get(0)?)
+}
+fn availability(v: &str) -> Result<Availability> {
+    match v {
+        "inCinemas" => Ok(Availability::InCinemas),
+        "released" => Ok(Availability::Released),
+        "announced" => Ok(Availability::Announced),
+        "tba" => Ok(Availability::Tba),
+        _ => Err(invalid()),
+    }
+}
+pub(super) async fn draft(
+    app: &Application,
+    input: Resource,
+    old: Option<&ImportList>,
+) -> Result<ImportListInput> {
+    let options: Options =
+        serde_json::from_value(Value::Object(input.options.into_iter().collect()))
+            .map_err(|_| invalid())?;
+    let schemas = lists::catalog::schemas();
+    let mut selected = None;
+    for schema in schemas.iter().filter(|s| s.domains.contains(&app.domain)) {
+        if old.is_some_and(|list| list.implementation != schema.implementation) {
+            continue;
+        }
+        for &selector in selectors(schema.implementation) {
+            if let Some(template) = list_item(
+                app.is_tv(),
+                schema,
+                old.filter(|_| schema.implementation == "imdb"),
+                selector,
+            )? && template["implementation"] == input.implementation
+            {
+                selected = Some((schema, selector, template));
+            }
+        }
+    }
+    let (schema, selector, template) = selected.ok_or_else(invalid)?;
+    if input
+        .config_contract
+        .is_some_and(|s| template["configContract"] != s)
+        || options.list_type.is_some_and(|s| template["listType"] != s)
+        || options
+            .min_refresh_interval
+            .is_some_and(|s| template["minRefreshInterval"] != s)
+        || old.is_some_and(|l| l.implementation != schema.implementation)
+    {
+        return Err(invalid());
+    }
+    let mut settings = old.map(|v| v.settings.clone()).unwrap_or_default();
+    if !selector.is_empty() {
+        let kind = Setting::Text(selector.into());
+        if old.is_some() && settings.get("list_type") != Some(&kind) {
+            return Err(conflict());
+        }
+        settings.insert("list_type".into(), kind);
+    }
+    let mut secrets = BTreeMap::new();
+    let mut submitted = std::collections::BTreeSet::new();
+    for field in input.fields {
+        let name = if matches!(schema.implementation, "custom" | "sonarr" | "radarr")
+            && field.name == "baseUrl"
+        {
+            "url"
+        } else if schema.implementation == "tmdb_tv_account" && field.name == "authToken" {
+            "accessToken"
+        } else {
+            field.name.as_str()
+        };
+        let definition = schema
+            .fields
+            .iter()
+            .find(|f| camel(f.name) == name)
+            .ok_or_else(invalid)?;
+        // V3 aliases must not silently overwrite the same native setting.
+        if !submitted.insert(definition.name) {
+            return Err(invalid());
+        }
+        if definition.name == "list_type" && schema.implementation != "tmdb_movie_user" {
+            return Err(invalid());
+        }
+        if definition.secret {
+            if matches!(
+                schema.implementation,
+                "plex_rss" | "couchpotato" | "tmdb_tv_account" | "tmdb_movie_user"
+            ) && field.value.is_null()
+                && old.is_some()
+            {
+                continue;
+            }
+            secrets.insert(definition.name.to_string(), secret(field.value)?);
+            continue;
+        }
+        if field.value.is_null()
+            && old.is_some()
+            && matches!(definition.name, "url" | "link" | "url_base" | "account_id")
+        {
+            continue;
+        }
+        let v: Setting = serde_json::from_value(field.value).map_err(|_| invalid())?;
+        if old.is_some() && settings.get(definition.name) != Some(&v) {
+            return Err(conflict());
+        }
+        settings.insert(definition.name.into(), v);
+    }
+    let (enabled, automatic, search, monitor) = if app.is_tv() {
+        if options
+            .monitor_new_items
+            .as_deref()
+            .is_some_and(|v| v != "all")
+            || options.tag_existing.as_deref().is_some_and(|v| v != "none")
+            || options.enabled.is_some()
+            || options.enable_auto.is_some()
+            || options.search_on_add.is_some()
+            || options.monitor.is_some()
+            || options.minimum_availability.is_some()
+        {
+            return Err(invalid());
+        }
+        let monitor = match options.should_monitor.as_deref().unwrap_or("all") {
+            "all" => Monitor::All,
+            "none" => Monitor::None,
+            "firstSeason" => Monitor::FirstSeason,
+            "lastSeason" => Monitor::LastSeason,
+            _ => return Err(invalid()),
+        };
+        let automatic = options.enable_automatic_add.unwrap_or(false);
+        (
+            automatic || old.is_none_or(|l| l.enabled),
+            automatic,
+            options.search_for_missing_episodes.unwrap_or(false),
+            monitor,
+        )
+    } else {
+        if options.monitor_new_items.is_some()
+            || options.tag_existing.is_some()
+            || options.enable_automatic_add.is_some()
+            || options.search_for_missing_episodes.is_some()
+            || options.should_monitor.is_some()
+            || options.series_type.is_some()
+            || options.season_folder.is_some()
+        {
+            return Err(invalid());
+        }
+        let monitor = match options.monitor.as_deref().unwrap_or("movieOnly") {
+            "movieOnly" => Monitor::All,
+            "none" => Monitor::None,
+            _ => return Err(invalid()),
+        };
+        (
+            options.enabled.unwrap_or(false),
+            options.enable_auto.unwrap_or(false),
+            options.search_on_add.unwrap_or(false),
+            monitor,
+        )
+    };
+    let root_folder_id = if let Some(path) = options.root_folder_path {
+        Some(root(app, &path).await?)
+    } else {
+        None
+    };
+    Ok(ImportListInput {
+        name: input.name.ok_or_else(invalid)?,
+        implementation: schema.implementation.into(),
+        media_type: app.domain,
+        enabled,
+        enable_automatic_add: automatic,
+        search_on_add: search,
+        monitor,
+        quality_profile_id: options
+            .quality_profile_id
+            .filter(|n| *n != 0)
+            .map(i64::from),
+        root_folder_id,
+        minimum_availability: options
+            .minimum_availability
+            .as_deref()
+            .map(availability)
+            .transpose()?,
+        series_type: options.series_type,
+        season_folder: options.season_folder,
+        interval_minutes: old.map(|v| v.interval_minutes),
+        tag_ids: input.tags,
+        settings,
+        secrets,
+        revision: old.map(|l| l.revision),
+    })
+}
+
+// Migration 0126 invalidates grants domain-wide on a revision, deletion or
+// tag change. These clients cannot review that consequence. Keep both the
+// grant check and list mutation in one writer transaction.
+async fn protect_cleanup(tx: &libsql::Connection, app: &Application) -> Result<()> {
+    let granted = tx
+        .query(
+            "SELECT 1 FROM list_cleanup_policies WHERE media_type=? LIMIT 1",
+            [app.media()],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    if granted {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+pub(super) async fn save(
+    State(app): State<Application>,
+    client: Client,
+    path: Option<Path<String>>,
+    query: RawQuery,
+    input: Input,
+) -> Result<Response> {
+    operation_flag(query, "forceSave")?;
+    let input = body(input)?;
+    let id = selected(path, &input)?;
+    let store = Store {
+        db: app.db.clone(),
+        key: key(&app, client)?,
+    };
+    let old = if let Some(id) = id {
+        Some(owned(&app, &store, id).await?)
+    } else {
+        None
+    };
+    let input = draft(&app, input, old.as_ref()).await?;
+    let c = app.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    if old.is_some() || !input.tag_ids.is_empty() {
+        protect_cleanup(&tx, &app).await?;
+    }
+    let saved = if let Some(previous) = old {
+        store
+            .update_in(&tx, previous.id.to_string(), &input)
+            .await
+            .map_err(|e| Failure(e.status))?;
+        previous.id
+    } else {
+        store
+            .create_in(&tx, &input)
+            .await
+            .map_err(|e| Failure(e.status))?
+    };
+    tx.commit().await?;
+    let wire = item_id(&app, "importlist", saved).await?;
+    let row = import_lists(
+        State(app.clone()),
+        Some(Path(wire.to_string())),
+        RawQuery(None),
+    )
+    .await?;
+    super::saved(&app, "importlist", id.is_some(), row)
+}
+pub(super) async fn remove(
+    State(app): State<Application>,
+    client: Client,
+    Path(raw): Path<String>,
+    query: RawQuery,
+) -> Result {
+    no_parameters(query)?;
+    let store = Store {
+        db: app.db.clone(),
+        key: key(&app, client)?,
+    };
+    let n = owned(&app, &store, parse_id(&raw)?).await?;
+    let c = app.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    protect_cleanup(&tx, &app).await?;
+    store
+        .delete_in(&tx, &n.id.to_string(), Some(n.revision))
+        .await
+        .map_err(|e| Failure(e.status))?;
+    tx.commit().await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Bulk {
+    ids: Vec<i32>,
+    tags: Option<Vec<i64>>,
+    apply_tags: Option<String>,
+    tag_existing: Option<String>,
+    enabled: Option<bool>,
+    enable_auto: Option<bool>,
+    enable_automatic_add: Option<bool>,
+    quality_profile_id: Option<i32>,
+    root_folder_path: Option<String>,
+    minimum_availability: Option<String>,
+}
+impl Bulk {
+    fn patch(&self, old: ImportList, folder: Option<i64>) -> Result<ImportListInput> {
+        let mut tags = old.tag_ids;
+        if let Some(changes) = &self.tags {
+            if changes.len() > lists::model::MAX_TAGS || changes.iter().any(|id| *id <= 0) {
+                return Err(invalid());
+            }
+            match self.apply_tags.as_deref().unwrap_or("add") {
+                "replace" => tags = changes.clone(),
+                "add" => {
+                    tags.extend(changes);
+                    tags.sort_unstable();
+                    tags.dedup()
+                }
+                "remove" => tags.retain(|id| !changes.contains(id)),
+                _ => return Err(invalid()),
+            }
+        }
+        let enabled =
+            self.enabled.unwrap_or(old.enabled) || self.enable_automatic_add == Some(true);
+        let automatic = self
+            .enable_auto
+            .or(self.enable_automatic_add)
+            .unwrap_or(old.enable_automatic_add);
+        Ok(ImportListInput {
+            name: old.name,
+            implementation: old.implementation,
+            media_type: old.media_type,
+            enabled,
+            enable_automatic_add: automatic,
+            search_on_add: old.search_on_add,
+            monitor: old.monitor,
+            quality_profile_id: self
+                .quality_profile_id
+                .map(i64::from)
+                .or(old.quality_profile_id),
+            root_folder_id: folder.or(old.root_folder_id),
+            minimum_availability: self
+                .minimum_availability
+                .as_deref()
+                .map(availability)
+                .transpose()?
+                .or(old.minimum_availability),
+            series_type: old.series_type,
+            season_folder: old.season_folder,
+            interval_minutes: Some(old.interval_minutes),
+            tag_ids: tags,
+            settings: old.settings,
+            secrets: BTreeMap::new(),
+            revision: Some(old.revision),
+        })
+    }
+}
+
+pub(super) async fn bulk(
+    State(app): State<Application>,
+    client: Client,
+    method: axum::http::Method,
+    query: RawQuery,
+    input: std::result::Result<Json<Bulk>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response> {
+    no_parameters(query)?;
+    let Json(body) = input.map_err(|_| invalid())?;
+    let deleting = method == axum::http::Method::DELETE;
+    let changes = body.tags.is_some()
+        || body.enabled.is_some()
+        || body.enable_auto.is_some()
+        || body.enable_automatic_add.is_some()
+        || body.quality_profile_id.is_some()
+        || body.root_folder_path.is_some()
+        || body.minimum_availability.is_some();
+    if body.ids.is_empty()
+        || body.ids.len() > lists::model::MAX_LISTS as usize
+        || body
+            .tag_existing
+            .as_deref()
+            .is_some_and(|v| !app.is_tv() || deleting || v != "none")
+        || deleting == changes
+        || body.tags.is_none() && body.apply_tags.is_some()
+        || app.is_tv()
+            && (body.enabled.is_some()
+                || body.enable_auto.is_some()
+                || body.minimum_availability.is_some())
+        || !app.is_tv() && body.enable_automatic_add.is_some()
+    {
+        return Err(invalid());
+    }
+    let folder = if let Some(path) = &body.root_folder_path {
+        Some(root(&app, path).await?)
+    } else {
+        None
+    };
+    let store = Store {
+        db: app.db.clone(),
+        key: key(&app, client)?,
+    };
+    let mut records = BTreeMap::new();
+    for list in store.list().await.map_err(|e| Failure(e.status))? {
+        if list.media_type == app.domain {
+            records.insert(ids::digest(&("importlist", list.id))?, list);
+        }
+    }
+    let mut selected = Vec::new();
+    for &id in &body.ids {
+        selected.push(records.remove(&hash(&app, id).await?).ok_or_else(missing)?);
+    }
+    let c = app.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        protect_cleanup(&tx, &app).await?;
+        for list in selected {
+            let id = list.id.to_string();
+            if deleting {
+                store
+                    .delete_in(&tx, &id, Some(list.revision))
+                    .await
+                    .map_err(|e| Failure(e.status))?;
+            } else {
+                let input = body.patch(list, folder)?;
+                store
+                    .update_in(&tx, id, &input)
+                    .await
+                    .map_err(|e| Failure(e.status))?;
+            }
+        }
+        Ok::<_, Failure>(())
+    }
+    .await;
+    if let Err(e) = outcome {
+        tx.rollback().await?;
+        return Err(e);
+    }
+    tx.commit().await?;
+    if deleting {
+        return Ok(Json(json!({})).into_response());
+    }
+    let Json(Value::Array(mut rows)) =
+        import_lists(State(app.clone()), None, RawQuery(None)).await?
+    else {
+        return Err(unavailable());
+    };
+    rows.retain(|row| body.ids.iter().any(|id| row["id"] == *id));
+    Ok((bulk_status(&app), Json(rows)).into_response())
+}

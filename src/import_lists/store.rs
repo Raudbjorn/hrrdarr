@@ -392,14 +392,23 @@ impl Store {
     }
 
     pub async fn create(&self, input: &ImportListInput) -> Result<ImportList> {
-        let v = validate(input, &BTreeSet::new())?;
-        let id = Uuid::new_v4().to_string();
-        let sealed = self.seal(&id, &v, &BTreeMap::new())?;
         let c = self.db.connect().await?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let count = scalar(&tx, "SELECT count(*) FROM import_lists", ()).await?;
+        let id = self.create_in(&tx, input).await?;
+        tx.commit().await?;
+        read(&c, &id.to_string())
+            .await?
+            .ok_or_else(ApiError::not_found)
+    }
+
+    pub(crate) async fn create_in(&self, tx: &Connection, input: &ImportListInput) -> Result<Uuid> {
+        let v = validate(input, &BTreeSet::new())?;
+        let uuid = Uuid::new_v4();
+        let id = uuid.to_string();
+        let sealed = self.seal(&id, &v, &BTreeMap::new())?;
+        let count = scalar(tx, "SELECT count(*) FROM import_lists", ()).await?;
         if count >= MAX_LISTS {
             return Err(ApiError::conflict(
                 "import_list_limit",
@@ -407,7 +416,7 @@ impl Store {
             ));
         }
         let taken = scalar(
-            &tx,
+            tx,
             "SELECT count(*) FROM import_lists WHERE media_type=? AND lower(name)=lower(?)",
             params![domain_name(v.media), v.name.clone()],
         )
@@ -415,7 +424,7 @@ impl Store {
         if taken > 0 {
             return Err(name_conflict());
         }
-        check_references(&tx, &v).await?;
+        check_references(tx, &v).await?;
         let t = now();
         tx.execute(
             "INSERT INTO import_lists(id,media_type,name,implementation,enabled,enable_automatic_add,search_on_add,monitor,quality_profile_id,root_folder_id,minimum_availability,series_type,season_folder,interval_minutes,revision,settings_json,secret_names,credentials,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
@@ -442,10 +451,9 @@ impl Store {
             ],
         )
         .await?;
-        write_tags(&tx, &id, &v).await?;
-        crate::health::import_list_changed(&tx, v.media).await?;
-        tx.commit().await?;
-        read(&c, &id).await?.ok_or_else(ApiError::not_found)
+        write_tags(tx, &id, &v).await?;
+        crate::health::import_list_changed(tx, v.media).await?;
+        Ok(uuid)
     }
 
     pub async fn update(&self, id: &str, input: &ImportListInput) -> Result<ImportList> {
@@ -454,6 +462,17 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        self.update_in(&tx, id.clone(), input).await?;
+        tx.commit().await?;
+        read(&c, &id).await?.ok_or_else(ApiError::not_found)
+    }
+
+    pub(crate) async fn update_in(
+        &self,
+        tx: &Connection,
+        id: String,
+        input: &ImportListInput,
+    ) -> Result<()> {
         let (implementation, media, revision, names_json, blob, previous_settings) = {
             let mut rows = tx
                 .query(
@@ -505,7 +524,7 @@ impl Store {
             (sealed.names, sealed.blob)
         };
         let taken = scalar(
-            &tx,
+            tx,
             "SELECT count(*) FROM import_lists WHERE media_type=? AND lower(name)=lower(?) AND id!=?",
             params![media.clone(), v.name.clone(), id.clone()],
         )
@@ -513,7 +532,7 @@ impl Store {
         if taken > 0 {
             return Err(name_conflict());
         }
-        check_references(&tx, &v).await?;
+        check_references(tx, &v).await?;
         tx.execute(
             "UPDATE import_lists SET name=?,enabled=?,enable_automatic_add=?,search_on_add=?,monitor=?,quality_profile_id=?,root_folder_id=?,minimum_availability=?,series_type=?,season_folder=?,interval_minutes=?,revision=revision+1,settings_json=?,secret_names=?,credentials=?,updated_at=? WHERE id=?",
             params![
@@ -538,10 +557,9 @@ impl Store {
         .await?;
         tx.execute("DELETE FROM import_list_tags WHERE list_id=?", [id.clone()])
             .await?;
-        write_tags(&tx, &id, &v).await?;
-        crate::health::import_list_changed(&tx, v.media).await?;
-        tx.commit().await?;
-        read(&c, &id).await?.ok_or_else(ApiError::not_found)
+        write_tags(tx, &id, &v).await?;
+        crate::health::import_list_changed(tx, v.media).await?;
+        Ok(())
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
@@ -550,21 +568,35 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let row = tx
-            .query(
-                "SELECT media_type FROM import_lists WHERE id=?",
-                [id.clone()],
-            )
+        self.delete_in(&tx, &id, None).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn delete_in(
+        &self,
+        c: &Connection,
+        id: &str,
+        revision: Option<i64>,
+    ) -> Result<()> {
+        let row = c
+            .query("SELECT media_type FROM import_lists WHERE id=?", [id])
             .await?
             .next()
             .await?
             .ok_or_else(ApiError::not_found)?;
         let media =
             MediaDomain::parse(&row.get::<String>(0)?).map_err(|_| ApiError::not_found())?;
-        tx.execute("DELETE FROM import_lists WHERE id=?", [id])
+        let n = c
+            .execute(
+                "DELETE FROM import_lists WHERE id=?1 AND (?2 IS NULL OR revision=?2)",
+                params![id, revision],
+            )
             .await?;
-        crate::health::import_list_changed(&tx, media).await?;
-        tx.commit().await?;
+        if n == 0 {
+            return Err(ApiError::not_found());
+        }
+        crate::health::import_list_changed(c, media).await?;
         Ok(())
     }
 
@@ -614,6 +646,12 @@ impl Store {
                     .runtime(&c, &id.to_string())
                     .await?
                     .ok_or_else(ApiError::not_found)?;
+                if input.revision.is_some_and(|rev| rev != list.revision) {
+                    return Err(ApiError::conflict(
+                        "import_list_changed",
+                        "Import list changed",
+                    ));
+                }
                 if list.implementation != input.implementation
                     || list.media_type != input.media_type
                 {
