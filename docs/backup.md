@@ -143,6 +143,14 @@ keys receive 401. A numeric ID from the other mount receives 404. Inventory
 and by-ID operations fail if there are over 1,000 archives. Use the paginated
 native inventory for larger collections.
 
+For deletion and restore by ID, send one `If-Match` header containing the
+quoted `"type/name"` from the selected entry. The server requires that exact
+archive as well as its numeric ID. A database restore can rewind ID assignment
+while newer archives remain on disk. A write never allocates IDs. An unknown
+ID gives 404, a missing precondition on an existing ID gives 428 and a stale
+or wildcard precondition gives 412. Refresh the inventory and confirm the
+selection again after any of these responses. Uploads have no existing target.
+
 Upload a single file with a `.zip` filename in `multipart/form-data`. The
 complete form, including its envelope, is limited to 64 MiB. Extra fields
 and incomplete forms are rejected. The filename never supplies a disk path.

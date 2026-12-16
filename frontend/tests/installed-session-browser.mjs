@@ -61,12 +61,14 @@ async function issueRecovery() {
 // of the signed-in operator's same-origin confirmation.
 async function checkInstalledBackups(page, origin, csrf) {
   const native = '/api/v1/system';
+  const selections = new Map();
   assert.ok(csrf);
   async function request(path, method, expected, data, confirmed = true) {
     const app = path.startsWith('/sonarr/') ? 'Sonarr' : 'Radarr';
     const headers = { Origin: origin };
     if (!path.startsWith('/api/')) headers['X-Api-Key'] = clientKeys.get(app);
     if (confirmed) headers['X-CSRF-Token'] = csrf;
+    if (selections.has(path)) headers['If-Match'] = selections.get(path);
     if (Buffer.isBuffer(data)) headers['Content-Type'] = 'application/zip';
     phase = method + ' ' + path.split('/').slice(0, 5).join('/') + ' expecting ' + expected;
     const reply = await page.request.fetch(origin + path, {method, headers, data, timeout:30000, maxRedirects:0});
@@ -86,7 +88,10 @@ async function checkInstalledBackups(page, origin, csrf) {
   for (const app of ['sonarr','radarr']) {
     const path = '/' + app + '/api/v3/system/backup';
     const entries = await (await request(path,'GET',200)).json();
-    const {id} = entries.find(entry => entry.name === completed.backup_name);
+    const {id, type, name} = entries.find(entry => entry.name === completed.backup_name);
+    const tag = '"' + type + '/' + name + '"';
+    selections.set(path + '/' + id, tag);
+    selections.set(path + '/restore/' + id, tag);
     selected.push([path,id]);
     await request(path + '/' + id,'DELETE',403,undefined,false);
     await request(path + '/restore/' + id,'POST',403,undefined,false);

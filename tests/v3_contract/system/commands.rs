@@ -32,12 +32,17 @@ pub(super) async fn clients(
     root: &std::path::Path,
     origin: &str,
 ) -> Result<Vec<reqwest::Client>, Error> {
-    Ok(clients_with_operator(root, origin).await?.0)
+    Ok(
+        clients_with_operator(root, origin, &uuid::Uuid::new_v4().to_string())
+            .await?
+            .0,
+    )
 }
 
 pub(super) async fn clients_with_operator(
     root: &std::path::Path,
     origin: &str,
+    password: &str,
 ) -> Result<(Vec<reqwest::Client>, reqwest::header::HeaderMap), Error> {
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -48,27 +53,19 @@ pub(super) async fn clients_with_operator(
         .header("origin", origin)
         .header("content-type", "application/json")
         .body(
-            json!({"username":"fixture","password":uuid::Uuid::new_v4().to_string(),
+            json!({"username":"fixture","password":password,
             "setup_token":std::fs::read_to_string(root.join("instance.db.setup"))?.trim()})
             .to_string(),
         )
         .send()
         .await?
         .error_for_status()?;
-    let cookie = setup.headers()["set-cookie"]
-        .to_str()?
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let auth: Value = serde_json::from_slice(&setup.bytes().await?)?;
+    let operator = operator_headers(origin, setup).await?;
     let mut clients = Vec::new();
     for app in ["sonarr", "radarr"] {
         let issued = http
             .post(format!("{origin}/api/v1/auth/keys/{app}/rotate"))
-            .header("origin", origin)
-            .header("cookie", &cookie)
-            .header("x-csrf-token", auth["csrf_token"].as_str().unwrap())
+            .headers(operator.clone())
             .header("content-type", "application/json")
             .body(json!({"expected_revision":0}).to_string())
             .send()
@@ -86,6 +83,20 @@ pub(super) async fn clients_with_operator(
                 .build()?,
         );
     }
+    Ok((clients, operator))
+}
+
+pub(super) async fn operator_headers(
+    origin: &str,
+    setup: reqwest::Response,
+) -> Result<reqwest::header::HeaderMap, Error> {
+    let cookie = setup.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let auth: Value = serde_json::from_slice(&setup.bytes().await?)?;
     let mut operator = reqwest::header::HeaderMap::new();
     operator.insert("origin", origin.parse()?);
     operator.insert("cookie", cookie.parse()?);
@@ -93,7 +104,7 @@ pub(super) async fn clients_with_operator(
         "x-csrf-token",
         auth["csrf_token"].as_str().unwrap().parse()?,
     );
-    Ok((clients, operator))
+    Ok(operator)
 }
 
 #[tokio::test]

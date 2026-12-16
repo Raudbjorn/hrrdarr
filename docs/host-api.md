@@ -401,7 +401,8 @@ A native key grants broad access to native operations. Use TLS and restrict netw
 [V3 backup writes](backup.md#shared-backups-over-v3) require both the matching
 application key and operator confirmation because they affect the entire
 instance. Include the signed-in administrator session, its `X-CSRF-Token`
-and a same-origin `Origin` header. A key-only client can list the archives
+and a same-origin `Origin` header. By-ID writes also require the selected
+archive’s quoted `"type/name"` as `If-Match`. A key-only client can list the archives
 but cannot delete or restore one.
 
 Key administration requires an authenticated administrator session. Mutations also require

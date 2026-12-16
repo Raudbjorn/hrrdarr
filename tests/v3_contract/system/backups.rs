@@ -35,7 +35,8 @@ async fn exercise(index: usize) -> Result<(), Error> {
         )
         .await?;
     let (origin, mut server) = installed(db.clone()).await?;
-    let (clients, operator) = clients_with_operator(&root.0, &origin).await?;
+    let password = uuid::Uuid::new_v4().to_string();
+    let (clients, operator) = clients_with_operator(&root.0, &origin, &password).await?;
     let admin = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(30))
@@ -188,8 +189,12 @@ async fn exercise(index: usize) -> Result<(), Error> {
     );
     assert_eq!(response(client, &base, 200).await[0]["id"], ids[index]);
 
+    let tag = format!(r#""manual/{}""#, archive.name);
     let staged = if index == 0 {
-        confirmed(client.post(&by_id)).send().await?
+        confirmed(client.post(&by_id))
+            .header("if-match", &tag)
+            .send()
+            .await?
     } else {
         post(form(bytes.to_vec())).await?
     };
@@ -202,7 +207,14 @@ async fn exercise(index: usize) -> Result<(), Error> {
         response(&admin, &pending, 200).await["pending"]["restart_required"],
         true
     );
-    assert_eq!(confirmed(client.post(&by_id)).send().await?.status(), 409);
+    assert_eq!(
+        confirmed(client.post(&by_id))
+            .header("if-match", &tag)
+            .send()
+            .await?
+            .status(),
+        409
+    );
     // Staging leaves both post-backup edits visible until startup.
     assert_eq!(titles(&db).await?, ["New TV", "New Film"]);
     server.0.abort();
@@ -218,12 +230,59 @@ async fn exercise(index: usize) -> Result<(), Error> {
     );
     let db = Arc::new(Database::open_local(&path).await?);
     assert_eq!(titles(&db).await?, ["TV", "Film"]);
+    // A database restore rewinds issued IDs while the external archive folder survives.
+    // Replace the single archive before listing so the same number will denote another file.
+    let expected = if index == 1 {
+        std::fs::remove_file(root.0.join("Backups/manual").join(&archive.name))?;
+        backup::create_backup(&db, BackupType::Manual, BackupLimits::command())
+            .await?
+            .backup
+    } else {
+        archive.clone()
+    };
     let (next, _server) = installed(db).await?;
+    let login = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()?
+        .post(format!("{next}/api/v1/auth/login"))
+        .header("origin", &next)
+        .header("content-type", "application/json")
+        .body(json!({"username":"fixture","password":password}).to_string())
+        .send()
+        .await?
+        .error_for_status()?;
+    let fresh = commands::operator_headers(&next, login).await?;
     // Both application keys were in the archive. The session was process-local.
     for (i, app) in apps.iter().enumerate() {
         let base = format!("{next}/{app}/api/v3/system/backup");
+        let remove = format!("{base}/{}", ids[i]);
+        let restore = format!("{base}/restore/{}", ids[i]);
+        let stale = |request: reqwest::RequestBuilder| {
+            request
+                .headers(fresh.clone())
+                .header("if-match", &tag)
+                .send()
+        };
+        // A write cannot allocate an ID that disappeared with the old database.
+        assert_eq!(stale(clients[i].post(&restore)).await?.status(), 404);
         let list = response(&clients[i], &base, 200).await;
-        assert_eq!(list[0]["name"], archive.name);
+        assert_eq!(list[0]["name"], expected.name);
+        assert_eq!(list[0]["id"], ids[i]);
+        if index == 1 {
+            assert_eq!(stale(clients[i].post(&restore)).await?.status(), 412);
+            assert_eq!(stale(clients[i].delete(&remove)).await?.status(), 412);
+            assert_eq!(
+                clients[i]
+                    .delete(&remove)
+                    .headers(fresh.clone())
+                    .send()
+                    .await?
+                    .status(),
+                428
+            );
+            assert_eq!(response(&clients[i], &base, 200).await, list);
+        }
         let mut expired = operator.clone();
         expired.insert("origin", next.parse()?);
         assert_eq!(
