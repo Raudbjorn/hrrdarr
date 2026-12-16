@@ -12,6 +12,7 @@ export type Route =
   | { kind: 'collection'; domain: MediaDomain }
   | { kind: 'detail'; domain: MediaDomain; id: number }
   | { kind: 'add'; domain: MediaDomain }
+  | { kind: 'import-root'; domain: MediaDomain; id: number }
   | { kind: 'receipt'; id: string }
   | { kind: 'settings-index' }
   | { kind: 'not-found'; path: string };
@@ -129,6 +130,10 @@ export function parseHash(hash: string): Route {
   if (decoded === '/add/tv' || decoded === '/add/movies') {
     return { kind: 'add', domain: decoded === '/add/tv' ? 'tv' : 'movies' };
   }
+  const root = /^\/add\/import\/(tv|movies)\/([1-9]\d*)$/.exec(decoded);
+  if (root && Number.isSafeInteger(Number(root[2]))) {
+    return { kind: 'import-root', domain: root[1] === 'movies' ? 'movies' : 'tv', id: Number(root[2]) };
+  }
   const library = /^\/(tv\/series|movies)(?:\/([1-9]\d*))?$/.exec(decoded);
   if (library) {
     const domain = library[1] === 'movies' ? 'movies' : 'tv';
@@ -148,6 +153,8 @@ export function hashFor(view: ViewId): string {
 export function libraryHash(domain: MediaDomain, id?: number): string {
   return `#/${domain === 'tv' ? 'tv/series' : 'movies'}${id === undefined ? '' : `/${id}`}`;
 }
+
+export const importRootHash = (domain: MediaDomain, id: number) => `${hashFor('import-existing')}/${domain}/${id}`;
 
 export const receiptHash = (id: string) => `#/activity/queue/receipts/${id}`;
 

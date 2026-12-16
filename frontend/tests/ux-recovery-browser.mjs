@@ -174,6 +174,9 @@ async function handle(route) {
   if (m === 'GET' && p === '/api/v1/movies/collections') return json(route, { items: [api.collection], total: 1, limit: 25, offset: 0 });
   if (m === 'GET' && p === `/api/v1/movies/collections/${api.collection.id}`) return json(route, api.collection);
   if (/^\/api\/v1\/(tv|movies)\/quality-profiles$/.test(p)) return json(route, { items: [], total: 0, limit: 50, offset: 0 });
+  if (m === 'GET' && p === '/api/v1/movies/root-folders/101') {
+    return serveRead(route, 'GET movie root', () => movieRoot(1));
+  }
   if ((match = p.match(/^\/api\/v1\/(tv|movies)\/root-folders$/))) {
     const domain = match[1], list = api.roots[domain];
     if (m === 'GET') {
@@ -916,6 +919,20 @@ try {
   assert.equal(writeCount('POST /api/v1/tv/root-folders'), 2);
   await rootItems.filter({ hasText: '/library/tv-102' }).getByRole('button').click();
   await importer.getByRole('heading', { name: '/library/tv-102' }).waitFor();
+
+  step('A root link rejects the other library even with the same numeric ID');
+  const beforeRootLink = writes.length;
+  fault('GET movie root', { body: tvRoot(101) });
+  await page.goto(`${origin}/#/add/import/movies/101`);
+  await importer.getByText('The server did not return the requested root folder.').waitFor();
+  assert.equal(await importer.getByText('/library/tv-101').count(), 0);
+  await importer.getByRole('button', { name: 'Retry loading root folder', exact: true }).click();
+  await importer.getByRole('heading', { name: '/library/movie-01' }).waitFor();
+  await go('Settings');
+  await go('Import existing');
+  await importer.getByRole('heading', { name: '/library/movie-01' }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/add/import/movies/101');
+  assert.equal(writes.length, beforeRootLink, 'Opening a root never starts an import');
 
   step('Phone Workspace starts collapsed and closes after following a link');
   await page.setViewportSize({ width: 390, height: 844 });

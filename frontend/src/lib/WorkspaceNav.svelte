@@ -3,7 +3,7 @@
   import type { MediaDomain } from './api.generated';
   import { hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
 
-  let { route, domain }: { route: Route; domain: MediaDomain } = $props();
+  let { route, domain, importHref }: { route: Route; domain: MediaDomain; importHref: string } = $props();
   // A keyboard user can activate a link before the queued toggle event.
   // Keep the native disclosure as the only source of its open state.
   let disclosure: HTMLDetailsElement;
@@ -21,6 +21,7 @@
       case 'settings-index': return SETTINGS_INDEX_HASH;
       case 'add': return `#/add/${route.domain}`;
       case 'collection': case 'detail': return libraryHash(route.domain);
+      case 'import-root': return importHref;
       case 'receipt': return hashFor('activity');
       default: return '';
     }
@@ -40,7 +41,7 @@
         {@render link('TV', libraryHash('tv'))}
         {@render link('Movies', libraryHash('movies'))}
         {@render link('Add', `#/add/${domain}`)}
-        {@render link('Import existing', hashFor('import-existing'))}
+        {@render link('Import existing', importHref)}
         {@render link('Discover movies', hashFor('discover'))}
         {@render link('Collections', hashFor('collections'))}
         {@render link('Statistics', hashFor('statistics'))}

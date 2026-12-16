@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { checkRootPage, matchesRoot } from './root-readback';
+  import { hashFor, importRootHash, type Route } from './routes';
+  import { checkRootPage, matchesRoot, validRoot } from './root-readback';
   import type { MediaDomain, RootFolder, UnmappedFolder, LookupResult, RescanCommand, RescanStatus } from './api.generated';
   import { listRootFolders, getRootFolder, createRootFolder, lookupLibrary, addLibrary, findLibraryByExternalId, createRescanCommand, getRescanCommand, ROOT_FOLDER_PAGE_SIZE } from './api';
+
+  type ImportRoot = Extract<Route, { kind: 'import-root' }>;
+  let { initial, onroute }: { initial: ImportRoot | null; onroute: (hash: string) => boolean } = $props();
 
   type Phase = 'idle' | 'creating' | 'create_failed' | 'create_uncertain' | 'created' | 'rescanning' | 'rescan_failed' | 'succeeded';
   type Row = {
@@ -26,7 +30,7 @@
   };
 
   let domain: MediaDomain = $state('tv');
-  let step: 'roots' | 'folders' | 'summary' | 'progress' = $state('roots');
+  let step: 'opening' | 'roots' | 'folders' | 'summary' | 'progress' = $state('roots');
 
   // Roots are read one bounded page at a time (each root carries a filesystem observation).
   let roots: RootFolder[] = $state([]);
@@ -38,6 +42,7 @@
   const rootLocked = $derived(addingRoot || rootUncertain);
   // The root created last stays selectable even if ordering puts it on another page.
   let addedRoot: RootFolder | null = $state(null);
+  let rootId: number | null = $state(null);
   let selectedRoot: RootFolder | null = $state(null);
 
   let rows: Row[] = $state([]);
@@ -109,15 +114,53 @@
     if (trigger.isConnected && !trigger.disabled) trigger.focus();
     else (rootRetry ?? rootPager?.querySelector<HTMLButtonElement>('button:enabled') ?? rootList)?.focus();
   }
+  const switchingLocked = $derived(batchRunning || rootLocked || rows.some(row => row.phase === 'rescanning'));
   function changeDomain(next: MediaDomain) {
-    // Blocked while a root is being created, so its settlement always releases `addingRoot`
-    // in the domain that started it and no second root write can overlap it.
-    if (batchRunning || rootLocked || domain === next) return;
-    rootNotice = '';
-    domain = next; step = 'roots'; selectedRoot = null; rows = []; foldersError = ''; rootsError = ''; addRootError = '';
-    roots = []; rootsOffset = 0; rootsTotal = 0; rootsLoaded = false; addedRoot = null;
-    ++rootsVersion; ++foldersVersion;
+    if (switchingLocked || domain === next) return;
+    if (rootId !== null && !onroute(hashFor('import-existing'))) return;
+    resetDomain(next);
     void loadRoots(0);
+  }
+  function resetDomain(next: MediaDomain) {
+    domain = next; rootNotice = ''; rootsError = ''; addRootError = ''; newRootPath = '';
+    roots = []; rootsOffset = 0; rootsTotal = 0; rootsLoaded = false; addedRoot = null;
+  }
+  export function openRoot(next: ImportRoot | null): boolean {
+    if (next ? domain === next.domain && rootId === next.id : rootId === null) return true;
+    if (switchingLocked) return false;
+    if (rows.some(row => row.phase === 'create_uncertain' || (row.phase === 'idle' && row.choice)) &&
+        !window.confirm('Leave this root and discard the current matches and recovery details?')) return false;
+    ++rootsVersion; ++foldersVersion;
+    rootsLoading = false; foldersLoading = false; foldersError = '';
+    selectedRoot = null; rows = [];
+    rootId = next?.id ?? null;
+    if (next) {
+      if (domain !== next.domain) resetDomain(next.domain);
+      step = 'opening';
+      void readLinkedRoot(next.id);
+    } else {
+      step = 'roots';
+      // Switching the domain in this same turn supersedes the old page.
+      const version = rootsVersion;
+      void tick().then(() => { if (alive && version === rootsVersion) void loadRoots(rootsOffset); });
+    }
+    return true;
+  }
+  async function readLinkedRoot(id: number) {
+    const version = ++foldersVersion, scope = domain;
+    foldersError = ''; foldersLoading = true;
+    const result = await getRootFolder(scope, id);
+    if (!alive || version !== foldersVersion) return;
+    foldersLoading = false;
+    if (!result.ok) { foldersError = result.error; return; }
+    const root = result.data;
+    if (!validRoot(root, scope) || root.id !== id || (root.unmapped_folders !== null && !Array.isArray(root.unmapped_folders))) {
+      foldersError = 'The server did not return the requested root folder.';
+    } else if (root.unmapped_folders === null) {
+      foldersError = observationText(root);
+    } else {
+      chooseRoot(root);
+    }
   }
   async function checkNewRoot() {
     if (!rootUncertain || rootsLoading) return;
@@ -167,6 +210,12 @@
   }
   function chooseRoot(root: RootFolder) {
     if (batchRunning || rootLocked || root.unmapped_folders === null) return;
+    if (!validRoot(root, domain)) { rootsError = 'Invalid root folder.'; return; }
+    // A click already has the observed folder. History and reloads need a fresh scoped read.
+    if (rootId === null) {
+      rootId = root.id;
+      onroute(importRootHash(domain, root.id));
+    }
     selectedRoot = root;
     rows = root.unmapped_folders.map(freshRow);
     step = 'folders';
@@ -353,7 +402,8 @@
   }
 
   onMount(() => {
-    alive = true; void loadRoots(0);
+    alive = true;
+    if (initial) openRoot(initial); else void loadRoots(0);
     const visible = () => { clearTimeout(pollTimer); if (!document.hidden) void pollRescans(); };
     document.addEventListener('visibilitychange', visible);
     return () => { alive = false; ++rootsVersion; ++foldersVersion; clearTimeout(pollTimer); document.removeEventListener('visibilitychange', visible); };
@@ -368,7 +418,7 @@
       <h1 id="import-existing-heading">Import existing library</h1>
       <p>Point hrrdarr at a root folder that already contains series or movie folders on disk, match each one to a catalogue title, and add it. Adding creates the library entry only; a rescan then associates the folder's existing files.</p>
     </div>
-    <nav aria-label="Import domain"><button aria-pressed={domain === 'tv'} disabled={batchRunning || rootLocked} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={batchRunning || rootLocked} onclick={() => changeDomain('movies')}>Movies</button></nav>
+    <nav aria-label="Import domain"><button aria-pressed={domain === 'tv'} disabled={switchingLocked} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={switchingLocked} onclick={() => changeDomain('movies')}>Movies</button></nav>
     {#if addingRoot}<p role="status">Finish adding the root folder before switching between TV and movies.</p>{/if}
   </div>
 
@@ -379,6 +429,14 @@
     <li aria-current={step === 'progress' ? 'step' : undefined}>4. Import</li>
   </ol>
 
+  {#if step === 'opening'}
+    {#if foldersLoading}<p role="status">Loading root folder…</p>{/if}
+    {#if foldersError}
+      <p role="alert">{foldersError}</p>
+      <button onclick={() => void readLinkedRoot(rootId!)}>Retry loading root folder</button>
+    {/if}
+    <button onclick={() => onroute(hashFor('import-existing'))}>Back to root folders</button>
+  {/if}
   {#if step === 'roots'}
     <div class="step-body">
       {#if rootsLoading}<p role="status">Loading root folders…</p>{/if}
@@ -463,7 +521,7 @@
         </ul>
       {/if}
       <div class="actions">
-        <button onclick={() => { step = 'roots'; selectedRoot = null; rows = []; }}>Back to root folders</button>
+        <button disabled={switchingLocked} onclick={() => onroute(hashFor('import-existing'))}>Back to root folders</button>
         <button class="primary" disabled={importable.length === 0} onclick={() => step = 'summary'}>Review {importable.length} selected folder(s)</button>
       </div>
     </div>
