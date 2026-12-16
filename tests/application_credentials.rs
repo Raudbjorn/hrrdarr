@@ -473,6 +473,26 @@ async fn local_reset_expires_consumes_once_and_revokes_other_access() {
     )
     .await
     .unwrap();
+    // A non-root owner can read the token but cannot unlink it in this directory.
+    // Recovery must leave both the pending request and the old account intact.
+    if !rustix::process::geteuid().is_root() {
+        let original = std::fs::metadata(&root.0).unwrap().permissions();
+        std::fs::set_permissions(&root.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = submit().send().await;
+        std::fs::set_permissions(&root.0, original).unwrap();
+        assert_eq!(refused.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(reset.exists());
+        assert_eq!(
+            server
+                .get(TARGETS[0].1)
+                .header("x-api-key", &key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
     // Hold an in-process write at JSON extraction. The unused app's revision stays
     // unchanged, so only a current administrator can authorize the eventual write.
     use tower_service::Service;
