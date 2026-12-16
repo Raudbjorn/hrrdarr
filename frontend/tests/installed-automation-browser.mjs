@@ -10,6 +10,7 @@ import { launchChromium } from './playwright.mjs';
 import { withInstalledServer } from './installed-loopback.mjs';
 import { startPeers } from './automation-fixture.mjs';
 import { navigate } from './workspace.mjs';
+import { exportMetadata } from './metadata-consumer-ui.mjs';
 
 // A second run with --manual-tv swaps which target uses interactive selection.
 const manualDomain = process.argv.includes('--manual-tv') ? 'tv' : 'movies';
@@ -593,6 +594,20 @@ try {
   await withInstalledServer(local, async (current) => {
     await login(current, false);
     for (const item of peers.items) await readback(item);
+    const exports = process.env.HRRDARR_TEST_METADATA_EXPORT;
+    if (exports === '1' || exports === 'wdtv' || exports === 'roksbox') {
+      for (const item of peers.items) {
+        // WDTV and Roksbox share the XML basename. Exercise them on separate
+        // fresh installations, keeping the do-not-overwrite guarantee intact.
+        const primary = item.category === 'tv' ? 'plex' : 'mediabrowser';
+        const writers = exports === '1' ? [primary] : [primary, 'kodi', exports];
+        for (const writer of writers) {
+          step('export ' + item.category + ' ' + writer + ' metadata and check exact bytes');
+          const { name, content } = await exportMetadata(page, item, writer);
+          assert.equal(await readFile(join(item.destination, name), 'utf8'), content);
+        }
+      }
+    }
     await page.close();
   });
   assert.equal(failed, false);

@@ -1,5 +1,5 @@
 // Immutable PR31 history, including the original main prefix through version 53.
-const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
+const LEGACY_PREFIX: &[Migration] = &[
     (
         "prototype",
         include_str!("../../migrations/0001_prototype.sql"),
@@ -450,4 +450,15 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
     ("application_credentials", include_str!("../../migrations/0118_application_credentials.sql")),
     ("v3_wire_ids", include_str!("../../migrations/0119_v3_wire_ids.sql")),
     ("administrator_reset", include_str!("../../migrations/0120_administrator_reset.sql")),
+    ("metadata_consumers", include_str!("../../migrations/0121_metadata_consumers.sql")),
 ];
+
+// PR31 recorded four extra migrations. After 0121 every history uses the same SQL tail.
+const LEGACY_MIGRATIONS: &[Migration] = &{
+    const EXTRA: usize = 4;
+    let mut history = [("", ""); MIGRATIONS.len() + EXTRA];
+    let (prefix, tail) = history.split_at_mut(LEGACY_PREFIX.len());
+    prefix.copy_from_slice(LEGACY_PREFIX);
+    tail.copy_from_slice(MIGRATIONS.split_at(LEGACY_PREFIX.len() - EXTRA).1);
+    history
+};

@@ -231,6 +231,20 @@ export type CompletedDownloadHandlingReconciliationReason = "pending" | "schedul
 
 export type CompletedDownloadHandlingUpdate = { enabled: boolean, revision: number, };
 
+export type ConsumerCatalog = { consumers: Array<ConsumerSetting>, };
+
+export type ConsumerOutcome = { file_name: string, created: boolean, };
+
+export type ConsumerPreview = { file_name: string, content: string, proof: string, unchanged: boolean, };
+
+export type ConsumerSetting = { implementation: string, enabled: boolean, episode_mappings: boolean, revision: number, };
+
+export type ConsumerTarget = { episode_id?: number, use_movie_filename?: boolean, library_id: number, root_folder_id: number, revision: number, };
+
+export type ConsumerUpdate = { enabled: boolean, episode_mappings: boolean, revision: number, };
+
+export type ConsumerWrite = { target: ConsumerTarget, proof: string, };
+
 export type CreditDetails = { credit_tmdb_id: string, person_tmdb_id: number, person_name: string, department: string | null, job: string | null, character: string | null, order: number, kind: CreditKind, images: Array<CreditImage>, };
 
 export type CreditImage = { cover_type: string, url: string, };

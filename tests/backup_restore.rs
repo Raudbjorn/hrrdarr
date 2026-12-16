@@ -1882,6 +1882,15 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "application_credentials" => "DROP TABLE application_credentials;",
             "v3_wire_ids" => "DROP TABLE v3_wire_ids;",
             "administrator_reset" => "DROP TABLE administrator_reset;",
+            // 0122 replaces the allowlist and seeds six rows. Restore the exact 0121 schema and policies.
+            "metadata_consumer_formats" => concat!(
+                "ALTER TABLE metadata_consumers RENAME TO expanded_consumers;",
+                include_str!("../migrations/0121_metadata_consumers.sql"),
+                "INSERT OR REPLACE INTO metadata_consumers SELECT * FROM expanded_consumers
+                 WHERE implementation IN ('plex','mediabrowser');
+                 DROP TABLE expanded_consumers;"
+            ),
+            "metadata_consumers" => "DROP TABLE metadata_consumers;",
             "tribler_settings" => "DROP TABLE tribler_settings;",
             "movie_certification" => "ALTER TABLE movie_metadata DROP COLUMN certification;",
             "release_push" => {

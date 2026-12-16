@@ -4,7 +4,7 @@ export type ViewId =
   | 'statistics' | 'ui' | 'status'
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
-  | 'wanted-missing' | 'wanted-cutoff' | 'calendar' | 'collections' | 'autotagging' | 'notifications' | 'import-lists' | 'backup';
+  | 'wanted-missing' | 'wanted-cutoff' | 'calendar' | 'collections' | 'autotagging' | 'notifications' | 'metadata' | 'import-lists' | 'backup';
 
 export type Route =
   | { kind: 'view'; view: ViewId }
@@ -45,6 +45,7 @@ export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   tags: '/settings/tags',
   general: '/settings/general',
   notifications: '/settings/connect',
+  metadata: '/settings/metadata',
   'import-lists': '/settings/lists',
   'import-existing': '/add/import',
 };
@@ -63,6 +64,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { view: 'custom-formats', label: 'Custom formats', description: 'Release matching formats' },
   { view: 'tags', label: 'Tags', description: 'Tags shared by library items and settings' },
   { view: 'autotagging', label: 'Auto tagging', description: 'Rules that apply tags from catalog facts' },
+  { view: 'metadata', label: 'Metadata', description: 'Preview and write local metadata files' },
   { view: 'notifications', label: 'Connect', description: 'Notifications and media server updates' },
   { view: 'import-lists', label: 'Import lists', description: 'Lists that add series and movies automatically, and exclusions' },
   { view: 'ui', label: 'UI settings', description: 'Library views and saved title filters' },
@@ -71,7 +73,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 
 /** Listed as text only, never as links. */
 export const UNAVAILABLE_SECTIONS: readonly string[] = [
-  'Metadata', 'Updates', 'Logs',
+  'Updates', 'Logs',
 ];
 
 const PATH_TO_VIEW = new Map<string, ViewId>(VIEW_IDS.map((v) => [VIEW_PATHS[v], v]));

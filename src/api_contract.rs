@@ -40,6 +40,12 @@ pub fn render() -> String {
     registry.visit::<crate::host::credentials::ApplicationKeyChange>();
     registry.visit::<crate::host::credentials::ApplicationKeyIssued>();
     registry.visit::<crate::host::auth::AuthSetup>();
+    registry.visit::<crate::metadata_consumers::ConsumerCatalog>();
+    registry.visit::<crate::metadata_consumers::ConsumerUpdate>();
+    registry.visit::<crate::metadata_consumers::ConsumerTarget>();
+    registry.visit::<crate::metadata_consumers::ConsumerPreview>();
+    registry.visit::<crate::metadata_consumers::ConsumerWrite>();
+    registry.visit::<crate::metadata_consumers::ConsumerOutcome>();
     registry.visit::<crate::release_profiles::Catalog>();
     registry.visit::<crate::release_profiles::Detail>();
     registry.visit::<crate::release_profiles::TvInput>();

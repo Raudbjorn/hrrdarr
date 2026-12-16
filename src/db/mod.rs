@@ -465,6 +465,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "administrator_reset",
         include_str!("../../migrations/0120_administrator_reset.sql"),
     ),
+    (
+        "metadata_consumers",
+        include_str!("../../migrations/0121_metadata_consumers.sql"),
+    ),
+    (
+        "metadata_consumer_formats",
+        include_str!("../../migrations/0122_metadata_consumer_formats.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

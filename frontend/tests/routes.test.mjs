@@ -5,7 +5,8 @@ import {parseHash,hashFor,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECT
 
 // Both import lists and System Backup are implemented after merging the feature branches.
 // System status is a separate view from health diagnostics.
-const EXPECTED_VIEWS=['library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','import-lists'];
+// Metadata exports have their own settings route.
+const EXPECTED_VIEWS=['library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','metadata','import-lists'];
 
 test('table covers exactly the existing views',()=>{
   assert.deepEqual([...VIEW_IDS].sort(),[...EXPECTED_VIEWS].sort());
@@ -113,10 +114,13 @@ test('settings index lists only implemented views and no unavailable section',()
     assert.equal(seen.has(s.view),false);seen.add(s.view);
   }
   // Backup has a system route; import lists has its own settings route.
-  assert.deepEqual(UNAVAILABLE_SECTIONS,['Metadata','Updates','Logs']);
+  // The local metadata writer is now a navigable settings section.
+  assert.deepEqual(parseHash('#/settings/metadata'),{kind:'view',view:'metadata'});
+  assert.ok(SETTINGS_SECTIONS.some(s=>s.view==='metadata'&&s.label==='Metadata'));
+  assert.deepEqual(UNAVAILABLE_SECTIONS,['Updates','Logs']);
   const labels=SETTINGS_SECTIONS.map(s=>s.label.toLowerCase());
   for(const name of UNAVAILABLE_SECTIONS) assert.equal(labels.includes(name.toLowerCase()),false,name);
-  for(const bad of ['importlists','metadata','backup','updates','logs']) assert.equal(parseHash(`#/settings/${bad}`).kind,'not-found',bad);
+  for(const bad of ['importlists','backup','updates','logs']) assert.equal(parseHash(`#/settings/${bad}`).kind,'not-found',bad);
 });
 
 test('components render path as text and link real anchors',()=>{
