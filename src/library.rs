@@ -698,6 +698,20 @@ async fn save_ui_settings(
     }
 }
 
+// V3 writes share the native editor's revision, including before the first layout save.
+pub(crate) async fn advance_ui_revision(c: &Connection) -> Result<()> {
+    let current = read_ui_settings(c).await?;
+    let json =
+        serde_json::to_string(&current.library).map_err(|_| bad("Invalid library preferences"))?;
+    c.execute(
+        "INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?)
+         ON CONFLICT(id) DO UPDATE SET revision=revision+1",
+        [json],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn write_ui_settings(
     c: &Connection,
     settings: UiSettings,
