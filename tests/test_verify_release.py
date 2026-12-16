@@ -1,0 +1,51 @@
+"""Checks for report parsing and the distinction between inventory and behavior."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import verify_release as runner
+
+
+class ReportTests(unittest.TestCase):
+    def test_preserves_existing_assessments_for_each_applicable_domain(self) -> None:
+        ledger = (runner.ROOT / "docs/parity-ledger.md").read_text()
+        native = runner.native_register(ledger)
+        for domain in ("TV", "Movie"):
+            self.assertTrue(all(f"scn.{n:03}" in native[domain] for n in range(1, 9)))
+        # A dash means this requirement belongs to only one application.
+        self.assertIn("fnd.007", native["TV"])
+        self.assertNotIn("fnd.007", native["Movie"])
+        self.assertIn("fnd.008", native["Movie"])
+        self.assertNotIn("fnd.008", native["TV"])
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            runner.native_register(ledger.replace("| scn.008 |", "| omitted |"))
+
+    def test_collects_failed_ignored_and_omitted_operations(self) -> None:
+        clients = [
+            {"application": "Sonarr", "mounted": 226, "missing": [], "feed": 200},
+            {"application": "Radarr", "mounted": 228, "missing": [], "feed": 200},
+        ]
+        self.assertTrue(runner.complete_inventory(clients))
+        self.assertFalse(runner.complete_inventory(clients[:1]))
+        clients[1]["feed"] = 404
+        self.assertFalse(runner.complete_inventory(clients))
+        clients[1]["feed"] = 200
+        clients[0]["mounted"] = 225
+        clients[0]["missing"] = ["GET /api/v3/series"]
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "run.log"
+            log.write_text(
+                "test casefold ... ignored, opt in\n"
+                "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n"
+                "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+                + "".join(runner.INVENTORY + json.dumps(row) + "\n" for row in clients)
+            )
+            report = runner.observations(log)
+        self.assertEqual(
+            (report["passed"], report["failed"], report["ignored"]), (3, 1, 1)
+        )
+        self.assertEqual(report["ignored_tests"], ["casefold"])
+        self.assertEqual(report["clients"], clients)
+        self.assertFalse(runner.complete_inventory(report["clients"]))

@@ -7,6 +7,7 @@ import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchChromium } from './playwright.mjs';
+import { checkInstalledFiles } from './installed-clients.mjs';
 import { withInstalledServer } from './installed-loopback.mjs';
 import { startPeers } from './automation-fixture.mjs';
 import { navigate } from './workspace.mjs';
@@ -21,6 +22,7 @@ const executable = join(root, 'hrrdarr'),
 const key = randomBytes(32).toString('hex');
 const password = randomBytes(24).toString('hex');
 let peers, browser, page, origin, token;
+const clientKeys = new Map();
 let failed = false,
   phase = 'copy debug installation';
 const step = (name) => {
@@ -28,7 +30,7 @@ const step = (name) => {
   console.log(name);
 };
 function inspect(text) {
-  if ([key, password, token, peers?.password, peers?.session].some((value) => value && text.includes(value)))
+  if ([key, password, token, peers?.password, peers?.session, ...clientKeys.values()].some((value) => value && text.includes(value)))
     failed = true;
 }
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
@@ -96,7 +98,10 @@ async function checkNavigation() {
   await page.keyboard.press('Enter');
   const settings = page.getByRole('navigation', { name: 'Settings sections' });
   await settings.getByRole('link', { name: 'Providers' }).waitFor();
-  await page.getByRole('heading', { name: 'Not available in this build' }).waitFor();
+  // The index hides the unavailable section once the last view ships.
+  // Confirm keyboard recovery reached two actual settings destinations.
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+  await settings.getByRole('link', { name: 'Connect', exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await page.goBack();
   await unknown.waitFor();
@@ -585,6 +590,17 @@ try {
     const [series, movie] = peers.items;
     assert.equal(series.id, movie.id);
     assert.notEqual(series.receipt, movie.receipt);
+    step('compare native and scoped clients before either download finishes');
+    await page.goto(origin + '/#/settings/general');
+    for (const name of ['Native', 'Sonarr', 'Radarr']) {
+      await button(page, 'Generate ' + name + ' key').click();
+      await button(page, 'Confirm generation').click();
+      const value = await label(page, 'New ' + name + ' key').inputValue();
+      assert.ok(/^[a-f0-9]{32}$/.test(value));
+      clientKeys.set(name, value);
+      await button(page, 'Hide key').click();
+    }
+    for (const item of peers.items) await checkInstalledFiles(origin, clientKeys, inspect, item, false);
     await recoverImportRoots();
     for (const domain of ['tv', 'movies']) await importExisting(domain);
     await page.close();
@@ -593,7 +609,11 @@ try {
   await peers.complete();
   await withInstalledServer(local, async (current) => {
     await login(current, false);
-    for (const item of peers.items) await readback(item);
+    for (const item of peers.items) {
+      await readback(item);
+      step('compare native and scoped ' + item.category + ' files after restart');
+      await checkInstalledFiles(origin, clientKeys, inspect, item, true);
+    }
     const exports = process.env.HRRDARR_TEST_METADATA_EXPORT;
     if (exports === '1' || exports === 'wdtv' || exports === 'roksbox') {
       for (const item of peers.items) {

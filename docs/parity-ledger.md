@@ -574,14 +574,22 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | per.006 | Structural JSON predicates | 0 | Partial | Partial | `tests/schema_migrations.rs` | [#107][i107] |
 | sys.001 | Host and identity settings | 1 | Partial | Partial | `config/host`, `auth/status`, `auth/basic`, `auth/oidc`, `auth/oidc/callback` | [#123][i123] |
 | sys.002 | Installed UI and API on one origin | 5 | Partial | Partial | `src/main.rs::with_web_ui` · [installed journeys](library-ui.md#installed-loopback-journeys) | [#109][i109] |
-| scn.001 | Fresh install, upgrade and both snapshot orders | 0–1 | Partial | Partial | `migrations` | [#139][i139] |
-| scn.002 | Numbering, remakes, availability and user search | 3 | Partial | Partial | `{domain}/parse`, `search/commands` | [#139][i139] |
-| scn.003 | RSS, search, decisions and failure replacement | 3 | Partial | Partial | `rss/commands`, `search/commands` | [#139][i139] |
-| scn.004 | Shared client with concurrent TV and movie jobs | 2, 4 | Partial | Partial | `download-processing` | [#139][i139] |
-| scn.005 | Transfers, sidecars, deletion and upgrade interruption | 4 | Partial | Partial | `imports`, `rename/commands` | [#139][i139] |
-| scn.006 | Lists, collections, defaults, exclusions and cleanup | 5 | Partial | Partial | `importlist`, `movies/collections` | [#139][i139] |
-| scn.007 | Calendar, Wanted, bulk actions and live Activity | 5 | Partial | Partial | `{domain}/calendar`, `queue` | [#139][i139] |
-| scn.008 | Restore, credentials, logging and system settings | 5 | Partial | Partial | `system/restore`, `filesystem` | [#139][i139] |
+| scn.001 | Fresh install, upgrade and both snapshot orders | 0–1 | Partial | Partial | `migrations` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.002 | Numbering, remakes, availability and user search | 3 | Partial | Partial | `{domain}/parse`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.003 | RSS, search, decisions and failure replacement | 3 | Partial | Partial | `rss/commands`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.004 | Shared client with concurrent TV and movie jobs | 2, 4 | Partial | Partial | `download-processing` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.005 | Transfers, sidecars, deletion and upgrade interruption | 4 | Partial | Partial | `imports`, `rename/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.006 | Lists, collections, defaults, exclusions and cleanup | 5 | Partial | Partial | `importlist`, `movies/collections` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.007 | Calendar, Wanted, bulk actions and live Activity | 5 | Partial | Partial | `{domain}/calendar`, `queue` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.008 | Restore, credentials, logging and system settings | 5 | Partial | Partial | `system/restore`, `filesystem` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+
+### Installed release evidence
+
+The [release matrix](release-verification.md#scenario-matrix) maps all eight scenarios to separate TV, movie and shared checks. The [runner](../tests/verify_release.py) exports one commit to an isolated build directory. It preserves each native assessment separately from the tests run on that commit. All eight December scenarios remain Partial for [#139][i139].
+
+- For `scn.003`, `scn.004` and `scn.007`, both [debug installation journeys](../frontend/tests/installed-automation-browser.mjs) passed with synthetic TV and movie files, a shared qBittorrent fixture and separate categories and mappings. Both modes checked lost browser replies, exactly one submission per target, restart, History, byte preservation and [native versus scoped client readback](../frontend/tests/installed-clients.mjs). The peer completed both downloads while the process was stopped.
+- For `scn.008`, an [installed session](../frontend/tests/installed-session-browser.mjs) verified the native and both prefixed keys, persisted preferences, restart, offline account reset and revocation. On the pre-integration #134 base, Sonarr advertised and mounted **122/226** and Radarr **118/228** V3 operations. The sibling key was denied on each. Each application passed 16 selected reads plus base API and ping. Both calendar feeds returned 404. The report names the 104 TV and 110 movie operations missing on that build. These counts describe that fixture run only.
+- Run the matrix again on the integrated revision. Neither inventory checks nor temporary-client results prove all fields, mutation outcomes, backup restoration, provider equivalence or all release scenarios.
 
 ## December client contract crosswalk
 

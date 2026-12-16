@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withInstalledServer } from './installed-loopback.mjs';
 import { launchChromium } from './playwright.mjs';
+import { checkInstalledRoutes } from './installed-clients.mjs';
 
 process.umask(0o077);
 const binary = process.env.HRRDARR_TEST_BINARY ?? new URL('../../target/release/hrrdarr', import.meta.url);
@@ -211,6 +212,10 @@ async function check(origin, operation, application) {
     // each row offer generation again instead of rotation.
     await button((recovering ? 'Generate ' : 'Rotate ') + name + ' key').waitFor();
   }
+  if (firstRun) {
+    await checkInstalledRoutes(origin, clientKeys, inspect, (label) => { phase = label; }, page);
+  }
+  phase = 'check native and prefixed application permissions';
   for (const name of apps) {
     const url = name === 'Native' ? origin + '/api/v1/config/ui'
       : origin + '/' + name.toLowerCase() + '/api/v3/system/status';
