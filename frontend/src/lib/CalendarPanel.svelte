@@ -4,7 +4,7 @@
   // and polling never overlaps a running read.
   import { onMount, tick } from 'svelte';
   import type { Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
-  import { listCalendar, listTags } from './api';
+  import { downloadFile, installedFiles, listCalendar, listTags } from './api';
   import { libraryHash } from './routes';
   import {
     POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, readCalendarDefaults, feedPath, focusInRange,
@@ -52,6 +52,14 @@
   let tvPage = $state<CalendarPage<TvCalendarEntry> | null>(null), moviePage = $state<CalendarPage<MovieCalendarEntry> | null>(null);
   let tvError = $state(''), movieError = $state(''), loading = $state(false), loadedOnce = $state(false);
   let clockMs = $state(Date.now());
+  let downloading = $state(false);
+  async function exportCalendar(path: string, domain: MediaDomain) {
+    if (downloading) return;
+    downloading = true;
+    copyError = '';
+    if (!await downloadFile(path, domain + '.ics')) copyError = 'Calendar download failed. Check your session and calendar dates.';
+    downloading = false;
+  }
   let copyNotice = $state(''), copyError = $state('');
   let grid = $state<HTMLElement | null>(null);
   let readVersion = 0, alive = true, pageQuery = '';
@@ -101,7 +109,7 @@
   const feeds = $derived((['tv', 'movies'] as MediaDomain[]).filter((d) => d === 'tv' ? showsTv : showsMovies).map((domain) => {
     const path = feedPath(domain, options);
     const url = path && typeof location !== 'undefined' ? `${location.origin}${path}` : null;
-    return { domain, url, webcal: url ? webcalUrl(url) : null };
+    return { domain, path, url, webcal: url ? webcalUrl(url) : null };
   }));
 
   async function load() {
@@ -310,10 +318,16 @@
 
   <section class="feeds" aria-labelledby="calendar-feeds-heading">
     <h2 id="calendar-feeds-heading">iCalendar feeds</h2>
-    <p class="muted">Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
+    {#if installedFiles()}
+      <p class="muted">Download a snapshot from 7 days back to 28 days ahead (UTC). All filters except the title search apply. Live subscriptions are unavailable because feeds require sign-in.</p>
+    {:else}
+      <p class="muted">Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
+    {/if}
     {#each feeds as feed (feed.domain)}
       <div class="feed">
-        {#if feed.url}
+        {#if installedFiles() && feed.path}
+          <button type="button" disabled={downloading} onclick={() => exportCalendar(feed.path!, feed.domain)}>Download {DOMAIN_NAMES[feed.domain]} calendar</button>
+        {:else if feed.url}
           <label>{DOMAIN_NAMES[feed.domain]} feed link<input readonly value={feed.url} onfocus={(e) => e.currentTarget.select()} /></label>
           <button type="button" onclick={() => copy(feed.url!, feed.domain)}>Copy {DOMAIN_NAMES[feed.domain]} feed link</button>
           {#if feed.webcal}<a href={feed.webcal}>Subscribe to {DOMAIN_NAMES[feed.domain]} feed</a>{/if}

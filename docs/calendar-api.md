@@ -74,7 +74,7 @@ Output (RFC 5545): UTF-8, CRLF line endings, content lines folded at 75 octets (
 
 ### Authentication decision
 
-The feed has no separate credential, token or API key and no anonymous bypass. It is merged into the same application router as every `/api/v1` route and therefore passes the deployment host-authority and trusted-forwarding guard applied last by `HostConfig::apply` (see `docs/host-api.md`): a disallowed `Host` gets 403 `host_not_allowed`, exactly like the JSON API. The deployment's `authentication: none` model (bind address, firewall/VPN) is unchanged; a feed link is reachable exactly where the UI is and is not a public link. The ICS body never contains request `Host`/`Forwarded` values. The UI builds subscription links from the browser's current origin plus the fixed relative path and the selected filters. Upstream API-key query parameters were deliberately not reproduced.
+The feed has no separate credential, token or API key and no anonymous bypass. It is merged into the same application router as every `/api/v1` route and therefore passes the deployment host-authority and trusted-forwarding guard applied last by `HostConfig::apply` (see `docs/host-api.md`): a disallowed `Host` gets 403 `host_not_allowed`, exactly like the JSON API. Installed sessions require the same tab proof as library reads. Calendar offers authenticated TV and movie ICS snapshots. Live subscriptions are unavailable on the installed session interface. Unauthenticated development builds retain copy and subscription links using the current origin and selected filters. No credentials go into the links. The ICS body excludes request host and forwarding values.
 
 ## UI
 

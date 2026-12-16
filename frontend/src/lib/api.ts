@@ -90,7 +90,7 @@ async function fetchApi(path: string, init: RequestInit, timeout: number): Promi
 export function installedFiles() { return !!installedSession; }
 
 export async function fileBlob(path: string, signal?: AbortSignal): Promise<Blob | null> {
-  if (!path.startsWith('/api/v1/')) return null;
+  if (!path.startsWith('/api/v1/') && !/^\/feed\/v1\/calendar\/(tv|movies)\.ics(?:\?|$)/.test(path)) return null;
   const session = installedSession;
   try {
     const result = await fetchApi(path, {signal}, 120_000);

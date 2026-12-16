@@ -154,6 +154,18 @@ async function check(origin, firstRun) {
   assert.equal(await library.inputValue(), 'movies');
   inspect(await page.locator('body').innerText());
   if (firstRun) {
+    phase = 'export both signed-in calendars without sharing a subscription URL';
+    await page.goto(origin + '/#/calendar');
+    await page.getByText(/Live subscriptions are unavailable/).waitFor();
+    assert.equal(await page.locator('a[href^="webcal:"]').count(), 0);
+    for (const domain of ['TV', 'Movies']) {
+      const [calendar] = await Promise.all([
+        page.waitForEvent('download'), button('Download ' + domain + ' calendar').click(),
+      ]);
+      assert.equal(calendar.suggestedFilename(), domain.toLowerCase() + '.ics');
+      assert.ok((await readFile(await calendar.path(), 'utf8')).startsWith('BEGIN:VCALENDAR'));
+      await calendar.delete();
+    }
     phase = 'download a private backup using the installed session';
     await page.goto(origin + '/#/system/backup');
     await button('Back up now').click();
