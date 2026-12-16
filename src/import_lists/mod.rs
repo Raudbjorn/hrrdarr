@@ -4,6 +4,7 @@
 pub mod api;
 pub mod authorization;
 pub mod catalog;
+pub mod cleanup;
 pub mod error;
 pub mod exclusions;
 pub mod model;

@@ -570,6 +570,9 @@ async fn require(
     if !request.method().is_safe() && !request.headers().contains_key(ORIGIN) {
         return forbidden();
     }
+    request
+        .extensions_mut()
+        .insert(crate::import_lists::cleanup::AuthenticatedOperator);
     next.run(request).await
 }
 async fn status(

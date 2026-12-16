@@ -870,6 +870,15 @@ const IL = '/api/v1/importlist';
 const badListId = <T>(): Promise<Result<T>> => Promise.resolve({ ok: false, error: 'Import list ID must be a UUID.' });
 const badIlArg = <T>(error: string): Promise<Result<T>> => Promise.resolve({ ok: false, error });
 const ilPage = (limit: number, offset: number, max: number) => Number.isInteger(limit) && limit >= 1 && limit <= max && Number.isInteger(offset) && offset >= 0 && offset <= 1_000_000;
+import type { CleanupPolicyInput, CleanupPreview, CleanupRequest, CleanupStatus } from './api.generated';
+const cleanupPath = (list: ImportList) =>
+  `/api/v1/${list.media_type}/import-lists/${encodeURIComponent(list.id)}/cleanup`;
+export const readListCleanup = (list: ImportList) => validUuid(list.id)
+  ? request<CleanupStatus>(cleanupPath(list), undefined, undefined, true) : badListId<CleanupStatus>();
+export const previewListCleanup = (list: ImportList, policy: CleanupRequest) => validUuid(list.id)
+  ? request<CleanupPreview>(cleanupPath(list) + '/preview', policy, 'POST', true) : badListId<CleanupPreview>();
+export const setListCleanup = (list: ImportList, input: CleanupPolicyInput) => validUuid(list.id)
+  ? request<CleanupStatus>(cleanupPath(list), input, 'PUT', true) : badListId<CleanupStatus>();
 export const listImportLists = () => request<ImportListCollection>(IL, undefined, undefined, true);
 export const getImportListSchema = () => request<ImportListImplementationCollection>(`${IL}/schema`, undefined, undefined, true);
 export const createImportList = (input: ImportListInput) => request<ImportList>(IL, input, 'POST', true);

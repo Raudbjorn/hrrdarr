@@ -130,6 +130,20 @@ export type CategoryOption = { id: number, parent_id: number | null, label: stri
 
 export type CategoryOrigin = "advertised" | "standard_fallback";
 
+export type CleanupMode = "off" | "log" | "unmonitor" | "tag" | "remove_keep_files" | "remove_delete_files";
+
+export type CleanupOwner = { id: number, external_id: number, title: string, path: string, files: Array<string>, file_effect: string, reason: string, };
+
+export type CleanupPolicyInput = { policy: CleanupRequest, preview_token: string | null, };
+
+export type CleanupPreview = { list_id: string, media_type: MediaDomain, revision: number, policy: CleanupRequest, owners: Array<CleanupOwner>, count: number, reason: string, preview_token: string | null, expires_at: number, };
+
+export type CleanupRequest = { mode: CleanupMode, scope: CleanupScope, tag_id: number | null, };
+
+export type CleanupScope = "attributed" | "whole_library";
+
+export type CleanupStatus = { list_id: string, media_type: MediaDomain, revision: number, policy: CleanupRequest, generation: number, reason: string, last_effects: number, };
+
 export type ClientAttempt = { ordinal: number, selection_round: number, client_id: string, client_revision: number, state: ClientAttemptState, error_code: string | null, created_at: number, updated_at: number, };
 
 export type ClientAttemptState = "selected" | "prepared" | "dispatching" | "definitely_not_submitted" | "observed" | "unknown";

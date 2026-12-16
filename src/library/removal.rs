@@ -158,3 +158,18 @@ async fn remove(c: &Connection, d: Domain, selected: &[i64]) -> Result<()> {
     .await?;
     Ok(())
 }
+
+/// Called inside the generation's immediate transaction and owner savepoint.
+/// Preserve addition evidence outside the membership cascade. A search
+/// receipt is never discarded, even after its command was admitted.
+pub(crate) async fn retire_list_movie(c: &Connection, id: i64, generation: i64) -> Result<()> {
+    let copied=c.execute("UPDATE list_cleanup_effects SET provenance_json=(
+        SELECT json_object('id',a.id,'list_id',a.list_id,'list_name',a.list_name,'run_id',a.run_id,'external_id',a.external_id,'added_at',a.added_at,'search_requested',a.search_requested)
+        FROM import_list_additions a WHERE a.movie_id=?1)
+        WHERE media_type='movies' AND generation=?2 AND owner_id=?1 AND result='claimed' AND mode='remove_keep_files'",params![id,generation]).await?;
+    if copied != 1 {
+        return Err(dependency());
+    }
+    c.execute("DELETE FROM import_list_additions WHERE movie_id=? AND search_requested=0 AND NOT EXISTS(SELECT 1 FROM import_list_search_requests r WHERE r.addition_id=import_list_additions.id)",[id]).await?;
+    remove(c, Domain::Movies, &[id]).await
+}

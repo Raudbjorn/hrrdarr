@@ -700,6 +700,20 @@ async fn failed_fetch_keeps_the_previous_snapshot_and_never_adds_from_a_corrupt_
     assert_eq!(h.sync(&id).await["added"], 1);
     for (label, status, content_type, body, code) in [
         (
+            "HTTP partial content cannot replace a complete membership snapshot",
+            206,
+            "application/json",
+            r#"[{"tvdb_id":9001}]"#,
+            "invalid_response",
+        ),
+        (
+            "an unidentified row cannot be silently discarded",
+            200,
+            "application/json",
+            r#"[{"tvdb_id":9001},{}]"#,
+            "invalid_response",
+        ),
+        (
             "object instead of array",
             200,
             "application/json",
@@ -1894,3 +1908,6 @@ async fn plex_rss_requires_scoped_guids_and_keeps_private_urls_sealed() {
     }
     assert_eq!(h.count("SELECT count(*) FROM import_lists WHERE settings_json LIKE '%private-feed%' OR credentials IS NULL").await,0);
 }
+
+#[path = "import_lists_support/cleanup.rs"]
+mod cleanup;

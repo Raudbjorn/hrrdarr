@@ -836,6 +836,7 @@ async fn persist_snapshot(
         })
         .collect();
     let live: std::collections::BTreeSet<&str> = keyed.iter().map(|(k, _)| k.as_str()).collect();
+    super::cleanup::capture(&tx, run_id, list, items, t).await?;
     for key in existing.keys().filter(|k| !live.contains(k.as_str())) {
         tx.execute(
             "DELETE FROM import_list_items WHERE list_id=? AND key=?",
@@ -946,6 +947,9 @@ async fn finish(
             )
             .await?;
         }
+    }
+    if result.is_ok() {
+        super::cleanup::complete(&tx, run_id).await?;
     }
     tx.commit().await?;
     Ok(())
