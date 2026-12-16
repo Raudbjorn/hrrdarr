@@ -31,6 +31,7 @@ const CHUNK: usize = 64 * 1024;
 pub(crate) enum Source {
     Backup { backup: BackupFile, path: PathBuf },
     Upload { body: Body },
+    Form { form: axum::extract::Multipart },
 }
 
 fn err(status: StatusCode, code: &'static str, message: &'static str) -> Error {
@@ -397,8 +398,44 @@ impl Drop for Staging {
     }
 }
 
+enum Upload<'a> {
+    Raw(Body),
+    Part(axum::extract::multipart::Field<'a>),
+}
+
+fn invalid_form(error: axum::extract::multipart::MultipartError) -> Error {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        too_large()
+    } else {
+        super::invalid("Incomplete or invalid multipart backup upload")
+    }
+}
+
+impl Upload<'_> {
+    async fn chunk(&mut self) -> Result<Option<axum::body::Bytes>, Error> {
+        match self {
+            Self::Part(field) => field.chunk().await.map_err(invalid_form),
+            Self::Raw(body) => loop {
+                let frame =
+                    std::future::poll_fn(|cx| std::pin::Pin::new(&mut *body).poll_frame(cx)).await;
+                let Some(frame) = frame else { return Ok(None) };
+                let frame = frame.map_err(|_| {
+                    err(
+                        StatusCode::BAD_REQUEST,
+                        "backup_upload_incomplete",
+                        "The upload was interrupted; live state is unchanged",
+                    )
+                })?;
+                if let Ok(data) = frame.into_data() {
+                    return Ok(Some(data));
+                }
+            },
+        }
+    }
+}
+
 async fn receive(
-    mut body: Body,
+    mut body: Upload<'_>,
     target: PathBuf,
     limit: u64,
     deadline: Instant,
@@ -411,22 +448,11 @@ async fn receive(
     let mut received = 0u64;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let frame = tokio::time::timeout(
-            remaining,
-            std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)),
-        )
-        .await
-        .map_err(|_| budget())?;
-        let Some(frame) = frame else { break };
-        let frame = frame.map_err(|_| {
-            err(
-                StatusCode::BAD_REQUEST,
-                "backup_upload_incomplete",
-                "The upload was interrupted; live state is unchanged",
-            )
-        })?;
-        let Ok(data) = frame.into_data() else {
-            continue;
+        let Some(data) = tokio::time::timeout(remaining, body.chunk())
+            .await
+            .map_err(|_| budget())??
+        else {
+            break;
         };
         received += data.len() as u64;
         if received > limit {
@@ -476,7 +502,47 @@ pub(crate) async fn stage(
         Source::Backup { backup, path } => (path, RestoreSource::Backup, Some(backup)),
         Source::Upload { body } => {
             let upload = staging_path.join("upload.zip");
-            receive(body, upload.clone(), limits.max_upload_bytes, deadline).await?;
+            receive(
+                Upload::Raw(body),
+                upload.clone(),
+                limits.max_upload_bytes,
+                deadline,
+            )
+            .await?;
+            (upload, RestoreSource::Upload, None)
+        }
+        Source::Form { mut form } => {
+            // Never use a submitted name as a path. Check the final boundary
+            // before validating or publishing even a complete first archive.
+            let upload = staging_path.join("upload.zip");
+            let process = async {
+                let field = form
+                    .next_field()
+                    .await
+                    .map_err(invalid_form)?
+                    .ok_or_else(|| super::invalid("Expected one ZIP file"))?;
+                if !field
+                    .file_name()
+                    .and_then(|n| n.rsplit_once('.'))
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
+                {
+                    return Err(super::invalid("Expected one ZIP file"));
+                }
+                receive(
+                    Upload::Part(field),
+                    upload.clone(),
+                    limits.max_upload_bytes,
+                    deadline,
+                )
+                .await?;
+                if form.next_field().await.map_err(invalid_form)?.is_some() {
+                    return Err(super::invalid("Expected one ZIP file"));
+                }
+                Ok(())
+            };
+            tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), process)
+                .await
+                .map_err(|_| budget())??;
             (upload, RestoreSource::Upload, None)
         }
     };
@@ -1145,17 +1211,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hrrdarr-restore-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let over = receive(Body::from(vec![1u8; 4097]), dir.join("a"), 4096, deadline)
-            .await
-            .unwrap_err();
+        let over = receive(
+            Upload::Raw(Body::from(vec![1u8; 4097])),
+            dir.join("a"),
+            4096,
+            deadline,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(over.code(), "backup_too_large");
-        let empty = receive(Body::empty(), dir.join("b"), 4096, deadline)
+        let empty = receive(Upload::Raw(Body::empty()), dir.join("b"), 4096, deadline)
             .await
             .unwrap_err();
         assert_eq!(empty.code(), "backup_archive_invalid");
-        receive(Body::from(vec![1u8; 4096]), dir.join("c"), 4096, deadline)
-            .await
-            .unwrap();
+        receive(
+            Upload::Raw(Body::from(vec![1u8; 4096])),
+            dir.join("c"),
+            4096,
+            deadline,
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::metadata(dir.join("c")).unwrap().len(), 4096);
         std::fs::remove_dir_all(dir).unwrap();
     }

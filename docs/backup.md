@@ -47,9 +47,9 @@ The reader accepts only this strict layout: the two allow-listed entry names onc
 contiguous records, CRC-32 and sizes cross-checked between local and central records, no
 compression/encryption/ZIP64/extra fields/trailing data. Entry names are compared with constants
 and never used as paths, so archive paths cannot escape staging. Without ZIP64 an archive is at
-most 4 GiB − 1 byte; larger databases fail with `backup_too_large`. No dependency was added: the
-container is ~250 lines in `src/backup/archive.rs` (multipart upload support would have required
-a new crate, so uploads use a raw request body, as the snapshot importer does).
+most 4 GiB − 1 byte. Larger databases fail with `backup_too_large`.
+`src/backup/archive.rs` implements the container. V3 uses Axum's multipart
+feature to accept a single file from a form. Native uploads keep their raw body format.
 
 ## Creating a backup
 
@@ -121,6 +121,40 @@ The blocking scan retains the permit until it actually
 finishes, even after an HTTP timeout or disconnect; subsequent scans cannot accumulate behind
 an abandoned scan. An operating-system filesystem call that blocks cannot be forcibly stopped.
 Retention scans also honor the existing backup deadline.
+
+## Shared backups over V3
+
+The Sonarr and Radarr mounts refer to the same local hrrdarr archives. Each
+application has its own numeric IDs. List the current inventory on the intended
+mount before issuing a write. The following routes are relative to
+`/sonarr/api/v3` or `/radarr/api/v3`.
+
+| Request | Response |
+| --- | --- |
+| `GET system/backup` | The shared inventory with mount-specific IDs, generated names, type, size and UTC time. Paths and native download handles are omitted. |
+| `DELETE system/backup/{id}` | HTTP 200 with `{}` after explicit removal. The archive disappears from both inventories. |
+| `POST system/backup/restore/{id}` | HTTP 200 with `{"restartRequired":true}` after successful staging. |
+| `POST system/backup/restore/upload` | The same staging response for a validated upload. |
+
+The matching application key permits listing. Every write also requires a
+signed-in administrator session, its `X-CSRF-Token` and an explicit same-origin
+`Origin`. An application key alone receives 403. Missing or foreign application
+keys receive 401. A numeric ID from the other mount receives 404. Inventory
+and by-ID operations fail if there are over 1,000 archives. Use the paginated
+native inventory for larger collections.
+
+Upload a single file with a `.zip` filename in `multipart/form-data`. The
+complete form, including its envelope, is limited to 64 MiB. Extra fields
+and incomplete forms are rejected. The filename never supplies a disk path.
+The same V3 endpoint also accepts the native raw ZIP media types and size
+limit below. Both formats stream into private staging under the native
+restore lock and validation deadline. These endpoints accept hrrdarr archives
+only. For Sonarr and Radarr snapshots use the snapshot importer.
+
+Read pending state and cancel a staged restore through the native controls
+below. Staging never starts a restart. After startup, rotate any restored
+application keys before reopening client access. An older database can bring
+earlier credentials back into effect.
 
 ## Restore
 
@@ -276,6 +310,12 @@ missing.
 `frontend/tests/backup.test.mjs` covers pure helpers and client request shapes;
 `frontend/tests/backup-browser.mjs` drives the page against the owned UI fixture.
 
+Run `cargo test --locked --test v3_contract system::backups` for the
+authenticated V3 checks. They apply a TV restore by ID and a movie restore
+from a multipart upload to independent test databases and reopen both
+libraries. `frontend/tests/installed-session-browser.mjs` also checks raw
+uploads, cancellation and deletion on an installed scratch instance.
+
 ## Not claimed
 
 - Restores were applied by restarting the process in tests, never by a supervisor or service
@@ -295,5 +335,5 @@ missing.
 - Disk-full, `fsync` failure and power loss were reasoned about, not injected; the resume path was
   tested by simulating the on-disk state of one interrupted step.
 - Remote/Turso storage has no backup support. Multiple instances sharing one backup folder were not
-  tested. Multipart uploads are not accepted (raw body only), unlike upstream.
+  tested. Native uploads remain raw. V3 form uploads have a smaller size limit than the upstream controllers.
 - No Sonarr/Radarr backup archive can be restored here; their snapshots use the snapshot importer.

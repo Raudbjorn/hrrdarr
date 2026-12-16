@@ -370,8 +370,8 @@ If storage is disabled the proof lives in memory until reload.
 
 Installed setup, login, logout and preference persistence are covered by
 `frontend/tests/installed-session-browser.mjs`.
-Persisted editable settings, TLS, URL base, backup/update
-and general log/proxy settings remain unsupported. The General view reports effective host settings.
+The General view reports effective host settings. Persisted listener edits,
+TLS, URL base and general proxy settings remain unsupported.
 The acceptance criterion remains “All workflows are usable through real
 APIs, with accessible loading/error/empty states”.
 
@@ -395,6 +395,13 @@ Avoid query keys because intermediaries may retain URLs. Native requests reject 
 Coverage depends on the routes
 implemented by the installation. A browser session cannot replace a Sonarr or Radarr key.
 A native key grants broad access to native operations. Use TLS and restrict network access.
+
+[V3 backup writes](backup.md#shared-backups-over-v3) require both the matching
+application key and operator confirmation because they affect the entire
+instance. Include the signed-in administrator session, its `X-CSRF-Token`
+and a same-origin `Origin` header. A key-only client can list the archives
+but cannot delete or restore one.
+
 Key administration requires an authenticated administrator session. Mutations also require
 same-origin JSON and the session CSRF token.
 

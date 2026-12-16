@@ -57,6 +57,54 @@ async function issueRecovery() {
   inspect(stderr);
 }
 
+// Archives contain both libraries. Check the client boundary independently
+// of the signed-in operator's same-origin confirmation.
+async function checkInstalledBackups(page, origin, csrf) {
+  const native = '/api/v1/system';
+  assert.ok(csrf);
+  async function request(path, method, expected, data, confirmed = true) {
+    const app = path.startsWith('/sonarr/') ? 'Sonarr' : 'Radarr';
+    const headers = { Origin: origin };
+    if (!path.startsWith('/api/')) headers['X-Api-Key'] = clientKeys.get(app);
+    if (confirmed) headers['X-CSRF-Token'] = csrf;
+    if (Buffer.isBuffer(data)) headers['Content-Type'] = 'application/zip';
+    phase = method + ' ' + path.split('/').slice(0, 5).join('/') + ' expecting ' + expected;
+    const reply = await page.request.fetch(origin + path, {method, headers, data, timeout:30000, maxRedirects:0});
+    assert.equal(reply.status(),expected);
+    return reply;
+  }
+  const command = await (await request(native + '/backup-commands', 'POST', 202, {})).json();
+  const deadline = Date.now() + 30000;
+  let completed;
+  do {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    completed = await (await request(native + '/backup-commands/' + command.id, 'GET', 200)).json();
+  } while (['queued','running'].includes(completed.status) && Date.now() < deadline);
+  assert.equal(completed.status,'succeeded');
+  const bytes = await (await request(native + '/backups/' + completed.backup_id + '/download','GET',200)).body();
+  const selected = [];
+  for (const app of ['sonarr','radarr']) {
+    const path = '/' + app + '/api/v3/system/backup';
+    const entries = await (await request(path,'GET',200)).json();
+    const {id} = entries.find(entry => entry.name === completed.backup_name);
+    selected.push([path,id]);
+    await request(path + '/' + id,'DELETE',403,undefined,false);
+    await request(path + '/restore/' + id,'POST',403,undefined,false);
+    await request(path + '/restore/upload','POST',403,Buffer.from('invalid'),false);
+    await request(path + '/restore/0','POST',404);
+    for (const [endpoint, data] of [[id, undefined], ['upload', bytes]]) {
+      const staged = await request(path + '/restore/' + endpoint, 'POST', 200, data);
+      assert.deepEqual(await staged.json(), {restartRequired:true});
+      await request(native + '/restore', 'DELETE', 204);
+    }
+  }
+  const [[tv, tvId], [movies, movieId]] = selected;
+  await request(movies + '/' + tvId, 'DELETE', 404);
+  await request(tv + '/' + tvId, 'DELETE', 200);
+  await request(movies + '/' + movieId, 'DELETE', 404);
+  console.log('Both installed backup facades verified against an owned archive.');
+}
+
 async function check(origin, operation) {
   const firstRun = operation === 'setup';
   const recovering = operation === 'recover';
@@ -128,13 +176,17 @@ async function check(origin, operation) {
   // Check the header exchange once after restart and forms again after recovery.
   const basic = field('Use HTTP Basic for sign-in');
   assert.equal(await button('Sign in with OpenID Connect').count(), 0);
-  if (!firstRun && !recovering) {
+  if (operation === 'restart') {
     assert.equal(await basic.isChecked(), false);
     await basic.check();
   } else {
     assert.equal(await basic.count(), 0);
   }
-  await button('Sign in').click();
+  const [login] = await Promise.all([
+    page.waitForResponse(origin + (operation === 'restart' ? '/api/v1/auth/basic' : '/api/v1/auth/login')),
+    button('Sign in').click(),
+  ]);
+  const csrf = (await login.json()).csrf_token;
   await button('Sign out').waitFor();
   if (operation === 'supervised-restart' || operation === 'supervised-shutdown') {
     const restarting = operation === 'supervised-restart';
@@ -196,6 +248,7 @@ async function check(origin, operation) {
   }
   if (firstRun) {
     await checkInstalledRoutes(origin, clientKeys, inspect, (label) => { phase = label; });
+    await checkInstalledBackups(page, origin, csrf);
   }
   phase = 'check native and prefixed application permissions';
   for (const name of apps) {

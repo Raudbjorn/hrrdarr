@@ -577,6 +577,10 @@ fn client_query(request: &mut Request, uri: &axum::http::Uri) -> Result<(), Resp
     Ok(())
 }
 
+// Issued only after BOTH the scoped application and the operator are checked.
+#[derive(Clone, Copy)]
+pub(crate) struct ConfirmedBackupOperation;
+
 async fn require(
     State(auth): State<Auth>,
     OriginalUri(uri): OriginalUri,
@@ -599,6 +603,20 @@ async fn require(
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
             Ok(true) => {
+                // These archives contain both libraries and the administrator.
+                // Require explicit same-origin operator confirmation as well as
+                // the key for this exact application. HostPolicy checks Origin.
+                if !request.method().is_safe()
+                    && (path.starts_with("/sonarr/api/v3/system/backup/")
+                        || path.starts_with("/radarr/api/v3/system/backup/"))
+                {
+                    if !request.headers().contains_key(ORIGIN)
+                        || auth.identify(request.headers(), false).await.is_none()
+                    {
+                        return forbidden();
+                    }
+                    request.extensions_mut().insert(ConfirmedBackupOperation);
+                }
                 request.headers_mut().remove("x-api-key");
                 request.headers_mut().remove(AUTHORIZATION);
                 return next.run(request).await;

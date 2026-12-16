@@ -550,9 +550,9 @@ impl Default for ApiLimits {
     }
 }
 #[derive(Clone)]
-struct ApiState {
-    db: Arc<Database>,
-    limits: ApiLimits,
+pub(crate) struct ApiState {
+    pub(crate) db: Arc<Database>,
+    pub(crate) limits: ApiLimits,
 }
 
 pub fn router(db: Arc<Database>) -> Router {
@@ -707,7 +707,10 @@ async fn detail(
     .await
 }
 
-async fn delete_one(State(state): State<ApiState>, Path(id): Path<String>) -> Result<StatusCode> {
+pub(crate) async fn delete_one(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
     bounded(async {
         let (backup, path) = find(&state.db, id).await?;
         tokio::task::spawn_blocking(move || engine::remove(&path))
@@ -751,7 +754,7 @@ async fn download(State(state): State<ApiState>, Path(id): Path<String>) -> Resu
     Ok(Response::from_parts(parts, Body::new(body)))
 }
 
-async fn restore_backup(
+pub(crate) async fn restore_backup(
     State(state): State<ApiState>,
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<PendingRestore>)> {
@@ -765,7 +768,14 @@ async fn restore_backup(
     Ok((StatusCode::ACCEPTED, Json(staged)))
 }
 
-async fn restore_upload(
+pub(crate) async fn restore_form(
+    State(state): State<ApiState>,
+    form: axum::extract::Multipart,
+) -> Result<PendingRestore> {
+    restore::stage(&state.db, restore::Source::Form { form }, state.limits).await
+}
+
+pub(crate) async fn restore_upload(
     State(state): State<ApiState>,
     headers: HeaderMap,
     body: Body,

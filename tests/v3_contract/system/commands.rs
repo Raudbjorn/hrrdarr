@@ -9,7 +9,11 @@ pub(super) async fn installed(db: Arc<Database>) -> Result<(String, Listener), E
     let app = HostConfig::from_values(None, None)
         .unwrap()
         .for_installed_ui()
-        .apply_with_identity(hrrdarr::commands::router(db.clone()), addr, db)
+        .apply_with_identity(
+            hrrdarr::commands::router(db.clone()).merge(hrrdarr::backup::router(db.clone())),
+            addr,
+            db,
+        )
         .await?;
     Ok((
         format!("http://{addr}"),
@@ -28,6 +32,13 @@ pub(super) async fn clients(
     root: &std::path::Path,
     origin: &str,
 ) -> Result<Vec<reqwest::Client>, Error> {
+    Ok(clients_with_operator(root, origin).await?.0)
+}
+
+pub(super) async fn clients_with_operator(
+    root: &std::path::Path,
+    origin: &str,
+) -> Result<(Vec<reqwest::Client>, reqwest::header::HeaderMap), Error> {
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(20))
@@ -75,7 +86,14 @@ pub(super) async fn clients(
                 .build()?,
         );
     }
-    Ok(clients)
+    let mut operator = reqwest::header::HeaderMap::new();
+    operator.insert("origin", origin.parse()?);
+    operator.insert("cookie", cookie.parse()?);
+    operator.insert(
+        "x-csrf-token",
+        auth["csrf_token"].as_str().unwrap().parse()?,
+    );
+    Ok((clients, operator))
 }
 
 #[tokio::test]
