@@ -131,6 +131,89 @@ try {
   await detail.getByText('Edit multiple seasons',{exact:true}).press('Enter');
   assert.ok(await button(seasons,'Reset changes').isDisabled());
 
+  // Two series do not share season numbers or a series switch. The last page
+  // of Harbor also has explicit episode exceptions under a monitored season.
+  const dailyPath='tv/series/'+series.daily;
+  const off=await page.request.put(origin+'/api/v1/'+dailyPath,
+    {data:{seasons:[{number:2026,monitored:false}]}});
+  assert.equal(off.status(),200);
+  await button(collection,'Select titles on this page').click();
+  const toggle=collection.getByText('Edit seasons for selection',{exact:true});
+  await toggle.press('Enter');
+  const selection=collection.getByRole('group',{name:'Selected series seasons',exact:true});
+  const loadSeasons=button(selection,'Load seasons');
+  const saveSeasons=button(selection,'Save selected seasons');
+  const reloadSeasons=button(selection,'Reload seasons');
+  const harbor=selection.getByRole('group',{name:/Calendar Harbor/});
+  const daily=selection.getByRole('group',{name:/Calendar Daily/});
+  const special=harbor.getByLabel(/^Specials/);
+  const annual=daily.getByLabel(/^Season 2026/);
+  const preview=url=>url.pathname==='/api/v1/tv/series'&&url.searchParams.get('include_seasons')==='true';
+  await page.route(preview,async route=>{
+    const response=await route.fetch();
+    const data=await response.json();
+    data.items[0].media_type='movies';
+    await route.fulfill({response,json:data});
+  },{times:1});
+  await loadSeasons.click();
+  await selection.getByRole('alert').filter({hasText:'did not match'}).waitFor();
+  assert.equal(await saveSeasons.count(),0);
+  await loadSeasons.click();
+  const choose=async()=>{
+    await special.selectOption('unmonitor');
+    await annual.selectOption('monitor');
+  };
+  await choose();
+  // A second client changes only an exception while the first client is editing.
+  const change=await page.request.put(origin+'/api/v1/episodes/monitor',
+    {data:{episode_ids:[episodes.hidden],monitored:true}});
+  assert.equal(change.status(),200);
+  const endpoint=origin+'/api/v1/tv/series/bulk';
+  const conflict=page.waitForResponse(endpoint);
+  await saveSeasons.click();
+  assert.equal((await conflict).status(),409);
+  await page.getByRole('alert').filter({hasText:'Series or monitoring changed'}).waitFor();
+  assert.ok(await saveSeasons.isDisabled());
+  assert.equal((await api('tv/series/'+series.harbor)).seasons[0].monitored,true);
+  await reloadSeasons.click();
+  await choose();
+  const batch=await save(saveSeasons,'tv/series/bulk');
+  assert.deepEqual(batch.items.map(item=>[item.id,item.patch]).sort(),[
+    [series.harbor,{seasons:[{number:0,monitored:false}]}],
+    [series.daily,{seasons:[{number:2026,monitored:true}]}],
+  ].sort());
+  for(const item of batch.items)assert.match(item.expected_season_revision,/^[a-f0-9]{64}$/);
+  await page.getByText('Saved seasons for 2 selected series.',{exact:true}).waitFor();
+  await detail.getByRole('button',{name:'Specials: unmonitored',exact:true}).waitFor();
+  const [a,b]=await Promise.all([api('tv/series/'+series.harbor),api(dailyPath)]);
+  assert.deepEqual([a.monitored,b.monitored],[true,false]);
+  assert.deepEqual(a.seasons.map(s=>s.monitored),[false,false,true]);
+  assert.deepEqual(b.seasons.map(s=>s.monitored),[true]);
+  for(const [i,e] of (await all()).entries())assert.equal(e.monitored,e.id===episodes.pilot||(i<25&&e.season===2));
+  assert.equal((await api('movies/'+movies.triple)).monitored,true);
+
+  // The write commits before the browser gets a mismatched receipt. Check
+  // the active detail from the service, then require an explicit fresh review.
+  await button(collection,'Select titles on this page').click();
+  await toggle.press('Enter');
+  await loadSeasons.click();
+  await special.selectOption('monitor');
+  await page.route(endpoint,async route=>{
+    const response=await route.fetch();
+    const items=await response.json();
+    items[0].media_type='movies';
+    await route.fulfill({response,json:items});
+  },{times:1});
+  const single=await save(saveSeasons,'tv/series/bulk');
+  assert.deepEqual(single.items.map(item=>item.id),[series.harbor]);
+  await page.getByRole('alert').filter({hasText:'unexpected titles'}).waitFor();
+  await detail.getByRole('button',{name:'Specials: monitored',exact:true}).waitFor();
+  assert.ok(await saveSeasons.isDisabled());
+  await reloadSeasons.click();
+  await special.locator('option:checked').filter({hasText:'Keep monitored'}).waitFor({state:'attached'});
+  assert.ok(await saveSeasons.isDisabled());
+  await button(collection,'Clear selection').click();
+
   for(const domain of ['tv','movies']) {
     const isTv=domain==='tv';
     const path=isTv?'tv/series':'movies';
@@ -142,6 +225,7 @@ try {
     await page.goto(origin+'/#/'+path);
     await collection.getByRole('heading',{name:isTv?'Series':'Movies',exact:true}).waitFor();
     await button(collection,'Select titles on this page').click();
+    if(!isTv)assert.equal(await toggle.count(),0);
     await collection.getByText('Edit selected titles',{exact:true}).press('Enter');
     const editor=collection.getByRole('group',{name:/2 selected/});
     if (isTv) {

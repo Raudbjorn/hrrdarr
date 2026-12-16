@@ -27,7 +27,7 @@
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import type { EpisodeMonitoringPreset } from './lib/api.generated';
   import LibraryDestination from './lib/LibraryDestination.svelte';
-  import { editLibrary, findLibraryByExternalId } from './lib/api';
+  import { editLibrary, findLibraryByExternalId, saveSelectedSeasons } from './lib/api';
   import { unknownTagWrite } from './lib/tag-draft';
   import { onMount, tick, untrack } from 'svelte';
   import WorkspaceNav from './lib/WorkspaceNav.svelte';
@@ -35,7 +35,7 @@
   import SettingsIndex from './lib/SettingsIndex.svelte';
   import NotFound from './lib/NotFound.svelte';
   import { parseHash, hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
-  import type { QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
+  import type { QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
   import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
   import RssPanel from './lib/RssPanel.svelte';
@@ -363,17 +363,27 @@
     refreshProgress = `${accepted} of ${titles.length} ${scope === 'tv' ? 'TV' : 'movie'} metadata refresh requests confirmed. Open a title to check command status.`;
     refreshingTitles = false;
   }
-  async function monitorTitles(ids:number[], patch:LibraryPatch) {
-    const settingsEdit=Object.keys(patch).some(key=>key!=='monitored');
+  async function monitorTitles(ids:number[], patch:LibraryPatch | LibraryUpdate[]) {
+    const seasonEdit=Array.isArray(patch);
+    if (seasonEdit && domain!=='tv') return false;
+    const settingsEdit=seasonEdit || Object.keys(patch).some(key=>key!=='monitored');
     if (libraryLocked || !ids.length || !page || (settingsEdit && (settingsDirty || seasonDirty || detailLoading)) ||
         !ids.every(id=>page?.items.some(item=>item.id===id && item.media_type===domain))) return false;
     ++importReadEpoch;
     const scope=domain;
     saving=true; error=''; notice=''; bulkError='';
-    const result=await editLibrary(scope,{ids,patch});
+    // A lost or mismatched receipt can follow a committed season change.
+    // Re-read the open owner without discarding a new draft or changing scope.
+    async function reloadSeasonDetail() {
+      if (seasonEdit && alive && domain===scope && !settingsDirty && !seasonDirty &&
+          !detailLoading && selected && ids.includes(selected.id)) await select(selected.id,episodeOffset);
+    }
+    const result=seasonEdit ? await saveSelectedSeasons(patch) : await editLibrary(scope,{ids,patch});
     saving=false;
     if(!result.ok) {
       bulkError=result.error;
+      await reloadSeasonDetail();
+      if (scope!==domain) return false;
       if (result.status===undefined || result.status>=500) {
         await load(page?.offset??0);
         if (scope===domain && settingsEdit) {
@@ -387,6 +397,7 @@
     if (!Array.isArray(result.data) || result.data.length!==ids.length ||
         !ids.every(id=>result.data.some(item=>item?.id===id && item.media_type===scope))) {
       bulkError='The editor returned unexpected titles. Reload the library to verify the changes.';
+      await reloadSeasonDetail();
       return false;
     }
     const updated=new Map(result.data.map(item=>[item.id,item]));
@@ -407,7 +418,8 @@
       else selected={...selected,monitored:updated.get(selected.id)!.monitored};
     }
     if(savedFilter && scope===domain) await load();
-    notice=settingsEdit && !patch.episode_monitor ? `Saved settings for ${result.data.length} selected titles.` : `Updated monitoring for ${result.data.length} selected titles.`;
+    notice=seasonEdit ? `Saved seasons for ${result.data.length} selected series.` :
+      settingsEdit && !patch.episode_monitor ? `Saved settings for ${result.data.length} selected titles.` : `Updated monitoring for ${result.data.length} selected titles.`;
     return true;
   }
   function changeDomain(next: MediaDomain) {

@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { getUiSettings, saveUiSettings } from '../src/lib/api.ts';
+import { getUiSettings, saveUiSettings, selectedSeriesSeasons, saveSelectedSeasons } from '../src/lib/api.ts';
 import assert from 'node:assert/strict';
 import { listSearchCommands, getSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, getProcessingPolicy, saveProcessingPolicy, listDownloadProcessing, processDownloads, cancelDownloadProcessing, listQualityProfiles, getReleasePolicy, saveReleasePolicy, searchReleases, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand, loadSeries, loadEpisodes, previewImport, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, previewManualImport, getImport, executeImport, listProviders, getProviderSchema, getProvider, createProvider, updateProvider, deleteProvider, testProvider, listCommands, getCommand, createCommand, cancelCommand, deleteCommand, listRefreshSchedules, saveRefreshSchedule, deleteRefreshSchedule, getQueueSnapshot, listMetadataSchedules, cancelMetadataPass, listMetadataCommands, createMetadataCommand, getMetadataCommand, cancelMetadataCommand, deleteMetadataCommand, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from '../src/lib/api.ts';
 
@@ -30,6 +30,33 @@ test('library wrappers preserve null facts and target the selected series', asyn
     assert.deepEqual(await loadSeries(), { ok: true, data: [] });
     assert.deepEqual(await loadEpisodes(1), { ok: true, data: [] });
   });
+});
+
+test('selected seasons require scoped owners and a revision for every changed series', async () => {
+  const updates = [
+    {id:3, expected_season_revision:'a'.repeat(64), patch:{seasons:[{number:0,monitored:false}]}},
+    {id:7, expected_season_revision:'b'.repeat(64), patch:{seasons:[{number:2026,monitored:true}]}},
+  ];
+  const requests = [];
+  await withFetch(async (path, options) => {
+    requests.push([path,options.method,options.body]);
+    return options.method === 'PUT'
+      ? json({error:{code:'season_selection_changed',message:'Reload'}},409) : json({items:[]});
+  }, async () => {
+    for (const ids of [[], [3,3], [-1], Array.from({length:26}, (_,i)=>i+1)]) {
+      assert.equal((await selectedSeriesSeasons(ids)).ok,false);
+    }
+    assert.equal((await saveSelectedSeasons([updates[0],{id:7,patch:updates[1].patch}])).ok,false);
+    assert.equal((await saveSelectedSeasons([updates[0],updates[0]])).ok,false);
+    await selectedSeriesSeasons([3,7]);
+    assert.deepEqual(await saveSelectedSeasons(updates), {
+      ok:false,status:409,code:'season_selection_changed',error:'Reload',
+    });
+  });
+  assert.deepEqual(requests,[
+    ['/api/v1/tv/series?ids=3%2C7&include_seasons=true',undefined,undefined],
+    ['/api/v1/tv/series/bulk','PUT',JSON.stringify({items:updates})],
+  ]);
 });
 
 test('preview serializes the request and preserves the typed operation target', async () => {

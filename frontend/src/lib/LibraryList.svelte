@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibrarySavedFilter, LibraryPatch, MediaDomain} from './api.generated';
+  import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibrarySavedFilter, LibraryPatch, LibraryUpdate, MediaDomain} from './api.generated';
   import {fileBlob, installedFiles} from './api';
   import {formatBytes} from './backup-view';
   import LibraryBulkEditor from './LibraryBulkEditor.svelte';
+  import SelectedSeasons from './SelectedSeasons.svelte';
   import LibraryFilters from './LibraryFilters.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
@@ -13,7 +14,7 @@
     savedFilter:LibrarySavedFilter|null;onfilter:(value:LibrarySavedFilter|null)=>void;
     ontags:(ids:number[])=>void;
     onrefresh:(ids:number[])=>Promise<void>;refreshingTitles:boolean;
-    onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
+    onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch | LibraryUpdate[])=>Promise<boolean>;
     query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
   }=$props();
   function poster(node: HTMLImageElement, path: string) {
@@ -46,11 +47,14 @@
   let preset=$state<EpisodeMonitoringPreset | ''>('');
   let pending=$state(false);
   const locked=$derived(parentLocked||pending);
-  async function monitor(patch:LibraryPatch){
-    if(locked || !ids.length)return;
+  async function monitor(patch:LibraryPatch | LibraryUpdate[]){
+    const targets = Array.isArray(patch) ? patch.map(item => item.id) : ids;
+    if(locked || !targets.length || !targets.every(id => ids.includes(id))) return false;
     pending=true;
     try {
-      if(await onmonitor(ids,patch)){checked=[];preset='';}
+      const saved=await onmonitor(targets,patch);
+      if(saved){checked=[];preset='';}
+      return saved;
     } finally {pending=false;}
   }
 </script>
@@ -105,7 +109,11 @@
         {#if ids.length>25}<p>Choose at most 25 titles for a tag edit.</p>{/if}
         <button disabled={locked} onclick={()=>checked=[]}>Clear selection</button>
         {#key ids.join(',')}
-          <LibraryBulkEditor {domain} count={ids.length} disabled={locked||loading||presetLocked||refreshingTitles} apply={monitor}/>
+          {#if domain==='tv' && ids.length<=25}
+            <SelectedSeasons owners={page.items.filter(item=>ids.includes(item.id))}
+              disabled={locked||loading||presetLocked||refreshingTitles} apply={monitor}/>
+          {/if}
+          <LibraryBulkEditor {domain} count={ids.length} disabled={locked||loading||presetLocked||refreshingTitles} apply={async patch=>{await monitor(patch);}}/>
         {/key}
       </div>
     {/if}

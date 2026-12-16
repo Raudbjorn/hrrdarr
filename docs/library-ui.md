@@ -47,6 +47,13 @@ loads their current assignments before you choose add, remove or replace.
 If the response identifies different owners or another domain, reload tags
 and assignments to confirm the outcome before making another change.
 
+For up to 25 selected TV series, open **Edit seasons for selection** and
+choose **Load seasons**. Choose which seasons to monitor or unmonitor under
+each title. **Save selected seasons** applies the changes together. Only
+changed seasons update their episodes. Series monitoring stays independent.
+If another client edits monitoring first, reload the seasons and review your
+choices again. Reloading or changing the selection clears the draft.
+
 On a series detail page, **Edit multiple seasons** saves mixed season flags
 together. Changing a flag updates every episode in that season. Leaving a
 season unchanged preserves its episode exceptions. Select individual episodes
