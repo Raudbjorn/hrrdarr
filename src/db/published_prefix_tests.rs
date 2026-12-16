@@ -46,6 +46,21 @@ const PUBLISHED_TAIL: [(usize, &str, &str); 4] = [
     ),
 ];
 
+#[test]
+fn every_published_history_keeps_the_current_shared_suffix() {
+    fn suffix(history: &[Migration]) -> &[Migration] {
+        let start = history
+            .iter()
+            .position(|(name, _)| *name == "metadata_consumers")
+            .unwrap();
+        &history[start..]
+    }
+    for history in HISTORIES {
+        // The PR31 ordinals differ, but every subsequent name and SQL byte must match.
+        assert_eq!(suffix(history), suffix(MIGRATIONS));
+    }
+}
+
 #[tokio::test]
 async fn published_prefix_upgrades_and_keeps_its_collection_policy() -> Result<(), Error> {
     let files = Scratch::new();

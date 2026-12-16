@@ -8,6 +8,7 @@
   import RevisionPolicyPanel from './lib/RevisionPolicyPanel.svelte';
   import ImportPolicyPanel from './lib/ImportPolicyPanel.svelte';
   import RecycleBinPanel from './lib/RecycleBinPanel.svelte';
+  import MetadataConsumers from './lib/MetadataConsumers.svelte';
   import NotificationsPanel from './lib/NotificationsPanel.svelte';
   import ImportListsPanel from './lib/ImportListsPanel.svelte';
   import TagsPanel from './lib/TagsPanel.svelte';
@@ -100,6 +101,7 @@
     else if (next === 'profiles') profilesVisited = true; else if (next === 'media-management') revisionVisited = true;
     else if (next === 'history') historyVisited = true; else if (next === 'general') generalVisited = true;
     else if (next === 'import-existing') importVisited = true; else if (next === 'notifications') notificationsVisited = true;
+    else if (next === 'metadata') metadataVisited = true;
     else if (next === 'import-lists') importListsVisited = true;
     view = next;
   }
@@ -173,6 +175,7 @@
     return transition(next==='settings-index' ? SETTINGS_INDEX_HASH : hashFor(next));
   }
   let historyVisited=$state(false);
+  let metadataVisited=$state(false);
   let generalVisited=$state(false), notificationsVisited=$state(false), importListsVisited=$state(false);
   // The panel keeps a live batch running across nav switches (hidden, not unmounted), so it must
   // not eagerly mount and hold a root-folder-scan permit before anyone visits it.
@@ -612,6 +615,7 @@
   {#if view === 'naming'}<NamingPanel />{/if}
   {#if importVisited}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel /></div>{/if}
   {#if importListsVisited}<div hidden={view!=='import-lists'}><h1>Import lists</h1><ImportListsPanel /></div>{/if}
+  {#if metadataVisited}<div hidden={view!=='metadata'}><MetadataConsumers /></div>{/if}
   {#if notificationsVisited}<div hidden={view!=='notifications'}><h1>Connect</h1><NotificationsPanel {tagVersions} /></div>{/if}
   {#if tagsVisited}<div hidden={view!=='tags'}><TagsPanel relatedWrites={tagRelatedWithProviders} usageVersions={profileUsageVersion} ondelay={openDelay} onrelease={openRelease} onwrite={(scope,state)=>tagWrites={...tagWrites,[scope]:state}} onchange={scope=>tagVersions={...tagVersions,[scope]:tagVersions[scope]+1}} onowner={(scope,id)=>transition(libraryHash(scope,id))} /></div>{/if}
   <div hidden={view !== 'library'}>

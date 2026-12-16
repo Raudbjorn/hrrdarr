@@ -1,3 +1,4 @@
+import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome } from './api.generated';
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
 import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
@@ -169,6 +170,18 @@ async function send<T>(path: string, init: RequestInit, method: string | undefin
     return { ok: false, error: error instanceof Error ? error.message : 'API request failed.' };
   }
 }
+
+const consumerPath = (domain: MediaDomain) => `/api/v1/${domain}/metadata-consumers`;
+export const consumerName = (domain: MediaDomain) => domain === 'tv' ? 'plex' : 'mediabrowser';
+const consumerItem = (domain: MediaDomain, writer: string) => `${consumerPath(domain)}/${encodeURIComponent(writer)}`;
+export const listConsumers = (domain: MediaDomain) =>
+  request<ConsumerCatalog>(consumerPath(domain), undefined, undefined, true);
+export const saveConsumer = (domain: MediaDomain, input: ConsumerUpdate, writer: string = consumerName(domain)) =>
+  request<ConsumerSetting>(consumerItem(domain, writer), input, 'PUT', true);
+export const previewConsumer = (domain: MediaDomain, target: ConsumerTarget, writer: string = consumerName(domain)) =>
+  request<ConsumerPreview>(`${consumerItem(domain, writer)}/preview`, target, 'POST', true);
+export const writeConsumer = (domain: MediaDomain, input: ConsumerWrite, writer: string = consumerName(domain)) =>
+  request<ConsumerOutcome>(`${consumerItem(domain, writer)}/write`, input, 'POST', true);
 
 const mappingsPath = (domain: MediaDomain) => `/api/v1/${domain}/remote-path-mappings`;
 export const fetchMappings = (domain: MediaDomain, offset: number) =>

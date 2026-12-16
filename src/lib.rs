@@ -28,6 +28,7 @@ pub mod commands;
 pub mod history;
 
 pub mod metadata;
+pub mod metadata_consumers;
 
 pub mod blocklist;
 pub mod search;

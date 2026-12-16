@@ -1,0 +1,421 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type {
+    ApiPage,
+    ConsumerPreview,
+    ConsumerSetting,
+    ConsumerTarget,
+    Episode,
+    LibraryPage,
+    MediaDomain,
+    RootFolder,
+  } from './api.generated';
+  import {
+    consumerName,
+    listConsumers,
+    listEpisodes,
+    listLibrary,
+    listRootFolders,
+    previewConsumer,
+    saveConsumer,
+    writeConsumer,
+  } from './api';
+  import { uncertainFailure } from './write-readback';
+
+  let domain = $state<MediaDomain>('tv');
+  let saved = $state<ConsumerSetting | null>(null);
+  let titles = $state<LibraryPage | null>(null),
+    roots = $state<ApiPage<RootFolder> | null>(null);
+  let enabled = $state(false),
+    episodes = $state(false);
+  let titleId = $state(0),
+    rootId = $state(0);
+  let busy = $state(''),
+    error = $state(''),
+    message = $state('');
+  let pending = $state<'settings' | 'file' | null>(null);
+  let reviewed = $state<{ target: ConsumerTarget; preview: ConsumerPreview } | null>(null);
+  const tv = $derived(domain === 'tv');
+  const labels: Record<string, string> = {
+    plex: 'Plex',
+    mediabrowser: 'Media Browser',
+    kodi: 'Kodi',
+    wdtv: 'WDTV',
+    roksbox: 'Roksbox',
+  };
+  let writers = $state<string[]>([]);
+  let writer = $state<string>('plex');
+  let episodePage = $state<ApiPage<Episode> | null>(null);
+  let episodeId = $state(0),
+    movieFilename = $state(false);
+  const episodeChoice = $derived(tv && writer !== 'plex');
+  const episodeRequired = $derived(episodeChoice && writer !== 'kodi');
+  const episode = $derived(episodePage?.items.find((row) => row.id === episodeId && row.has_file));
+  const needsEpisode = $derived(episodeChoice && (episodeRequired || !!episodeId) && !episode);
+
+  const title = $derived(titles?.items.find((row) => row.id === titleId));
+  const root = $derived(roots?.items.find((row) => row.id === rootId));
+  const dirty = $derived(!!saved && (enabled !== saved.enabled || episodes !== saved.episode_mappings));
+  const locked = $derived(!!busy || !!pending);
+
+  function valid(setting: ConsumerSetting | undefined): setting is ConsumerSetting {
+    return (
+      !!setting &&
+      (setting.implementation === consumerName(domain) ||
+        ['kodi', 'wdtv', 'roksbox'].includes(setting.implementation)) &&
+      typeof setting.enabled === 'boolean' &&
+      typeof setting.episode_mappings === 'boolean' &&
+      (setting.implementation === 'plex' || !setting.episode_mappings) &&
+      Number.isSafeInteger(setting.revision) &&
+      setting.revision > 0
+    );
+  }
+  function readSetting(settings: ConsumerSetting[] | null) {
+    if (!Array.isArray(settings) || !settings.length || !settings.every(valid)) return;
+    const keys = settings.map((item) => item.implementation);
+    if (new Set(keys).size !== keys.length) return;
+    writers = keys;
+    return settings.find((item) => item.implementation === writer);
+  }
+  async function selectTitle(id: number, offset = 0) {
+    if (locked) return;
+    changed();
+    titleId = id;
+    episodePage = null;
+    episodeId = 0;
+    if (!episodeChoice || !id) return;
+    busy = 'Loading episodes…';
+    const result = await listEpisodes(id, offset);
+    busy = '';
+    if (!result.ok) {
+      error = result.error;
+      return;
+    }
+    if (
+      !Array.isArray(result.data?.items) ||
+      result.data.items.some(
+        (row) => !row || row.series_id !== id || !Number.isSafeInteger(row.id) || row.id <= 0,
+      )
+    ) {
+      error = 'The episodes do not match this series.';
+      return;
+    }
+    episodePage = result.data;
+  }
+  function accept(setting: ConsumerSetting) {
+    saved = setting;
+    enabled = setting.enabled;
+    episodes = setting.episode_mappings;
+    reviewed = null;
+  }
+  function changed() {
+    reviewed = null;
+    message = error = '';
+  }
+  async function load(
+    next = domain,
+    titleOffset = 0,
+    rootOffset = 0,
+    nextWriter = next === domain ? writer : consumerName(next),
+  ) {
+    if (locked || (dirty && !window.confirm('Discard your unsaved metadata settings?'))) return;
+    domain = next;
+    writer = nextWriter;
+    episodePage = null;
+    movieFilename = false;
+    episodeId = 0;
+    busy = 'Loading metadata settings and library…';
+    saved = null;
+    roots = null;
+    titles = null;
+    titleId = rootId = 0;
+    changed();
+    const [catalog, library, folders] = await Promise.all([
+      listConsumers(domain),
+      listLibrary(domain, titleOffset),
+      listRootFolders(domain, rootOffset),
+    ]);
+    busy = '';
+    const settings = catalog.ok ? catalog.data?.consumers : null;
+    const selected = readSetting(settings);
+    if (!selected) {
+      error = catalog.ok ? 'Unexpected metadata settings. Reload before continuing.' : catalog.error;
+      return;
+    }
+    accept(selected);
+    if (!library.ok) {
+      error = library.error;
+      return;
+    }
+    if (!folders.ok) {
+      error = folders.error;
+      return;
+    }
+    if (
+      !Array.isArray(library.data?.items) ||
+      !Array.isArray(folders.data?.items) ||
+      [...library.data.items, ...folders.data.items].some(
+        (row) =>
+          !row ||
+          row.media_type !== domain ||
+          !Number.isSafeInteger(row.id) ||
+          row.id <= 0 ||
+          typeof row.path !== 'string',
+      )
+    ) {
+      error = 'Library or root selection did not match the requested domain.';
+      return;
+    }
+    titles = library.data;
+    roots = folders.data;
+  }
+  async function save() {
+    if (locked || !saved || !dirty) return;
+    busy = 'Saving metadata settings…';
+    changed();
+    const revision = saved.revision;
+    const result = await saveConsumer(
+      domain,
+      { enabled, episode_mappings: writer === 'plex' && episodes, revision },
+      writer,
+    );
+    busy = '';
+    if (!result.ok) {
+      if (uncertainFailure(result)) pending = 'settings';
+      error =
+        result.status === 409
+          ? 'Settings changed or library busy. Reload settings and review.'
+          : result.error;
+      return;
+    }
+    if (
+      !valid(result.data) ||
+      result.data.implementation !== writer ||
+      result.data.revision !== revision + 1 ||
+      result.data.enabled !== enabled ||
+      result.data.episode_mappings !== episodes
+    ) {
+      pending = 'settings';
+      return;
+    }
+    accept(result.data);
+    message = 'Metadata settings saved.';
+  }
+  function validPreview(value: ConsumerPreview) {
+    return (
+      typeof value?.file_name === 'string' &&
+      value.file_name.length > 0 &&
+      !/[\\\u0000-\u001f\u007f]/.test(value.file_name) &&
+      value.file_name.split('/').every((part) => part && part !== '.' && part !== '..') &&
+      typeof value.content === 'string' &&
+      typeof value.unchanged === 'boolean' &&
+      typeof value.proof === 'string' &&
+      !!value.proof
+    );
+  }
+  async function preview() {
+    if (locked || dirty || !saved?.enabled || !title || !root || needsEpisode) return;
+    const target: ConsumerTarget = {
+      library_id: title.id,
+      root_folder_id: root.id,
+      revision: saved.revision,
+      ...(episodeChoice && episode ? { episode_id: episode.id } : {}),
+      ...(!tv && writer === 'kodi' && movieFilename ? { use_movie_filename: true } : {}),
+    };
+    busy = 'Preparing metadata preview…';
+    changed();
+    const result = await previewConsumer(domain, target, writer);
+    busy = '';
+    if (!result.ok) {
+      error = 'Preview failed. Check the saved settings, title and parent folder. ' + result.error;
+      return;
+    }
+    if (!validPreview(result.data)) {
+      error = 'Unexpected file preview. Reload before continuing.';
+      return;
+    }
+    reviewed = { target, preview: result.data };
+  }
+  async function write() {
+    if (locked || dirty || !reviewed || reviewed.preview.unchanged || !title || !root || !saved?.enabled)
+      return;
+    const { target, preview } = reviewed;
+    const fileName = preview.file_name;
+    if (
+      target.revision !== saved.revision ||
+      target.library_id !== title.id ||
+      target.root_folder_id !== root.id
+    )
+      return;
+    if (
+      !window.confirm('Create ' + fileName + ' in ' + title.path + '? Existing files will not be replaced.')
+    )
+      return;
+    busy = 'Writing metadata file…';
+    message = error = '';
+    const result = await writeConsumer(domain, { target, proof: preview.proof }, writer);
+    busy = '';
+    if (!result.ok) {
+      if (uncertainFailure(result)) pending = 'file';
+      else reviewed = null;
+      error =
+        result.status === 409
+          ? 'File or settings changed, or library busy. Review a new preview before writing.'
+          : result.error;
+      return;
+    }
+    if (result.data?.file_name !== fileName || typeof result.data.created !== 'boolean') {
+      pending = 'file';
+      return;
+    }
+    reviewed = null;
+    message = result.data.created ? 'Created ' + fileName + '.' : 'Matching file already present.';
+  }
+
+  // Never replay a PUT or write. A fresh catalog and a read-only preview can
+  // show current state, but cannot establish which attempt created a file.
+  async function check() {
+    if (busy || !pending) return;
+    busy = 'Checking saved state…';
+    message = error = '';
+    try {
+      const result = await listConsumers(domain);
+      const settings = result.ok ? result.data?.consumers : null;
+      const current = readSetting(settings);
+      if (!current) {
+        error = 'Could not verify saved settings. Check again.';
+        return;
+      }
+
+      if (pending === 'file' && reviewed) {
+        const check = await previewConsumer(domain, reviewed.target, writer);
+        if (!check.ok || !validPreview(check.data)) {
+          if (check.ok || !check.status || check.status >= 500 || check.code === 'library_busy') {
+            error = 'Could not verify the file. Check again.';
+            return;
+          }
+          if (
+            !window.confirm(
+              'The original preview can no longer be checked. The write is unconfirmed. Clear this preview and review the file on disk?',
+            )
+          )
+            return;
+          message = 'Previous write unconfirmed. Inspect the file before creating a new preview.';
+        } else {
+          message =
+            check.data.unchanged &&
+            check.data.file_name === reviewed.preview.file_name &&
+            check.data.content === reviewed.preview.content
+              ? 'Matching file found.'
+              : 'The current file does not match the previous preview. Review a new preview.';
+        }
+      } else {
+        message =
+          current.enabled === enabled && current.episode_mappings === episodes
+            ? 'Matching settings found.'
+            : 'Loaded current settings. Review them before making changes.';
+      }
+      accept(current);
+      pending = null;
+    } finally {
+      busy = '';
+    }
+  }
+  onMount(() => {
+    void load();
+  });
+</script>
+
+<svelte:window onbeforeunload={event=>{if(dirty||pending||busy){event.preventDefault();event.returnValue='';}}} />
+
+<h1>Metadata</h1>
+<section class="surface" aria-label="Metadata files">
+  <p>Write one local metadata file in a series or movie folder. Enabling a writer leaves your files untouched until you confirm a preview.</p>
+  <div class="actions">
+    <button disabled={locked} aria-pressed={tv} onclick={()=>load('tv')}>TV</button>
+    <button disabled={locked} aria-pressed={!tv} onclick={()=>load('movies')}>Movies</button>
+    <button disabled={locked} onclick={()=>load()}>Reload metadata settings</button>
+  </div>
+  {#if busy}<p role="status">{busy}</p>{/if}
+  {#if message}<p role="status">{message}</p>{/if}
+  {#if error}<p role="alert">{error}</p>{/if}
+  {#if pending}
+    <p role="alert">The {pending} write is unconfirmed. Check its outcome before another change.</p>
+    <button disabled={!!busy} onclick={check}>Check metadata outcome</button>
+  {/if}
+  {#if saved}
+    <div class="actions" role="group" aria-label="Metadata writer">
+      {#each writers as key (key)}
+        <button disabled={locked} aria-pressed={key===writer} onclick={()=>load(domain,0,0,key)}>{labels[key]}</button>
+      {/each}
+    </div>
+    <h2>{labels[writer]} for {tv?'TV':'movies'}</h2>
+    <p>Revision {saved.revision}{dirty?' · Unsaved changes':''}</p>
+    <fieldset disabled={locked}>
+      <legend>Writer settings</legend>
+      <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> Enable local export</label>
+      {#if writer==='plex'}<label><input type="checkbox" bind:checked={episodes} onchange={changed}/> Include episode mappings</label>{/if}
+      <button disabled={!dirty} onclick={save}>Save metadata settings</button>
+    </fieldset>
+    {#if saved.enabled&&titles&&roots}
+      <fieldset disabled={locked||dirty}>
+        <legend>Export one file</legend>
+        {#if !titles.items.length}<p>No titles on this page. Add a title to the library or reload.</p>{/if}
+        <label>Library title<select value={titleId} onchange={event=>selectTitle(Number(event.currentTarget.value))}>
+          <option value={0}>Select a title</option>
+          {#each titles.items as entry (entry.id)}<option value={entry.id}>{entry.title}{entry.year?' ('+entry.year+')':''} · #{entry.id}</option>{/each}
+        </select></label>
+        {#if titles.offset||titles.total>titles.limit}
+          <div class="actions">
+            <button disabled={!titles.offset} onclick={()=>load(domain,Math.max(0,titles!.offset-titles!.limit),roots!.offset)}>Previous titles</button>
+            <button disabled={titles.offset+titles.limit>=titles.total} onclick={()=>load(domain,titles!.offset+titles!.limit,roots!.offset)}>Next titles</button>
+          </div>
+        {/if}
+        {#if title}<p>Destination folder <code>{title.path}</code></p>{/if}
+        {#if episodeChoice&&title}
+          <label>Export episode<select bind:value={episodeId} onchange={changed}>
+            <option value={0}>{episodeRequired?'Select an episode with a file':'Series metadata'}</option>
+            {#each episodePage?.items??[] as entry (entry.id)}
+              <option disabled={!entry.has_file} value={entry.id}>S{entry.season} E{entry.number} · {entry.title}{entry.has_file?'':' · No file'}</option>
+            {/each}
+          </select></label>
+          {#if episodePage&&(episodePage.offset||episodePage.total>episodePage.limit)}
+            <div class="actions">
+              <button disabled={!episodePage.offset} onclick={()=>selectTitle(titleId,Math.max(0,episodePage!.offset-episodePage!.limit))}>Previous episodes</button>
+              <button disabled={episodePage.offset+episodePage.limit>=episodePage.total} onclick={()=>selectTitle(titleId,episodePage!.offset+episodePage!.limit)}>Next episodes</button>
+            </div>
+          {/if}
+          <p>Episode exports require a file associated with one episode. WDTV and Roksbox may use the same output name.</p>
+        {:else if !tv&&writer==='kodi'}
+          <label><input type="checkbox" bind:checked={movieFilename} onchange={changed}/> Use movie filename for the NFO</label>
+        {/if}
+        {#if !roots.items.length}<p>No root folders on this page. Configure a library root or reload.</p>{/if}
+        <label>Parent library root<select bind:value={rootId} onchange={changed}>
+          <option value={0}>Select the direct parent folder</option>
+          {#each roots.items as folder (folder.id)}<option value={folder.id}>{folder.path}</option>{/each}
+        </select></label>
+        {#if roots.offset||roots.total>roots.limit}
+          <div class="actions">
+            <button disabled={!roots.offset} onclick={()=>load(domain,titles!.offset,Math.max(0,roots!.offset-roots!.limit))}>Previous roots</button>
+            <button disabled={roots.offset+roots.limit>=roots.total} onclick={()=>load(domain,titles!.offset,roots!.offset+roots!.limit)}>Next roots</button>
+          </div>
+        {/if}
+        <button disabled={!title||!root||needsEpisode} onclick={preview}>Preview metadata file</button>
+        {#if reviewed}
+          <h3>{reviewed.preview.file_name}</h3>
+          <pre>{reviewed.preview.content}</pre>
+          {#if reviewed.preview.unchanged}<p role="status">Matching file already present.</p>
+          {:else}<button class="primary" onclick={write}>Create metadata file</button>{/if}
+        {/if}
+      </fieldset>
+    {/if}
+  {/if}
+</section>
+<style>
+  section,fieldset{min-width:0}
+  fieldset{display:grid;gap:.8rem;margin:1rem 0;max-width:46rem}
+  label:has(input){display:flex;gap:.5rem;align-items:center}
+  button{justify-self:start}
+  select{max-width:100%;min-width:0}
+  pre,code,p{overflow-wrap:anywhere;white-space:pre-wrap}
+</style>
