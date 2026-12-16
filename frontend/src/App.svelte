@@ -24,6 +24,7 @@
   import LibraryMoves from './lib/LibraryMoves.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
+  import { AVAILABILITIES } from './lib/import-list-draft';
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import type { EpisodeMonitoringPreset } from './lib/api.generated';
   import LibraryDestination from './lib/LibraryDestination.svelte';
@@ -236,6 +237,7 @@
   }
   let rootId=$state<number|null>(null), newProfileId=$state<number|null>(null), rootLocked=$state(false);
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
+  let newAvailability=$state<MinimumAvailability>('released');
   let newPreset=$state<EpisodeMonitoringPreset | ''>('');
   let conflictingItem=$state<LibraryItem|null>(null), searchAddedId:number|null=null;
   let moveEditor = $state<ReturnType<typeof LibraryMoves>>();
@@ -255,7 +257,7 @@
   let manualOpen=$state(false), scanOpen=$state(false), tagsOpen=$state(false);
   function resetDestination() {
     path='';rootId=null;newProfileId=null;newMonitored=true;createFolder=false;
-    newPreset='';
+    newPreset='';newAvailability='released';
     openSearch=false;creationIds=[];creationReady=true;conflictingItem=null;
   }
   let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeOffset = $state(0), episodeId: number | null = $state(null);
@@ -483,6 +485,7 @@
     conflictingItem=null;
     const settings:LibraryPatch={tags:{mode:'replace',ids:creationIds},monitored:newMonitored};
     if(newProfileId!==null)settings.quality_profile_id=newProfileId;
+    if(scope==='movies')settings.minimum_availability=newAvailability;
     if(scope==='tv'&&newPreset)settings.episode_monitor=newPreset;
     const result=await addLibrary(scope, externalId, path, settings,
       rootId===null?{}:{root_folder_id:rootId,create_folder:createFolder});
@@ -687,7 +690,13 @@
             <LibraryDestination {domain} disabled={saving||creationUncertain}
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
-            {#if domain==='tv'}<EpisodePreset bind:value={newPreset} disabled={libraryLocked} />{/if}
+            {#if domain==='tv'}
+              <EpisodePreset bind:value={newPreset} disabled={libraryLocked} />
+            {:else}
+              <label>Minimum availability<select bind:value={newAvailability} disabled={libraryLocked}>
+                {#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}
+              </select></label>
+            {/if}
             <CreateTags {domain} catalogVersion={tagVersions[domain]} disabled={libraryLocked||tagWrites[domain]!=='idle'} onchange={(ids,ready)=>{creationIds=ids;creationReady=ready;}} />
           {/key}
           <button class="primary" disabled={libraryLocked||!creationReady||tagWrites[domain]!=='idle'}>Add to library</button>
@@ -718,7 +727,7 @@
         <details><summary>Library settings</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
           <fieldset disabled={saving||seasonDirty}>
           {#if domain === 'tv'}<label>Series type<select aria-label="Series type" bind:value={seriesType}><option value="">Unknown</option><option value="standard">Standard</option><option value="daily">Daily</option><option value="anime">Anime</option></select></label><label>Season folders<select aria-label="Season folders" bind:value={seasonFolder}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Scene numbering<select aria-label="Scene numbering" bind:value={sceneNumbering}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Monitor new seasons<select aria-label="Monitor new seasons" bind:value={newItems}><option value="">Unknown</option><option value="all">All</option><option value="none">None</option></select></label>
-          {:else}<label>Minimum availability<select aria-label="Minimum availability" bind:value={availability}><option value="">Unknown</option><option value="tba">To be announced</option><option value="announced">Announced</option><option value="in_cinemas">In cinemas</option><option value="released">Released</option></select></label><p>Background release decisions use this policy and the known release dates.</p>{/if}
+          {:else}<label>Minimum availability<select aria-label="Minimum availability" bind:value={availability}><option value="">Unknown</option>{#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}</select></label><p>Background release decisions use this policy and the known release dates.</p>{/if}
           <label>Quality profile<select aria-label="Quality profile" bind:value={profileId} disabled={profilesLoading}>
             <option value={null}>Unassigned</option>
             {#if profileId !== null && !profiles?.items.some(item => item.id === profileId)}<option value={profileId}>{profileId === selected.settings.quality_profile_id ? selected.settings.profile_name ?? `Profile ${profileId}` : `Profile ${profileId}`}</option>{/if}
