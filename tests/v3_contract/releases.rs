@@ -112,7 +112,7 @@ async fn release_push_replays_one_background_receipt_per_domain() {
     let c = db.connect().await.unwrap();
     c.execute_batch("UPDATE episodes SET air_date_utc='2020-01-01 00:00:00'; UPDATE movie_metadata SET digital_release='2020-01-01 00:00:00'").await.unwrap();
     let (base, server, client) = app(db.clone()).await;
-    providers(&base, &base).await;
+    let (provider, _) = providers(&base, &base).await;
     let (wire, wire_server) = mount(db.clone(), client).await;
     // A pending interactive search issues its scoped indexer ID before a worker
     // runs. Inspect that durable mapping without requiring a provider editor.
@@ -167,6 +167,17 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         assert_eq!(first.1[0]["rejected"], false);
         assert_eq!(first.1[0]["title"], body["title"]);
         assert_eq!(first, replay);
+        // The original receipt owns the effect even if the indexer has since changed.
+        c.execute(
+            "UPDATE providers SET name=name || ' renamed',revision=revision+1 WHERE id=?",
+            [provider["id"].as_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(request(&wire, "POST", &path, body.clone()).await, first);
+        let mut changed = body.clone();
+        changed["protocol"] = json!("usenet");
+        assert_eq!(request(&wire, "POST", &path, changed).await.0, 409);
         body["size"] = json!(99);
         assert_eq!(request(&wire, "POST", &path, body).await.0, 409);
     }
@@ -308,4 +319,42 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         server.stop().await;
         remote_server.stop().await;
     }
+}
+
+#[tokio::test]
+async fn interactive_reuse_tracks_the_current_target_identity() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-wire-reuse-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let (base, server, client) = app(db.clone()).await;
+    providers(&base, &base).await;
+    let (wire, wire_server) = mount(db.clone(), client).await;
+    let c = db.connect().await.unwrap();
+    for (path, domain, edit) in [
+        (
+            "/sonarr/api/v3/release?episodeId=1",
+            "tv",
+            "UPDATE episodes SET number=2 WHERE id=1",
+        ),
+        (
+            "/radarr/api/v3/release?movieId=1",
+            "movies",
+            "UPDATE movie_metadata SET year=2021 WHERE id=1",
+        ),
+    ] {
+        // Without a worker the first request stays in flight across the metadata change.
+        for (attempt, count) in [1, 1, 2, 2].into_iter().enumerate() {
+            assert_eq!(request(&wire, "GET", path, Value::Null).await.0, 202);
+            let row = c.query("SELECT count(*),count(DISTINCT captured_target_json) FROM search_commands WHERE media_type=?", [domain]).await.unwrap().next().await.unwrap().unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), count);
+            assert_eq!(row.get::<i64>(1).unwrap(), count);
+            if attempt == 1 {
+                c.execute(edit, ()).await.unwrap();
+            }
+        }
+    }
+    wire_server.stop().await;
+    server.stop().await;
 }

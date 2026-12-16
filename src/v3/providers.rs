@@ -361,6 +361,17 @@ pub(super) fn freebox_version(path: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+pub(super) fn client_path(key: &str) -> Option<(&'static str, &'static str)> {
+    match key {
+        "transmission" | "vuze" => Some(("urlBase", "/transmission")),
+        "rtorrent" => Some(("urlBase", "/RPC2")),
+        "utorrent" => Some(("urlBase", "/gui")),
+        // The native aria2 adapter speaks JSON-RPC.
+        "aria2" => Some(("rpcPath", "/jsonrpc")),
+        _ => None,
+    }
+}
+
 pub(super) fn fields(
     tv: bool,
     key: &str,
@@ -460,7 +471,8 @@ pub(super) fn fields(
                 "checkbox",
                 &settings["save_magnet_files"],
             );
-            f.push("readOnly", "Read only", "checkbox", &settings["read_only"]);
+            // Native read_only describes the folder probe, not a configurable client option.
+            f.push("readOnly", "Read only", "checkbox", &json!(false));
         }
     } else {
         f.push(
@@ -481,6 +493,22 @@ pub(super) fn fields(
                 "Use SSL",
                 "checkbox",
                 &json!(location.as_ref().map(|url| url.scheme() == "https")),
+            );
+        }
+        if let Some((name, default)) = client_path(key) {
+            // Project only public defaults. An omitted value preserves a private proxy path on edit.
+            let public = location
+                .as_ref()
+                .is_none_or(|url| url.path().trim_end_matches('/') == default);
+            f.push(
+                name,
+                if name == "rpcPath" {
+                    "RPC path"
+                } else {
+                    "URL base"
+                },
+                "textbox",
+                &json!(public.then_some(default)),
             );
         }
         if key == "freebox" {
@@ -717,6 +745,19 @@ async fn schema(app: &Application, kind: Kind) -> Result {
     Ok(Json(Value::Array(result)))
 }
 
+pub(super) async fn indexer_tags(
+    c: &libsql::Connection,
+    id: &str,
+    media: &str,
+) -> Result<Vec<i64>> {
+    let mut rows = c.query("SELECT tag_id FROM provider_scope_tags WHERE provider_id=? AND media_type=? ORDER BY tag_id LIMIT 65",params![id,media]).await?;
+    let mut tags = vec![];
+    while let Some(row) = rows.next().await? {
+        tags.push(row.get::<i64>(0)?);
+    }
+    Ok(tags)
+}
+
 pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<String>>) -> Result {
     let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
     let c = app.db.connect().await?;
@@ -787,12 +828,7 @@ pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<Str
                 binding = Some(keys.len());
                 keys.push(ids::digest(&client)?);
             }
-            let mut tags = vec![];
-            let mut assignments=tx.query("SELECT tag_id FROM provider_scope_tags WHERE provider_id=? AND media_type=? ORDER BY tag_id LIMIT 65",params![native_id,app.media()]).await?;
-            while let Some(tag) = assignments.next().await? {
-                tags.push(tag.get::<i64>(0)?);
-            }
-            tags
+            indexer_tags(&tx, &native_id, app.media()).await?
         } else {
             row["enable"] = json!(p.enabled);
             serde_json::from_value::<Vec<i64>>(scope["tags"].clone()).map_err(|_| unavailable())?
@@ -1079,13 +1115,13 @@ use crate::import_lists::{
 // The native Trakt and TMDb providers combine several wire implementations.
 // Only the selector participates in projection. URLs and account fields may
 // contain credentials, including those stored as ordinary provider settings.
-fn list_item(
+fn list_kind(
     tv: bool,
-    schema: &lists::model::ImplementationSchema,
-    list: Option<&ImportList>,
+    implementation: &str,
+    stored: bool,
     selector: &str,
-) -> Result<Option<Value>> {
-    let (stem, kind) = match schema.implementation {
+) -> Option<(&'static str, &'static str)> {
+    Some(match implementation {
         "custom" if tv => ("Custom", "advanced"),
         "radarr_custom" if !tv => ("RadarrList", "advanced"),
         "rss" if !tv => ("RSS", "advanced"),
@@ -1097,7 +1133,7 @@ fn list_item(
         "plex" => ("Plex", "plex"),
         "simkl" => ("SimklUser", "simkl"),
         "stevenlu" => ("StevenLu", "advanced"),
-        "imdb_hosted" | "imdb" if list.is_some() || schema.implementation == "imdb_hosted" => {
+        "imdb_hosted" | "imdb" if stored || implementation == "imdb_hosted" => {
             ("IMDbList", "other")
         }
         "stevenlu_hosted" => ("StevenLu2", "other"),
@@ -1129,7 +1165,22 @@ fn list_item(
         "tmdb_movie_person" => ("TMDbPerson", "tmdb"),
         // Generic TV RSS and native movie JSON do not implement the
         // application-specific Plex feed or bare-ID movie list contracts.
-        _ => return Ok(None),
+        _ => return None,
+    })
+}
+
+pub(super) fn mounted_list(tv: bool, implementation: &str) -> bool {
+    list_kind(tv, implementation, true, "").is_some()
+}
+
+fn list_item(
+    tv: bool,
+    schema: &lists::model::ImplementationSchema,
+    list: Option<&ImportList>,
+    selector: &str,
+) -> Result<Option<Value>> {
+    let Some((stem, kind)) = list_kind(tv, schema.implementation, list.is_some(), selector) else {
+        return Ok(None);
     };
     let minutes = schema.min_interval_minutes;
     let interval = format!("{:02}:{:02}:00", minutes / 60, minutes % 60);
@@ -1277,10 +1328,7 @@ async fn import_lists(
             .iter()
             .find(|s| s.implementation == list.implementation && s.domains.contains(&app.domain))
             .ok_or_else(unavailable)?;
-        let selector = match list.settings.get("list_type") {
-            Some(lists::model::SettingValue::Text(v)) => v.as_str(),
-            _ => "",
-        };
+        let selector = list::stored_selector(&list);
         if let Some(mut item) = list_item(app.is_tv(), schema, Some(&list), selector)? {
             item["rootFolderPath"] = json!(row.get::<Option<String>>(1)?);
             records.push((list.id, item));

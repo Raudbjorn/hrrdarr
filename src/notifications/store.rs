@@ -350,6 +350,7 @@ impl Store {
             ],
         )
         .await?;
+        crate::health::notification_changed(&tx, &id, v.tv.is_some(), v.movies.is_some()).await?;
         write_scopes(&tx, &id, &v).await?;
         if v.implementation == "slack" && v.movies.is_some() {
             crate::health::movie_slack_changed(&tx).await?;
@@ -438,6 +439,7 @@ impl Store {
             ],
         )
         .await?;
+        crate::health::notification_changed(&tx, &id, v.tv.is_some(), v.movies.is_some()).await?;
         // Scope removal must invalidate the previous movie observation, too.
         if v.implementation == "slack" && (v.movies.is_some() || movie_slack(&tx, &id).await?) {
             crate::health::movie_slack_changed(&tx).await?;
@@ -462,6 +464,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        crate::health::notification_changed(&tx, &id, false, false).await?;
         if movie_slack(&tx, &id).await? {
             crate::health::movie_slack_changed(&tx).await?;
         }

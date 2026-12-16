@@ -603,18 +603,24 @@ async fn require(
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
             Ok(true) => {
-                // These archives contain both libraries and the administrator.
-                // Require explicit same-origin operator confirmation as well as
-                // the key for this exact application. HostPolicy checks Origin.
-                if !request.method().is_safe()
+                // Backups and process controls affect both libraries.
+                let backup_write = !request.method().is_safe()
                     && (path.starts_with("/sonarr/api/v3/system/backup/")
-                        || path.starts_with("/radarr/api/v3/system/backup/"))
+                        || path.starts_with("/radarr/api/v3/system/backup/"));
+                let process_control = matches!(
+                    path,
+                    "/sonarr/api/v3/system/restart"
+                        | "/sonarr/api/v3/system/shutdown"
+                        | "/radarr/api/v3/system/restart"
+                        | "/radarr/api/v3/system/shutdown"
+                );
+                if (backup_write || process_control)
+                    && (!request.headers().contains_key(ORIGIN)
+                        || auth.identify(request.headers(), false).await.is_none())
                 {
-                    if !request.headers().contains_key(ORIGIN)
-                        || auth.identify(request.headers(), false).await.is_none()
-                    {
-                        return forbidden();
-                    }
+                    return forbidden();
+                }
+                if backup_write {
                     request.extensions_mut().insert(ConfirmedBackupOperation);
                 }
                 request.headers_mut().remove("x-api-key");

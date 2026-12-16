@@ -132,7 +132,9 @@ replacement. A plain shutdown or a failed worker ends the supervisor.
 These routes require the installed session or a Native key. Browser mutations
 also require the session's CSRF token. The two POST operations are available
 under `/sonarr/api/v3/system/` and `/radarr/api/v3/system/` with the corresponding
-application key. Supply no query parameters. A competing action can receive 409.
+application key **and** a same-origin administrator session with its CSRF token.
+An application key alone receives 403 because both libraries share one process.
+Supply no query parameters. A competing action can receive 409.
 
 Acceptance starts a graceful stop. Open requests and the active command
 iteration can take time to finish. An acknowledgment does not guarantee that
@@ -399,7 +401,8 @@ A native key grants broad access to native operations. Use TLS and restrict netw
 [V3 backup writes](backup.md#shared-backups-over-v3) require both the matching
 application key and operator confirmation because they affect the entire
 instance. Include the signed-in administrator session, its `X-CSRF-Token`
-and a same-origin `Origin` header. A key-only client can list the archives
+and a same-origin `Origin` header. By-ID writes also require the selected
+archive’s quoted `"type/name"` as `If-Match`. A key-only client can list the archives
 but cannot delete or restore one.
 
 Key administration requires an authenticated administrator session. Mutations also require

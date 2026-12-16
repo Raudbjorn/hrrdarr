@@ -420,9 +420,8 @@ async fn metadata_commands_share_worker_preserve_targets_and_recover_atomic_upda
             0
         );
     }
-    // Drive the failing claim explicitly. A background retry can hit the trigger again
-    // before the reader has checked the rollback and removed the injected failure.
-    runtime.shutdown().await;
+    // Stop between attempts so the worker cannot hit the fault twice before HTTP readback.
+    runtime.drain().await;
     let driver = commands::start_driven_with_metadata(db.clone(), refresh.clone(), client.clone())
         .await
         .unwrap();
@@ -430,9 +429,13 @@ async fn metadata_commands_share_worker_preserve_targets_and_recover_atomic_upda
     let c = db.connect().await.unwrap();
     c.execute_batch("CREATE TRIGGER fixture_settlement_failure BEFORE UPDATE ON metadata_refresh_commands WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT,'owned fixture settlement failure'); END;").await.unwrap();
     state.version.store(2, Ordering::SeqCst);
-    // Keep unrelated startup checks behind the intentionally failing claim.
-    let retry = enqueue(&base, &targets[0], "high").await;
-    assert!(driver.step().await.is_err());
+    let retry = enqueue(&base, &targets[0], "normal").await;
+    // Other scheduled work can win the first claim. Stop on the injected failure.
+    tokio::time::timeout(Duration::from_secs(16), async {
+        while driver.step().await.is_ok() {}
+    })
+    .await
+    .expect("settlement fault was never reached");
     let retrying = until(&base, &retry["id"], "retry_wait").await;
     assert_eq!(retrying["attempts"], 1);
     assert_eq!(retrying["error_code"], "storage_error");

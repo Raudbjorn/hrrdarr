@@ -68,7 +68,7 @@ async function get(request, path) {
 
 // Count each operation only once. An advertised route alone does not show that
 // the installed router allows the claimed method, or that a handler succeeds.
-export async function checkInstalledRoutes(origin, keys, inspect, step) {
+export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
   const ledger = await readFile(new URL('../../docs/parity-ledger.md', import.meta.url), 'utf8');
   for (const app of applications) {
     const prefix = '/' + app.name.toLowerCase();
@@ -106,7 +106,22 @@ export async function checkInstalledRoutes(origin, keys, inspect, step) {
     for (const path of paths) {
       step('check ' + app.name + ' method bindings for ' + path);
       const concrete = prefix + path.replace(/\{\w+\}/g, '1');
-      const reply = await own(concrete, 'OPTIONS');
+      let reply = await own(concrete, 'OPTIONS');
+      if (path === '/api/v3/system/restart' || path === '/api/v3/system/shutdown') {
+        // The shared process requires the signed-in operator even for method discovery.
+        assert.equal(reply.status, 403);
+        const confirmed = await page.request.fetch(origin + concrete, {
+          method: 'OPTIONS', timeout: 10000, maxRedirects: 0,
+          headers: {
+            Origin: origin,
+            'X-Api-Key': keys.get(app.name),
+            'X-CSRF-Token': await page.evaluate(() => sessionStorage.getItem('hrrdarr.session-proof')),
+          },
+        });
+        inspect(await confirmed.text());
+        reply = { status: confirmed.status(), headers: new Headers(confirmed.headers()) };
+        assert.equal(reply.headers.get('cache-control'), 'no-store');
+      }
       assert.equal(reply.status, 405);
       for (const method of reply.headers.get('allow').split(',').map((s) => s.trim())) {
         if (method === 'HEAD') continue;
