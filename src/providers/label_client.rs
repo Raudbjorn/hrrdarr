@@ -870,6 +870,21 @@ macro_rules! with_wire {
                 )?;
                 $body
             }
+            ProviderSettings::Freebox {
+                endpoint,
+                directory,
+                ..
+            } => {
+                let mut $wire = $crate::providers::freebox::FreeboxWire::new(
+                    $operation,
+                    endpoint,
+                    directory.as_deref(),
+                    $credentials,
+                )?;
+                let result = $body;
+                $wire.finish().await;
+                result
+            }
             ProviderSettings::Hadouken { endpoint, .. } => {
                 let mut $wire = $crate::providers::hadouken::HadoukenWire::new(
                     $operation,

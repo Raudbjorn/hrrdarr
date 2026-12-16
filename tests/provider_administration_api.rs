@@ -196,8 +196,8 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
             assert_eq!(code, 200);
             let templates = schema["templates"].as_array().unwrap();
             // Reasoning: download clients are qBittorrent, SABnzbd (dlc.014), NZBGet (dlc.009) and
-            // Torrent and Usenet Blackhole, Transmission (dlc.015), path-only Vuze, Usenet Download Station, NZBVortex, RQBit, Hadouken, TV-only Tribler, paired-output Pneumatic, Deluge (dlc.004), rTorrent (dlc.013), uTorrent (dlc.017), Aria2 (dlc.002), Flood (dlc.006) and DownloadStation (dlc.005); indexers are Torznab, Newznab, the 0068 torrentrss feed and the nine 0090 trackers (indexer breadth).
-            assert_eq!(templates.len(), if kind == "indexer" { 12 } else { 19 });
+            // Torrent and Usenet Blackhole, Transmission (dlc.015), path-only Vuze, Usenet Download Station, NZBVortex, RQBit, Freebox (dlc.007), Hadouken, TV-only Tribler, paired-output Pneumatic, Deluge (dlc.004), rTorrent (dlc.013), uTorrent (dlc.017), Aria2 (dlc.002), Flood (dlc.006) and DownloadStation (dlc.005); indexers are Torznab, Newznab, the 0068 torrentrss feed and the nine 0090 trackers (indexer breadth).
+            assert_eq!(templates.len(), if kind == "indexer" { 12 } else { 20 });
             assert_eq!(
                 templates
                     .iter()
@@ -234,6 +234,7 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                         "flood",
                         "downloadstation",
                         "rqbit",
+                        "freebox",
                         "hadouken",
                         "tribler",
                         // Both watch-folder protocols are independently selectable.
@@ -309,6 +310,7 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                     "flood",
                     "downloadstation",
                     "rqbit",
+                    "freebox",
                     "hadouken",
                     "tribler",
                 ]

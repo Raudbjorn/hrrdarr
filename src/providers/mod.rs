@@ -6,6 +6,7 @@ pub mod categories;
 mod credentials;
 pub(crate) mod download;
 pub mod draft;
+pub mod freebox;
 pub mod hadouken;
 pub mod http;
 pub mod indexer;
@@ -694,7 +695,7 @@ pub(crate) enum Protocol {
     Usenet,
 }
 /// Implementations on the shared label-torrent engine, in registry order.
-pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 9] = [
+pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 10] = [
     "deluge",
     "rtorrent",
     "utorrent",
@@ -702,6 +703,7 @@ pub(crate) const LABEL_IMPLEMENTATIONS: [&str; 9] = [
     "flood",
     "downloadstation",
     "rqbit",
+    "freebox",
     "hadouken",
     "tribler",
 ];
@@ -959,6 +961,16 @@ pub enum ProviderSettings {
         #[serde(deserialize_with = "required_nullable")]
         movies: Option<TorrentLabelScope>,
     },
+    /// Freebox OS API root. An explicit directory replaces category placement.
+    Freebox {
+        endpoint: String,
+        #[serde(default)]
+        directory: Option<String>,
+        #[serde(default)]
+        tv: Option<TorrentLabelScope>,
+        #[serde(default)]
+        movies: Option<TorrentLabelScope>,
+    },
     /// Hadouken base URL, excluding /api.
     Hadouken {
         endpoint: String,
@@ -1035,6 +1047,7 @@ impl ProviderSettings {
             Self::Aria2 { .. } => "aria2",
             Self::Flood { .. } => "flood",
             Self::Downloadstation { .. } => "downloadstation",
+            Self::Freebox { .. } => "freebox",
             Self::Hadouken { .. } => "hadouken",
             Self::Tribler { .. } => "tribler",
             Self::Rqbit { .. } => "rqbit",
@@ -1068,6 +1081,7 @@ impl ProviderSettings {
             | Self::Deluge { endpoint, .. }
             | Self::Rtorrent { endpoint, .. }
             | Self::Downloadstation { endpoint, .. }
+            | Self::Freebox { endpoint, .. }
             | Self::Hadouken { endpoint, .. }
             | Self::Tribler { endpoint, .. }
             | Self::Rqbit { endpoint, .. }
@@ -1096,6 +1110,7 @@ impl ProviderSettings {
             | Self::Rtorrent { .. }
             | Self::Downloadstation { .. }
             | Self::TorrentBlackhole { .. }
+            | Self::Freebox { .. }
             | Self::Hadouken { .. }
             | Self::Tribler { .. }
             | Self::Rqbit { .. }
@@ -1207,6 +1222,7 @@ impl ProviderSettings {
             Self::Deluge { tv, movies, .. }
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
+            | Self::Freebox { tv, movies, .. }
             | Self::Hadouken { tv, movies, .. }
             | Self::Tribler { tv, movies, .. }
             | Self::Rqbit { tv, movies, .. }
@@ -1306,6 +1322,16 @@ impl ProviderSettings {
             }),
             Self::Downloadstation { endpoint, .. } => Some(Self::Downloadstation {
                 endpoint: endpoint.clone(),
+                tv,
+                movies,
+            }),
+            Self::Freebox {
+                endpoint,
+                directory,
+                ..
+            } => Some(Self::Freebox {
+                endpoint: endpoint.clone(),
+                directory: directory.clone(),
                 tv,
                 movies,
             }),
@@ -1605,6 +1631,7 @@ impl ProviderSettings {
             Self::Deluge { tv, movies, .. }
             | Self::Rtorrent { tv, movies, .. }
             | Self::Downloadstation { tv, movies, .. }
+            | Self::Freebox { tv, movies, .. }
             | Self::Hadouken { tv, movies, .. }
             | Self::Tribler { tv, movies, .. }
             | Self::Rqbit { tv, movies, .. }
@@ -1621,6 +1648,21 @@ impl ProviderSettings {
                             ids: ids.clone(),
                         })
                         .map_err(|_| bad())?;
+                    }
+                    if let Self::Freebox {
+                        endpoint,
+                        directory,
+                        ..
+                    } = self
+                        && (!freebox::valid_endpoint(endpoint)
+                            || !freebox::valid_category(&s.category)
+                            || directory.as_ref().is_some_and(|path| {
+                                !rqbit::valid_root(path)
+                                    || s.category != "freebox"
+                                    || (tv.is_some() && movies.is_some())
+                            }))
+                    {
+                        return Err(bad());
                     }
                     if let Self::Tribler {
                         anonymity_level,
@@ -3575,6 +3617,23 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
                 }
             }
         }
+        "freebox" => {
+            let options = conn
+                .query(
+                    "SELECT directory FROM freebox_settings WHERE provider_id=?",
+                    [id],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(corrupt)?;
+            ProviderSettings::Freebox {
+                endpoint,
+                tv: tv_label,
+                movies: movie_label,
+                directory: options.get(0)?,
+            }
+        }
         "tribler" => {
             let options=conn.query("SELECT anonymity_level,safe_seeding,directory FROM tribler_settings WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
             ProviderSettings::Tribler {
@@ -3678,6 +3737,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Deluge { tv, movies, .. }
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
+        | ProviderSettings::Freebox { tv, movies, .. }
         | ProviderSettings::Hadouken { tv, movies, .. }
         | ProviderSettings::Tribler { tv, movies, .. }
         | ProviderSettings::Rqbit { tv, movies, .. }
@@ -3765,6 +3825,15 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             }
         );
         conn.execute("INSERT INTO blackhole_roots(provider_id,watch_folder,save_magnet_files) VALUES(?,?,?) ON CONFLICT(provider_id) DO UPDATE SET watch_folder=excluded.watch_folder,save_magnet_files=excluded.save_magnet_files", params![id,watch_folder.clone(),i64::from(magnet)]).await?;
+    }
+    conn.execute("DELETE FROM freebox_settings WHERE provider_id=?", [id])
+        .await?;
+    if let ProviderSettings::Freebox { directory, .. } = settings {
+        conn.execute(
+            "INSERT INTO freebox_settings(provider_id,directory) VALUES(?,?)",
+            params![id, directory.clone()],
+        )
+        .await?;
     }
     conn.execute("DELETE FROM tribler_settings WHERE provider_id=?", [id])
         .await?;
@@ -3922,6 +3991,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         ProviderSettings::Deluge { tv, movies, .. }
         | ProviderSettings::Rtorrent { tv, movies, .. }
         | ProviderSettings::Downloadstation { tv, movies, .. }
+        | ProviderSettings::Freebox { tv, movies, .. }
         | ProviderSettings::Hadouken { tv, movies, .. }
         | ProviderSettings::Tribler { tv, movies, .. }
         | ProviderSettings::Rqbit { tv, movies, .. }
@@ -4073,6 +4143,7 @@ impl HealthConfigurationChanges {
                 ProviderSettings::Deluge { tv, movies, .. }
                 | ProviderSettings::Rtorrent { tv, movies, .. }
                 | ProviderSettings::Downloadstation { tv, movies, .. }
+                | ProviderSettings::Freebox { tv, movies, .. }
                 | ProviderSettings::Hadouken { tv, movies, .. }
                 | ProviderSettings::Tribler { tv, movies, .. }
                 | ProviderSettings::Rqbit { tv, movies, .. }

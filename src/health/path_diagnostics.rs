@@ -658,6 +658,7 @@ pub(super) async fn evaluate(
                 | "flood"
                 | "downloadstation"
                 | "rqbit"
+                | "freebox"
                 | "hadouken"
                 | "tribler"
                 | "torrentblackhole"
