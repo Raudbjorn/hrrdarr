@@ -157,6 +157,18 @@ After revision 1, input, inventory, selection, membership and destination are im
 the 0054 triggers). Files that appear later are never discovered by this command, and a restart
 never re-enumerates. A separate request is required for new files.
 
+### TV season folders
+
+When scene numbering is enabled, a folder such as `Harbor.S06` restricts files to the episodes
+mapped to scene season 6. Every member of that season needs a unique, verified scene episode
+number. An unresolved season, missing number, duplicate or unverified mapping rejects the file.
+An ordinary episode number cannot fill a gap in that folder's scene numbering.
+
+The file must still identify its own members. For example, a file named `Harbor.S06E07-E08`
+can link two episodes in an untracked scan. A tracked scan also checks each member against the
+receipt captured at grab time. New episodes discovered later cannot widen that receipt. RSS and
+search commands still require a single episode per TV submission.
+
 ### Children
 
 Every inventory entry is a child so the anchored inventory can be restored later: files, plus
