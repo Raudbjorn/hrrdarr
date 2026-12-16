@@ -1,7 +1,7 @@
 //! Real installed-identity middleware against a private loopback listener.
 //! Use both real V3 mounts to exercise the same key selection as the installed server.
 use axum::Router;
-use hrrdarr::{db::Database, host::HostConfig};
+use hrrdarr::{backup, db::Database, host::HostConfig};
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode,
     header::{CACHE_CONTROL, COOKIE, ORIGIN, SET_COOKIE},
@@ -58,7 +58,7 @@ impl Fixture {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
-        let app = Router::new();
+        let app = backup::router(db.clone());
         let protected = HostConfig::from_values(None, None)
             .unwrap()
             .for_installed_ui()
@@ -423,7 +423,37 @@ async fn local_reset_expires_consumes_once_and_revokes_other_access() {
         !issue().status.success(),
         "a running instance owns this database"
     );
+    // A staged backup replaces the database on startup. Issue the reset only
+    // against the account that will actually be present after that restart.
+    let backup = backup::create_backup(
+        &server.db,
+        backup::BackupType::Manual,
+        backup::BackupLimits::command(),
+    )
+    .await
+    .unwrap();
+    let stage = format!("/api/v1/system/backups/{}/restore", backup.backup.id);
+    assert_eq!(
+        server
+            .post(&stage, json!({}))
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
     server.shutdown().await;
+    assert!(
+        !issue().status.success(),
+        "pending restore takes precedence"
+    );
+    assert!(!reset.exists());
+    assert!(matches!(
+        backup::apply_pending_restore(&path).await.unwrap(),
+        backup::RestoreOutcome::Applied { .. }
+    ));
     let output = issue();
     assert!(output.status.success());
     assert_eq!(

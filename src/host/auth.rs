@@ -211,6 +211,9 @@ pub async fn issue_reset(path: &Path) -> Result<(), crate::db::Error> {
     if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() || meta.nlink() != 1 {
         return Err("expected an existing locally owned database".into());
     }
+    let db_path = path.to_path_buf();
+    let _restore =
+        tokio::task::spawn_blocking(move || crate::backup::lock_for_reset(&db_path)).await??;
     let db = Database::open_local(path).await?;
     let c = db.connect().await?;
     let target = path.with_added_extension("reset");
