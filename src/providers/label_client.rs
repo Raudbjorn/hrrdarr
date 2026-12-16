@@ -136,6 +136,15 @@ pub(crate) trait Wire {
         label: &str,
         first: bool,
     ) -> impl Future<Output = Result<()>> + Send;
+    /// Repair a split add only after the journal and remote ownership checks.
+    fn recover_add(
+        &mut self,
+        _observed: &RawTorrent,
+        _scope: &TorrentLabelScope,
+        _first: bool,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Err(QbitError::UnsupportedFeature) }
+    }
     /// Called once after an operation, successful or not, to release a client session.
     fn finish(&mut self) -> impl Future<Output = ()> + Send {
         async {}
@@ -177,7 +186,7 @@ impl From<LabelError> for LabelTestFailure {
 pub struct PreparedTorrent {
     identity: SubmissionIdentity,
     source: AddSource,
-    recent: bool,
+    first: bool,
     #[allow(dead_code)]
     options: QbitOptions,
 }
@@ -457,7 +466,7 @@ pub async fn prepare(
     options: QbitOptions,
 ) -> Result<PreparedTorrent> {
     let domain = target_domain(&target)?;
-    scope(settings, domain)?;
+    let configured = scope(settings, domain)?;
     // The Tribler REST contract accepts magnets only. Reject unsupported input
     // before fetching a release URL or journaling a potentially submitted add.
     if matches!(settings, ProviderSettings::Tribler { .. })
@@ -476,16 +485,24 @@ pub async fn prepare(
         AddSource::Torrent { bytes, .. } => bytes,
         AddSource::Url(_) => return Err(QbitError::InvalidRequest),
     };
-    let identity = SubmissionIdentity::tokenized(
+    let first = if recent {
+        configured.recent_priority
+    } else {
+        configured.older_priority
+    } == TorrentQueuePriority::First;
+    let mut identity = SubmissionIdentity::tokenized(
         target,
         hash,
         settings_fingerprint(settings)?,
         digest_hex(&ring::digest::SHA256, payload),
     );
+    if matches!(settings, ProviderSettings::Freebox { .. }) {
+        identity.freebox_first = Some(first);
+    }
     Ok(PreparedTorrent {
         identity,
         source,
-        recent,
+        first,
         options,
     })
 }
@@ -522,7 +539,13 @@ pub(crate) async fn reconcile_with<W: Wire>(
     let configured = scope(settings, domain)?;
     wire.connect().await?;
     Ok(match find(wire, configured, &hash).await? {
-        Some(_) => Reconciliation::Observed { hash },
+        Some(observed) => {
+            if matches!(settings, ProviderSettings::Freebox { .. }) {
+                let first = identity.freebox_first.ok_or(QbitError::MutationUnknown)?;
+                wire.recover_add(&observed, configured, first).await?;
+            }
+            Reconciliation::Observed { hash }
+        }
         None => Reconciliation::NotObserved,
     })
 }
@@ -573,7 +596,7 @@ async fn submit_inner<W: Wire>(
     let PreparedTorrent {
         identity,
         source,
-        recent,
+        first,
         ..
     } = prepared;
     let payload = match &source {
@@ -597,11 +620,6 @@ async fn submit_inner<W: Wire>(
     wire.ensure_label(&configured.category).await?;
     wire.prepare_destination(&configured.category, &hash)
         .await?;
-    let first = if recent {
-        configured.recent_priority
-    } else {
-        configured.older_priority
-    } == TorrentQueuePriority::First;
     operation.ensure_active()?;
     // Once add begins, even rejection-shaped failures cannot authorize another client.
     *add_started = true;
