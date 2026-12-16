@@ -178,6 +178,7 @@ struct SearchState {
 }
 pub fn router(db: Arc<Database>, client: RefreshClient) -> Router {
     let commands = crate::commands::search::router(db.clone(), client.clone());
+    let push = crate::commands::rss::push_router(db.clone(), client.clone());
     Router::new()
         .route("/api/v1/release-search", post(search))
         .route(
@@ -187,6 +188,7 @@ pub fn router(db: Arc<Database>, client: RefreshClient) -> Router {
         .layer(DefaultBodyLimit::max(8192))
         .with_state(SearchState { db, client })
         .merge(commands)
+        .merge(push)
 }
 fn media(value: &str) -> Result<MediaDomain> {
     match value {

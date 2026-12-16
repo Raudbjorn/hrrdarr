@@ -4440,3 +4440,98 @@ async fn safe_submission_storage_failure_reopens_same_attempt_without_alternativ
         runtime.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn release_push_matches_typed_targets_without_refetch_or_duplicate_dispatch() {
+    let case = CapacityCase::new().await;
+    let path = "/api/v1/release-push";
+    for (media, title, category, hash, expected) in [
+        (
+            "tv",
+            "Harbor.S01E01.1080p.WEB-DL",
+            5030,
+            TV,
+            json!({"media_type":"tv","series_id":1,"episode_ids":[1]}),
+        ),
+        (
+            "movies",
+            "Harbor.2020.1080p.WEB-DL",
+            2030,
+            MOVIE,
+            json!({"media_type":"movies","movie_id":1}),
+        ),
+    ] {
+        let body = json!({"request_id":uuid::Uuid::new_v4(),"source":case.target(media),"target":expected,
+        "release":{"title":title,"guid":format!("PRIVATE_RSS_GUID-{media}"),"download_url":format!("magnet:?xt=urn:btih:{hash}"),
+        "category":category,"size_bytes":1073741824,"published_at":"2024-01-01T12:00:00Z","seeders":10}});
+        let mut invalid = body.clone();
+        invalid["source"]["media_type"] = json!(if media == "tv" { "movies" } else { "tv" });
+        assert_eq!(request(&case.base, "POST", path, invalid).await.0, 400);
+        let mut invalid = body.clone();
+        invalid["release"]["category"] = json!(9999);
+        assert_eq!(request(&case.base, "POST", path, invalid).await.0, 409);
+        let mut invalid = body.clone();
+        invalid["release"]["download_url"] = json!("https://other.invalid/PRIVATE_RSS_LOCATOR");
+        assert_eq!(request(&case.base, "POST", path, invalid).await.0, 400);
+        let mut invalid = body.clone();
+        invalid["release"]["title"] = json!("Unrelated.1999.S03E04.WEB-DL");
+        assert_eq!(request(&case.base, "POST", path, invalid).await.0, 409);
+        let (status, candidate) = request(&case.base, "POST", path, body.clone()).await;
+        assert_eq!(status, 202, "{candidate}");
+        assert_eq!(candidate["target"], expected, "{candidate}");
+        assert_eq!(candidate["status"], "pending");
+        assert!(candidate["command_id"].is_null());
+        let mut edited = body.clone();
+        edited["release"]["size_bytes"] = json!(55);
+        assert_eq!(request(&case.base, "POST", path, edited).await.0, 409);
+        for _ in 0..4 {
+            if scalar(
+                &case.c,
+                "SELECT COUNT(*) FROM rss_candidates WHERE status='pending' OR status='prepared'",
+            )
+            .await
+                == 0
+            {
+                break;
+            }
+            assert!(case.driver.step().await.unwrap());
+        }
+        let (status, replay) = request(&case.base, "POST", path, body).await;
+        assert_eq!(status, 200);
+        assert_eq!(replay["id"], candidate["id"]);
+        assert_eq!(replay["status"], "observed", "{replay}");
+    }
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM release_push_receipts").await,
+        2
+    );
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM rss_commands").await,
+        0
+    );
+    assert!(case.remote.indexer_requests.lock().unwrap().is_empty());
+    assert_eq!(case.remote.adds.lock().unwrap().as_slice(), [TV, MOVIE]);
+}
+
+#[tokio::test]
+async fn release_push_replay_survives_feed_recapture_after_cancellation() {
+    let case = CapacityCase::new().await;
+    let path = "/api/v1/release-push";
+    let body = json!({"request_id":uuid::Uuid::new_v4(),"source":case.target("tv"),
+        "target":{"media_type":"tv","series_id":1,"episode_ids":[1]},
+        "release":{"title":"Harbor.S01E01.1080p.WEB-DL","guid":format!("PRIVATE_RSS_GUID-{TV}"),
+        "download_url":format!("magnet:?xt=urn:btih:{TV}"),"category":5030,"size_bytes":1073741824,
+        "published_at":"2024-01-01T12:00:00Z","seeders":10}});
+    let (status, original) = request(&case.base, "POST", path, body.clone()).await;
+    assert_eq!(status, 202, "{original}");
+    // Simulate cancellation before submission. The peer returns the same GUID via RSS.
+    assert_eq!(case.c.execute("UPDATE rss_candidates SET status='cancelled',private_payload=NULL WHERE status='pending'", ()).await.unwrap(),1);
+    let feed = case.run("tv").await;
+    assert_eq!(feed["status"], "succeeded", "{feed}");
+    assert_eq!(feed["fetched"], 1);
+    let (status, replay) = request(&case.base, "POST", path, body).await;
+    assert_eq!(status, 200, "{replay}");
+    assert_eq!(replay["id"], original["id"]);
+    assert_eq!(replay["status"], "cancelled");
+    assert!(case.remote.adds.lock().unwrap().is_empty());
+}

@@ -31,6 +31,18 @@ fn release(tv: bool, n: usize) -> indexer::Release {
     .items
     .remove(0)
 }
+async fn providers(c: &Connection, tv: bool, endpoint: &str) -> (Uuid, Uuid) {
+    let d = if tv { "tv" } else { "movies" };
+    let indexer = Uuid::new_v4();
+    let downloader = Uuid::new_v4();
+    for (id, kind) in [(indexer, "torznab"), (downloader, "qbittorrent")] {
+        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,?,?,1,1,1,1,?)",params![id.to_string(),kind,kind,endpoint]).await.unwrap();
+    }
+    c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year)VALUES(?,'torznab',?,'[2000,5000]','[]',?,?)",params![indexer.to_string(),d,tv.then_some(0),(!tv).then_some(0)]).await.unwrap();
+    c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",params![downloader.to_string(),d,d]).await.unwrap();
+    (indexer, downloader)
+}
+
 async fn command(c: &Connection, tv: bool, indexer: Uuid, client: Uuid) -> SearchCommand {
     let id = Uuid::new_v4();
     let media = if tv {
@@ -94,13 +106,7 @@ async fn batch_evidence_survives_cache_eviction_and_transients_preserve_search_r
             MediaDomain::Movies
         };
         let d = domain(media);
-        let indexer = Uuid::new_v4();
-        let downloader = Uuid::new_v4();
-        for (id, kind) in [(indexer, "torznab"), (downloader, "qbittorrent")] {
-            c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,?,?,1,1,1,1,?)",params![id.to_string(),kind,kind,endpoint.clone()]).await.unwrap();
-        }
-        c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year)VALUES(?,'torznab',?,'[2000,5000]','[]',?,?)",params![indexer.to_string(),d,tv.then_some(0),(!tv).then_some(0)]).await.unwrap();
-        c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",params![downloader.to_string(),d,d]).await.unwrap();
+        let (indexer, downloader) = providers(&c, tv, &endpoint).await;
         c.execute("INSERT INTO release_profiles(id,media_type,name,enabled,required_json,ignored_json,air_date_restriction,air_date_grace_period_days,allow_season_pack_without_all_episodes_aired)VALUES(?,?,'Batch',1,'[\"WEB\"]','[]',?,?,?)",params![if tv{1}else{2},d,tv.then_some(0),tv.then_some(0),tv.then_some(0)]).await.unwrap();
         let running = command(&c, tv, indexer, downloader).await;
         let batch = (0..129)
@@ -195,4 +201,42 @@ async fn batch_evidence_survives_cache_eviction_and_transients_preserve_search_r
     );
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn wanted_scope_stops_pending_dispatch_but_preserves_observed_identity() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("wanted-authority-{}", Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("db")).await.unwrap();
+    let c = db.connect().await.unwrap();
+    c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'Harbor','/series');
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,0);
+        INSERT INTO episodes(id,series_id,season,number,title,air_date_utc) VALUES(1,1,1,1,'Pilot','2020-01-01T00:00:00Z');").await.unwrap();
+    let id = Uuid::new_v4();
+    let (indexer, downloader) = providers(&c, true, "http://127.0.0.1:9").await;
+    let captured = identity(&c, &MediaTarget::Episode(1)).await.unwrap();
+    c.execute("INSERT INTO search_commands(id,mode,media_type,requested_episode_id,captured_target_json,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)
+        VALUES(?,'automatic','tv',1,?,?,1,?,1,0,0)",params![id.to_string(),captured,indexer.to_string(),downloader.to_string()]).await.unwrap();
+    c.execute(
+        "INSERT INTO wanted_tv_scopes(command_id,series_id,season,kind) VALUES(?,1,1,'missing')",
+        [id.to_string()],
+    )
+    .await
+    .unwrap();
+    let mut command = read(&c, id).await.unwrap();
+    assert_eq!(
+        check_identity(&c, &command).await.unwrap_err().1,
+        "target_changed"
+    );
+    // Only the observation boundary changes. Monitoring cannot revoke a delivered receipt.
+    command.selected_candidate_status = Some("observed".into());
+    check_identity(&c, &command).await.unwrap();
+    c.execute("UPDATE episodes SET number=2 WHERE id=1", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        check_identity(&c, &command).await.unwrap_err().1,
+        "target_changed"
+    );
 }

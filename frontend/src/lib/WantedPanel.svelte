@@ -3,8 +3,8 @@
   // Nothing here retries a write automatically; an uncertain search is resent only as the SAME
   // request after the user asks, which the server reads back instead of admitting twice.
   import { onMount, untrack } from 'svelte';
-  import type { ApiPage, ClientSelection, MediaDomain, MovieWantedItem, Provider, SearchCommand, TvWantedItem, WantedKind, WantedPage, WantedSearchInput, WantedSearchReceipt } from './api.generated';
-  import { createWantedSearch, getSearchCommand, listProviders, listWanted, monitorEpisodes, monitorMovies } from './api';
+  import type { ApiPage, ClientSelection, MediaDomain, MovieWantedItem, Provider, WantedProgressItem, TvWantedItem, WantedKind, WantedPage, WantedSearchInput, WantedSearchReceipt } from './api.generated';
+  import { createWantedSearch, getWantedProgress, listProviders, listWanted, monitorEpisodes, monitorMovies } from './api';
   import { eligibleDownloadClient, indexerScope, isIndexer, mergeProviderPages } from './provider-draft';
   import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, savedWantedOptions, wantedQuery, type WantedOptions } from './wanted-view';
   type Item = TvWantedItem | MovieWantedItem;
@@ -22,7 +22,9 @@
   // The filter the visible page was loaded with; a search is authorized only for that filter.
   let loadedQuery = $state('');
   let searchError = $state(''), receipt = $state<WantedSearchReceipt | null>(null), confirmAll = $state(false);
-  let statuses = $state<SearchCommand[]>([]), statusLoading = $state(false), statusError = $state('');
+  let statuses = $state<WantedProgressItem[]>([]), statusLoading = $state(false), statusError = $state('');
+  const statusPageSize = 25;
+  let statusOffset = $state(0), statusVersion = 0;
   let monitoring = $state(false), monitorNotice = $state(''), monitorError = $state('');
   let readVersion = 0, alive = true;
 
@@ -126,7 +128,7 @@
     if (!alive) return;
     searching = false;
     if (result.ok) {
-      receipt = result.data; pending = null; uncertain = false; discarded = null; selection = new Set();
+      statuses = []; statusOffset = 0; receipt = result.data; pending = null; uncertain = false; discarded = null; selection = new Set();
       await readStatuses(); void load();
       return;
     }
@@ -148,16 +150,36 @@
       : { kind: 'all' as const, monitored: options.monitored };
     void submit(domain, searchBody(crypto.randomUUID(), kind, scope, indexer, clientSelection()));
   }
+  const groupItem = $derived.by(() => {
+    if (domain !== 'tv' || selection.size !== 1) return null;
+    const row = page?.items.find(item => selection.has(item.target.id));
+    return row && row.target.media_type === 'episode' ? row as TvWantedItem : null;
+  });
+  function searchGroup(scope: 'season' | 'series') {
+    const row = groupItem;
+    if (!row || !indexer || !searchReady || busy) return;
+    const label = scope === 'season' ? `${row.series_title}, season ${row.season}` : row.series_title;
+    if (!window.confirm(`Search ${listName.toLowerCase()} across ${label} on ${indexer.name}? Includes monitored, aired episodes beyond this page. Each accepted episode may start a download.`)) return;
+    const request = scope === 'season'
+      ? { kind: 'season' as const, series_id: row.series_id, season: row.season }
+      : { kind: 'series' as const, series_id: row.series_id };
+    void submit('tv', searchBody(crypto.randomUUID(), kind, request, indexer, clientSelection()));
+  }
   async function readStatuses() {
-    if (!receipt) return;
+    const current = receipt;
+    if (!current) return;
+    const version = ++statusVersion;
     statusLoading = true; statusError = '';
-    const shown = receipt.commands.slice(0, 25), rows: SearchCommand[] = [];
-    for (const command of shown) {
-      const result = await getSearchCommand(command.command_id);
-      if (!alive) return;
-      if (result.ok) rows.push(result.data); else { statusError = result.error; break; }
+    const result = await getWantedProgress(current.media_type,current.request_id);
+    if (!alive || version !== statusVersion) return;
+    statusLoading = false;
+    if (receipt?.request_id !== current.request_id) return;
+    if (!result.ok) { statusError = result.error; return; }
+    if (result.data.request_id !== current.request_id || result.data.media_type !== current.media_type) {
+      statusError = 'The progress response belongs to another request.';
+      return;
     }
-    statusLoading = false; statuses = rows;
+    statuses = result.data.commands;
   }
   async function setMonitored(monitored: boolean) {
     const ids = selectedIds(selection);
@@ -170,7 +192,7 @@
     monitorNotice = `${monitored ? 'Monitored' : 'Unmonitored'} ${ids.length} ${ids.length === 1 ? noun.slice(0, -1) : noun}.${domain === 'tv' && monitored ? ' Episodes under an unmonitored series stay effectively unmonitored.' : ''}`;
     selection = new Set(); void load();
   }
-  const statusCounts = $derived(statuses.reduce<Record<string, number>>((counts, row) => ({ ...counts, [row.status]: (counts[row.status] ?? 0) + 1 }), {}));
+  const statusCounts = $derived(statuses.reduce<Record<string, number>>((counts, row) => ({ ...counts, [row.status ?? 'history unavailable']: (counts[row.status ?? 'history unavailable'] ?? 0) + 1 }), {}));
   const tv = (item: Item): item is TvWantedItem => item.target.media_type === 'episode';
   const movie = (item: Item): item is MovieWantedItem => item.target.media_type === 'movie';
   const rowName = (item: Item) => tv(item) ? `${item.series_title} ${episodeLabel(item)} ${item.title}` : `${item.title} (${item.year ?? 'year unknown'})`;
@@ -265,6 +287,7 @@
     {#if providerLoading}<p role="status">Loading providers…</p>{/if}{#if providerError}<p role="alert" class="error">{providerError}</p>{/if}
     <fieldset disabled={searching || uncertain || pending !== null}>
       <legend>Search providers</legend>
+      {#if domain === 'tv'}<p>Select one episode to search its season or series across this list. Group searches include only monitored episodes in monitored seasons after airing ends.</p>{/if}
       <label>Wanted search indexer<select bind:value={indexerId} onchange={() => { clientId = ''; }}><option value="">Choose an indexer</option>{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
       <label>Wanted download client<select bind:value={clientId}><option value="">Default — choose from eligible clients</option>{#each clients as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
       <div class="actions">
@@ -275,6 +298,10 @@
         <button type="button" disabled={providerLoading} onclick={() => { indexerId = ''; clientId = ''; knownProviders = []; void loadProviders(); }}>Reload providers</button>
       </div>
       <div class="actions">
+        {#if groupItem}
+          <button disabled={!searchReady || busy} onclick={() => searchGroup('season')}>Search season {groupItem.season}</button>
+          <button disabled={!searchReady || busy} onclick={() => searchGroup('series')}>Search series</button>
+        {/if}
         <button disabled={!searchReady || !selection.size} onclick={searchSelected}>Search selected ({selection.size})</button>
         <button disabled={!searchReady || !page || page.total === 0} onclick={() => { confirmAll = true; }}>Search all</button>
       </div>
@@ -295,7 +322,19 @@
         <button disabled={statusLoading} onclick={readStatuses}>Check search status</button>
         {#if statusLoading}<p role="status">Reading search status…</p>{/if}{#if statusError}<p role="alert" class="error">{statusError}</p>{/if}
         {#if statuses.length}<p>Status of {statuses.length}{receipt.commands.length > statuses.length ? ` of ${receipt.commands.length}` : ''} searches: {Object.entries(statusCounts).map(([status, count]) => `${count} ${status}`).join(', ')}. Inspect Activity for downloads.</p>{/if}
-        <ul aria-label="Queued searches">{#each receipt.commands.slice(0, 25) as command (command.command_id)}<li>{command.target.media_type} {command.target.id}: {statuses.find((row) => row.id === command.command_id)?.status ?? 'queued'}{statuses.find((row) => row.id === command.command_id)?.error_code ? ` (${statuses.find((row) => row.id === command.command_id)?.error_code})` : ''}</li>{/each}</ul>
+        <ul aria-label="Queued searches">
+          {#each receipt.commands.slice(statusOffset, statusOffset + statusPageSize) as command (command.command_id)}
+            {@const member = statuses.find(row => row.id === command.command_id)}
+            <li>{command.target.media_type} {command.target.id}: {member ? member.status ?? 'history unavailable' : 'status unavailable'}{member?.error_code ? ` (${member.error_code})` : ''}{#if member?.candidate_status} &middot; Download {member.candidate_status}{/if}</li>
+          {/each}
+        </ul>
+        {#if receipt.commands.length > statusPageSize}
+          <nav aria-label="Search progress pages">
+            <button disabled={!statusOffset} onclick={() => statusOffset -= statusPageSize}>Previous searches</button>
+            <span>{statusOffset + 1}–{Math.min(statusOffset + statusPageSize, receipt.commands.length)} of {receipt.commands.length}</span>
+            <button disabled={statusOffset + statusPageSize >= receipt.commands.length} onclick={() => statusOffset += statusPageSize}>Next searches</button>
+          </nav>
+        {/if}
       {/if}
     {/if}
   </section>

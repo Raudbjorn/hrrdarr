@@ -1040,6 +1040,8 @@ export type ProviderTestResult = { provider_id: string, revision: number, tested
 
 export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
+export type PushRelease = { guid: string, title: string, published_at: string, size_bytes: number, category: number, download_url: string, seeders?: number, languages?: Array<string>, };
+
 export type Quality = { id: number, name: string, source: string, resolution: number, modifier?: string, };
 
 export type QualityDefinition = { id: number, media_type: MediaDomain, quality: Quality, title: string, weight: number, group_name: string | null, min_size: number | null, max_size: number | null, preferred_size: number | null, };
@@ -1138,6 +1140,8 @@ export type ReleaseProfileIndexer = { "kind": "provider", id: string, } | { "kin
 export type ReleaseProfileSourceApplication = "sonarr" | "radarr";
 
 export type ReleaseProfileWrite<T> = { revision: number, profile: T, };
+
+export type ReleasePushInput = { request_id: string, source: RssTargetInput, target: ReleaseTarget, release: PushRelease, };
 
 export type ReleaseSearchInput = { provider_id: string, provider_revision: number, target: MediaTarget, offset: number, query_index: number, limit: number, };
 
@@ -1425,6 +1429,10 @@ export type WantedMovieAvailability = "available" | "unavailable" | "ungated";
 
 export type WantedPage<T> = { media_type: MediaDomain, kind: WantedKind, items: Array<T>, total: number, limit: number, offset: number, sort: WantedSort, direction: WantedDirection, monitored: WantedMonitored, evaluated_at: number, diagnostics: WantedDiagnostics, };
 
+export type WantedProgress = { request_id: string, media_type: MediaDomain, expires_at: number, commands: Array<WantedProgressItem>, };
+
+export type WantedProgressItem = { id: string, target: MediaTarget, status: CommandStatus | null, error_code: string | null, fetched: number | null, candidate_status: string | null, };
+
 export type WantedQuery = { limit?: number, offset?: number, monitored?: WantedMonitored, sort?: WantedSort, direction?: WantedDirection, availability?: WantedAvailability, };
 
 export type WantedSearchCommand = { target: MediaTarget, command_id: string, };
@@ -1433,6 +1441,6 @@ export type WantedSearchInput = { request_id: string, kind: WantedKind, selectio
 
 export type WantedSearchReceipt = { request_id: string, media_type: MediaDomain, kind: WantedKind, replayed: boolean, matched: number | null, skipped_active: number | null, admitted: number, commands: Array<WantedSearchCommand>, };
 
-export type WantedSelection = { "kind": "ids", ids: Array<number>, } | { "kind": "all", monitored: WantedMonitored, availability?: WantedAvailability, };
+export type WantedSelection = { "kind": "ids", ids: Array<number>, } | { "kind": "series", series_id: number, } | { "kind": "season", series_id: number, season: number, } | { "kind": "all", monitored: WantedMonitored, availability?: WantedAvailability, };
 
 export type WantedSort = "air_date" | "series_title" | "title" | "year" | "in_cinemas" | "digital_release" | "physical_release" | "quality" | "last_search";

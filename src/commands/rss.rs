@@ -1,9 +1,12 @@
 //! Durable RSS decisions and guarded qBittorrent submission receipts.
 #[path = "rss_pending.rs"]
 mod pending;
+#[path = "release_push.rs"]
+mod push;
 use super::*;
 use crate::providers::{IndexerOperation, RefreshClient, indexer, qbittorrent};
 use crate::search::{Disposition, ReleaseTarget, SearchContext};
+pub(crate) use push::{ReleasePushInput, router as push_router};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -476,7 +479,11 @@ struct CapturedRelease {
 }
 // Match migration 0052's expression index through the fingerprint. Default
 // selection keeps its identity even after dispatch resolved a particular client.
-const CANDIDATE_IDENTITY: &str = "SELECT id,status,search_result_id FROM rss_candidates
+const CANDIDATE_IDENTITY: &str = "SELECT id,status,
+        search_result_id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM release_push_receipts WHERE candidate_id=rss_candidates.id
+        ) AS retained
+    FROM rss_candidates
     WHERE indexer_id=?1 AND indexer_revision=?2 AND selection_kind=?3
       AND coalesce(CASE WHEN selection_kind!='default' THEN client_id END,'') =
           coalesce(CASE WHEN ?3!='default' THEN ?4 END,'')
@@ -484,10 +491,14 @@ const CANDIDATE_IDENTITY: &str = "SELECT id,status,search_result_id FROM rss_can
           coalesce(CASE WHEN ?3!='default' THEN ?5 END,0)
       AND media_type=?6 AND fingerprint=?7";
 
+enum CaptureSource<'a> {
+    Feed(&'a RssCommand),
+    Push(RssTarget, &'a ReleaseTarget),
+}
 async fn insert_captured(
     c: &Connection,
     client: &RefreshClient,
-    command: &RssCommand,
+    source: CaptureSource<'_>,
     item: CapturedRelease,
     timestamp: i64,
     operation: &mut crate::release_profile_terms::OperationEvidence,
@@ -495,7 +506,10 @@ async fn insert_captured(
     if c.is_autocommit() {
         return Err(bad());
     }
-    let t = command.target;
+    let (t, command_id, expected) = match source {
+        CaptureSource::Feed(command) => (command.target, Some(command.id.to_string()), None),
+        CaptureSource::Push(t, target) => (t, None, Some(target)),
+    };
     let CapturedRelease {
         id,
         fingerprint,
@@ -513,6 +527,9 @@ async fn insert_captured(
         operation,
     )
     .await?;
+    if expected.is_some() && decision.target.as_ref() != expected {
+        return Err(Error(StatusCode::CONFLICT, "target_changed"));
+    }
     if !singleton(&decision.target) {
         decision.disposition = Disposition::Reject;
         decision.reasons.push("unsupported_target".into());
@@ -546,7 +563,11 @@ async fn insert_captured(
         .next()
         .await?;
     if let Some(row) = existing {
-        if row.get::<Option<String>>(2)?.is_some()
+        if expected.is_some() {
+            return Err(Error(StatusCode::CONFLICT, "release_already_captured"));
+        }
+        // Feed replacement would cascade-delete a push receipt and break UUID replay.
+        if row.get::<bool>(2)?
             || !matches!(row.get::<String>(1)?.as_str(), "rejected" | "cancelled")
         {
             return Ok(());
@@ -574,7 +595,7 @@ async fn insert_captured(
         "pending"
     };
     let reasons = serde_json::to_string(&decision.reasons).map_err(|_| bad())?;
-    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",params![id.to_string(),command.id.to_string(),t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,series,movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text()]).await?;
+    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",params![id.to_string(),command_id,t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,series,movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text()]).await?;
     if let Some(episode) = episode {
         c.execute(
             "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",
@@ -718,7 +739,15 @@ async fn capture_feed(
         let count = captured.len() as i64;
         super::search::expire_payloads(&tx).await?;
         for item in captured {
-            insert_captured(&tx, client, command, item, timestamp, &mut operation).await?;
+            insert_captured(
+                &tx,
+                client,
+                CaptureSource::Feed(command),
+                item,
+                timestamp,
+                &mut operation,
+            )
+            .await?;
         }
         tx.execute(
             "UPDATE rss_commands SET fetch_complete=1,fetched=?,evaluated=? WHERE id=?",
