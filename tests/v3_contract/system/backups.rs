@@ -185,6 +185,17 @@ async fn exercise(index: usize) -> Result<(), Error> {
     stale["backupInterval"] = json!(2);
     write(confirmed(peer.put(&sibling)), stale, 409).await;
     assert_eq!(response(&admin, &policy, 200).await, after);
+    // Retention-only edits preserve the other mount's interval and due time.
+    write(
+        confirmed(peer.put(&sibling)),
+        json!({"backupRevision": after["revision"], "backupRetention":20}),
+        202,
+    )
+    .await;
+    let sparse = response(&admin, &policy, 200).await;
+    assert_eq!(sparse["interval_days"], 3);
+    assert_eq!(sparse["retention_days"], 20);
+    assert_eq!(sparse["next_backup_at"], after["next_backup_at"]);
     let failed = |url: String| confirmed(client.post(url)).send();
     assert_eq!(
         failed(format!("{base}/restore/{}", ids[1 - index]))
