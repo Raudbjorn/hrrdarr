@@ -60,6 +60,7 @@ async fn shared(kind: &str) {
     );
     const NZB: &str = r#"<nzb><file subject="test"><segments><segment bytes="1" number="1">stub@example.invalid</segment></segments></file></nzb>"#;
     let app = router
+        .merge(commands::router(db.clone()))
         .merge(hrrdarr::search::router(db.clone(), client.clone()))
         .route("/fixture.nzb", axum::routing::get(|| async { NZB }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -201,7 +202,7 @@ async fn shared(kind: &str) {
         submitted.push((media, body, id));
     }
     drop(driver);
-    let _restart = commands::start_driven(db.clone(), client).await.unwrap();
+    let restart = commands::start_driven(db.clone(), client).await.unwrap();
     for (media, body, id) in submitted {
         let replay = post(&base, "/api/v1/release-push", body, 200).await;
         assert_eq!(replay["status"], "observed");
@@ -222,6 +223,7 @@ async fn shared(kind: &str) {
         assert_eq!(page["page"]["items"][0]["completed"], pneumatic);
         let mut output = root.0.join("out").join(media).join(&id);
         if pneumatic {
+            verify_handoff(&base, &restart, &download, media, &replay, &id).await;
             assert!(
                 root.0
                     .join("in")
@@ -234,6 +236,66 @@ async fn shared(kind: &str) {
         }
         symlink(root.0.join("in"), &output).unwrap();
         post(&base, &path, q, 502).await;
+    }
+}
+
+// A completed STRM means the handoff succeeded. Neither repeated refreshes
+// nor explicit processing of the same observed receipt may queue an import.
+async fn verify_handoff(
+    base: &str,
+    driver: &commands::Driver,
+    provider: &Value,
+    media: &str,
+    receipt: &Value,
+    hash: &str,
+) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let get = async |path: &str| -> Value {
+        let response = client
+            .get(format!("{base}/api/v1/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+    };
+    let id = provider["id"].as_str().unwrap();
+    // Exercise the admission guard with both masters and the policy enabled.
+    let policy = get(&format!("download-processing/policies/{id}/{media}")).await;
+    assert_eq!(policy["enabled"], true);
+    let target = json!({"provider_id": id, "media_type": media});
+    let refresh = json!({"name":"refresh_downloads","target":target,"provider_revision":provider["revision"],"priority":"normal"});
+    let receipt_id = receipt["id"].as_str().unwrap();
+    for _ in 0..2 {
+        let command = post(base, "/api/v1/commands", refresh.clone(), 202).await;
+        let path = format!("commands/{}", command["id"].as_str().unwrap());
+        for _ in 0..6 {
+            assert!(driver.step().await.unwrap());
+            if get(&path).await["status"] == "succeeded" {
+                break;
+            }
+        }
+        let queue = get(&format!("queue?provider_id={id}&media_type={media}")).await;
+        assert_eq!(queue["command_id"], command["id"]);
+        let item = &queue["items"][0];
+        assert_eq!(item["receipt_id"], receipt_id);
+        assert_eq!(item["download"]["hash"], hash);
+        assert_eq!(item["download"]["completed"], true);
+        assert_eq!(item["failed"], false);
+        assert_eq!(
+            item["processing"],
+            Value::Null,
+            "{media} handoff entered processing"
+        );
+        let input = json!({"provider_id":id,"provider_revision":provider["revision"],"media_type":media,"receipt_ids":[receipt_id]});
+        let rejected = post(base, "/api/v1/download-processing", input, 409).await;
+        assert_eq!(rejected["error"]["code"], "invalid_processing_receipt");
+        let rows = get(&format!("download-processing?receipt_id={receipt_id}")).await;
+        assert_eq!(rows["total"], 0);
     }
 }
 
