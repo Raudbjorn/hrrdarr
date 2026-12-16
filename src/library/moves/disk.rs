@@ -23,7 +23,7 @@ pub(super) struct Proof {
     entries: BTreeMap<String, Stamp>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Stamp {
+pub(super) struct Stamp {
     id: Id,
     directory: bool,
     bytes: u64,
@@ -265,6 +265,62 @@ fn nested(root: &File, path: &str) -> Result<File> {
     Ok(dir)
 }
 
+pub(super) type Entries = BTreeMap<String, Stamp>;
+
+fn acl(file: &File, name: &str) -> Result<Option<Vec<u8>>> {
+    // Linux bounds a single extended attribute at 64 KiB.
+    let mut bytes = vec![0; 65536];
+    match fs::fgetxattr(file, name, &mut bytes) {
+        Ok(len) => {
+            bytes.truncate(len);
+            Ok(Some(bytes))
+        }
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(None),
+        Err(_) => Err(changed()),
+    }
+}
+
+// Restore only on newly created descriptors. Recovery verifies without modifying.
+fn access(src: &File, dst: &File, restore: bool) -> Result<()> {
+    let from = src.metadata().map_err(failure)?;
+    let to = dst.metadata().map_err(failure)?;
+    if from.uid() != to.uid() || from.is_file() && from.mode() & 0o6000 != 0 {
+        return Err(changed());
+    }
+    if restore && from.gid() != to.gid() {
+        let group = rustix::process::getgroups()
+            .map_err(failure)?
+            .into_iter()
+            .chain([rustix::process::getegid()])
+            .find(|g| g.as_raw() == from.gid())
+            .ok_or_else(changed)?;
+        fs::fchown(dst, None, Some(group)).map_err(failure)?;
+    }
+    for name in ["system.posix_acl_access", "system.posix_acl_default"] {
+        if !from.is_dir() && name == "system.posix_acl_default" {
+            continue;
+        }
+        let expected = acl(src, name)?;
+        if expected != acl(dst, name)? {
+            if !restore {
+                return Err(changed());
+            }
+            match expected {
+                Some(value) => fs::fsetxattr(dst, name, &value, fs::XattrFlags::empty()),
+                None => fs::fremovexattr(dst, name),
+            }
+            .map_err(failure)?;
+        }
+    }
+    if restore {
+        fs::fchmod(dst, Mode::from_raw_mode(from.mode() & 0o7777)).map_err(failure)?;
+        dst.sync_all().map_err(failure)?;
+    } else if from.gid() != to.gid() || from.mode() != to.mode() {
+        return Err(changed());
+    }
+    Ok(())
+}
+
 // An interrupted file copy leaves no partial pathname. Never append to a
 // pre-existing stage entry, even when the bytes look like a valid prefix.
 fn transfer(
@@ -273,9 +329,8 @@ fn transfer(
     name: &str,
     stamp: &Stamp,
     existing: Option<&Stamp>,
-    copy: bool,
     end: Instant,
-) -> Result<()> {
+) -> Result<Id> {
     let mut from = child(src, name, OFlags::RDONLY)?;
     if id(&from)? != stamp.id || from.metadata().map_err(failure)?.len() != stamp.bytes {
         return Err(changed());
@@ -304,7 +359,9 @@ fn transfer(
             }
             left -= n as u64;
         }
-    } else if copy {
+        access(&from, &file, false)?;
+        Ok(saved.id)
+    } else {
         let mut temp: File = fs::openat(
             dst,
             ".",
@@ -320,55 +377,89 @@ fn transfer(
             temp.write_all(&buffer[..n]).map_err(failure)?;
             left -= n as u64;
         }
-        temp.sync_all().map_err(failure)?;
+        access(&from, &temp, true)?;
         heartbeat(end)?;
         let link = format!("/proc/self/fd/{}", temp.as_raw_fd());
         fs::linkat(fs::CWD, link.as_str(), dst, name, AtFlags::SYMLINK_FOLLOW).map_err(failure)?;
         dst.sync_all().map_err(failure)?;
-    } else {
+        id(&temp)
+    }
+}
+
+pub(super) fn copy(p: &Plan, root: Id) -> Result<Entries> {
+    let end = Instant::now() + COPY_TIMEOUT;
+    let (src, dst) = parents(p)?;
+    let src = checked(&src, split(&p.source)?.1, p.proof.original)?;
+    let dst = checked(&dst, &p.stage, root)?;
+    // The stage ID alone proves nothing about its contents after a crash.
+    if !tree(&dst, end)?.is_empty() || tree(&src, end)? != p.proof.entries {
+        return Err(changed());
+    }
+    let mut created = BTreeMap::new();
+    for (path, stamp) in &p.proof.entries {
+        heartbeat(end)?;
+        let name = path.rsplit('/').next().ok_or_else(changed)?;
+        let parent = nested(&dst, path)?;
+        let entry = if stamp.directory {
+            id(&create(&parent, name)?)?
+        } else {
+            transfer(&nested(&src, path)?, &parent, name, stamp, None, end)?
+        };
+        created.insert(path, entry);
+    }
+    // Grant directory access only after populating its children, from leaves to root.
+    for (path, stamp) in p.proof.entries.iter().rev().filter(|(_, s)| s.directory) {
+        heartbeat(end)?;
+        let name = path.rsplit('/').next().ok_or_else(changed)?;
+        let from = checked(&nested(&src, path)?, name, stamp.id)?;
+        let to = checked(&nested(&dst, path)?, name, created[path])?;
+        access(&from, &to, true)?;
+    }
+    access(&src, &dst, true)?;
+    let entries = tree(&dst, end)?;
+    if entries.len() != created.len()
+        || created
+            .iter()
+            .any(|(path, id)| entries.get(*path).map(|s| &s.id) != Some(id))
+    {
+        return Err(changed());
+    }
+    Ok(entries)
+}
+
+fn verify(
+    src: &File,
+    dst: &File,
+    proof: &Proof,
+    entries: &BTreeMap<String, Stamp>,
+    end: Instant,
+) -> Result<()> {
+    if entries.len() != proof.entries.len() || tree(dst, end)? != *entries {
+        return Err(changed());
+    }
+    access(src, dst, false)?;
+    for (path, stamp) in &proof.entries {
+        heartbeat(end)?;
+        let name = path.rsplit('/').next().ok_or_else(changed)?;
+        let saved = entries.get(path).ok_or_else(changed)?;
+        let from = nested(src, path)?;
+        let to = nested(dst, path)?;
+        if stamp.directory {
+            access(
+                &checked(&from, name, stamp.id)?,
+                &checked(&to, name, saved.id)?,
+                false,
+            )?;
+        } else {
+            transfer(&from, &to, name, stamp, Some(saved), end)?;
+        }
+    }
+    if tree(dst, end)? != *entries {
         return Err(changed());
     }
     Ok(())
 }
-fn mirror(src: &File, dst: &File, proof: &Proof, copy: bool, end: Instant) -> Result<()> {
-    let current = tree(dst, end)?;
-    if current.iter().any(|(path, stamp)| {
-        proof
-            .entries
-            .get(path)
-            .is_none_or(|s| s.directory != stamp.directory)
-    }) {
-        return Err(changed());
-    }
-    for (path, stamp) in &proof.entries {
-        heartbeat(end)?;
-        let name = path.rsplit('/').next().ok_or_else(changed)?;
-        let parent = nested(dst, path)?;
-        if stamp.directory {
-            if !current.contains_key(path) {
-                if !copy {
-                    return Err(changed());
-                }
-                create(&parent, name)?;
-            }
-        } else {
-            transfer(
-                &nested(src, path)?,
-                &parent,
-                name,
-                stamp,
-                current.get(path),
-                copy,
-                end,
-            )?;
-        }
-    }
-    if !copy && tree(dst, end)? != current {
-        return Err(changed());
-    }
-    dst.sync_all().map_err(failure)
-}
-pub(super) fn execute(p: &Plan, stage: Option<Id>) -> Result<()> {
+pub(super) fn execute(p: &Plan, stage: Option<(Id, Entries)>) -> Result<()> {
     let end = Instant::now() + COPY_TIMEOUT;
     let (src, dst) = parents(p)?;
     let old = split(&p.source)?.1;
@@ -392,7 +483,7 @@ pub(super) fn execute(p: &Plan, stage: Option<Id>) -> Result<()> {
         }
         return Ok(());
     }
-    let expected = stage.ok_or_else(changed)?;
+    let (expected, entries) = stage.ok_or_else(changed)?;
     let retained = split(p.recovery.as_deref().ok_or_else(changed)?)?.1;
     let owner = match (before, observe(&src, retained)?) {
         (Some(v), None) if v == proof.original => old,
@@ -406,23 +497,27 @@ pub(super) fn execute(p: &Plan, stage: Option<Id>) -> Result<()> {
     match (observe(&dst, &p.stage)?, after) {
         (Some(v), None) if v == expected => {
             let stage = checked(&dst, &p.stage, expected)?;
-            mirror(&source, &stage, proof, true, end)?;
-            mirror(&source, &stage, proof, false, end)?;
+            verify(&source, &stage, proof, &entries, end)?;
             if tree(&source, end)? != proof.entries {
                 return Err(changed());
             }
             parents(p)?;
             rename(&dst, &p.stage, &dst, new, expected)?;
         }
-        (None, Some(v)) if v == expected => {
-            mirror(&source, &checked(&dst, new, expected)?, proof, false, end)?
-        }
+        (None, Some(v)) if v == expected => verify(
+            &source,
+            &checked(&dst, new, expected)?,
+            proof,
+            &entries,
+            end,
+        )?,
         _ => return Err(changed()),
     }
     if owner == old {
         parents(p)?;
-        checked(&dst, new, expected)?;
-        if tree(&source, end)? != proof.entries {
+        if tree(&checked(&dst, new, expected)?, end)? != entries
+            || tree(&source, end)? != proof.entries
+        {
             return Err(changed());
         }
         rename(&src, old, &src, retained, proof.original)?;

@@ -2430,6 +2430,9 @@ pub struct SubmissionIdentity {
     hashes: Vec<String>,
     settings_fingerprint: String,
     payload_sha256: String,
+    // The release age that selected queue placement is unavailable after dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) freebox_first: Option<bool>,
 }
 impl SubmissionIdentity {
     pub fn target(&self) -> &MediaTarget {
@@ -2460,6 +2463,7 @@ impl SubmissionIdentity {
             hashes: vec![token],
             settings_fingerprint,
             payload_sha256,
+            freebox_first: None,
         }
     }
     fn validate(&self, settings: &ProviderSettings) -> Result<MediaDomain> {
@@ -2607,6 +2611,7 @@ pub async fn prepare(
         hashes: identities,
         settings_fingerprint: settings_fingerprint(settings)?,
         payload_sha256: digest_hex(&ring::digest::SHA256, payload),
+        freebox_first: None,
     };
     Ok(PreparedDownload {
         identity,
