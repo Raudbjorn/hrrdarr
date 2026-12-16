@@ -618,14 +618,7 @@ async fn held_recovery_round(
     );
     assert!(source.exists());
     held.release();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while crate::import::permit_held(permit) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the pass releases the permit once its effect finishes"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_recovery(permit).await;
     drop(held);
     let db = Arc::new(Database::open_local(dbpath).await.unwrap());
     let done = match effect {
@@ -747,13 +740,7 @@ async fn cancelled_follow_up_wait_still_backs_off_and_settles_the_next_row() {
     }
     assert!(crate::import::acquire_deletion_guard(&db, "still-owned").is_err());
     held.release();
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while crate::import::permit_held(db.permit_id()) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_recovery(db.permit_id()).await;
     lock(parent, false);
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM file_deletions WHERE media_type='movies' AND phase='committed' AND error_code IS NOT NULL AND recovery_attempts=2 AND recovery_next_at>updated_at").await,
@@ -816,6 +803,19 @@ async fn blocked_deletions(c: &Connection, dir: &std::path::Path, count: i64) {
         .unwrap();
     }
 }
+// A successful worker return can mean its wait expired. The pass still owns the
+// permit until it settles journal changes, including any deferred backoff.
+async fn wait_for_recovery(permit: u64) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while crate::import::permit_held(permit) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pass releases the permit once its effect finishes"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn recovery_pass(db: &Arc<Database>) {
     let guard = crate::import::acquire_deletion_guard(db, "recovery-test").unwrap();
     deletion::recover_unfinished(db, &guard).await.unwrap();
@@ -851,8 +851,10 @@ async fn overdue_pages_survive_restart_and_keep_first_visits_ahead_of_retries() 
     let db = Arc::new(Database::open_local(&dbpath).await.unwrap());
     let c = db.connect().await.unwrap();
     assert!(deletion::recover_due(&db).await.unwrap());
+    wait_for_recovery(db.permit_id()).await;
     assert_eq!(scalar(&c, ready).await, 128);
     assert!(deletion::recover_due(&db).await.unwrap());
+    wait_for_recovery(db.permit_id()).await;
     assert_eq!(scalar(&c, ready).await, 66);
     assert_eq!(scalar(&c, "SELECT count(*) FROM file_deletions WHERE created_at=130 AND recovery_attempts=2 AND error_code IS NOT NULL").await, 1);
     assert_eq!(
