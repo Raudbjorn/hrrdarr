@@ -288,6 +288,15 @@ impl MetadataClient {
             .await?;
         wire.normalize(id)
     }
+    pub(crate) async fn configured_movie_with_collection(
+        &self,
+        db: &crate::db::Database,
+        id: i64,
+    ) -> Result<MovieWithCollection> {
+        let movie = self.configured_movie(db, id).await?;
+        let collection = movie.collection.clone();
+        Ok(MovieWithCollection { movie, collection })
+    }
     /// Presence-aware companion preserves existing MovieDetails API and struct literals.
     pub async fn movie_with_collection(&self, id: i64) -> Result<MovieWithCollection> {
         let movie = self.movie(id).await?;

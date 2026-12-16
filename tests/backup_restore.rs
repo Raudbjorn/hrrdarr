@@ -1890,6 +1890,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "INSERT INTO v3_wire_ids SELECT id,media_type,resource,identity_hash
                  FROM expanded_wire_ids WHERE resource!='alttitle'; DROP TABLE expanded_wire_ids;"
             ),
+            "tv_metadata_source" => "DROP TABLE tv_series_languages; DROP TABLE tv_metadata_source;",
+            "v3_settings" => "DROP TABLE ui_accessibility_settings; DROP TABLE movie_certification_settings;",
             // 0129 registers four scope-specific checks and invalidates cooldowns on edits.
             "health_outages" => "DROP TRIGGER clear_notification_outages;
                 DROP TRIGGER clear_import_list_outages;

@@ -4,7 +4,7 @@ The native TV and movie library lookup routes use the pinned references' public 
 
 | Domain | Fixed service base | Requests |
 | --- | --- | --- |
-| TV | `https://skyhook.sonarr.tv/v1/tvdb/` | `search/en?term=…`, `shows/en/{tvdb_id}` |
+| TV | `https://skyhook.sonarr.tv/v1/tvdb/` | `search/{language}?term=…`, `shows/{language}/{tvdb_id}` |
 | Movies | `https://api.radarr.video/v1/` | `search?q=…`, `movie/{tmdb_id}`, `movie/imdb/{imdb_id}` |
 
 Titles use URL query encoding. TV accepts `tvdb:`/`tvdbid:` identifiers; movies accept `tmdb:`/`tmdbid:` and `imdb:`/`imdbid:` identifiers. Numeric identifiers must be positive signed 32-bit integers. IMDb identifiers must be `tt` followed by 7–10 digits, with a nonzero numeric portion. Whitespace around a prefixed identifier is ignored. Wrong-domain known prefixes are rejected. Other titles containing a colon remain titles. Pasted website URL recognition and other TV identity search variants remain incomplete.
@@ -32,3 +32,33 @@ Selected TV add persists that fact atomically with the library/episode graph. Mi
 ## Series runtime
 
 TV detail responses retain nullable series `runtime` in minutes, separately from each episode's runtime. Values must be integers from 0 through 2147483647; null or absence means unknown, and reported zero remains zero. Selected add and refresh persist this observation without replacing a previously known runtime with an absent value. This field does not fabricate an episode runtime or a measured media duration.
+
+### TV metadata source
+
+Open `#/settings/metadatasource` to set the default for TV title searches and new series or select a series to override it. Settings take effect on the next lookup or refresh. Saving leaves existing metadata and media paths untouched. SkyHook remains fixed and the initial default is English.
+
+GET `/api/v1/tv/metadata-source` returns the source, supported language codes, default, effective language and revision. Append `/{series_id}` using the local series ID to see its optional override. PUT to the same URL with `{"revision":1,"language":"is"}` using the current revision and a listed code. Use `"inherit"` on a series to remove its override. Every write advances the shared revision. Reload after a conflict.
+
+Migration 0131 adds the default and cascading series overrides. The worker checks the effective language again before publishing, rejecting stale translations. A non-English detail 404 is treated as temporary unavailability because missing text alone cannot establish removal. The loopback regression in `tests/metadata_commands.rs` exercises provider paths, command updates and failure handling. Language availability and actual translation quality depend on the upstream catalog.
+
+### Movie certification country and Calendar labels
+
+Open `#/settings/ui` to select the movie certification country and enable
+high-contrast Calendar labels independently for TV and movies. The Calendar
+uses visible text and different border patterns for the movie release types.
+These choices are shared by users of the server.
+
+GET and PUT `/api/v1/config/ui` use the same revision as the library settings.
+The optional `certification_country` accepts `au`, `br`, `ca`, `fr`, `de`,
+`gb`, `in`, `ie`, `it`, `nz`, `ro`, `es` or `us` (the default). The optional
+`color_impaired_domains` contains distinct values from `tv` and `movies`.
+An empty array clears the selection. A missing field on save preserves the
+stored value. A stale revision returns 409 and leaves every setting unchanged.
+
+Future movie detail lookups, catalog additions and metadata refreshes use the
+selected country. An absent regional rating remains unknown. A legacy single
+certification applies only to the US. Saving the country leaves existing
+catalog entries intact until their next refresh.
+
+Migration 0130 stores these choices. The native settings do not provide the
+separate V3 configuration endpoints tracked in [#133](https://github.com/Raudbjorn/hrrdarr/issues/133).

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { getUiSettings, saveUiSettings } from '../src/lib/api.ts';
 import assert from 'node:assert/strict';
 import { listSearchCommands, getSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, getProcessingPolicy, saveProcessingPolicy, listDownloadProcessing, processDownloads, cancelDownloadProcessing, listQualityProfiles, getReleasePolicy, saveReleasePolicy, searchReleases, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand, loadSeries, loadEpisodes, previewImport, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, previewManualImport, getImport, executeImport, listProviders, getProviderSchema, getProvider, createProvider, updateProvider, deleteProvider, testProvider, listCommands, getCommand, createCommand, cancelCommand, deleteCommand, listRefreshSchedules, saveRefreshSchedule, deleteRefreshSchedule, getQueueSnapshot, listMetadataCommands, createMetadataCommand, getMetadataCommand, cancelMetadataCommand, deleteMetadataCommand, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from '../src/lib/api.ts';
 
@@ -596,4 +597,23 @@ test('bulk file deletion waits one per-file transfer bound for every file in the
   // Reasoning: the server copies cross-device files one at a time, each bounded at 30 min, so
   // a batch of three may legitimately run three bounds; one bound would abort a valid batch.
   assert.deepEqual(timeouts, [31 * 60 * 1000, 3 * 31 * 60 * 1000]);
+});
+
+test('UI settings accept older responses and reject malformed locale and Calendar options', async () => {
+  const view = {limit:25, layout:'table', sort:'title', descending:false, filters:[]};
+  const legacy = {revision:2, library:{default_domain:'movies', tv:view, movies:view}};
+  const current = {...legacy, certification_country:'gb', color_impaired_domains:['tv','movies']};
+  for (const value of [legacy,current]) {
+    await withFetch(async () => json(value), async () => {
+      assert.deepEqual(await getUiSettings(), {ok:true,data:value});
+      assert.deepEqual(await saveUiSettings(value), {ok:true,data:value});
+    });
+  }
+  for (const extra of [{certification_country:'xx'}, {certification_country:['gb']},
+    {color_impaired_domains:'movies'}, {color_impaired_domains:['tv','tv']}, {color_impaired_domains:['series']}]) {
+    await withFetch(async () => json({...legacy,...extra}), async () => {
+      assert.equal((await getUiSettings()).ok, false);
+      assert.equal((await saveUiSettings(current)).ok, false);
+    });
+  }
 });

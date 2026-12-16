@@ -12,6 +12,7 @@
     type CalendarItem, type CalendarOptions, type CalendarScope, type CalendarStatus, type CalendarView, type LocalDate,
   } from './calendar-view';
 
+  const { colorImpairedDomains = [] }: { colorImpairedDomains?: MediaDomain[] } = $props();
   const MONTH_CELL_ENTRIES = 4;
   const preferenceKey = 'hrrdarr.calendar.v1';
   let preferenceError = $state(''), preferenceNotice = $state('');
@@ -194,11 +195,11 @@
 </script>
 
 {#snippet entry(item: CalendarItem, compact: boolean, link=false)}
-  <li class={`entry ${item.domain} ${item.releaseType ? `type-${item.releaseType}` : ''} status-${item.status}`}>
+  <li class:enhanced={colorImpairedDomains.includes(item.domain)} class={`entry ${item.domain} ${item.releaseType ? `type-${item.releaseType}` : ''} status-${item.status}`}>
     <span class="when">{item.time ?? 'All day'}</span>
     <span class="name">{#if link}<a href={libraryHash(item.domain,item.libraryId)}>{item.title}</a>{:else}{item.title}{/if}</span>
     <span class="detail">{item.detail}{#if item.marker} · <strong>{item.marker}</strong>{/if}</span>
-    <span class="status"><span aria-hidden="true">{statusMark[item.status]}</span> <span class:sr-only={compact}>{item.statusLabel}</span></span>
+    <span class="status"><span aria-hidden="true">{statusMark[item.status]}</span> <span class:sr-only={compact && !colorImpairedDomains.includes(item.domain)}>{item.statusLabel}</span></span>
   </li>
 {/snippet}
 
@@ -375,6 +376,11 @@
   .entry.type-digital{border-color:#1f7a6a;background:#e6f5f2}
   .entry.type-physical{border-color:#a35a00;background:#fbefe0}
   .entry.status-unmonitored{opacity:.75;border-left-style:dashed}
+  .entry.enhanced{border-left-width:6px;outline:1px solid currentColor;outline-offset:-1px;color:#15212b;opacity:1}
+  .entry.enhanced.type-in_cinemas{border-left-style:double}
+  .entry.enhanced.type-digital{border-left-style:dashed}
+  .entry.enhanced.type-physical{border-left-style:dotted}
+  .entry.enhanced .status{font-weight:700}
   .entry .name{font-weight:600}
   .entry .detail,.entry .status{grid-column:1 / -1}
   td .entry{display:flex;flex-direction:column}

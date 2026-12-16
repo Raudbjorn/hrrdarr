@@ -1683,6 +1683,7 @@ async fn library_ui_fixture() {
                     )
                     .with_state(worker.clone()),
             )
+            .merge(hrrdarr::metadata::tv_source::router(db.clone()))
             .merge(library::metadata_router(db.clone(), client))
             .merge(episodes::router(db.clone()))
             .merge(hrrdarr::credits::router(db.clone()))

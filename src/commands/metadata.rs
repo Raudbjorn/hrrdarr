@@ -374,14 +374,26 @@ pub(super) async fn run(
     client: &MetadataClient,
     command: MetadataCommand,
 ) -> Result<()> {
+    let tv_language = match command.target {
+        MetadataRefreshTarget::Tv { .. } => {
+            match crate::metadata::tv_source::configured(db, Some(command.external_id)).await {
+                Ok(language) => Some(language),
+                Err(e) => return publish(db, &command, Err(remote_failure(e)), None).await,
+            }
+        }
+        MetadataRefreshTarget::Movies { .. } => None,
+    };
     let probe = async {
         match command.target {
             MetadataRefreshTarget::Tv { .. } => client
-                .series(command.external_id)
+                .series_in(
+                    command.external_id,
+                    tv_language.as_deref().ok_or(MetadataError::Unavailable)?,
+                )
                 .await
                 .map(refresh::Details::Series),
             MetadataRefreshTarget::Movies { .. } => client
-                .movie_with_collection(command.external_id)
+                .configured_movie_with_collection(db, command.external_id)
                 .await
                 .map(refresh::Details::MovieWithCollection),
         }
@@ -398,12 +410,13 @@ pub(super) async fn run(
             }
         }
     };
-    publish(db, &command, result).await
+    publish(db, &command, result, tv_language.as_deref()).await
 }
 async fn publish(
     db: &Database,
     command: &MetadataCommand,
     result: std::result::Result<refresh::Details, Failure>,
+    tv_language: Option<&str>,
 ) -> Result<()> {
     let c = connection(db).await?;
     let tx = c
@@ -412,6 +425,12 @@ async fn publish(
     let outcome=async {
         let Some(current)=retained(&tx,command.id).await? else{return Ok(None)};
         if !matches!(current.status,CommandStatus::Running){return Ok(None)}
+        // Do not publish a response fetched before a locale change, including a 404.
+        if let Some(language)=tv_language {
+            let current=crate::metadata::tv_source::language(&tx,Some(command.external_id)).await
+                .map_err(|_|Error(StatusCode::INTERNAL_SERVER_ERROR,"command_storage_error"))?;
+            if current!=language{return Err(Error(StatusCode::CONFLICT,"target_changed"))}
+        }
         let current_target=refresh::capture(&tx,command.target.writer()).await;
         let result=match current_target {
             Ok(value) if value==command.captured()=>result,

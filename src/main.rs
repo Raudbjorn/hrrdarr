@@ -519,6 +519,7 @@ fn router_parts(state: Arc<AppState>) -> (Router, hrrdarr::providers::RefreshCli
             hrrdarr::import_lists::Deps::production(state.metadata.clone()),
         ))
         .merge(hrrdarr::commands::router(state.db.clone()))
+        .merge(hrrdarr::metadata::tv_source::router(state.db.clone()))
         .merge(hrrdarr::diagnostics::router(state.db.clone()))
         .merge(hrrdarr::backup::router(state.db.clone()))
         .merge(hrrdarr::health::router(state.db.clone()))

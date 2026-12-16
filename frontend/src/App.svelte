@@ -19,6 +19,7 @@
   import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
   import SystemDiagnostics from './lib/SystemDiagnostics.svelte';
   import MovieDiscovery from './lib/MovieDiscovery.svelte';
+  import TvMetadataSource from './lib/TvMetadataSource.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
   import EpisodePreset from './lib/EpisodePreset.svelte';
@@ -62,6 +63,7 @@
     initialSettings: UiResult<UiSettings>;
     account?: { username: string; logout: () => void };
   } = $props();
+  let colorImpairedDomains = $state(untrack(() => initialSettings.ok ? initialSettings.data.color_impaired_domains ?? [] : []));
   let preferences = $state(untrack(() => initialSettings.ok ? initialSettings.data.library : null));
   let uiVisited = $state(false);
   let healthVisited=$state(false),healthSettingsRequest=$state<{domain:MediaDomain;nonce:number}|null>(null),healthSettingsNonce=0,healthNavigation=$state('');
@@ -216,6 +218,7 @@
     descending = defaults?.descending ?? false;
   }
   function applyPreferences(saved: UiSettings) {
+    colorImpairedDomains = saved.color_impaired_domains ?? [];
     preferences = saved.library;
     resetView();
     void load();
@@ -606,10 +609,11 @@
   {#if view === 'settings-index'}<SettingsIndex />{/if}
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
   {#if view === 'rss'}<RssPanel />{/if}
-  {#if view === 'calendar'}<CalendarPanel />{/if}
+  {#if view === 'calendar'}<CalendarPanel {colorImpairedDomains} />{/if}
   {#if uiVisited}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
   {#if view === 'discover'}<MovieDiscovery />{/if}
+  {#if view === 'metadatasource'}<TvMetadataSource />{/if}
   {#if view === 'collections'}<CollectionsPanel />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}

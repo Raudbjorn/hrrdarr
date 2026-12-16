@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import {launchChromium} from './playwright.mjs';
+
+// Isolated settings UI fixture. Worker and lookup integration live in metadata_commands.rs.
+const origin=process.env.UI_URL;
+assert.equal(new URL(origin).hostname,'127.0.0.1');
+const browser=await launchChromium();
+try {
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const defaults={layout:'table',sort:'title',descending:false,limit:25,filters:[]};
+  const errors=[],writes=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const languages=[{code:'en',name:'English'},{code:'is',name:'Icelandic'},{code:'fr',name:'French'}];
+  const path='/api/v1/tv/metadata-source';
+  let revision=1, fallback='en', override=null;
+  await page.route('**/api/**',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.pathname==='/api/v1/config/ui')
+      return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:defaults,movies:defaults}}});
+    if(url.pathname==='/api/v1/tv/series')
+      return route.fulfill({json:{items:[{id:9,title:'Show',year:2020,settings:{profile_name:null},statistics:{size_on_disk:null,file_count:0},tags:[],media_type:'tv'}],total:1,limit:25,offset:0}});
+    if(![path,path+'/9'].includes(url.pathname))return route.fulfill({status:404,json:{}});
+    const series_id=url.pathname===path?null:9;
+    if(request.method()==='PUT'){
+      const input=request.postDataJSON();
+      writes.push([series_id,input]);
+      if(input.revision!==revision)return route.fulfill({status:409,json:{error:{message:'Settings changed.'}}});
+      if(series_id)override=input.language==='inherit'?null:input.language;
+      else fallback=input.language;
+      revision++;
+    }
+    const override_language=series_id?override:null;
+    return route.fulfill({json:{source:'SkyHook (TVDB)',series_id,languages,revision,default_language:fallback,
+      override_language,effective_language:override_language??fallback}});
+  });
+  // Enter via a link so a new screen must take focus from the previous one.
+  await page.goto(origin+'/#/settings');
+  await page.getByRole('navigation',{name:'Workspace'}).getByRole('link',{name:'TV metadata source',exact:true}).press('Enter');
+  const title=page.getByRole('heading',{level:1,name:'TV metadata source',exact:true});
+  await title.waitFor();
+  assert.equal(await title.evaluate(node=>node===document.activeElement),true);
+  assert.equal(await page.locator('main h1:visible').count(),1);
+  const panel=page.getByRole('region',{name:'TV metadata source'});
+  const button=name=>panel.getByRole('button',{name,exact:true});
+  const language=panel.getByRole('combobox',{name:'Metadata language'});
+  async function save(code){
+    await language.selectOption(code);
+    await button('Save language').click();
+  }
+  await save('is');
+  await panel.getByText(/Current language: Icelandic/).waitFor();
+  await panel.getByRole('combobox',{name:'Apply to'}).selectOption({label:'Show 2020 (#9)'});
+  await panel.getByRole('option',{name:'Use TV default (is)'}).waitFor({state:'attached'});
+  await save('fr');
+  await panel.getByText(/Current language: French/).waitFor();
+  revision++;
+  await save('inherit');
+  await panel.getByText('Settings changed.').waitFor();
+  await button('Reload settings').click();
+  await panel.getByText(/Current language: French/).waitFor();
+  await save('inherit');
+  await panel.getByText(/Current language: Icelandic/).waitFor();
+  assert.deepEqual(writes,[[null,{language:'is',revision:1}],[9,{language:'fr',revision:2}],
+    [9,{language:'inherit',revision:3}],[9,{language:'inherit',revision:4}]]);
+  assert.deepEqual(errors,[]);
+} finally {await browser.close();}
+
+// Exercise the same controls against the isolated native API. The calendar
+// fixture has both domains and colliding IDs. No external metadata is needed.
+if (process.env.UI_FIXTURE_JSON) {
+  const fixture=JSON.parse(process.env.UI_FIXTURE_JSON);
+  assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
+  const live=await launchChromium();
+  try {
+    const page=await live.newPage();
+    page.setDefaultTimeout(20000);
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    const seed=await page.request.post(origin+'/api/fixture/calendar-seed');
+    assert.equal(seed.status(),200);
+    const api=async path=>{
+      const response=await page.request.get(origin+'/api/v1/'+path);
+      assert.equal(response.status(),200);
+      return response.json();
+    };
+    await page.goto(origin+'/#/settings/metadatasource');
+    const language=page.getByRole('combobox',{name:'Metadata language'});
+    const save=page.getByRole('button',{name:'Save language'});
+    await language.selectOption('is');
+    await save.click();
+    await page.getByText(/Current language: Icelandic/).waitFor();
+    const list=await api('tv/series');
+    const id=list.items[0].id;
+    await page.getByRole('combobox',{name:'Apply to'}).selectOption({index:1});
+    await page.getByRole('option',{name:'Use TV default (is)'}).waitFor({state:'attached'});
+    await language.selectOption('fr');
+    await save.click();
+    await page.getByText(/Current language: French/).waitFor();
+    assert.equal((await api('tv/metadata-source/'+id)).effective_language,'fr');
+    assert.equal((await api('tv/metadata-source')).effective_language,'is');
+    await page.goto(origin+'/#/settings/ui');
+    await page.getByLabel('Movie certification country').selectOption('gb');
+    await page.getByLabel('Show high-contrast Calendar labels for movies').check();
+    await page.getByRole('button',{name:'Save UI settings'}).click();
+    await page.getByText('Library preferences saved.').waitFor();
+    const prefs=await api('config/ui');
+    assert.equal(prefs.certification_country,'gb');
+    assert.deepEqual(prefs.color_impaired_domains,['movies']);
+    await page.goto(origin+'/#/calendar');
+    for (const reload of [false,true]) {
+      if(reload)await page.reload();
+      await page.locator('li.entry.movies.enhanced .status span:not(.sr-only):not([aria-hidden])').first().waitFor();
+      await page.locator('li.entry.tv').first().waitFor();
+      assert.equal(await page.locator('li.entry.tv.enhanced').count(),0);
+    }
+    await page.goto(origin+'/#/settings/ui');
+    await page.getByLabel('Show high-contrast Calendar labels for movies').uncheck();
+    await page.getByLabel('Show high-contrast Calendar labels for TV').check();
+    await page.getByRole('button',{name:'Save UI settings'}).click();
+    await page.getByText('Library preferences saved.').waitFor();
+    assert.deepEqual((await api('config/ui')).color_impaired_domains,['tv']);
+    await page.goto(origin+'/#/calendar');
+    await page.locator('li.entry.tv.enhanced .status span:not(.sr-only):not([aria-hidden])').first().waitFor();
+    await page.locator('li.entry.movies').first().waitFor();
+    assert.equal(await page.locator('li.entry.movies.enhanced').count(),0);
+    assert.deepEqual(errors,[]);
+    console.log('TV language, movie country and scoped Calendar settings verified with library fixture.');
+  } finally {await live.close();}
+}
