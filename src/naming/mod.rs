@@ -584,6 +584,24 @@ pub(crate) async fn movie_config(
         .map(|v| v.0)
         .map_err(|e| e.status)
 }
+pub(crate) async fn save_tv_config(
+    db: Arc<Database>,
+    input: TvNamingUpdate,
+) -> std::result::Result<(), StatusCode> {
+    put_tv(State(Context { db }), Ok(Json(input)))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.status)
+}
+pub(crate) async fn save_movie_config(
+    db: Arc<Database>,
+    input: MovieNamingUpdate,
+) -> std::result::Result<(), StatusCode> {
+    put_movies(State(Context { db }), Ok(Json(input)))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.status)
+}
 pub(crate) async fn tv_samples(
     db: Arc<Database>,
     query: TvNamingExamplesQuery,

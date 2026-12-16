@@ -1,0 +1,291 @@
+//! Sparse V3 edits preserve omitted native fields. Composite writes use one write
+//! transaction. No wire value can select a different media scope or authorize cleanup.
+use super::*;
+use crate::{
+    completed_download_handling as cdh, import_policy, naming as native, recycle_bin,
+    revision_policy,
+};
+use libsql::{Connection, params};
+use serde::de::DeserializeOwned;
+type Fields = serde_json::Map<String, Value>;
+
+fn field<T: DeserializeOwned>(values: &mut Fields, name: &str, current: T) -> Result<T> {
+    match values.remove(name) {
+        None => Ok(current),
+        Some(value) => serde_json::from_value(value).map_err(|_| invalid()),
+    }
+}
+fn unchanged<T: DeserializeOwned + PartialEq + Clone>(
+    values: &mut Fields,
+    key: &str,
+    current: T,
+) -> Result<()> {
+    if field(values, key, current.clone())? != current {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn complete(values: &Fields) -> Result<()> {
+    if values.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+fn native_error(error: impl IntoResponse) -> Failure {
+    Failure(error.into_response().status())
+}
+
+pub(super) async fn update(
+    State(app): State<Application>,
+    Extension(section): Extension<Section>,
+    Path(raw): Path<String>,
+    query: RawQuery,
+    body: std::result::Result<Json<Fields>, JsonRejection>,
+) -> Result {
+    no_arguments(query)?;
+    if parse_id(&raw)? != 1 {
+        return Err(missing());
+    }
+    let Json(mut values) = body.map_err(|e| Failure(e.status()))?;
+    unchanged(&mut values, "id", 1i32)?;
+    if values.is_empty() {
+        return Err(invalid());
+    }
+    match section {
+        Section::Naming => {
+            save_naming(&app, values).await?;
+            return naming::settings(State(app), None, RawQuery(None)).await;
+        }
+        _ => {
+            let c = app.db.connect().await?;
+            let tx = c
+                .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+                .await?;
+            let result = apply(&tx, &app, section, &mut values)
+                .await
+                .and_then(|()| complete(&values));
+            if let Err(error) = result {
+                tx.rollback().await?;
+                return Err(error);
+            }
+            tx.commit().await?;
+        }
+    }
+    settings(State(app), Extension(section), None, RawQuery(None)).await
+}
+
+async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fields) -> Result<()> {
+    let domain = app.domain;
+    match section {
+        Section::Downloads | Section::Media => {
+            let old = import_policy::read(c, domain).await.map_err(native_error)?;
+            let mut policy = import_policy::Update {
+                revision: old.revision,
+                download_client_working_folders: old.download_client_working_folders.clone(),
+                skip_free_space_check_when_importing: old.skip_free_space_check_when_importing,
+                minimum_free_space_mib: old.minimum_free_space_mib,
+            };
+            if matches!(section, Section::Downloads) {
+                policy.download_client_working_folders = field(
+                    v,
+                    "downloadClientWorkingFolders",
+                    policy.download_client_working_folders,
+                )?;
+                if v.contains_key("enableCompletedDownloadHandling") {
+                    let current = cdh::read(c, domain).await.map_err(native_error)?;
+                    let enabled = field(v, "enableCompletedDownloadHandling", current.enabled)?;
+                    cdh::set(c, domain, enabled, true, current.revision, true)
+                        .await
+                        .map_err(native_error)?;
+                }
+            } else {
+                policy.skip_free_space_check_when_importing = field(
+                    v,
+                    "skipFreeSpaceCheckWhenImporting",
+                    policy.skip_free_space_check_when_importing,
+                )?;
+                policy.minimum_free_space_mib = field(
+                    v,
+                    "minimumFreeSpaceWhenImporting",
+                    policy.minimum_free_space_mib,
+                )?;
+                if let Some(mode) = v.remove("downloadPropersAndRepacks") {
+                    use revision_policy::Mode;
+                    let mode = match mode.as_str() {
+                        Some("preferAndUpgrade") => Mode::PreferAndUpgrade,
+                        Some("doNotUpgrade") => Mode::DoNotUpgrade,
+                        Some("doNotPrefer") => Mode::DoNotPrefer,
+                        _ => return Err(invalid()),
+                    };
+                    let current = revision_policy::read(c, domain)
+                        .await
+                        .map_err(native_error)?;
+                    revision_policy::set(c, domain, mode, current.revision, true)
+                        .await
+                        .map_err(native_error)?;
+                }
+                // Filesystem ownership and cleanup are configured in the native editor.
+                let bin = recycle_bin::read(c, domain).await.map_err(native_error)?;
+                unchanged(v, "recycleBin", bin.path)?;
+                unchanged(v, "recycleBinCleanupDays", bin.cleanup_days)?;
+            }
+            if policy.download_client_working_folders != old.download_client_working_folders
+                || policy.skip_free_space_check_when_importing
+                    != old.skip_free_space_check_when_importing
+                || policy.minimum_free_space_mib != old.minimum_free_space_mib
+            {
+                import_policy::set(c, domain, &policy, true)
+                    .await
+                    .map_err(native_error)?;
+            }
+        }
+        Section::Metadata if !app.is_tv() => {
+            let country = v.remove("certificationCountry").ok_or_else(invalid)?;
+            let value = country
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "au" | "br"
+                            | "ca"
+                            | "fr"
+                            | "de"
+                            | "gb"
+                            | "in"
+                            | "ie"
+                            | "it"
+                            | "nz"
+                            | "ro"
+                            | "es"
+                            | "us"
+                    )
+                })
+                .ok_or_else(invalid)?;
+            if c.execute(
+                "UPDATE movie_certification_settings SET country=? WHERE id=1",
+                [value],
+            )
+            .await?
+                != 1
+            {
+                return Err(unavailable());
+            }
+            crate::library::advance_ui_revision(c)
+                .await
+                .map_err(native_error)?;
+        }
+        Section::Usability => {
+            unchanged(v, "uiLanguage", 1i32)?;
+            let mode = v
+                .remove("enableColorImpairedMode")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(invalid)?;
+            if c.execute(
+                "UPDATE ui_accessibility_settings SET color_impaired=? WHERE media_type=?",
+                params![mode, app.media()],
+            )
+            .await?
+                != 1
+            {
+                return Err(unavailable());
+            }
+            crate::library::advance_ui_revision(c)
+                .await
+                .map_err(native_error)?;
+        }
+        Section::Indexers => {
+            // Only active schedules participate. Never bind, reactivate or replace a provider.
+            let minutes = v
+                .remove("rssSyncInterval")
+                .and_then(|n| n.as_i64())
+                .filter(|n| (0..=1440).contains(n))
+                .ok_or_else(invalid)?;
+            let seconds = minutes * 60;
+            let t = crate::commands::now().map_err(|_| unavailable())?;
+            let changed=c.execute("UPDATE rss_schedules SET enabled=(?1>0),interval_seconds=CASE WHEN ?1=0 THEN interval_seconds ELSE ?1 END,next_run_at=CASE WHEN ?1=0 OR interval_seconds=?1 THEN next_run_at ELSE ?2+?1 END,revision=revision+1 WHERE media_type=?3 AND enabled=1",params![seconds,t,app.media()]).await?;
+            if changed == 0 && minutes > 0 {
+                return Err(Failure(StatusCode::CONFLICT));
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(())
+}
+
+async fn save_naming(app: &Application, mut values: Fields) -> Result<()> {
+    let v = &mut values;
+    if app.is_tv() {
+        let s = native::tv_config(app.db.clone()).await.map_err(Failure)?;
+        let colon = match v.remove("colonReplacementFormat") {
+            None => s.colon_replacement,
+            Some(n) => {
+                n.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|i| naming::COLON.get(i))
+                    .ok_or_else(invalid)?
+                    .0
+            }
+        };
+        let update = native::TvNamingUpdate {
+            revision: s.revision,
+            rename_enabled: field(v, "renameEpisodes", s.rename_enabled)?,
+            replace_illegal_characters: field(
+                v,
+                "replaceIllegalCharacters",
+                s.replace_illegal_characters,
+            )?,
+            colon_replacement: colon,
+            custom_colon_replacement: field(
+                v,
+                "customColonReplacementFormat",
+                s.custom_colon_replacement,
+            )?,
+            standard_episode_format: field(v, "standardEpisodeFormat", s.standard_episode_format)?,
+            daily_episode_format: field(v, "dailyEpisodeFormat", s.daily_episode_format)?,
+            anime_episode_format: field(v, "animeEpisodeFormat", s.anime_episode_format)?,
+            series_folder_format: field(v, "seriesFolderFormat", s.series_folder_format)?,
+            season_folder_format: field(v, "seasonFolderFormat", s.season_folder_format)?,
+            specials_folder_format: field(v, "specialsFolderFormat", s.specials_folder_format)?,
+            multi_episode_style: field(v, "multiEpisodeStyle", s.multi_episode_style)?,
+        };
+        complete(v)?;
+        native::save_tv_config(app.db.clone(), update)
+            .await
+            .map_err(Failure)
+    } else {
+        let s = native::movie_config(app.db.clone())
+            .await
+            .map_err(Failure)?;
+        let colon = match v.remove("colonReplacementFormat") {
+            None if s.colon_replacement != native::ColonReplacement::Custom => s.colon_replacement,
+            Some(name) => {
+                naming::COLON
+                    .iter()
+                    .find(|(colon, label)| {
+                        *colon != native::ColonReplacement::Custom && Some(*label) == name.as_str()
+                    })
+                    .ok_or_else(invalid)?
+                    .0
+            }
+            _ => return Err(invalid()),
+        };
+        let update = native::MovieNamingUpdate {
+            revision: s.revision,
+            rename_enabled: field(v, "renameMovies", s.rename_enabled)?,
+            replace_illegal_characters: field(
+                v,
+                "replaceIllegalCharacters",
+                s.replace_illegal_characters,
+            )?,
+            colon_replacement: colon,
+            custom_colon_replacement: s.custom_colon_replacement,
+            standard_movie_format: field(v, "standardMovieFormat", s.standard_movie_format)?,
+            movie_folder_format: field(v, "movieFolderFormat", s.movie_folder_format)?,
+        };
+        complete(v)?;
+        native::save_movie_config(app.db.clone(), update)
+            .await
+            .map_err(Failure)
+    }
+}
