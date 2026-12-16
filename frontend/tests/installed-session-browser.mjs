@@ -37,12 +37,13 @@ function inspect(text) {
   if ([key, password, replacement, token, recoveryToken, ...clientKeys.values()].some(value => value && text.includes(value))) leaked = true;
 }
 
-async function withServer(run) {
+async function withServer(run, basic = false) {
   phase = 'start installed loopback listener';
   const child = spawn(executable, [], {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       HOME: root, TMPDIR: root, PATH: process.env.PATH,
+      ...(basic ? { HRRDARR_BASIC_LOGIN: 'true' } : {}),
       HRRDARR_PROVIDER_KEY: key, HRRDARR_DATABASE_PATH: database, HRRDARR_BIND: '127.0.0.1:0',
     },
   });
@@ -167,6 +168,15 @@ async function check(origin, operation) {
   phase = recovering ? 'sign in with the recovered account' : 'sign in';
   await field('Username').fill(recovering ? 'recovered' : 'owner');
   await field('Password').fill(recovering ? replacement : password);
+  // Check the header exchange once after restart and forms again after recovery.
+  const basic = field('Use HTTP Basic for sign-in');
+  assert.equal(await button('Sign in with OpenID Connect').count(), 0);
+  if (!firstRun && !recovering) {
+    assert.equal(await basic.isChecked(), false);
+    await basic.check();
+  } else {
+    assert.equal(await basic.count(), 0);
+  }
   await button('Sign in').click();
   await button('Sign out').waitFor();
   const library = page.getByLabel('Starting library');
@@ -264,7 +274,7 @@ try {
   browser = await launchChromium();
   context = await browser.newContext({ serviceWorkers: 'block' });
   await withServer(origin => check(origin, 'setup'));
-  await withServer(origin => check(origin, 'restart'));
+  await withServer(origin => check(origin, 'restart'), true);
   await issueRecovery();
   await withServer(origin => check(origin, 'recover'));
   phase = 'check page errors, request origins and credential redaction';

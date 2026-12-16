@@ -136,7 +136,62 @@ try {
   assert.equal(calls[0],'/api/v1/config/ui');
   assert.ok(calls.every(path=>!path.startsWith('/api/v1/auth/')));
   assert.deepEqual(errors,[]);
-  console.log('Installed setup, reload, sign-out, sign-in, expiry and unmarked startup passed.');
+  await checkOidc();
+  console.log('Installed setup, reload, sign-out, sign-in, expiry, offline OIDC and unmarked startup passed.');
 } finally {
   await browser.close();
+}
+
+// Intercept every request, including both navigation steps. This checks the
+// installed UI's tab handoff without contacting a provider or a live account.
+async function checkOidc() {
+  const library = 'https://library.test';
+  const authorize = 'https://issuer.test/authorize';
+  const proof = 'fixture-tab-proof';
+  const page = await browser.newPage({viewport:{width:375,height:790},serviceWorkers:'block'});
+  page.setDefaultTimeout(8_000);
+  let starts = 0, completed = false, resumed = false, leaked = false;
+  await page.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname;
+    const tabProof = request.headers()['x-csrf-token'];
+    if (url.href.includes(proof) || (url.origin !== library && tabProof)) leaked = true;
+    if (url.href === authorize) {
+      return route.fulfill({contentType:'text/html',body:`<a href="${library}/api/v1/auth/oidc/callback">Return to library</a>`});
+    }
+    if (url.origin !== library) return route.abort();
+    if (path === '/') {
+      return route.fulfill({contentType:'text/html',body:html.replace('<head>', '<head><meta name="hrrdarr-auth" content="required">')});
+    }
+    if (/^\/assets\/[\w.-]+\.(css|js)$/.test(path)) {
+      return route.fulfill({body:await readFile(new URL(path.slice(1),root)),contentType:path.endsWith('.css')?'text/css':'text/javascript'});
+    }
+    if (path === '/api/v1/auth/status') {
+      resumed = completed && tabProof === proof;
+      return route.fulfill({json:{configured:true, authenticated:resumed, oidc:true, basic:false,
+        username:resumed ? 'fixture' : null, csrf_token:resumed ? proof : null}});
+    }
+    if (path === '/api/v1/auth/oidc' && request.method() === 'POST' && request.headers().origin === library) {
+      if (++starts === 1) return route.fulfill({status:503,json:{}});
+      return route.fulfill({json:{authorization_url:authorize, csrf_token:proof}});
+    }
+    if (path === '/api/v1/auth/oidc/callback') {
+      completed = true;
+      return route.fulfill({status:303,headers:{location:library + '/'}});
+    }
+    if (path === '/api/v1/config/ui') {
+      const view = {layout:'table',limit:25,sort:'title',descending:false,filters:[]};
+      return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:view,movies:view}}});
+    }
+    return route.fulfill({json:{items:[],total:0,limit:25,offset:0}});
+  });
+  await page.goto(library);
+  const signIn = page.getByRole('button', {name:'Sign in with OpenID Connect'});
+  await signIn.click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await page.getByRole('button',{name:'Sign in',exact:true}).isEnabled(),true);
+  await signIn.click();
+  await page.getByRole('link',{name:'Return to library'}).click();
+  await page.getByRole('button',{name:'Sign out'}).waitFor();
+  assert.ok(resumed && !leaked && starts === 2);
+  await page.close();
 }

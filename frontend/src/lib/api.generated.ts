@@ -22,7 +22,7 @@ export type AuthLogin = { username: string, password: string, };
 
 export type AuthSetup = { setup_token: string, username: string, password: string, };
 
-export type AuthStatus = { configured: boolean, authenticated: boolean, username: string | null, csrf_token: string | null, };
+export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, authenticated: boolean, username: string | null, csrf_token: string | null, };
 
 export type AutoTag = { id: number, media_type: MediaDomain, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecification>, };
 
@@ -973,6 +973,8 @@ add_paused?: boolean, tags?: Array<number>, };
 export type NzbgetTest = { nzbget_version: string, domains: Array<MediaDomain>, warnings: Array<NzbgetTestWarning>, };
 
 export type NzbgetTestWarning = "testing_version" | "short_history_retention";
+
+export type OidcStart = { authorization_url: string, csrf_token: string, };
 
 export type Operation = { id: string, target: MediaTarget, status: string, message: string, error_code: string | null, path_failure_code: string | null, recovery_required: boolean, };
 

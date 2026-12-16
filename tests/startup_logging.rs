@@ -187,6 +187,17 @@ fn invalid_environment_values_have_safe_phase_diagnostics() {
             "https://sentinel-invalid-host",
             "host_configuration",
         ),
+        // Misconfigured optional login methods must fail before any database work.
+        (
+            "HRRDARR_BASIC_LOGIN",
+            "sentinel-invalid",
+            "host_configuration",
+        ),
+        (
+            "HRRDARR_OIDC_CLIENT_SECRET",
+            "sentinel-incomplete",
+            "host_configuration",
+        ),
         (
             "HRRDARR_DATABASE_PATH",
             "sentinel-missing-directory/db",

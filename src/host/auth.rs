@@ -7,7 +7,7 @@ use axum::{
     extract::{DefaultBodyLimit, OriginalUri, Request, State},
     http::{
         HeaderMap, StatusCode,
-        header::{AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE},
+        header::{AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE, WWW_AUTHENTICATE},
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -28,18 +28,58 @@ use tokio::sync::{Mutex, RwLock, Semaphore};
 use ts_rs::TS;
 use uuid::Uuid;
 
+mod oidc;
+
+#[derive(Clone, Default)]
+pub(super) struct SignIn {
+    pub(super) basic: bool,
+    oidc: Option<oidc::Config>,
+}
+
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignIn")
+            .field("basic", &self.basic)
+            .field("oidc", &self.oidc.is_some())
+            .finish()
+    }
+}
+
+impl SignIn {
+    pub(super) fn from_env() -> Result<Self, &'static str> {
+        let basic = match super::environment_value("HRRDARR_BASIC_LOGIN")?.as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            _ => return Err("invalid_basic_login_configuration"),
+        };
+        Ok(Self {
+            basic,
+            oidc: oidc::Config::from_env()?,
+        })
+    }
+}
+
 const SESSION_SECONDS: u64 = 8 * 3600;
 const MAX_SESSIONS: usize = 32;
+const USERNAME_LIMIT: usize = 64;
 const PASSWORD_LIMIT: usize = 256;
 const COOKIE_NAME: &str = "hrrdarr_session";
 
 #[derive(Serialize, TS)]
 pub struct AuthStatus {
+    basic: bool,
+    oidc: bool,
     configured: bool,
     authenticated: bool,
     username: Option<String>,
     csrf_token: Option<String>,
 }
+#[derive(Serialize, TS)]
+pub struct OidcStart {
+    authorization_url: String,
+    csrf_token: String,
+}
+
 #[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct AuthSetup {
@@ -61,9 +101,11 @@ struct Session {
     expires: Instant,
 }
 struct Service {
+    basic: bool,
+    oidc: Option<oidc::Provider>,
     db: Arc<Database>,
     sessions: Mutex<VecDeque<Session>>,
-    credentials: RwLock<()>,
+    credentials: RwLock<u64>,
     attempts: Mutex<VecDeque<Instant>>,
     hashing: Arc<Semaphore>,
 }
@@ -265,6 +307,15 @@ impl Auth {
         db: Arc<Database>,
         installed: bool,
     ) -> Result<Option<Self>, crate::db::Error> {
+        Self::initialize_with(db, installed, SignIn::default()).await
+    }
+
+    pub(super) async fn initialize_with(
+        db: Arc<Database>,
+        installed: bool,
+        options: SignIn,
+    ) -> Result<Option<Self>, crate::db::Error> {
+        let SignIn { basic, oidc } = options;
         let c = db.connect().await?;
         let row = c
             .query(
@@ -274,7 +325,7 @@ impl Auth {
             .await?
             .next()
             .await?;
-        if !identity_required(&db, installed || row.is_some()).await? {
+        if !identity_required(&db, installed || row.is_some() || basic || oidc.is_some()).await? {
             return Ok(None);
         }
         match row {
@@ -286,6 +337,8 @@ impl Auth {
             }
         }
         Ok(Some(Self(Arc::new(Service {
+            basic,
+            oidc: oidc.map(oidc::Provider::new),
             db,
             sessions: Mutex::default(),
             credentials: RwLock::default(),
@@ -299,6 +352,9 @@ impl Auth {
             .route("/api/v1/auth/setup", post(setup))
             .route("/api/v1/auth/reset", post(setup))
             .route("/api/v1/auth/login", post(login))
+            .route("/api/v1/auth/basic", post(basic))
+            .route("/api/v1/auth/oidc", post(oidc::start))
+            .route("/api/v1/auth/oidc/callback", get(oidc::callback))
             .route("/api/v1/auth/logout", post(logout))
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone());
@@ -316,18 +372,22 @@ impl Auth {
         .merge(routes)
         .layer(middleware::from_fn(no_store))
     }
+    fn allows_basic(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
+        self.0.basic
+            && (ctx.scheme == "https"
+                || (!proxied.0
+                    && ctx.forwarded_hops == 0
+                    && ctx
+                        .transport_peer
+                        .is_some_and(|addr| addr.ip().is_loopback())))
+    }
+
+    fn allows_oidc(&self, ctx: &EffectiveRequestContext) -> bool {
+        self.0.oidc.as_ref().is_some_and(|p| p.accepts(ctx))
+    }
+
     async fn identify(&self, headers: &HeaderMap, logout: bool) -> Option<AuthStatus> {
-        let mut values = headers
-            .get_all(COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|kv| kv.trim().split_once('='))
-            .filter_map(|(name, v)| (name == COOKIE_NAME).then_some(v));
-        let supplied = values.next()?;
-        if values.next().is_some() {
-            return None;
-        }
+        let supplied = unique_cookie(headers, COOKIE_NAME)?;
         let mut sessions = self.0.sessions.lock().await;
         sessions.retain(|s| s.expires > Instant::now());
         let i = sessions
@@ -342,6 +402,8 @@ impl Auth {
             return None;
         }
         let result = AuthStatus {
+            basic: self.0.basic,
+            oidc: self.0.oidc.is_some(),
             configured: true,
             authenticated: true,
             username: Some(s.name.clone()),
@@ -353,14 +415,25 @@ impl Auth {
         Some(result)
     }
     async fn issue(&self, name: String, ctx: &EffectiveRequestContext) -> Response {
+        self.issue_with_proof(name, ctx, token()).await
+    }
+
+    async fn issue_with_proof(
+        &self,
+        name: String,
+        ctx: &EffectiveRequestContext,
+        proof: String,
+    ) -> Response {
         let session = Session {
             token: token(),
-            csrf: token(),
+            csrf: proof,
             name: name.clone(),
             expires: Instant::now() + Duration::from_secs(SESSION_SECONDS),
         };
         let cookie = cookie(ctx, &session.token, SESSION_SECONDS);
         let response = AuthStatus {
+            basic: self.0.basic,
+            oidc: self.0.oidc.is_some(),
             configured: true,
             authenticated: true,
             username: Some(name),
@@ -386,6 +459,20 @@ impl Auth {
             .try_acquire_owned()
             .map_err(|_| limited())
     }
+}
+fn unique_cookie<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
+    let mut values = headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .filter_map(|(name, v)| (name == key).then_some(v));
+    let supplied = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    Some(supplied)
 }
 fn cookie(ctx: &EffectiveRequestContext, value: &str, seconds: u64) -> String {
     let secure = if ctx.scheme == "https" {
@@ -487,9 +574,13 @@ async fn require(
 }
 async fn status(
     State(auth): State<Auth>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    Extension(proxied): Extension<Forwarded>,
     headers: HeaderMap,
 ) -> Result<Json<AuthStatus>, Response> {
-    if let Some(session) = auth.identify(&headers, false).await {
+    if let Some(mut session) = auth.identify(&headers, false).await {
+        session.basic = auth.allows_basic(&ctx, proxied);
+        session.oidc = auth.allows_oidc(&ctx);
         return Ok(Json(session));
     }
     let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
@@ -504,6 +595,8 @@ async fn status(
         .await
         .map_err(|_| unavailable())?;
     Ok(Json(AuthStatus {
+        basic: auth.allows_basic(&ctx, proxied),
+        oidc: auth.allows_oidc(&ctx),
         configured: row.is_some(),
         authenticated: false,
         username: None,
@@ -528,7 +621,7 @@ async fn setup(
         return Err(forbidden());
     }
     if input.username.trim() != input.username
-        || !(1..=64).contains(&input.username.len())
+        || !(1..=USERNAME_LIMIT).contains(&input.username.len())
         || input.username.chars().any(char::is_control)
         || !(12..=PASSWORD_LIMIT).contains(&input.password.len())
     {
@@ -582,7 +675,7 @@ async fn setup(
         .local_path()
         .ok_or_else(unavailable)?
         .with_added_extension(if reset { "reset" } else { "setup" });
-    let _write = auth.0.credentials.write().await;
+    let mut generation = auth.0.credentials.write().await;
     if reset {
         // Restoring an older backup must not resurrect a spent recovery token.
         let check_path=path.clone();
@@ -590,7 +683,11 @@ async fn setup(
         if published.as_ref()!=Some(&expected) || !recover_account(&c,&expected,&input.username,&hash).await.map_err(|_|unavailable())? {
             return Err(forbidden());
         }
+        *generation += 1;
         auth.0.sessions.lock().await.clear();
+        if let Some(provider) = &auth.0.oidc {
+            provider.clear().await;
+        }
     } else if c.execute(
         "UPDATE administrator SET setup_digest=NULL,username=?,password_hash=? WHERE singleton=1 AND setup_digest=?",
         params![input.username.clone(),hash,expected.clone()],
@@ -613,6 +710,58 @@ async fn setup(
 }
 #[derive(Clone, Copy)]
 pub(super) struct Forwarded(pub bool);
+
+// Basic is exchanged once for a normal session. Browser-cached credentials
+// must never authorize a mutation or substitute for an application key.
+async fn basic(
+    State(auth): State<Auth>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    Extension(proxied): Extension<Forwarded>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    if !headers.contains_key(ORIGIN)
+        || credentials::key_present(&headers)
+        || !auth.allows_basic(&ctx, proxied)
+    {
+        return Err(forbidden());
+    }
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let Some(value) = values.next() else {
+        let mut response = denied();
+        response.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            axum::http::HeaderValue::from_static(r#"Basic realm="hrrdarr", charset="UTF-8""#),
+        );
+        return Err(response);
+    };
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (scheme, payload) = value
+        .to_str()
+        .ok()
+        .and_then(|v| v.split_once(' '))
+        .ok_or_else(denied)?;
+    if values.next().is_some()
+        || !scheme.eq_ignore_ascii_case("Basic")
+        || payload.len() > (USERNAME_LIMIT + 1 + PASSWORD_LIMIT).div_ceil(3) * 4
+    {
+        return Err(denied());
+    }
+    let decoded = STANDARD.decode(payload).map_err(|_| denied())?;
+    let (name, password) = std::str::from_utf8(&decoded)
+        .ok()
+        .and_then(|v| v.split_once(':'))
+        .ok_or_else(denied)?;
+    login(
+        State(auth),
+        Extension(ctx),
+        headers,
+        Json(AuthLogin {
+            username: name.into(),
+            password: password.into(),
+        }),
+    )
+    .await
+}
 
 async fn login(
     State(auth): State<Auth>,
@@ -646,6 +795,7 @@ async fn login(
 }
 async fn logout(
     State(auth): State<Auth>,
+    Extension(proxied): Extension<Forwarded>,
     Extension(ctx): Extension<EffectiveRequestContext>,
     headers: HeaderMap,
 ) -> Response {
@@ -658,6 +808,8 @@ async fn logout(
     (
         [(SET_COOKIE, cookie(&ctx, "", 0))],
         Json(AuthStatus {
+            basic: auth.allows_basic(&ctx, proxied),
+            oidc: auth.allows_oidc(&ctx),
             configured: true,
             authenticated: false,
             username: None,

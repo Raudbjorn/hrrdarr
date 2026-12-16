@@ -44,7 +44,7 @@ and what it does not claim.
   views are listed in [docs/frontend-routes.md](docs/frontend-routes.md).
 
 Many areas are partial or missing: for example metadata consumers (NFO/artwork files),
-external sign-in, logs, updates and system status, several download-client and
+external sign-in compatibility, logs, updates and system status, several download-client and
 notification providers, movie discovery, advanced TV numbering and season packs, and
 deeper failed-download handling. Each gap is a row in the
 [ledger](docs/parity-ledger.md), linked to an issue where one exists.
@@ -134,6 +134,11 @@ private. See [host configuration](docs/host-api.md).
    session ends during a save, sign in and check the saved state before trying again.
    Keep the tab open. The app keeps a second session proof in origin-specific tab
    storage. A new tab or a reload with tab storage disabled can require sign-in again.
+
+[HTTP Basic](docs/host-api.md#http-basic-sign-in) and
+[OpenID Connect](docs/host-api.md#openid-connect-sign-in) are optional ways to
+sign in to this same account. Both are off by default. If you use OpenID Connect,
+review the configured external identity separately when you reset the account.
 
 The account and library preferences persist in the database. Removing the web bundle
 does not clear the account. A fresh API-only development database has no administrator
