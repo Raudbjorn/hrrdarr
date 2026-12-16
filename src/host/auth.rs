@@ -381,18 +381,24 @@ impl Auth {
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone());
         use crate::api::MediaDomain;
-        app.nest(
-            "/sonarr",
-            crate::v3::router(self.0.db.clone(), MediaDomain::Tv),
-        )
-        .nest(
-            "/radarr",
-            crate::v3::router(self.0.db.clone(), MediaDomain::Movies),
-        )
-        .merge(credentials::router(self.clone()))
-        .route_layer(middleware::from_fn_with_state(self.clone(), require))
-        .merge(routes)
-        .layer(middleware::from_fn(no_store))
+        app.route("/api/v1/system/restart", post(crate::lifecycle::restart))
+            .route("/api/v1/system/shutdown", post(crate::lifecycle::shutdown))
+            .route(
+                "/api/v1/system/restart/available",
+                get(crate::lifecycle::restart_available),
+            )
+            .nest(
+                "/sonarr",
+                crate::v3::router(self.0.db.clone(), MediaDomain::Tv),
+            )
+            .nest(
+                "/radarr",
+                crate::v3::router(self.0.db.clone(), MediaDomain::Movies),
+            )
+            .merge(credentials::router(self.clone()))
+            .route_layer(middleware::from_fn_with_state(self.clone(), require))
+            .merge(routes)
+            .layer(middleware::from_fn(no_store))
     }
     fn allows_basic(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
         self.0.basic

@@ -3,11 +3,12 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 
-export async function withInstalledServer({ root, executable, database, key, inspect, metadata }, run) {
-  const child = spawn(executable, [], {
+export async function withInstalledServer({ root, executable, database, key, inspect, metadata, basic = false, supervised = false }, run) {
+  const child = spawn(executable, supervised ? ['--supervise'] : [], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
+      ...(basic ? { HRRDARR_BASIC_LOGIN: 'true' } : {}),
       ...(metadata ? { HRRDARR_TEST_METADATA_ORIGIN: metadata } : {}),
       HOME: root,
       TMPDIR: root,
@@ -33,7 +34,9 @@ export async function withInstalledServer({ root, executable, database, key, ins
   }
   child.stdout.on('data', capture);
   child.stderr.on('data', capture);
-  const timeout = setTimeout(() => child.kill('SIGKILL'), 30_000);
+  let timeout = setTimeout(() => child.kill('SIGKILL'), 30_000);
+  let generation = 0;
+  let stopped = false;
   try {
     for await (const line of lines) {
       if (line === 'event=metadata_fixture_enabled') localCatalog = true;
@@ -43,7 +46,13 @@ export async function withInstalledServer({ root, executable, database, key, ins
         // Older builds silently ignore fixture configuration. Never let the
         // first catalogue query escape to a production metadata service.
         if (metadata && !localCatalog) throw Error('Missing local metadata support');
-        await run(match[1]);
+        await run(match[1], generation++);
+        if (supervised) {
+          timeout = setTimeout(() => child.kill('SIGKILL'), 30_000);
+          if (generation === 1) continue;
+          if (await exited !== 0) throw Error('Supervised shutdown failed');
+          stopped = true;
+        }
         return;
       }
     }
@@ -51,7 +60,7 @@ export async function withInstalledServer({ root, executable, database, key, ins
   } finally {
     clearTimeout(timeout);
     lines.close();
-    child.kill('SIGTERM');
+    if (!stopped) child.kill('SIGTERM');
     const force = setTimeout(() => child.kill('SIGKILL'), 8_000);
     try {
       await exited;

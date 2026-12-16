@@ -26,9 +26,22 @@ impl Drop for Owner {
 /// Dropping aborts the task; shutdown also waits until its DB ownership and HTTP operation drop.
 /// A cancelled in-flight read remains durable and is recovered at the next start.
 pub struct Runtime {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
 impl Runtime {
+    /// Stop new ticks and let this iteration settle before releasing the database.
+    pub async fn drain(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take()
+            && task.await.is_err()
+        {
+            eprintln!("event=command_drain_failed");
+        }
+    }
+
     pub async fn shutdown(mut self) {
         if let Some(task) = self.task.take() {
             task.abort();
@@ -60,6 +73,7 @@ pub async fn start_with_metadata(
     metadata: Arc<crate::metadata::MetadataClient>,
 ) -> Result<Runtime> {
     let owner = acquire(&db, &client).await?;
+    let (stop, mut stopping) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let _owner = owner;
         // ponytail: one worker per locally owned DB; add weighted concurrency only with real jobs needing it.
@@ -71,7 +85,11 @@ pub async fn start_with_metadata(
         let housekeeping_policy = housekeeping::Policy::default();
         let mut renames = rename::FollowUp::default();
         loop {
-            tick.tick().await;
+            tokio::select! {
+                biased;
+                _=&mut stopping=>break,
+                _=tick.tick()=>{}
+            }
             if let (Some(schedule), Ok(timestamp)) = (housekeeping.as_mut(), now()) {
                 housekeeping::tick(&db, schedule, &housekeeping_policy, timestamp).await;
             }
@@ -79,7 +97,10 @@ pub async fn start_with_metadata(
             let _ = iteration(&db, &client, &metadata, &mut renames).await;
         }
     });
-    Ok(Runtime { task: Some(task) })
+    Ok(Runtime {
+        task: Some(task),
+        stop: Some(stop),
+    })
 }
 
 /// Test seam: the background worker's ownership, startup recovery and iteration without its

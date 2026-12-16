@@ -1411,3 +1411,59 @@ async fn process_ownership_rejects_competitor_and_recovers_killed_reads_in_both_
         stop(upstream).await;
     }
 }
+
+#[tokio::test]
+async fn graceful_stop_settles_the_active_movie_read_and_leaves_tv_for_the_next_worker() {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let peer = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(peer.clone()),
+    )
+    .await;
+    let (app, client) = providers::router_with_refresh(db.clone(), None);
+    let (base, server) = serve(app.merge(commands::router(db.clone()))).await;
+    let scope = |category| json!({"category":category,"imported_category":null,"recent_priority":0,"older_priority":1});
+    let (code, provider) = request(&base, "POST", "/api/v1/providers", json!({
+        "name":"shared", "enabled":true, "priority":1,
+        "settings":{"implementation":"qbittorrent","endpoint":endpoint, "tv":scope("tv"),"movies":scope("movies")},
+        "credentials":null
+    })).await;
+    assert_eq!(code, 201, "{provider}");
+    suppress_observation(&base, &provider).await;
+
+    peer.mode.store(2, Ordering::SeqCst);
+    let movie = submit_high(&base, &provider, "movies").await;
+    let tv = submit(&base, &provider, "tv").await;
+    let worker = commands::start(db.clone(), client.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), peer.started.notified())
+        .await
+        .unwrap();
+
+    // Drain must wait for this exact read, then release ownership without
+    // admitting another tick. A dropped worker would recover it as a retry.
+    let mut drain = Box::pin(worker.drain());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut drain)
+            .await
+            .is_err()
+    );
+    peer.mode.store(0, Ordering::SeqCst);
+    peer.release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(12), drain)
+        .await
+        .unwrap();
+    let done = until(&base, movie["id"].as_str().unwrap(), "succeeded").await;
+    assert_eq!(done["attempts"], 1);
+    let pending = until(&base, tv["id"].as_str().unwrap(), "queued").await;
+    assert_eq!(pending["attempts"], 0);
+
+    let replacement = commands::start(db, client).await.unwrap();
+    let done = until(&base, tv["id"].as_str().unwrap(), "succeeded").await;
+    assert_eq!(done["attempts"], 1);
+    replacement.drain().await;
+    stop(server).await;
+    stop(upstream).await;
+}

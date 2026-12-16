@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get},
+    routing::{delete, get, post},
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -134,6 +134,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         MediaDomain::Tv => ("/api/v3/series/{id}", "/api/v3/series/editor"),
         MediaDomain::Movies => ("/api/v3/movie/{id}", "/api/v3/movie/editor"),
     };
+    const RESTART: &str = "/api/v3/system/restart";
+    const SHUTDOWN: &str = "/api/v3/system/shutdown";
     let paths = Arc::new(
         routes
             .iter()
@@ -145,6 +147,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             .chain([
                 ("DELETE", one),
                 ("DELETE", many),
+                ("POST", RESTART),
+                ("POST", SHUTDOWN),
                 ("POST", "/api/v3/customfilter"),
                 ("PUT", "/api/v3/customfilter/{id}"),
                 ("DELETE", "/api/v3/customfilter/{id}"),
@@ -152,6 +156,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             .collect(),
     );
     let mut app = Router::new()
+        .route(RESTART, post(crate::lifecycle::restart))
+        .route(SHUTDOWN, post(crate::lifecycle::shutdown))
         .route(one, delete(library::removal::one))
         .route(many, delete(library::removal::many));
     for (path, handler) in routes {

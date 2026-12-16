@@ -111,6 +111,29 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert!(routes.starts_with("digraph routes"));
     assert!(routes.contains(&format!("GET /{name}/api/v3/system/status")));
     assert!(routes.contains(&format!("POST /{name}/api/v3/customfilter")));
+    for action in ["restart", "shutdown"] {
+        let path = format!("/{name}/api/v3/system/{action}");
+        assert!(routes.contains(&format!("POST {path}")));
+        assert!(!routes.contains(&format!("GET {path}")));
+        // Direct router fixtures have no process control. Only an installed,
+        // authenticated host can provide it.
+        assert_eq!(
+            client
+                .post(format!("{api}/system/{action}"))
+                .send()
+                .await?
+                .status(),
+            503
+        );
+        assert_eq!(
+            client
+                .get(format!("{api}/system/{action}"))
+                .send()
+                .await?
+                .status(),
+            405
+        );
+    }
     filters(&client, &api, &other_api, tv).await?;
     assert!(!routes.contains(if tv { "/radarr/" } else { "/sonarr/" }));
     assert_eq!(
