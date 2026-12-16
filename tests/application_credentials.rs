@@ -21,6 +21,7 @@ impl Drop for Scratch {
     }
 }
 struct Fixture {
+    router: Router,
     task: tokio::task::JoinHandle<()>,
     db: Arc<Database>,
     origin: String,
@@ -66,6 +67,7 @@ impl Fixture {
             .apply_with_identity(app, bound, db.clone())
             .await
             .unwrap();
+        let router = protected.clone();
         let task = tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -80,6 +82,7 @@ impl Fixture {
             .build()
             .unwrap();
         Self {
+            router,
             task,
             db,
             origin: format!("http://{bound}"),
@@ -472,7 +475,71 @@ async fn local_reset_expires_consumes_once_and_revokes_other_access() {
     )
     .await
     .unwrap();
+    // A non-root owner can read the token but cannot unlink it in this directory.
+    // Recovery must leave both the pending request and the old account intact.
+    if !rustix::process::geteuid().is_root() {
+        let original = std::fs::metadata(&root.0).unwrap().permissions();
+        std::fs::set_permissions(&root.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = submit().send().await;
+        std::fs::set_permissions(&root.0, original).unwrap();
+        assert_eq!(refused.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(reset.exists());
+        assert_eq!(
+            server
+                .get(TARGETS[0].1)
+                .header("x-api-key", &key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+    // Hold an in-process write at JSON extraction. The unused app's revision stays
+    // unchanged, so only a current administrator can authorize the eventual write.
+    use tower_service::Service;
+    let (mut sender, body) = hyper::Body::channel();
+    let request = axum::http::Request::post("/api/v1/auth/keys/radarr/rotate")
+        .header("host", server.origin.strip_prefix("http://").unwrap())
+        .header(ORIGIN, &server.origin)
+        .header(COOKIE, &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .header("content-type", "application/json")
+        .extension(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            8000,
+        ))))
+        .body(axum::body::Body::from_stream(body))
+        .unwrap();
+    let pending = tokio::spawn(server.router.clone().call(request));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        sender.send_data("{".into()).await.unwrap();
+        sender
+            .send_data(r#""expected_revision":"#.into())
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(submit().send().await.unwrap().status(), 200);
+    sender.send_data("0}".into()).await.unwrap();
+    drop(sender);
+    assert_eq!(
+        pending.await.unwrap().unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let row = c
+        .query(
+            "SELECT key_digest IS NULL FROM application_credentials WHERE application='radarr'",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get::<i64>(0).unwrap(), 1);
     assert!(!reset.exists());
     assert_eq!(submit().send().await.unwrap().status(), 403);
     assert_eq!(

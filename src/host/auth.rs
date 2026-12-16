@@ -225,6 +225,25 @@ async fn write_token(path: PathBuf, secret: String) -> Result<(), crate::db::Err
     Ok(())
 }
 
+async fn retire_token(path: PathBuf, expected: String) -> Result<(), Response> {
+    tokio::task::spawn_blocking(move || {
+        if setup_digest(&path).map_err(|_| forbidden())? != Some(expected) {
+            return Err(forbidden());
+        }
+        let parent = path.parent().ok_or_else(unavailable)?;
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let dir = std::fs::File::open(dir).map_err(|_| unavailable())?;
+        std::fs::remove_file(path).map_err(|_| unavailable())?;
+        dir.sync_all().map_err(|_| unavailable())
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
 const RESET_SECONDS: i64 = 15 * 60;
 
 /// Only the offline operator command can issue a local reset. The database lock
@@ -367,7 +386,7 @@ impl Auth {
             "/radarr",
             crate::v3::router(self.0.db.clone(), MediaDomain::Movies),
         )
-        .merge(credentials::router(self.0.db.clone()))
+        .merge(credentials::router(self.clone()))
         .route_layer(middleware::from_fn_with_state(self.clone(), require))
         .merge(routes)
         .layer(middleware::from_fn(no_store))
@@ -446,6 +465,17 @@ impl Auth {
         sessions.push_back(session);
         ([(SET_COOKIE, cookie)], Json(response)).into_response()
     }
+    pub(super) fn database(&self) -> &Database {
+        &self.0.db
+    }
+
+    pub(super) async fn key_write(&self, headers: &HeaderMap) -> Result<impl Drop + '_, Response> {
+        // Recheck after body extraction and exclude account replacement through the write.
+        let guard = self.0.credentials.read().await;
+        self.identify(headers, false).await.ok_or_else(denied)?;
+        Ok(guard)
+    }
+
     async fn begin(&self) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
         let mut attempts = self.0.attempts.lock().await;
         attempts.retain(|when| when.elapsed() < Duration::from_secs(60));
@@ -677,32 +707,30 @@ async fn setup(
         .with_added_extension(if reset { "reset" } else { "setup" });
     let mut generation = auth.0.credentials.write().await;
     if reset {
-        // Restoring an older backup must not resurrect a spent recovery token.
-        let check_path=path.clone();
-        let published=tokio::task::spawn_blocking(move||setup_digest(&check_path)).await.map_err(|_|unavailable())?.map_err(|_|forbidden())?;
-        if published.as_ref()!=Some(&expected) || !recover_account(&c,&expected,&input.username,&hash).await.map_err(|_|unavailable())? {
+        // A restore can bring back the pending digest. Retire the file before committing.
+        retire_token(path, expected.clone()).await?;
+        // There must be no cancellation point between commit and session revocation.
+        let mut sessions = auth.0.sessions.lock().await;
+        if !recover_account(&c, &expected, &input.username, &hash)
+            .await
+            .map_err(|_| unavailable())?
+        {
             return Err(forbidden());
         }
         *generation += 1;
-        auth.0.sessions.lock().await.clear();
+        sessions.clear();
+        drop(sessions);
         if let Some(provider) = &auth.0.oidc {
             provider.clear().await;
         }
-    } else if c.execute(
-        "UPDATE administrator SET setup_digest=NULL,username=?,password_hash=? WHERE singleton=1 AND setup_digest=?",
-        params![input.username.clone(),hash,expected.clone()],
-    ).await.map_err(|_|unavailable())?!=1 {
-        return Err(forbidden());
-    }
-    {
-        let removed = tokio::task::spawn_blocking(move || -> io::Result<()> {
-            if setup_digest(&path)?.as_ref() != Some(&expected) {
-                return Err(io::Error::other("setup file changed"));
-            }
-            std::fs::remove_file(path)
-        })
-        .await;
-        if !matches!(removed, Ok(Ok(()))) {
+    } else {
+        if c.execute(
+            "UPDATE administrator SET setup_digest=NULL,username=?,password_hash=? WHERE singleton=1 AND setup_digest=?",
+            params![input.username.clone(),hash,expected.clone()],
+        ).await.map_err(|_|unavailable())?!=1 {
+            return Err(forbidden());
+        }
+        if retire_token(path, expected).await.is_err() {
             eprintln!("event=spent_setup_file_retained");
         }
     }

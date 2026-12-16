@@ -162,10 +162,12 @@ page, paste the file contents, and enter a new username and password. Completing
 the reset signs out all sessions and revokes all three application keys. Generate
 new keys for clients in General settings. The consumed token cannot be used again.
 
-An expired or interrupted request can leave a file behind. Stop the service,
-check the file belongs to this installation, move it into private storage, then
-issue a new request. The command refuses to overwrite an existing file. Never
-send recovery tokens in a URL or include them in support logs.
+Recovery requires write access to the data directory. It removes the token file
+before replacing the account. If interrupted, try signing in before requesting
+another token. An expired or interrupted request can leave a file behind.
+Stop the service, check the file belongs to this installation, move it into
+private storage, then issue a new request. The command refuses to overwrite an
+existing file. Never send recovery tokens in a URL or include them in support logs.
 
 #### Deployment variables
 
