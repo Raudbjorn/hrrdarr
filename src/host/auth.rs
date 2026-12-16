@@ -377,10 +377,7 @@ impl Auth {
         &self.0.db
     }
 
-    pub(super) async fn key_write(
-        &self,
-        headers: &HeaderMap,
-    ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Response> {
+    pub(super) async fn key_write(&self, headers: &HeaderMap) -> Result<impl Drop + '_, Response> {
         // Recheck after body extraction and exclude account replacement through the write.
         let guard = self.0.credentials.read().await;
         self.identify(headers, false).await.ok_or_else(denied)?;
