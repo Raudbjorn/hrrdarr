@@ -106,6 +106,13 @@ attempts; permanent failures (4xx, 401/403, redirect, invalid config, script fai
 `failed` at once. A process crash between send and bookkeeping re-sends after the lease expires.
 Custom scripts are never retried automatically (they may not be idempotent).
 
+Exhausting the fifth attempt on a transient network failure pauses new claims for that
+destination in the affected media domain for 128 minutes or the longer server retry interval.
+Other destinations remain eligible. Pending deliveries retain their attempts. A configuration
+edit or successful in-flight delivery clears the pause. Failed health events never initiate
+pauses. The scoped health check warns when some destinations are paused and reports an
+error when all eligible destinations are paused.
+
 A delivery that is several requests (ntfy topics, Pushbullet devices and channels, Emby/Jellyfin
 notify plus library update) records a 64-bit identity of each acknowledged request in `sent_parts`,
 so a retry sends only the requests that were not acknowledged. Requests can carry secrets, so the

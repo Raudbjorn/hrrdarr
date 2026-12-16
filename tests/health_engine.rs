@@ -27,15 +27,33 @@ async fn request(
     let text = r.text().await.unwrap();
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
+// TV now has 18 checks. Equal-value CDH saves also invalidate the second page.
+async fn tv_checks(client: &reqwest::Client, base: &str) -> Value {
+    let mut checks = Vec::new();
+    for offset in [0, 16] {
+        let (status, page) = request(
+            client,
+            base,
+            reqwest::Method::GET,
+            &format!("/api/v1/health?scope=tv&offset={offset}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+        checks.extend_from_slice(page["checks"].as_array().unwrap());
+    }
+    assert_eq!(checks.len(), 18);
+    Value::Array(checks)
+}
 async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
             let (status, v) =
                 request(client, base, reqwest::Method::GET, "/api/v1/health", None).await;
             assert_eq!(status, 200);
-            // Reasoning: 0127 adds five discovery checks which must also settle.
-            if v["summary"]["current"] == 34 {
-                // Reasoning: thirty-four checks span three pages; issue assertions cover both complete domains.
+            // Reasoning: 0129 adds four discovery checks which must also settle.
+            if v["summary"]["current"] == 38 {
+                // Reasoning: thirty-eight checks span three pages; issue assertions cover both complete domains.
                 let (_, second) = request(
                     client,
                     base,
@@ -93,7 +111,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
     assert_eq!(status, 200);
     // Reasoning: 0051 adds download_client_backoff per domain to the eighteen existing identities.
-    assert_eq!(fresh["summary"]["never_run"], 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+    assert_eq!(fresh["summary"]["never_run"], 38); // Reasoning: 0129 adds two outage checks per domain.
     let identities = |rows: &Value| {
         rows.as_array()
             .unwrap()
@@ -115,6 +133,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
                 "download_client_backoff",
                 "download_client_communication",
                 "download_client_root_folder",
+                "notification_status",
+                "import_list_status",
                 "jackett_all",
                 "import_list_root",
                 "indexer_download_client",
@@ -137,7 +157,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
             ("movies".to_owned(), "slack_url".to_owned()),
         ])
         .collect::<std::collections::BTreeSet<_>>();
-    // Reasoning: 0127 spans three API pages (16 + 16 + 2).
+    // Reasoning: 0129 spans three API pages (16 + 16 + 6).
     let (_, second_page) = request(
         &client,
         &base,
@@ -156,7 +176,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         None,
     )
     .await;
-    assert_eq!(third["checks"].as_array().unwrap().len(), 2);
+    assert_eq!(third["checks"].as_array().unwrap().len(), 6);
     let mut actual = identities(&fresh["checks"]);
     actual.extend(identities(&second_page["checks"]));
     actual.extend(identities(&third["checks"]));
@@ -230,8 +250,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         None,
     )
     .await;
-    // Reasoning: 0127 adds five identities; compare all thirty-four members exactly.
-    assert_eq!(detail["members"].as_array().unwrap().len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+    // Reasoning: 0129 adds four identities; compare all thirty-eight members exactly.
+    assert_eq!(detail["members"].as_array().unwrap().len(), 38); // Reasoning: 0129 adds two outage checks per domain.
     assert_eq!(identities(&detail["members"]), expected);
     let (_, filtered) = request(
         &client,
@@ -412,38 +432,12 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         .0,
         200
     );
-    let (_, pending) = request(
-        &client,
-        &base,
-        reqwest::Method::GET,
-        "/api/v1/health?scope=tv",
-        None,
-    )
-    .await;
-    // Reasoning: 0053 makes an equal-value CDH save invalidate exactly these two TV checks.
-    assert_eq!(pending["summary"]["stale"], 2);
-    // Evaluation can be pending/running while stale; compare the previously current generations.
-    let stale = Value::Array(
-        pending["checks"]
+    let generations = |checks: &Value| {
+        checks
             .as_array()
             .unwrap()
             .iter()
-            .filter(|row| row["observed_generation"] != row["generation"])
-            .cloned()
-            .collect(),
-    );
-    assert_eq!(
-        identities(&stale),
-        ["completed_download_handling", "remote_path_mapping"]
-            .into_iter()
-            .map(|key| ("tv".to_owned(), key.to_owned()))
-            .collect::<std::collections::BTreeSet<_>>()
-    );
-    let generations = |snapshot: &Value| {
-        snapshot["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
+            .filter(|row| row["identity"]["scope"] == "tv")
             .map(|row| {
                 (
                     row["identity"]["check_key"].as_str().unwrap().to_owned(),
@@ -452,7 +446,13 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };
-    let pending_generations = generations(&pending);
+    // The worker can clear stale observations between pages. Exactly two TV generations must advance.
+    let mut expected_generations = generations(&result["checks"]);
+    for key in ["completed_download_handling", "remote_path_mapping"] {
+        *expected_generations.get_mut(key).unwrap() += 1;
+    }
+    let pending_generations = generations(&tv_checks(&client, &base).await);
+    assert_eq!(pending_generations, expected_generations);
     assert_eq!(
         request(
             &client,
@@ -465,17 +465,11 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         .0,
         409
     );
-    let (_, unchanged) = request(
-        &client,
-        &base,
-        reqwest::Method::GET,
-        "/api/v1/health?scope=tv",
-        None,
-    )
-    .await;
-    // A rejected revision must not advance either invalidated check or any unrelated TV generation.
-    // Worker observations may settle concurrently, so compare generations rather than freshness.
-    assert_eq!(generations(&unchanged), pending_generations);
+    // A rejected revision must not advance any TV generation.
+    assert_eq!(
+        generations(&tv_checks(&client, &base).await),
+        pending_generations
+    );
     let healthy = wait_current(&client, &base).await;
     // Reasoning: the fixture has no indexer, so after the CDH warning is restored the remaining issues are the two
     // communication warnings plus each domain's none-enabled indexer_search Error (0048): 2 + 2 = 4. Intent is kept
@@ -638,8 +632,8 @@ async fn indexer_download_client_binding_is_reported_and_cleared_through_the_own
         loop {
             let (_, v) =
                 request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
-            // Reasoning: 0060 recycle_bin identities are healthy while no bin is configured; 0127 adds five checks.
-            if v["summary"]["current"] == 34 && issues(&v).is_empty() {
+            // Reasoning: 0060 recycle_bin identities are healthy while no bin is configured; 0129 adds four checks.
+            if v["summary"]["current"] == 38 && issues(&v).is_empty() {
                 return v;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

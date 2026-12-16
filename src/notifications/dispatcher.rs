@@ -123,6 +123,7 @@ struct Claim {
     notification: String,
     attempts: i64,
     owner: String,
+    revision: i64,
 }
 impl Claim {
     async fn acquire(
@@ -134,9 +135,21 @@ impl Claim {
     ) -> Result<Option<Self>, libsql::Error> {
         let owner = uuid::Uuid::new_v4().to_string();
         let t = now();
+        let Some(row) = c
+            .query(
+                "SELECT revision FROM notifications WHERE id=?",
+                [notification.as_str()],
+            )
+            .await?
+            .next()
+            .await?
+        else {
+            return Ok(None);
+        };
+        let revision = row.get::<i64>(0)?;
         let changed = c.execute(
-            "UPDATE notification_deliveries SET lease_until=?1,lease_owner=?2 WHERE id=?3 AND state='pending' AND next_attempt_at<=?4 AND lease_until<=?4 AND attempts=?5",
-            params![t + LEASE_SECONDS, owner.clone(), id, t, attempts],
+            "UPDATE notification_deliveries SET lease_until=?1,lease_owner=?2 WHERE id=?3 AND state='pending' AND next_attempt_at<=?4 AND lease_until<=?4 AND attempts=?5 AND EXISTS(SELECT 1 FROM notifications n WHERE n.id=notification_id AND n.revision=?6 AND n.enabled=1) AND NOT EXISTS(SELECT 1 FROM notification_outages o WHERE o.notification_id=notification_deliveries.notification_id AND o.media_type=notification_deliveries.media_type AND o.disabled_until>?4)",
+            params![t + LEASE_SECONDS, owner.clone(), id, t, attempts,revision],
         ).await?;
         Ok((changed == 1).then_some(Self {
             id,
@@ -144,6 +157,7 @@ impl Claim {
             notification,
             attempts,
             owner,
+            revision,
         }))
     }
 
@@ -479,7 +493,7 @@ impl Dispatcher {
         {
             let mut rows = c
                 .query(
-                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT (d.last_error IS 'script_not_allowed' AND CASE WHEN n.implementation='synology_indexer' THEN ?4 ELSE coalesce(json_extract(n.settings_json,'$.path'),'') END NOT IN (SELECT value FROM json_each(?3))) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
+                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT EXISTS(SELECT 1 FROM notification_outages o WHERE o.notification_id=d.notification_id AND o.media_type=d.media_type AND o.disabled_until>?1) AND NOT (d.last_error IS 'script_not_allowed' AND CASE WHEN n.implementation='synology_indexer' THEN ?4 ELSE coalesce(json_extract(n.settings_json,'$.path'),'') END NOT IN (SELECT value FROM json_each(?3))) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
                     params![t, DELIVERY_BATCH, allowlist,catalog::synology::EXECUTABLE],
                 )
                 .await?;
@@ -562,7 +576,18 @@ impl Dispatcher {
         claim: &Claim,
         outcome: Result<Outcome, DeliveryError>,
     ) -> Result<bool, libsql::Error> {
+        // A stale lease or a destination edited during I/O cannot change provider health.
+        // Never hold a transaction across the send, including heartbeats.
+        let tx = c
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
+        let c = &tx;
         let attempts = claim.attempts + 1;
+        let retry_after = outcome
+            .as_ref()
+            .err()
+            .and_then(|e| e.retry_after)
+            .unwrap_or_default();
         let t = now();
         let guard = "WHERE id=?1 AND lease_owner=?2 AND state='pending' AND lease_until>?3";
         let (changed, event, error) = match outcome {
@@ -610,6 +635,21 @@ impl Dispatcher {
                 e.code,
             ),
         };
+        if changed == 1 && event == "delivered" {
+            c.execute("DELETE FROM notification_outages WHERE (notification_id,media_type) IN (SELECT d.notification_id,d.media_type FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.id=? AND n.revision=?)",params![claim.id,claim.revision]).await?;
+        } else if changed == 1
+            && event == "failed"
+            && attempts >= MAX_ATTEMPTS
+            && matches!(
+                error,
+                "rate_limited" | "timeout" | "transport" | "server_error"
+            )
+        {
+            // Health notifications must never cause their own provider outage loop.
+            let until = t + backoff_seconds(attempts).max(i64::from(retry_after));
+            c.execute("INSERT INTO notification_outages(notification_id,media_type,disabled_until) SELECT d.notification_id,d.media_type,? FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id JOIN notification_events e ON e.sequence=d.event_sequence JOIN notification_scopes s ON s.notification_id=n.id AND s.media_type=d.media_type WHERE d.id=? AND n.revision=? AND e.kind NOT IN ('health_issue','health_restored') ON CONFLICT(notification_id,media_type) DO UPDATE SET disabled_until=max(disabled_until,excluded.disabled_until)",params![until,claim.id,claim.revision]).await?;
+        }
+        tx.commit().await?;
         if changed == 1 {
             eprintln!(
                 "event=notification_{event} delivery={} attempts={} class={error}",
@@ -994,7 +1034,7 @@ mod tests {
         async fn claim(&self) -> Claim {
             let c = self.dispatcher.store.db.connect().await.unwrap();
             let (id, sequence, notification, attempts) = {
-                let mut rows = c.query("SELECT id,event_sequence,notification_id,attempts FROM notification_deliveries", ()).await.unwrap();
+                let mut rows = c.query("SELECT id,event_sequence,notification_id,attempts FROM notification_deliveries WHERE state='pending'", ()).await.unwrap();
                 let row = rows.next().await.unwrap().unwrap();
                 (
                     row.get(0).unwrap(),
@@ -1165,6 +1205,59 @@ mod tests {
                 );
             }
             assert_eq!(scalar(&c, "SELECT state='pending' AND attempts=0 AND json_array_length(sent_parts)=0 AND completed_at IS NULL AND last_error IS NULL FROM notification_deliveries").await, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn exhausted_transport_blocks_only_its_scope_until_expiry() {
+        for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+            let fixture = Fixture::new(domain).await;
+            let c = fixture.dispatcher.store.db.connect().await.unwrap();
+            c.execute(
+                "UPDATE notification_deliveries SET attempts=?",
+                [MAX_ATTEMPTS - 1],
+            )
+            .await
+            .unwrap();
+            let claim = fixture.claim().await;
+            assert!(
+                fixture
+                    .dispatcher
+                    .settle(&c, &claim, Err(SendError::Timeout.into()))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                scalar(&c, "SELECT count(*) FROM notification_outages").await,
+                1
+            );
+            events::emit(
+                &c,
+                EventKind::Add,
+                Scope::Domain(domain),
+                Some(2),
+                &json!({"title":"Next"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(fixture.dispatcher.fan_out().await.unwrap(), 1);
+            assert_eq!(fixture.dispatcher.deliver_due().await.unwrap(), 0);
+            assert_eq!(scalar(&c,"SELECT count(*) FROM notification_deliveries WHERE state='pending' AND attempts=0").await,1);
+            c.execute("UPDATE notification_outages SET disabled_until=1", ())
+                .await
+                .unwrap();
+            let second = fixture.claim().await;
+            assert!(
+                fixture
+                    .dispatcher
+                    .settle(&c, &second, Ok(Outcome::Done))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                scalar(&c, "SELECT count(*) FROM notification_outages").await,
+                0
+            );
         }
     }
 }

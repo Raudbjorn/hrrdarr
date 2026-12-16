@@ -1,4 +1,4 @@
-// Migration 0127 registers 16 TV and 18 movie checks, spanning three combined pages.
+// Migration 0129 registers 18 TV and 20 movie checks, spanning three combined pages.
 // Deriving these names from the API would hide omitted or mis-scoped checks.
 import assert from 'node:assert/strict';
 
@@ -6,7 +6,7 @@ const common = [
   'completed_download_handling','download_client_backoff','download_client_communication',
   'download_client_root_folder','indexer_download_client','indexer_failures','indexer_rss',
   'indexer_search','indexer_status','mount_read_only','recycle_bin','remote_path_mapping',
-  'removed_metadata','root_folder','jackett_all','import_list_root',
+  'removed_metadata','root_folder','jackett_all','import_list_root','import_list_status','notification_status',
 ];
 export const identities = ['movies','tv'].flatMap(domain=>common.map(key=>domain+':'+key))
   .concat('movies:collection_root_folder','movies:slack_url').sort();

@@ -155,6 +155,17 @@ pub(crate) async fn sweep(c: &Connection, timestamp: i64) -> Result<()> {
     if life.started_at == 0 {
         return Ok(());
     }
+    // Deletion invalidates the affected identity transactionally, once per expired row.
+    c.execute(
+        "DELETE FROM import_list_outages WHERE disabled_until<=?",
+        [timestamp],
+    )
+    .await?;
+    c.execute(
+        "DELETE FROM notification_outages WHERE disabled_until<=?",
+        [timestamp],
+    )
+    .await?;
     indexer_status_expiry(c, timestamp).await?;
     client_backoff_expiry(c, timestamp).await?;
     let scheduled = if life.next_scheduled_at <= timestamp {
@@ -573,6 +584,10 @@ async fn evaluate_check(
             client_backoff::evaluate(&c, &member.identity, now().map_err(|_| "check_failed")?).await
         }
         "removed_metadata" => removed_metadata::evaluate(db, &member.identity).await,
+        "notification_status" | "import_list_status" => {
+            let c = db.connect().await.map_err(|_| "storage_error")?;
+            discovery::status(&c, &member.identity, now().map_err(|_| "check_failed")?).await
+        }
         "jackett_all" | "import_list_root" | "slack_url" => {
             discovery::evaluate(db, client, &member.identity).await
         }
