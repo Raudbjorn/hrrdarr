@@ -256,6 +256,14 @@ export const saveListFilter = (domain:MediaDomain, id:number|null, input:Library
   request<LibrarySavedFilter>(`/api/v1/${domain}/custom-filters${id===null?'':'/'+id}`,input,id===null?'POST':'PUT',true);
 export const deleteListFilter = (domain:MediaDomain,id:number,{revision}:LibraryFilterDelete) =>
   request<void>(`/api/v1/${domain}/custom-filters/${id}?${new URLSearchParams({revision})}`,undefined,'DELETE',true);
+import type { DiscoveryQuery, DiscoveryBatch, DiscoveryResult, DiscoveryMovie } from './api.generated';
+export function discoverMovies({q,sort='title',offset=0,limit=25}:DiscoveryQuery){
+  const params=new URLSearchParams({sort,offset:String(offset),limit:String(limit)});
+  if(q)params.set('q',q);
+  return request<ApiPage<DiscoveryMovie>>(`/api/v1/movies/discover?${params}`,undefined,undefined,true);
+}
+export const applyDiscovery=(input:DiscoveryBatch)=>
+  request<DiscoveryResult>('/api/v1/movies/discover',input,'POST',true);
 export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'> = {}) {
   const params = new URLSearchParams({limit:String(filter.limit ?? 25),offset:String(offset)});
   if (filter.q) params.set('q',filter.q);

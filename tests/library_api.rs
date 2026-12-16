@@ -1027,3 +1027,196 @@ async fn saved_selections_match_library_pages_and_statistics() -> Result<(), Err
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> Result<(), Error> {
+    use hrrdarr::{api::MediaDomain, v3};
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    let c = db.connect().await?;
+    c.execute_batch(
+ "INSERT INTO root_folders(id,media_type,path) VALUES(1,'movies','/films');
+ INSERT INTO quality_profiles(id,media_type,name) VALUES(2,'movies','HD');
+ INSERT INTO import_lists(id,media_type,name,implementation,enabled,enable_automatic_add,minimum_availability,series_type,season_folder,settings_json,created_at,updated_at) VALUES
+ ('00000000-0000-0000-0000-000000000001','movies','A','tmdb',1,0,'released',NULL,NULL,'{}',1,1),
+ ('00000000-0000-0000-0000-000000000002','movies','B','tmdb',1,0,'released',NULL,NULL,'{}',1,1),
+ ('00000000-0000-0000-0000-000000000003','movies','Disabled','tmdb',0,0,'released',NULL,NULL,'{}',1,1),
+ ('00000000-0000-0000-0000-000000000004','tv','A','tmdb',1,0,NULL,'standard',1,'{}',1,1);
+ INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at)
+ SELECT id,'tmdb:1',1,1,'First',2000,1 FROM import_lists;
+ INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at)
+ SELECT id,'tmdb:2',2,2,'Second',2020,1 FROM import_lists WHERE media_type='movies' AND name='A';
+ INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at)
+ SELECT id,'tmdb:3',3,3,'Hidden',2021,1 FROM import_lists WHERE media_type='tv' OR enabled=0;
+ INSERT INTO import_list_exclusions(media_type,external_id,title,created_at) VALUES('tv',1,'TV',1);"
+ ).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = library::router(db.clone()).nest("/radarr", v3::router(db, MediaDomain::Movies));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let feed = "/api/v1/movies/discover";
+    let wire = "/radarr/api/v3/importlist/movie";
+    let (status, page) = request(addr, "GET", &format!("{feed}?limit=1&sort=lists"), "").await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["list_count"], 2);
+    assert_eq!(page["items"][0]["tmdb_id"], 1);
+    let (_, next) = request(addr, "GET", &format!("{feed}?q=second&sort=newest"), "").await;
+    assert_eq!(next["total"], 1);
+    assert_eq!(next["items"][0]["tmdb_id"], 2);
+    let (status, items) = request(addr, "GET", wire, "").await;
+    assert_eq!(status, 200, "{items}");
+    assert_eq!(items[0]["lists"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        request(addr, "GET", &format!("{wire}?includeTrending=true"), "")
+            .await
+            .0,
+        400
+    );
+    // Every list ID is stable and the false switches still mean local-only.
+    assert_eq!(
+        request(
+            addr,
+            "GET",
+            &format!(
+                "{wire}?includeRecommendations=false&includeTrending=false&includePopular=false"
+            ),
+            ""
+        )
+        .await
+        .1,
+        items
+    );
+    for query in [
+        "includeRecommendations=true",
+        "includePopular=true",
+        "unknown=x",
+        "includeTrending=false&includeTrending=false",
+    ] {
+        assert_eq!(
+            request(addr, "GET", &format!("{wire}?{query}"), "").await.0,
+            400
+        );
+    }
+    for query in ["limit=0", "limit=101", "sort=unknown", "domain=tv"] {
+        assert_eq!(
+            request(addr, "GET", &format!("{feed}?{query}"), "").await.0,
+            400
+        );
+    }
+    let (_, second) = request(
+        addr,
+        "GET",
+        &format!("{feed}?limit=1&offset=1&sort=lists"),
+        "",
+    )
+    .await;
+    assert_eq!(second["items"][0]["tmdb_id"], 2);
+    let (_, empty) = request(addr, "GET", &format!("{feed}?offset=2"), "").await;
+    assert_eq!(empty["total"], 2);
+    assert_eq!(empty["items"], json!([]));
+    let one = json!({"tmdb_id":1,"title":"First","year":2000});
+    let two = json!({"tmdb_id":2,"title":"Second","year":2020});
+    let mut add = json!({"action":"add","root_folder_id":1,"quality_profile_id":2,"monitored":true,"minimum_availability":"announced","movies":[one,two]});
+    for movies in [json!([]), json!([one, one]), json!(vec![one.clone(); 26])] {
+        let invalid = json!({"action":"exclude","movies":movies});
+        assert_eq!(
+            request(addr, "POST", feed, &invalid.to_string()).await.0,
+            400
+        );
+    }
+    // The catalog is authoritative even when the selected title came from a list.
+    c.execute(
+        "INSERT INTO movie_metadata(tmdb_id,title,year) VALUES(2,'New title',2022)",
+        (),
+    )
+    .await?;
+    let changed = json!({"action":"exclude","movies":[one,two]});
+    assert_eq!(
+        request(addr, "POST", feed, &changed.to_string()).await.0,
+        409
+    );
+    let (_, current) = request(addr, "GET", &format!("{feed}?sort=newest"), "").await;
+    assert_eq!(current["total"], 2);
+    assert_eq!(current["items"][0]["title"], "New title");
+    assert_eq!(current["items"][0]["year"], 2022);
+    c.execute(
+        "UPDATE movie_metadata SET title='Second',year=2020 WHERE tmdb_id=2",
+        (),
+    )
+    .await?;
+    // A conflict on the second movie must roll back the first membership too.
+    c.execute(
+        "INSERT INTO series(title,path) VALUES('Clash','/films/Second (2020)')",
+        (),
+    )
+    .await?;
+    assert_eq!(request(addr, "POST", feed, &add.to_string()).await.0, 409);
+    assert_eq!(request(addr, "GET", feed, "").await.1["total"], 2);
+    let exclude = json!({"action":"exclude","movies":[two]});
+    assert_eq!(
+        request(addr, "POST", feed, &exclude.to_string()).await.1["excluded"],
+        json!([2])
+    );
+    assert_eq!(request(addr, "POST", feed, &add.to_string()).await.0, 409);
+    add["movies"] = json!([one]);
+    let (status, result) = request(addr, "POST", feed, &add.to_string()).await;
+    assert_eq!(status, 200, "{result}");
+    let id = result["added"][0].as_i64().unwrap();
+    let (_, item) = request(addr, "GET", &format!("/api/v1/movies/{id}"), "").await;
+    assert_eq!(item["path"], "/films/First (2000)");
+    assert_eq!(item["settings"]["minimum_availability"], "announced");
+    assert_eq!(request(addr, "GET", wire, "").await.1, json!([]));
+    c.execute("INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at) VALUES('00000000-0000-0000-0000-000000000001','tmdb:4',4,4,'Fourth',2004,1)",()).await?;
+    c.execute(
+        "INSERT INTO tags(id,media_type,label) VALUES(1,'tv','shared'),(2,'movies','shared')",
+        (),
+    )
+    .await?;
+    let input = json!([{"tmdbId":4,"title":"Fourth","year":2004,"qualityProfileId":2,"path":"/films/Fourth",
+        "monitored":false,"minimumAvailability":"inCinemas","tags":[2]}]);
+    // Reject unsupported actions before any write, including when the movie is otherwise valid.
+    for (field, value) in [
+        ("tvdbId", json!(4)),
+        ("addOptions", json!({"searchForMovie":true})),
+        ("qualityProfileId", json!(0)),
+    ] {
+        let mut invalid = input.clone();
+        invalid[0][field] = value;
+        assert_eq!(
+            request(addr, "POST", wire, &invalid.to_string()).await.0,
+            400
+        );
+    }
+    let (status, added) = request(addr, "POST", wire, &input.to_string()).await;
+    assert_eq!(status, 200, "{added}");
+    assert_eq!(added[0]["tmdbId"], 4);
+    assert_eq!(added[0]["tags"], json!([2]));
+    assert_eq!(added[0]["monitored"], false);
+    assert_eq!(added[0]["minimumAvailability"], "inCinemas");
+    let (_, record) = request(
+        addr,
+        "GET",
+        &format!("/api/v1/movies/{}", added[0]["id"]),
+        "",
+    )
+    .await;
+    assert_eq!(record["tag_ids"], json!([2]));
+    assert_eq!(record["settings"]["minimum_availability"], "in_cinemas");
+    assert_eq!(record["settings"]["quality_profile_id"], 2);
+    assert_eq!(request(addr, "POST", wire, &input.to_string()).await.0, 409);
+    // The unpaged V3 array must not silently truncate a large saved list.
+    c.execute_batch(
+        "WITH RECURSIVE ids(n) AS (VALUES(10) UNION ALL SELECT n+1 FROM ids WHERE n<1010)
+         INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at)
+         SELECT '00000000-0000-0000-0000-000000000001','tmdb:'||n,n,n,'Other',2020,1 FROM ids;",
+    )
+    .await?;
+    assert_eq!(request(addr, "GET", wire, "").await.0, 413);
+    let (status, last) = request(addr, "GET", &format!("{feed}?limit=1&offset=1000"), "").await;
+    assert_eq!(status, 200);
+    assert_eq!(last["total"], 1001);
+    assert_eq!(last["items"][0]["tmdb_id"], 1010);
+    server.abort();
+    Ok(())
+}
