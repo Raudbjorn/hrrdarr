@@ -1,5 +1,6 @@
 //! Native, domain-scoped file metadata. Only the explicit DELETE routes (implemented in
 //! `recycle_bin::deletion`) change the filesystem; metadata routes never do.
+pub mod extras;
 pub(crate) mod media_info;
 pub(crate) mod probe;
 use crate::db::Database;
@@ -32,7 +33,7 @@ pub(crate) fn active_file_sql(media: &str) -> &'static str {
     }
 }
 #[derive(Debug)]
-struct Error(StatusCode, &'static str, &'static str);
+pub(crate) struct Error(StatusCode, &'static str, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -100,6 +101,7 @@ pub fn router(db: Arc<Database>) -> Router {
                     &format!("{prefix}/bulk"),
                     put(bulk).delete(crate::recycle_bin::deletion::delete_bulk),
                 )
+                .route(&format!("{prefix}/{{id}}/extras"), get(extras::list))
                 .route(&format!("{prefix}/editor"), put(editor))
                 .route(
                     &format!("{prefix}/{{id}}"),
@@ -119,6 +121,7 @@ pub fn router(db: Arc<Database>) -> Router {
             "/api/v1/{media}/files/bulk",
             put(unknown_domain).delete(unknown_domain),
         )
+        .route("/api/v1/{media}/files/{id}/extras", get(unknown_domain))
         .route("/api/v1/{media}/files/editor", put(unknown_domain))
         .route(
             "/api/v1/{media}/files/{id}",

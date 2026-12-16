@@ -1,5 +1,6 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
+mod extras;
 mod removal;
 use axum::Router;
 use hrrdarr::{

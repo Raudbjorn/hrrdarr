@@ -688,7 +688,7 @@ export const getHostSettings =(): Promise<Result<import('./api.generated').HostS
   request<import('./api.generated').HostSettings>('/api/v1/config/host', undefined, undefined, true);
 
 // File IDs are scoped by domain; owner-qualified readback is required after uncertain writes.
-import type { FilePatch, FileResource } from './api.generated';
+import type { ExtraFileList, FilePatch, FileResource } from './api.generated';
 import { FILE_PAGE_SIZE, validFileIds, validFileResource, validateFileReadback } from './file-metadata-draft.ts';
 const fileDomain = (domain: MediaDomain) => domain === 'tv' || domain === 'movies';
 const invalidFiles = <T>(error = 'Invalid file request.'): Result<T> => ({ ok: false, error });
@@ -706,6 +706,23 @@ export async function listMediaFiles(domain: MediaDomain, ownerId: number, offse
   if (result.data.items.length) {
     const checked = validateFileReadback(domain, ownerId, result.data.items.map(file => file?.id), result.data.items);
     if (!checked.ok) return checked;
+  }
+  return result;
+}
+export async function listExtraFiles(domain: MediaDomain, ownerId: number, fileId: number): Promise<Result<ExtraFileList>> {
+  if (!fileDomain(domain) || !validId(ownerId) || !validId(fileId)) return invalidFiles();
+  const result = await request<ExtraFileList>(`/api/v1/${domain}/files/${fileId}/extras`, undefined, undefined, true);
+  if (!result.ok) return result;
+  const list = result.data;
+  if (!list || list.media_type !== domain || list.owner_id !== ownerId || list.file_id !== fileId ||
+      !Array.isArray(list.items) || list.items.length > 10000 ||
+      !list.items.every(item => item && ['subtitle','metadata','other'].includes(item.kind)
+        && typeof item.relative_path === 'string' && item.relative_path.split('/').every(part => part && part !== '.' && part !== '..')
+        && typeof item.extension === 'string' && /^\.[a-z0-9]+$/i.test(item.extension) && item.relative_path.endsWith(item.extension)
+        && (item.size === null || (Number.isSafeInteger(item.size) && item.size >= 0))
+        && Array.isArray(item.language_tags) && item.language_tags.every(tag => typeof tag === 'string' && /^(?:[a-z]{2,3}|zhtw)(?:-[a-z]{2})?$/.test(tag))) ||
+      new Set(list.items.map(item => item.relative_path)).size !== list.items.length) {
+    return invalidFiles('The extra files did not match this library item. Reload file metadata.');
   }
   return result;
 }
