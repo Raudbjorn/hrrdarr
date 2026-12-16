@@ -546,13 +546,15 @@ async fn generations(c: &libsql::Connection) -> Vec<(String, String, i64)> {
 // Reasoning: 0060 adds recycle_bin per domain; provider edits never mark it.
 // Reasoning: 0080 adds root_folder/mount_read_only per domain and movies collection_root_folder (24 -> 29); provider edits never mark them.
 // 0127 adds list roots, Slack and Jackett checks. Only Jackett follows indexer edits.
-const IDENTITIES: [(&str, &str); 34] = [
+// 0129 adds scoped outage checks. Provider edits must leave these generations alone.
+const IDENTITIES: [(&str, &str); 38] = [
     ("movies", "collection_root_folder"),
     ("movies", "completed_download_handling"),
     ("movies", "download_client_backoff"),
     ("movies", "download_client_communication"),
     ("movies", "download_client_root_folder"),
     ("movies", "import_list_root"),
+    ("movies", "import_list_status"),
     ("movies", "indexer_download_client"),
     ("movies", "indexer_failures"),
     ("movies", "indexer_rss"),
@@ -560,6 +562,7 @@ const IDENTITIES: [(&str, &str); 34] = [
     ("movies", "indexer_status"),
     ("movies", "jackett_all"),
     ("movies", "mount_read_only"),
+    ("movies", "notification_status"),
     ("movies", "recycle_bin"),
     ("movies", "remote_path_mapping"),
     ("movies", "removed_metadata"),
@@ -570,6 +573,7 @@ const IDENTITIES: [(&str, &str); 34] = [
     ("tv", "download_client_communication"),
     ("tv", "download_client_root_folder"),
     ("tv", "import_list_root"),
+    ("tv", "import_list_status"),
     ("tv", "indexer_download_client"),
     ("tv", "indexer_failures"),
     ("tv", "indexer_rss"),
@@ -577,6 +581,7 @@ const IDENTITIES: [(&str, &str); 34] = [
     ("tv", "indexer_status"),
     ("tv", "jackett_all"),
     ("tv", "mount_read_only"),
+    ("tv", "notification_status"),
     ("tv", "recycle_bin"),
     ("tv", "remote_path_mapping"),
     ("tv", "removed_metadata"),

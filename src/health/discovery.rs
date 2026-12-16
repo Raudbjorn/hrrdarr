@@ -125,3 +125,60 @@ pub(super) async fn evaluate(
         compatibility_type: compatibility.into(),
     }))
 }
+
+/// Count active destinations and blocked destinations in one consistent read.
+pub(super) async fn status(
+    c: &Connection,
+    id: &HealthIdentity,
+    timestamp: i64,
+) -> Result<Option<HealthIssue>, &'static str> {
+    let app = match id.scope {
+        HealthScope::Tv => "sonarr",
+        HealthScope::Movies => "radarr",
+        _ => return Err("check_failed"),
+    };
+    let (sql, label, compatibility, reason, anchor) = match id.check_key.as_str() {
+        "notification_status" => (
+            "SELECT count(*),count(o.notification_id) FROM notifications n JOIN notification_scopes s ON n.id=s.notification_id LEFT JOIN notification_outages o ON o.notification_id=n.id AND o.media_type=s.media_type AND o.disabled_until>? WHERE n.enabled=1 AND s.media_type=? AND (s.on_grab OR s.on_import OR s.on_import_complete OR s.on_rename OR s.on_add OR s.on_delete OR s.on_file_delete OR s.on_health_issue OR s.on_health_restored OR s.on_application_update OR s.on_manual_interaction)",
+            "notification destinations",
+            "NotificationStatusCheck",
+            "notifications_unavailable",
+            "notifications-are-unavailable-due-to-failures",
+        ),
+        "import_list_status" => (
+            "SELECT count(*),count(o.list_id) FROM import_lists l LEFT JOIN import_list_outages o ON o.list_id=l.id AND o.media_type=l.media_type AND o.disabled_until>? WHERE l.enabled=1 AND l.media_type=?",
+            "import lists",
+            "ImportListStatusCheck",
+            "import_lists_unavailable",
+            "import-lists-are-unavailable-due-to-failures",
+        ),
+        _ => return Err("check_failed"),
+    };
+    let row = c
+        .query(sql, libsql::params![timestamp, id.scope.text()])
+        .await
+        .map_err(|_| "storage_error")?
+        .next()
+        .await
+        .map_err(|_| "storage_error")?
+        .ok_or("check_failed")?;
+    let total = row.get::<i64>(0).map_err(|_| "storage_error")?;
+    let unavailable = row.get::<i64>(1).map_err(|_| "storage_error")?;
+    if unavailable == 0 {
+        return Ok(None);
+    }
+    Ok(Some(HealthIssue {
+        identity: id.clone(),
+        severity: if unavailable == total {
+            HealthSeverity::Error
+        } else {
+            HealthSeverity::Warning
+        },
+        reason: reason.into(),
+        message: format!(
+            "{unavailable} of {total} enabled {label} are temporarily unavailable after repeated failures. Check connectivity and provider settings."
+        ),
+        wiki_url: format!("https://wiki.servarr.com/{app}/system#{anchor}"),
+        compatibility_type: compatibility.into(),
+    }))
+}

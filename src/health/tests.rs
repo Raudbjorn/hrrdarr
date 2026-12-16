@@ -814,7 +814,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
     for attempt in 1..=3 {
         let cmd = take(&c, id, 110 + attempt * 10).await;
         // Reasoning: registry now contains nine checks per domain (0050 adds indexer_status/indexer_failures); retry must retain all eighteen.
-        assert_eq!(cmd.members.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+        assert_eq!(cmd.members.len(), 38); // Reasoning: 0129 adds two outage checks per domain.
         assert_eq!(i64::from(cmd.attempts), attempt);
         publish_outcomes(&c, &cmd, mixed(&cmd, attempt != 2), 111 + attempt * 10)
             .await
@@ -828,7 +828,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
                 "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
             )
             .await,
-            if attempt < 3 { 34 } else { 0 } // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+            if attempt < 3 { 38 } else { 0 } // Reasoning: 0129 adds two outage checks per domain.
         );
         assert_eq!(
             lifecycle(&c).await.unwrap().last_batch_completed_at,
@@ -881,7 +881,7 @@ async fn communication_partial_grace_exhaustion_preserves_other_reasons_and_late
             "SELECT count(*) FROM health_checks WHERE pending_reasons=1"
         )
         .await,
-        34 // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+        38 // Reasoning: 0129 adds two outage checks per domain.
     );
     tick(&c, 1032).await;
     let ordinary = take(&c, active(&c).await.unwrap().unwrap().id, 1032).await;
@@ -944,7 +944,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
     let id = admit(&c, HealthScope::All, 100).await;
     let cmd = take(&c, id, 100).await;
     // Reasoning: the full registry now has twenty members (0051 adds one client backoff check per domain), so every member needs an outcome.
-    publish(&c, &cmd, Ok(vec![None; 34]), 101).await.unwrap(); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+    publish(&c, &cmd, Ok(vec![None; 38]), 101).await.unwrap(); // Reasoning: 0129 adds two outage checks per domain.
     for at in 200..212 {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -998,7 +998,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
             "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
         )
         .await,
-        34 // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+        38 // Reasoning: 0129 adds two outage checks per domain.
     );
 }
 
@@ -1192,7 +1192,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
             "SELECT count(*) FROM health_checks WHERE scope='tv' AND pending_reasons>0"
         )
         .await,
-        16 // Reasoning: 0127 adds two TV identities.
+        18 // Reasoning: 0129 adds two TV outage checks.
     );
     assert_eq!(
         count(
@@ -1213,7 +1213,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
     tick(&c, 106).await;
     let next = active(&c).await.unwrap().unwrap();
     assert_ne!(next.id, id);
-    assert_eq!(next.members.len(), 16); // Reasoning: 0127 adds two TV identities.
+    assert_eq!(next.members.len(), 18); // Reasoning: 0129 adds two TV outage checks.
     assert!(
         next.members
             .iter()
@@ -1510,7 +1510,7 @@ async fn indexer_marker_state(c: &Connection) -> Vec<(String, String, i64, i64, 
 async fn indexer_configuration_marker_is_scoped_transactional_and_debounced() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+    assert_eq!(initial.len(), 38); // Reasoning: 0129 adds two outage checks per domain.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(indexer_configuration_changed(&c, media).await.is_err());
     }
@@ -1582,7 +1582,7 @@ async fn indexer_configuration_exhaustion_preflights_all_keys_and_rolls_back_aut
             .await
             .unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+        assert_eq!(before.len(), 38); // Reasoning: 0129 adds two outage checks per domain.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -1685,7 +1685,7 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
 async fn indexer_client_marker_scoped_transaction_and_rollback() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+    assert_eq!(initial.len(), 38); // Reasoning: 0129 adds two outage checks per domain.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(
             indexer_client_configuration_changed(&c, media)
@@ -1797,7 +1797,7 @@ async fn indexer_client_marker_exhaustion_rolls_back_binding_authority() {
         .unwrap();
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,generation,compatibility_type) VALUES(?,'indexer_download_client',1,1,?,'IndexerDownloadClientCheck')",params![scope,MAX_INTEGER]).await.unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 34); // Reasoning: 0127 registers two checks per domain and one movie-only Slack check.
+        assert_eq!(before.len(), 38); // Reasoning: 0129 adds two outage checks per domain.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -2958,6 +2958,8 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         let peer = if media == "tv" { "movies" } else { "tv" };
         let other = generation(&c, peer, "import_list_root").await;
         let before = generation(&c, media, "import_list_root").await;
+        let status = generation(&c, media, "import_list_status").await;
+        let peer_status = generation(&c, peer, "import_list_status").await;
         let mut draft: crate::import_lists::model::ImportListInput =
             serde_json::from_value(serde_json::json!({
                 "name":"scoped","implementation":"custom","enabled":false,"media_type":media,
@@ -2973,6 +2975,15 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         lists.delete(&created.id.to_string()).await.unwrap();
         assert_eq!(generation(&c, media, "import_list_root").await, before + 3);
         assert_eq!(generation(&c, peer, "import_list_root").await, other);
+        // A healthy list has no outage row to delete on create, edit or removal.
+        assert_eq!(
+            generation(&c, media, "import_list_status").await,
+            status + 3
+        );
+        assert_eq!(
+            generation(&c, peer, "import_list_status").await,
+            peer_status
+        );
         let check = HealthIdentity {
             scope,
             check_key: "import_list_root".into(),
@@ -2997,6 +3008,8 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
     let store = client.notification_store();
     let mut input:NotificationInput=serde_json::from_value(serde_json::json!({"name":"fixture","implementation":"slack","movies":{"triggers":{"on_grab":true}},"secrets":{"webhook_url":"https://discord.invalid/private-path"}})).unwrap();
     let before = generation(&c, "movies", "slack_url").await;
+    let tv_status = generation(&c, "tv", "notification_status").await;
+    let movie_status = generation(&c, "movies", "notification_status").await;
     let target = store.create(&input).await.unwrap();
     assert_eq!(generation(&c, "movies", "slack_url").await, before + 1);
     let check = HealthIdentity {
@@ -3037,5 +3050,149 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
     let target = store.create(&input).await.unwrap();
     store.delete(&target.id.to_string()).await.unwrap();
     assert_eq!(generation(&c, "movies", "slack_url").await, before + 5);
+    // The edit from movies to TV invalidates both domains, then only TV on deletion.
+    assert_eq!(
+        generation(&c, "movies", "notification_status").await,
+        movie_status + 5
+    );
+    assert_eq!(
+        generation(&c, "tv", "notification_status").await,
+        tv_status + 4
+    );
     assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE check_key IN ('import_list_root','slack_url') AND (pending_reasons & 8)!=0 AND due_at IS NOT NULL").await,3);
+}
+
+#[tokio::test]
+async fn outage_status_distinguishes_retry_partial_total_and_expiry_per_domain() {
+    use crate::import_lists::{providers::FetchError, sync::fail_or_retry};
+    let (_scratch, _db, c) = fixture_all().await;
+    init(&c, 100).await;
+    for scope in [HealthScope::Tv, HealthScope::Movies] {
+        let media = scope.text();
+        let check = HealthIdentity {
+            scope,
+            check_key: "import_list_status".into(),
+        };
+        let notify = HealthIdentity {
+            scope,
+            check_key: "notification_status".into(),
+        };
+        for n in 0..2 {
+            let id = Uuid::new_v4().to_string();
+            let run = Uuid::new_v4().to_string();
+            c.execute("INSERT INTO import_lists(id,media_type,name,implementation,series_type,season_folder,minimum_availability,settings_json,created_at,updated_at) VALUES(?,?,?,'fixture',?,?,?,'{}',1,1)",params![id.as_str(),media,format!("list-{n}"),(media=="tv").then_some("standard"),(media=="tv").then_some(1),(media=="movies").then_some("released")]).await.unwrap();
+            c.execute("INSERT INTO import_list_runs(id,list_id,media_type,origin,status,next_attempt_at,created_at) VALUES(?,?,?,'scheduled','running',1,1)",params![run.as_str(),id.as_str(),media]).await.unwrap();
+            c.execute("INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES(?,?,'ntfy','{}',1,1)",params![id.as_str(),format!("{media}-{n}")]).await.unwrap();
+            c.execute(
+                "INSERT INTO notification_scopes(notification_id,media_type,on_add) VALUES(?,?,1)",
+                params![id.as_str(), media],
+            )
+            .await
+            .unwrap();
+            if n == 1 {
+                for key in [&check, &notify] {
+                    assert_eq!(
+                        discovery::status(&c, key, 100)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .severity,
+                        HealthSeverity::Warning
+                    );
+                }
+            }
+            fail_or_retry(&c, &run, &id, 1, FetchError::Timeout)
+                .await
+                .unwrap();
+            if n == 0 {
+                assert!(discovery::status(&c, &check, 100).await.unwrap().is_none());
+            }
+            // Count actual transport failures, including the retry before exhaustion.
+            for _ in 0..2 {
+                c.execute(
+                    "UPDATE import_list_runs SET status='running' WHERE id=?",
+                    [run.as_str()],
+                )
+                .await
+                .unwrap();
+                fail_or_retry(&c, &run, &id, 1, FetchError::Timeout)
+                    .await
+                    .unwrap();
+            }
+            c.execute(
+                "INSERT INTO notification_outages VALUES(?,?,200)",
+                params![id.as_str(), media],
+            )
+            .await
+            .unwrap();
+            for key in [&check, &notify] {
+                assert_eq!(
+                    discovery::status(&c, key, 100)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .severity,
+                    HealthSeverity::Error
+                );
+            }
+        }
+        assert!(discovery::status(&c, &notify, 200).await.unwrap().is_none());
+        assert!(
+            discovery::status(&c, &check, now().unwrap() + 1801)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    tick(&c, now().unwrap() + 1801).await;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM notification_outages").await,
+        0
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM import_list_outages").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn edited_list_does_not_inherit_outage_failures() {
+    use crate::import_lists::{providers::FetchError, sync::fail_or_retry};
+    let (_scratch, _db, c) = fixture_all().await;
+    let id = Uuid::new_v4().to_string();
+    let run = Uuid::new_v4().to_string();
+    c.execute("INSERT INTO import_lists(id,media_type,name,implementation,minimum_availability,settings_json,created_at,updated_at) VALUES(?,'movies','changed','fixture','released','{}',1,1)",[id.as_str()]).await.unwrap();
+    c.execute("INSERT INTO import_list_runs(id,list_id,media_type,origin,status,next_attempt_at,created_at) VALUES(?,?,'movies','scheduled','running',1,1)",params![run.as_str(),id.as_str()]).await.unwrap();
+    for _ in 0..2 {
+        fail_or_retry(&c, &run, &id, 1, FetchError::Timeout)
+            .await
+            .unwrap();
+        c.execute(
+            "UPDATE import_list_runs SET status='running' WHERE id=?",
+            [run.as_str()],
+        )
+        .await
+        .unwrap();
+    }
+    c.execute(
+        "UPDATE import_lists SET revision=revision+1 WHERE id=?",
+        [id.as_str()],
+    )
+    .await
+    .unwrap();
+    fail_or_retry(&c, &run, &id, 2, FetchError::Timeout)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM import_list_runs WHERE status='failed' AND attempts=3"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM import_list_outages").await,
+        0
+    );
 }

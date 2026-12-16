@@ -70,7 +70,9 @@ async fn check(client: &reqwest::Client, base: &str, domain: &str) -> Value {
         client,
         base,
         "GET",
-        &format!("/api/v1/health?scope={domain}"),
+        // 0129 moves remote_path_mapping across the first page boundary. Request an
+        // overlapping window so the check and its issue share a single snapshot.
+        &format!("/api/v1/health?scope={domain}&offset=8"),
         None,
         200,
     )

@@ -1890,6 +1890,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "INSERT INTO v3_wire_ids SELECT id,media_type,resource,identity_hash
                  FROM expanded_wire_ids WHERE resource!='alttitle'; DROP TABLE expanded_wire_ids;"
             ),
+            // 0129 registers four scope-specific checks and invalidates cooldowns on edits.
+            "health_outages" => "DROP TRIGGER clear_notification_outages;
+                DROP TRIGGER clear_import_list_outages;
+                ALTER TABLE notification_deliveries DROP COLUMN outage_revision;
+                ALTER TABLE import_list_runs DROP COLUMN outage_revision;
+                DROP TABLE notification_outages;
+                DROP TABLE import_list_outages;
+                DELETE FROM health_checks WHERE check_key IN ('notification_status','import_list_status');",
             // Remove the 0128 writers on command and health tables before removing their destinations.
             "system_events" => {
                 "DROP TRIGGER system_event_list; DROP TRIGGER system_event_metadata;

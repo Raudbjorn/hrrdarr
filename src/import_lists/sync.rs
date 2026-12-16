@@ -449,7 +449,9 @@ impl Engine {
             // OAuth-connected lists refresh their token here first; others fetch as before.
             match super::authorization::fetch(&self.store, &self.transport, &runtime).await? {
                 Ok(items) => persist_snapshot(&c, run_id, &list, &items).await?,
-                Err(error) => return fail_or_retry(&c, run_id, list_id, error).await,
+                Err(error) => {
+                    return fail_or_retry(&c, run_id, list_id, list.revision, error).await;
+                }
             }
         }
         if !(list.enabled && list.enable_automatic_add) {
@@ -477,7 +479,7 @@ impl Engine {
                 match mapping {
                     Ok(tvdb) => item.tvdb_id = tvdb,
                     Err(error) if error.retryable() => {
-                        return fail_or_retry(&c, run_id, list_id, error).await;
+                        return fail_or_retry(&c, run_id, list_id, list.revision, error).await;
                     }
                     Err(error) => {
                         settle(&c, run_id, list_id, &item, &Outcome::Failed(error.code())).await?;
@@ -870,6 +872,7 @@ async fn persist_snapshot(
             }
         }
     }
+    tx.execute("DELETE FROM import_list_outages WHERE list_id=? AND EXISTS(SELECT 1 FROM import_lists WHERE id=? AND revision=?)",params![list_id.clone(),list_id.clone(),list.revision]).await?;
     // A recorded snapshot is persisted progress: the interruption budget is restored with it.
     tx.execute(
         "UPDATE import_list_runs SET fetched_at=?,items_fetched=?,interruptions=0 WHERE id=?",
@@ -918,10 +921,31 @@ async fn finish(
     list_id: &str,
     result: std::result::Result<(), &'static str>,
 ) -> Result<()> {
+    finish_attempt(c, run_id, list_id, result, None).await
+}
+
+async fn finish_attempt(
+    c: &Connection,
+    run_id: &str,
+    list_id: &str,
+    result: std::result::Result<(), &'static str>,
+    fetch: Option<(i64, i64)>,
+) -> Result<()> {
     let t = now();
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    if let Some((revision, attempts)) = fetch {
+        tx.execute(
+            "UPDATE import_list_runs SET attempts=? WHERE id=?",
+            params![attempts, run_id],
+        )
+        .await?;
+        // Match schedule_due's capped resync interval. Manual sync remains available.
+        if attempts >= MAX_ATTEMPTS && result.is_err_and(crate::health::transport_failure) {
+            tx.execute("INSERT INTO import_list_outages(list_id,media_type,disabled_until) SELECT id,media_type,?+min(interval_minutes*60,?) FROM import_lists WHERE id=? AND revision=? AND enabled=1 AND revision=(SELECT outage_revision FROM import_list_runs WHERE id=? AND list_id=import_lists.id) ON CONFLICT(list_id) DO UPDATE SET disabled_until=excluded.disabled_until",params![t,FAILURE_RESYNC_CAP_SECONDS,list_id,revision,run_id]).await?;
+        }
+    }
     match result {
         Ok(()) => {
             tx.execute(
@@ -955,10 +979,11 @@ async fn finish(
     Ok(())
 }
 
-async fn fail_or_retry(
+pub(crate) async fn fail_or_retry(
     c: &Connection,
     run_id: &str,
     list_id: &str,
+    revision: i64,
     error: FetchError,
 ) -> Result<()> {
     let attempts = super::store::scalar(
@@ -969,19 +994,23 @@ async fn fail_or_retry(
     .await?
         + 1;
     if error.retryable() && attempts < MAX_ATTEMPTS {
+        let outage_revision = crate::health::transport_failure(error.code()).then_some(revision);
         c.execute(
-            "UPDATE import_list_runs SET status='queued',lease_until=0,attempts=?,next_attempt_at=?,error_code=? WHERE id=?",
-            params![attempts, now() + backoff_seconds(attempts), error.code(), run_id],
+            "UPDATE import_list_runs SET status='queued',lease_until=0,attempts=?1,next_attempt_at=?2,error_code=?3,
+             outage_revision=CASE WHEN attempts=0 OR outage_revision=?5 THEN ?5 END WHERE id=?4",
+            params![attempts, now() + backoff_seconds(attempts), error.code(), run_id, outage_revision],
         )
         .await?;
         return Ok(());
     }
-    c.execute(
-        "UPDATE import_list_runs SET attempts=? WHERE id=?",
-        params![attempts, run_id],
+    finish_attempt(
+        c,
+        run_id,
+        list_id,
+        Err(error.code()),
+        Some((revision, attempts)),
     )
-    .await?;
-    finish(c, run_id, list_id, Err(error.code())).await
+    .await
 }
 
 async fn active_run(c: &Connection, list_id: &str) -> Result<Option<String>> {

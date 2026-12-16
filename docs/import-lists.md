@@ -504,7 +504,7 @@ are exercised in the browser only through Custom.
 * The remaining work includes external recommendations, trending and popular feeds,
   per-season monitoring copied from a source Sonarr, "tag existing items", list
   physical cleanup and per-run confirmation of whole-library changes, snapshot import of
-  existing lists/exclusions, a health check for failing lists, and a Sonarr-V3-wire-compatible
+  existing lists/exclusions and a Sonarr-V3-wire-compatible
   route. Folder names do not use the naming templates.
 * **Anime title resolution is exact-title only.** MAL/AniList/Simkl-without-TVDB items that the
   metadata catalog does not match by exact normalised title (and year when known) stay
@@ -589,3 +589,11 @@ the script also syncs a Custom movie list,
 loses the browser response after an add commits, refreshes the feed and excludes the
 other candidate. It verifies membership, path, profile, monitoring, availability
 and exclusions through the running API.
+
+## List health
+
+After all fetch attempts fail in transport at the same revision, the list is unavailable until its scheduled
+retry interval elapses (at most 30 minutes). A successful manual fetch or a configuration
+edit clears the outage. The scoped health check warns for a partial outage and reports an
+error when all enabled lists are affected. A separate check inspects configured roots for
+all lists, including disabled ones, without creating directories.
