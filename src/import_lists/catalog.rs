@@ -11,12 +11,16 @@ pub const FETCH_DEADLINE: Duration = Duration::from_secs(90);
 
 /// Every implementation, available or not.
 fn registry() -> Vec<Implementation> {
-    vec![
+    let mut implementations = vec![
         providers::custom::implementation(),
+        providers::couchpotato::implementation(),
         providers::rss::implementation(),
+        providers::rss::plex_watchlist(),
         providers::trakt::implementation(),
         providers::tmdb::implementation(),
         providers::imdb::implementation(),
+        providers::hosted::imdb(),
+        providers::hosted::stevenlu(),
         providers::stevenlu::implementation(),
         providers::plex::implementation(),
         providers::mal::implementation(),
@@ -24,7 +28,10 @@ fn registry() -> Vec<Implementation> {
         providers::simkl::implementation(),
         providers::arr::sonarr(),
         providers::arr::radarr(),
-    ]
+        providers::custom::radarr(),
+    ];
+    implementations.extend(providers::tmdb_scoped::implementations());
+    implementations
 }
 
 pub fn all() -> Vec<Implementation> {
@@ -57,10 +64,21 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     }
     let work = async {
         match list.implementation.as_str() {
-            "custom" => providers::custom::fetch(transport, list).await,
+            "custom" | "radarr_custom" => providers::custom::fetch(transport, list).await,
             "rss" => providers::rss::fetch(transport, list).await,
+            "plex_rss" => providers::rss::fetch_plex(transport, list).await,
             "trakt" => providers::trakt::fetch(transport, list).await,
+            providers::tmdb_scoped::TV_ACCOUNT
+            | providers::tmdb_scoped::MOVIE_USER
+            | providers::tmdb_scoped::TV_LIST
+            | providers::tmdb_scoped::TV_DISCOVER
+            | providers::tmdb_scoped::TV_PERSON
+            | providers::tmdb_scoped::MOVIE_PERSON => {
+                providers::tmdb_scoped::fetch(transport, list).await
+            }
             "tmdb" => providers::tmdb::fetch(transport, list).await,
+            "couchpotato" => providers::couchpotato::fetch(transport, list).await,
+            "imdb_hosted" | "stevenlu_hosted" => providers::hosted::fetch(transport, list).await,
             "imdb" => providers::imdb::fetch(transport, list).await,
             "stevenlu" => providers::stevenlu::fetch(transport, list).await,
             "plex" => providers::plex::fetch(transport, list).await,

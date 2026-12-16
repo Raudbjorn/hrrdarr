@@ -1329,3 +1329,654 @@ async fn stevenlu_schema_domain_and_link_validation() {
         400
     );
 }
+
+fn scoped_tmdb(h: &Harness, kind: &str, settings: Value) -> Value {
+    let media = if kind == "tmdb_movie_person" {
+        "movies"
+    } else {
+        "tv"
+    };
+    with_secrets(
+        h.input(kind, kind, media, settings),
+        json!({"access_token":TMDB_TOKEN}),
+    )
+}
+
+#[tokio::test]
+async fn tmdb_scoped_contract_rejects_ambiguous_sources_and_unbounded_filters() {
+    let h = Harness::new().await;
+    let (_, schema) = h
+        .call("GET", "/api/v1/importlist/schema", Value::Null)
+        .await;
+    for (name, media, min) in [
+        ("tmdb_tv_list", "tv", 360),
+        ("tmdb_tv_discover", "tv", 360),
+        ("tmdb_tv_person", "tv", 360),
+        ("tmdb_movie_person", "movies", 720),
+        ("radarr_custom", "movies", 720),
+    ] {
+        let spec = schema["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["implementation"] == name)
+            .unwrap();
+        assert_eq!(spec["domains"], json!([media]));
+        assert_eq!(spec["min_interval_minutes"], min);
+        assert_eq!(spec["default_interval_minutes"], min);
+    }
+    for (kind, settings) in [
+        ("tmdb_tv_list", json!({})),
+        ("tmdb_tv_list", json!({"list_id":4,"account_list_id":4})),
+        (
+            "tmdb_tv_discover",
+            json!({"air_date_min_days":2,"air_date_max_days":1}),
+        ),
+        ("tmdb_tv_discover", json!({"with_networks":"7,7"})),
+        ("tmdb_tv_discover", json!({"with_genres":"1&query=extra"})),
+        ("tmdb_tv_discover", json!({"vote_average_min":"NaN"})),
+        (
+            "tmdb_tv_person",
+            json!({"person_id":8,"include_cast":false}),
+        ),
+        ("tmdb_movie_person", json!({"person_id":0})),
+    ] {
+        assert_eq!(
+            h.call(
+                "POST",
+                "/api/v1/importlist",
+                scoped_tmdb(&h, kind, settings)
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    let mut bad = scoped_tmdb(&h, "tmdb_tv_list", json!({"list_id":2}));
+    bad["interval_minutes"] = json!(359);
+    assert_eq!(h.call("POST", "/api/v1/importlist", bad).await.0, 400);
+    assert!(h.feed.requests().is_empty());
+}
+
+#[tokio::test]
+async fn tmdb_tv_list_preserves_ids_and_rejects_incomplete_or_repeated_pages() {
+    let h = Harness::new().await;
+    let source = scoped_tmdb(&h, "tmdb_tv_list", json!({"list_id":42}));
+    let first = json!([{"id":17,"media_type":"movie","title":"Film"},{"id":17,"media_type":"tv","name":"Harbor","first_air_date":"2017-01-01"}]);
+    h.feed.json(
+        "/4/list/42?page=1",
+        json!({"id":42,"page":1,"total_pages":2,"results":first}),
+    );
+    for broken in [
+        json!({"id":42,"page":2,"total_pages":2,"results":[]}),
+        json!({"id":42,"page":2,"total_pages":2,"results":first}),
+        json!({"id":42,"page":1,"total_pages":2,"results":[{"id":18,"name":"Lost","media_type":"tv"}]}),
+        json!({"id":41,"page":2,"total_pages":2,"results":[{"id":18,"name":"Lost","media_type":"tv"}]}),
+        json!({"id":42,"page":2,"total_pages":2,"results":[{"id":18,"name":"Lost","media_type":"tv","first_air_date":"2023-02-29"}]}),
+    ] {
+        h.feed.json("/4/list/42?page=2", broken);
+        assert_eq!(error_of(&h, &source).await, "invalid_response");
+    }
+    h.feed.json(
+        "/4/list/42?page=2",
+        json!({"id":42,"page":2,"total_pages":2,"results":[
+            {"id":17,"media_type":"tv","name":"Harbor"},
+            {"id":21,"media_type":"tv","name":"Harbor","first_air_date":"2017-01-01"},
+            {"id":22,"media_type":"tv","name":"Unmapped"}
+        ]}),
+    );
+    assert_eq!(
+        count_of(
+            &h,
+            &scoped_tmdb(&h, "tmdb_tv_list", json!({"account_list_id":42}))
+        )
+        .await,
+        3
+    );
+    h.meta.show(901, "Harbor", Some(2017));
+    h.meta.show(902, "Another Harbor", Some(2018));
+    // Even an exact title match must not override a missing source ID link.
+    h.meta.show(22, "Unmapped", Some(2020));
+    for (id, tvdb) in [(17, Some(901)), (21, Some(902)), (22, None)] {
+        h.feed.json(
+            &format!("/3/tv/{id}/external_ids"),
+            json!({"id":id,"tvdb_id":tvdb}),
+        );
+    }
+    let id = h.create(source).await;
+    let run = h.sync(&id).await;
+    assert_eq!(run["added"], 2, "{run}");
+    // Both rows share the same source name and year. Keep the original folder
+    // and qualify the conflicting one with its mapped TVDB ID, never its TMDb ID.
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id=901 AND path LIKE '%/Harbor (2017)'")
+            .await,
+        1
+    );
+    assert_eq!(h.count("SELECT count(*) FROM series WHERE tvdb_id=902 AND path LIKE '%/Harbor (2017) [tvdb-902]'").await, 1);
+    assert_eq!(run["unresolved"], 1, "{run}");
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (901,902)")
+            .await,
+        2
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (17,21,22)")
+            .await,
+        0
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 0);
+    assert_eq!(h.sync(&id).await["added"], 0);
+    let saved = all_items(&h, &id).await;
+    assert_eq!(saved.len(), 3);
+    assert!(
+        saved
+            .iter()
+            .any(|item| item["tmdb_id"] == 17 && item["tvdb_id"] == 901)
+    );
+    assert!(
+        h.feed
+            .requests()
+            .iter()
+            .all(|r| r.header("authorization") == Some(format!("Bearer {TMDB_TOKEN}").as_str()))
+    );
+    assert_secret_hygiene(&h, &id, &[TMDB_TOKEN], &["access_token"]).await;
+}
+
+#[tokio::test]
+async fn tmdb_tv_discover_filters_airing_window_genres_votes_and_networks() {
+    let h = Harness::new().await;
+    let source = scoped_tmdb(
+        &h,
+        "tmdb_tv_discover",
+        json!({"air_date_min_days":-1,"air_date_max_days":1,
+        "include_null_first_air_dates":true,"with_genres":"18, 16","with_networks":"213","original_language":"is",
+        "vote_average_min":"7.5","vote_count_min":25,"sort_by":"vote_count.desc"}),
+    );
+    let today = chrono::Utc::now().date_naive();
+    let from = today.pred_opt().unwrap();
+    let to = today.succ_opt().unwrap();
+    let route = format!(
+        "/3/discover/tv?include_null_first_air_dates=true&sort_by=vote_count.desc&air_date.gte={from}&air_date.lte={to}&with_original_language=is&vote_average.gte=7.5&vote_count.gte=25&with_genres=16%7C18&with_networks=213&page=1"
+    );
+    h.feed.json(
+        &route,
+        json!({"page":1,"total_pages":1,"results":[{"id":99,"name":"New","first_air_date":null}]}),
+    );
+    assert_eq!(count_of(&h, &source).await, 1);
+    assert_eq!(h.feed.requests()[0].target, route);
+}
+
+#[tokio::test]
+async fn tmdb_credits_use_selected_roles_and_isolate_equal_tv_movie_ids() {
+    let h = Harness::new().await;
+    h.feed.json("/3/person/8/tv_credits",json!({"id":8,"cast":[{"id":2,"name":"Skip"}],"crew":[
+        {"id":9,"name":"Series","department":"Writing"},{"id":9,"name":"Series","department":"Production"},{"id":3,"name":"Other","department":"Art"}
+    ]}));
+    h.feed.json("/3/person/8/movie_credits",json!({"id":8,"cast":[{"id":9,"title":"Movie"}],"crew":[
+        {"id":10,"title":"Second film","department":"Sound"},{"id":11,"title":"Final film","department":"Directing"}
+    ]}));
+    h.feed
+        .json("/3/tv/9/external_ids", json!({"id":9,"tvdb_id":99}));
+    h.meta.show(99, "Series", Some(2019));
+    for (id, title) in [(9, "Movie"), (10, "Second film"), (11, "Final film")] {
+        h.meta.movie(id, title, Some(2020), None);
+    }
+    let tv = h
+        .create(scoped_tmdb(
+            &h,
+            "tmdb_tv_person",
+            json!({"person_id":8,"include_cast":false,"writing":true,"production":true}),
+        ))
+        .await;
+    // Harness::sync drains every due list, including newly created lists.
+    // Register movies after TV so the explicit movie run is its first import.
+    assert_eq!(h.sync(&tv).await["added"], 1);
+    let movies = h
+        .create(scoped_tmdb(
+            &h,
+            "tmdb_movie_person",
+            json!({"person_id":8,"directing":true,"sound":true}),
+        ))
+        .await;
+    assert_eq!(h.sync(&movies).await["added"], 3);
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id=99")
+            .await,
+        1
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 3);
+    assert_eq!(h.sync(&movies).await["added"], 0);
+}
+
+#[tokio::test]
+async fn radarr_custom_numeric_id_is_explicit_and_mixed_or_conflicting_rows_fail_closed() {
+    let h = Harness::new().await;
+    let draft = h.input(
+        "Custom Radarr",
+        "radarr_custom",
+        "movies",
+        json!({"url":format!("{}/numeric",h.feed_base)}),
+    );
+    for invalid in [
+        json!([{"id":"5"}]),
+        json!([{"id":5,"tmdbId":6}]),
+        json!([{"id":5,"media_type":"tv"}]),
+        json!([{"id":5},{"id":0}]),
+    ] {
+        h.feed.json("/numeric", invalid);
+        assert_eq!(error_of(&h, &draft).await, "invalid_response");
+    }
+    h.meta.movie(5, "Numeric", Some(2021), None);
+    h.feed
+        .json("/numeric", json!([{"id":5},{"id":5,"title":"Again"}]));
+    let id = h.create(draft).await;
+    assert_eq!(h.sync(&id).await["added"], 1);
+    assert_eq!(all_items(&h, &id).await[0]["key"], "tmdb:5");
+    assert_eq!(h.sync(&id).await["added"], 0);
+}
+
+#[tokio::test]
+async fn trakt_smart_slug_minimum_limit_and_repeated_page_are_checked() {
+    let h = Harness::new().await;
+    let (_, schema) = h
+        .call("GET", "/api/v1/importlist/schema", Value::Null)
+        .await;
+    let spec = schema["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["implementation"] == "trakt")
+        .unwrap();
+    let mode = spec["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "list_type")
+        .unwrap();
+    assert_eq!(mode["option_minimum_minutes"]["smart_list"], 720);
+    let mut draft = trakt_list(
+        &h,
+        "tv",
+        json!({"list_type":"smart_list","smart_list_id":"weekly-3","limit":101}),
+    );
+    draft["secrets"]["access_token"] = json!(TRAKT_TOKEN);
+    for slug in ["", "../escape", "SMART", "with space", "example/a"] {
+        let mut bad = draft.clone();
+        bad["settings"]["smart_list_id"] = json!(slug);
+        assert_eq!(h.call("POST", "/api/v1/importlist", bad).await.0, 400);
+    }
+    let mut fast = draft.clone();
+    fast["interval_minutes"] = json!(719);
+    assert_eq!(h.call("POST", "/api/v1/importlist", fast).await.0, 400);
+    let page = Value::Array(
+        (1..=100)
+            .map(|id| json!({"type":"show","show":trakt_show(id)}))
+            .collect(),
+    );
+    let first = "/smart-lists/weekly-3/items/shows?page=1&limit=100";
+    let next = "/smart-lists/weekly-3/items/shows?page=2&limit=100";
+    h.feed.json(first, page.clone());
+    h.feed.json(next, page);
+    assert_eq!(error_of(&h, &draft).await, "invalid_response");
+    h.feed.json(
+        next,
+        json!([{"type":"show","show":trakt_show(100)},{"type":"show","show":trakt_show(101)}]),
+    );
+    assert_eq!(count_of(&h, &draft).await, 101);
+    let id = h.create(draft).await;
+    let (_, saved) = h
+        .call("GET", &format!("/api/v1/importlist/{id}"), Value::Null)
+        .await;
+    assert_eq!(saved["interval_minutes"], 720);
+    assert_secret_hygiene(
+        &h,
+        &id,
+        &[TRAKT_ID, TRAKT_TOKEN],
+        &["access_token", "client_id"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn hosted_charts_require_tmdb_ids_and_scale_scores() {
+    let h = Harness::new().await;
+    for id in ["ur12345", "popular", "top250"] {
+        let route = format!("/v1/list/imdb/{id}");
+        let draft = h.input("Watch", "imdb_hosted", "movies", json!({"list_id":id}));
+        h.feed.json(&route, json!([{"tmdbId":72},{"tmdbId":72}]));
+        assert_eq!(count_of(&h, &draft).await, 1);
+        h.feed.json(&route, json!([{"tmdbId":72},{"id":9}]));
+        assert_eq!(error_of(&h, &draft).await, "invalid_response");
+    }
+    for (source, path) in [
+        (0, ""),
+        (1, "/imdb/7"),
+        (2, "/metacritic/70"),
+        (3, "/rottentomatoes/70"),
+    ] {
+        h.feed
+            .json(&format!("/v1/list/stevenlu{path}"), json!([{"tmdbId":25}]));
+        let draft = h.input(
+            "Chart",
+            "stevenlu_hosted",
+            "movies",
+            json!({"source":source,"min_score":7}),
+        );
+        assert_eq!(count_of(&h, &draft).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn couchpotato_excludes_completed_and_rejects_incomplete_responses() {
+    let h = Harness::new().await;
+    let port = url::Url::parse(&h.feed_base).unwrap().port().unwrap();
+    for active in [true, false] {
+        let route = format!(
+            "/base/api/test_key/movie.list/{}",
+            if active { "?status=active" } else { "" }
+        );
+        let draft=with_secrets(h.input("Wanted","couchpotato","movies",json!({"link":"http://127.0.0.1","port":port,"url_base":"/base/","only_active":active})),json!({"api_key":"test_key"}));
+        h.feed.json(&route,json!({"total":4,"movies":[
+            {"type":"movie","info":{"tmdb_id":77},"releases":[]},
+            {"type":"movie","info":{"imdb":"tt0000012","tmdb_id":0},"releases":[{"status":"missing"}]},
+            {"type":"movie","info":{"tmdb_id":78},"releases":[{"status":"done"}]},
+            {"type":"movie","info":{"tmdb_id":79},"releases":[{"status":"seeding"}]}
+        ]}));
+        assert_eq!(count_of(&h, &draft).await, 2);
+        h.feed.json(&route, json!({"total":1,"movies":[]}));
+        assert_eq!(error_of(&h, &draft).await, "invalid_response");
+        assert_status_classes(&h, &route, &draft, &["test_key"]).await;
+    }
+}
+
+#[tokio::test]
+async fn tmdb_account_lists_scope_enums_sorting_and_pagination_by_domain() {
+    let h = Harness::new().await;
+    for (tv, code, path) in [
+        (true, 0, "favorites"),
+        (true, 1, "rated"),
+        (true, 2, "recommendations"),
+        (true, 3, "watchlist"),
+        (false, 1, "watchlist"),
+        (false, 2, "recommendations"),
+        (false, 3, "rated"),
+        (false, 4, "favorites"),
+    ] {
+        let (provider, media, key, domain) = if tv {
+            ("tmdb_tv_account", "tv", "account_list_type", "tv")
+        } else {
+            ("tmdb_movie_user", "movies", "list_type", "movie")
+        };
+        let draft = with_secrets(
+            h.input(
+                provider,
+                provider,
+                media,
+                json!({"account_id":"a-123",(key):code}),
+            ),
+            json!({"access_token":TMDB_TOKEN}),
+        );
+        let sort = if code == 2 {
+            ""
+        } else {
+            "sort_by=created_at.desc&"
+        };
+        let route = format!("/4/account/a-123/{domain}/{path}?{sort}page=");
+        for page in 1..=2 {
+            let item = if tv {
+                json!({"id":page,"name":"Show"})
+            } else {
+                json!({"id":page,"title":"Film"})
+            };
+            h.feed.json(
+                &format!("{route}{page}"),
+                json!({"page":page,"total_pages":2,"total_results":2,"results":[item]}),
+            );
+        }
+        assert_eq!(count_of(&h, &draft).await, 2);
+        h.feed.json(&format!("{route}2"),json!({"page":2,"total_pages":2,"total_results":2,"results":[{"id":2,"name":"Show","title":"Film","media_type":if tv {"movie"}else{"tv"}}]}));
+        assert_eq!(error_of(&h, &draft).await, "invalid_response");
+    }
+    let auth = format!("Bearer {TMDB_TOKEN}");
+    assert!(
+        h.feed
+            .requests()
+            .iter()
+            .all(|r| r.header("authorization") == Some(auth.as_str()))
+    );
+}
+#[tokio::test]
+async fn tmdb_approval_creates_list_with_encrypted_user_token_only() {
+    let h = Harness::new().await;
+    let app = "APP-READ-TOKEN";
+    let request = "TEMPORARY-APPROVAL";
+    h.feed.json(
+        "/4/auth/request_token",
+        json!({"success":true,"request_token":request}),
+    );
+    let (status, token) = h
+        .call(
+            "POST",
+            "/api/v1/importlist/tmdb/request",
+            json!({"app_token":app}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(token, request);
+    let path = "/api/v1/importlist/tmdb/complete";
+    let draft = h.input("Movie watchlist", "tmdb_movie_user", "movies", json!({}));
+    let mut input = json!({"app_token":app,"request_token":request,"draft":draft});
+    input["draft"]["settings"]["account_id"] = json!("shadow");
+    assert_eq!(h.call("POST", path, input.clone()).await.0, 400);
+    assert_eq!(h.feed.requests().len(), 1);
+    input["draft"]["settings"] = json!({});
+    h.feed.json(
+        "/4/auth/access_token",
+        json!({"success":false,"access_token":TMDB_TOKEN}),
+    );
+    let (status, err) = h.call("POST", path, input.clone()).await;
+    assert_eq!(status, 502);
+    assert!(!err.to_string().contains(TMDB_TOKEN));
+    assert_eq!(h.count("SELECT count(*) FROM import_lists").await, 0);
+    h.feed.json(
+        "/4/auth/access_token",
+        json!({"success":true,"account_id":"a123","access_token":TMDB_TOKEN}),
+    );
+    let (status, saved) = h.call("POST", path, input).await;
+    assert_eq!(status, 201, "{saved}");
+    assert_eq!(saved["settings"]["account_id"], "a123");
+    assert!(!saved.to_string().contains(TMDB_TOKEN));
+    let id = saved["id"].as_str().unwrap();
+    let requests = h.feed.requests();
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == "POST"
+                && r.header("authorization") == Some("Bearer APP-READ-TOKEN"))
+    );
+    assert_eq!(requests[2].json(), json!({"request_token":request}));
+    h.feed.json(
+        "/4/account/a123/movie/watchlist?sort_by=created_at.desc&page=1",
+        json!({"page":1,"total_pages":1,"results":[{"id":1,"title":"Film"}]}),
+    );
+    let (_, test) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{id}/test"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(test["ok"], true, "{test}");
+    assert_eq!(
+        h.feed.requests().last().unwrap().header("authorization"),
+        Some(format!("Bearer {TMDB_TOKEN}").as_str())
+    );
+    assert_secret_hygiene(&h, id, &[app, request, TMDB_TOKEN], &["access_token"]).await;
+}
+
+#[tokio::test]
+async fn saved_list_credentials_stay_bound_to_their_account_or_peer() {
+    let h = Harness::new().await;
+    let port = url::Url::parse(&h.feed_base).unwrap().port().unwrap();
+    for (provider, media, settings, key, field, changed) in [
+        (
+            "tmdb_tv_account",
+            "tv",
+            json!({"account_id":"first"}),
+            "access_token",
+            "account_id",
+            "second",
+        ),
+        (
+            "tmdb_movie_user",
+            "movies",
+            json!({"account_id":"first"}),
+            "access_token",
+            "account_id",
+            "second",
+        ),
+        (
+            "couchpotato",
+            "movies",
+            json!({"link":"http://127.0.0.1","port":port,"url_base":"first"}),
+            "api_key",
+            "url_base",
+            "second",
+        ),
+    ] {
+        let mut draft = h.input(provider, provider, media, settings);
+        let id = h
+            .create(with_secrets(draft.clone(), json!({key:"fixture_key"})))
+            .await;
+        draft["revision"] = json!(1);
+        draft["settings"][field] = json!(changed);
+        // Testing an unsaved draft and saving a change must enforce the same binding.
+        let test = json!({"existing_id":id,"draft":draft});
+        assert_eq!(
+            h.call("POST", "/api/v1/importlist/test", test).await.0,
+            400,
+            "{provider}"
+        );
+        assert!(h.feed.requests().is_empty());
+        let path = format!("/api/v1/importlist/{id}");
+        assert_eq!(h.call("PUT", &path, draft.clone()).await.0, 400);
+        // Explicit replacement is allowed and preserves the failed edit's revision.
+        draft["secrets"] = json!({key:"new_fixture_key"});
+        let (status, updated) = h.call("PUT", &path, draft).await;
+        assert_eq!(status, 200, "{updated}");
+        assert_eq!(updated["settings"][field], changed);
+        assert!(!updated.to_string().contains("fixture_key"));
+    }
+}
+
+#[tokio::test]
+async fn hosted_movie_destinations_survive_chart_reordering() {
+    for (provider, route) in [
+        ("imdb_hosted", "/v1/list/imdb/popular"),
+        ("stevenlu_hosted", "/v1/list/stevenlu"),
+    ] {
+        let h = Harness::new().await;
+        for (id, title) in [(71, "First"), (72, "Second"), (73, "Third")] {
+            h.meta.movie(id, title, Some(2023), None);
+        }
+        let list = h
+            .create(h.input(
+                "Chart",
+                provider,
+                "movies",
+                if provider == "imdb_hosted" {
+                    json!({"list_id":"popular"})
+                } else {
+                    json!({})
+                },
+            ))
+            .await;
+        h.feed.json(route, json!([{"tmdbId":71}]));
+        assert_eq!(h.sync(&list).await["added"], 1);
+        // The new first movie must not target the previous first movie's folder.
+        h.feed.json(
+            route,
+            json!([{"TmdbId":72},{"tmdbId":71},{"tmdbId":73,"title":"Third","year":2023}]),
+        );
+        let run = h.sync(&list).await;
+        assert_eq!(run["added"], 2, "{provider} {run}");
+        assert_eq!(h.sync(&list).await["added"], 0);
+        assert_eq!(h.count("SELECT count(*) FROM series").await, 0);
+        let db = h.db.connect().await.unwrap();
+        for (id, folder) in [(71, "TMDb 71"), (72, "TMDb 72"), (73, "Third (2023)")] {
+            let mut rows = db
+                .query(
+                    "SELECT m.path FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?",
+                    [id],
+                )
+                .await
+                .unwrap();
+            let path: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+            assert_eq!(
+                std::path::Path::new(&path),
+                h.dir.join("movies").join(folder),
+                "{provider} {id}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn tmdb_tv_mapping_backoff_resumes_the_pending_item_without_refetching() {
+    let h = Harness::new().await;
+    let list = h
+        .create(scoped_tmdb(&h, "tmdb_tv_list", json!({"list_id":42})))
+        .await;
+    let page = "/4/list/42?page=1";
+    let first = "/3/tv/11/external_ids";
+    let second = "/3/tv/12/external_ids";
+    let third = "/3/tv/13/external_ids";
+    h.feed.json(
+        page,
+        json!({"id":42,"page":1,"total_pages":1,"results":[
+            {"id":11,"media_type":"tv","name":"First"},
+            {"id":12,"media_type":"tv","name":"Second"},
+            {"id":13,"media_type":"tv","name":"Third"}
+        ]}),
+    );
+    h.feed.json(first, json!({"id":11,"tvdb_id":911}));
+    h.feed.set(second, 429, "text/plain", "slow down");
+    h.feed.json(third, json!({"id":13,"tvdb_id":913}));
+    for (id, title) in [(911, "First"), (912, "Second"), (913, "Third")] {
+        h.meta.show(id, title, Some(2022));
+    }
+    let run = h.sync(&list).await;
+    // A 429 must pause the whole run before the next mapping request.
+    assert_eq!(run["status"], "queued", "{run}");
+    assert_eq!(run["error_code"], "rate_limited");
+    assert_eq!(run["attempts"], 1);
+    assert_eq!(run["added"], 1);
+    assert_eq!(run["failed"], 0);
+    assert_eq!(run["pending"], 2);
+    assert_eq!(targets(&h), [page, first, second]);
+    h.feed.json(second, json!({"id":12,"tvdb_id":912}));
+    h.sql("UPDATE import_list_runs SET next_attempt_at=0 WHERE status='queued'")
+        .await;
+    h.engine.drain().await.unwrap();
+    let (_, runs) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{list}/runs"),
+            Value::Null,
+        )
+        .await;
+    let resumed = &runs["items"][0];
+    assert_eq!(resumed["id"], run["id"]);
+    assert_eq!(resumed["status"], "succeeded", "{resumed}");
+    assert_eq!(resumed["added"], 3);
+    assert_eq!(resumed["failed"], 0);
+    assert_eq!(resumed["pending"], 0);
+    assert_eq!(targets(&h), [page, first, second, second, third]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (911,912,913)")
+            .await,
+        3
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 0);
+}

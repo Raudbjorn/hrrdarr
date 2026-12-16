@@ -294,6 +294,7 @@ async fn serve(trakt: Trakt) -> String {
         .route("/oauth/device/token", post(device_token))
         .route("/oauth/token", post(token))
         .route("/users/{user}/watchlist/{kind}", get(private_list))
+        .route("/smart-lists/{slug}/items/{kind}", get(private_list))
         .route("/users/{user}/lists/{slug}/items/{kind}", get(private_list))
         .route("/hang", get(hang))
         .with_state(trakt);
@@ -1605,4 +1606,43 @@ async fn a_cancel_during_a_slow_start_wins() {
     let state = status(&h, &id).await;
     assert!(state["session"].is_null(), "{state}");
     assert_eq!(state["state"], "none");
+}
+
+#[tokio::test]
+async fn smart_lists_require_their_own_grant_and_rotate_on_sync_in_both_domains() {
+    let (h, trakt, _) = setup().await;
+    for (media, kind) in [("tv", "shows"), ("movies", "movies")] {
+        let mut draft = private(
+            &h,
+            &format!("Smart {kind}"),
+            media,
+            json!({"client_id":CLIENT_ID,"client_secret":CLIENT_SECRET}),
+        );
+        draft["settings"] = json!({"list_type":"smart_list","smart_list_id":"weekly-3","limit":1});
+        let id = h.create(draft).await;
+        let route = format!("/smart-lists/weekly-3/items/{kind}");
+        assert_eq!(test_saved(&h, &id).await["error"], "reconnect_required");
+        assert!(trakt.seen(&route).is_empty());
+        connect(&h, &trakt, &id).await;
+        assert_eq!(test_saved(&h, &id).await["item_count"], 1);
+        let old = trakt.seen(&route)[0].headers["authorization"].clone();
+        expire(&h, &id).await;
+        let before = trakt.refresh_calls();
+        let run = h.sync(&id).await;
+        assert_eq!(run["added"], 1, "{run}");
+        assert_eq!(trakt.refresh_calls(), before + 1);
+        assert!(trakt.seen(&route).last().unwrap().headers["authorization"] != old);
+        assert_no_leaks(&h, &trakt, &id).await;
+        let (status, _) = h.call("DELETE", &auth_path(&id), Value::Null).await;
+        assert_eq!(status, 200);
+        let prior = trakt.seen(&route).len();
+        assert_eq!(test_saved(&h, &id).await["error"], "reconnect_required");
+        assert_eq!(trakt.seen(&route).len(), prior);
+    }
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id=1001")
+            .await,
+        1
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
 }

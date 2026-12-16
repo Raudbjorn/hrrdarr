@@ -17,7 +17,7 @@
 use super::{
     error::{ApiError, Result},
     model::*,
-    providers::FetchError,
+    providers::{FetchError, ListRuntime, tmdb_scoped},
     store::{Store, domain_name, now},
 };
 use crate::{
@@ -459,15 +459,36 @@ impl Engine {
             return finish(&c, run_id, list_id, Err("not_configured")).await;
         };
         let pending = pending_items(&c, list_id, PASS_ITEMS).await?;
-        for item in pending {
+        for mut item in pending {
             // Keep the lease alive per item; a long pass cannot be reclaimed from under itself.
             c.execute(
                 "UPDATE import_list_runs SET lease_until=? WHERE id=?",
                 params![now() + LEASE_SECONDS, run_id],
             )
             .await?;
-            let outcome = self.process_item(&list, &target, run_id, &item).await;
-            settle(&c, run_id, list_id, &item.key, &outcome).await?;
+            // TV identity mapping is part of fetching a TMDb list. A temporary
+            // outage must leave this item pending and pause the rest of the run.
+            if list.media_type == MediaDomain::Tv && tmdb_scoped::tv_source(&runtime.implementation)
+            {
+                let mapping = match item.tmdb_id {
+                    Some(id) => tmdb_scoped::tvdb(&self.transport, &runtime, id).await,
+                    None => Err(FetchError::InvalidResponse),
+                };
+                match mapping {
+                    Ok(tvdb) => item.tvdb_id = tvdb,
+                    Err(error) if error.retryable() => {
+                        return fail_or_retry(&c, run_id, list_id, error).await;
+                    }
+                    Err(error) => {
+                        settle(&c, run_id, list_id, &item, &Outcome::Failed(error.code())).await?;
+                        continue;
+                    }
+                }
+            }
+            let outcome = self
+                .process_item(&list, &runtime, &target, run_id, &item)
+                .await;
+            settle(&c, run_id, list_id, &item, &outcome).await?;
         }
         if count_pending(&c, list_id).await? > 0 {
             // Advance readiness even within the same second so other queued lists get a pass. A
@@ -485,6 +506,7 @@ impl Engine {
     async fn process_item(
         &self,
         list: &ImportList,
+        runtime: &ListRuntime,
         target: &AddTarget,
         run_id: &str,
         item: &PendingItem,
@@ -492,12 +514,24 @@ impl Engine {
         let media = list.media_type;
         // 1. Library identity: the list's own id, else exact-match metadata resolution.
         let external = match media {
+            // Missing TMDb mappings cannot safely fall back to a same-title show.
+            MediaDomain::Tv
+                if tmdb_scoped::tv_source(&runtime.implementation) && item.tvdb_id.is_none() =>
+            {
+                return Outcome::Unresolved;
+            }
+            MediaDomain::Tv if runtime.implementation == "plex_rss" && item.tmdb_id.is_some() => {
+                return Outcome::Unresolved;
+            }
             MediaDomain::Tv => item.tvdb_id,
             MediaDomain::Movies => item.tmdb_id,
         };
         let external = match external {
             Some(id) => id,
-            None => match self.resolve(media, item).await {
+            None => match self
+                .resolve(media, item, runtime.implementation == "plex_rss")
+                .await
+            {
                 Ok(Some(id)) => id,
                 Ok(None) => return Outcome::Unresolved,
                 Err(code) => return Outcome::Failed(code),
@@ -531,11 +565,30 @@ impl Engine {
             },
             search_requested: search,
         };
-        let path = format!(
-            "{}/{}",
-            target.root_path,
-            folder_name(&item.title, item.year)
-        );
+        let mut folder = folder_name(&item.title, item.year);
+        let mut path = format!("{}/{}", target.root_path, folder);
+        // TMDb can publish distinct shows with identical names and premiere years.
+        // Only disambiguate an exact path owned by a different known TVDB identity.
+        // The library writer still checks the final path and exclusions atomically.
+        if media == MediaDomain::Tv && tmdb_scoped::tv_source(&runtime.implementation) {
+            let Ok(mut rows) = c
+                .query(
+                    "SELECT 1 FROM series WHERE path=? AND tvdb_id<>? LIMIT 1",
+                    params![path.clone(), external],
+                )
+                .await
+            else {
+                return Outcome::Failed("storage_unavailable");
+            };
+            let Ok(conflict) = rows.next().await else {
+                return Outcome::Failed("storage_unavailable");
+            };
+            if conflict.is_some() {
+                let suffix = format!(" [tvdb-{external}]");
+                folder.truncate(folder.floor_char_boundary(MAX_FOLDER_BYTES - suffix.len()));
+                path = format!("{}/{}{suffix}", target.root_path, folder.trim_end());
+            }
+        }
         match library::add_from_catalog(
             &self.store.db,
             &self.metadata,
@@ -564,6 +617,7 @@ impl Engine {
         &self,
         media: MediaDomain,
         item: &PendingItem,
+        require_imdb: bool,
     ) -> std::result::Result<Option<i64>, &'static str> {
         let unavailable = |_| "metadata_unavailable";
         let results = match media {
@@ -576,6 +630,9 @@ impl Engine {
                         .map_err(unavailable)?;
                     if by_id.len() == 1 {
                         return Ok(Some(by_id[0].external_id));
+                    }
+                    if require_imdb {
+                        return Ok(None);
                     }
                 }
                 self.metadata
@@ -592,6 +649,7 @@ impl Engine {
         let wanted = normalize(&item.title);
         let mut matches: Vec<&crate::metadata::LookupResult> = results
             .iter()
+            .filter(|r| !require_imdb || (item.imdb_id.is_some() && r.imdb_id == item.imdb_id))
             .filter(|r| normalize(&r.title) == wanted)
             .filter(|r| match (item.year, r.year) {
                 (Some(a), Some(b)) => a == b,
@@ -657,6 +715,8 @@ impl AddTarget {
         patch
     }
 }
+
+const MAX_FOLDER_BYTES: usize = 200;
 
 /// `Title (Year)` made safe as one path segment: separators, control characters and leading dots
 /// are neutralised and the segment is bounded to 200 bytes.
@@ -760,7 +820,20 @@ async fn persist_snapshot(
     }
     let keyed: Vec<(String, &ListItem)> = items
         .iter()
-        .map(|i| (super::providers::item_key(list.media_type, i), i))
+        .map(|i| {
+            // Preserve two same-title remakes as separate records before TVDB lookup.
+            let key = match i.tmdb_id {
+                Some(id)
+                    if tmdb_scoped::tv_source(&list.implementation)
+                        || (list.media_type == MediaDomain::Tv
+                            && list.implementation == "plex_rss") =>
+                {
+                    format!("tmdb-tv:{id}")
+                }
+                _ => super::providers::item_key(list.media_type, i),
+            };
+            (key, i)
+        })
         .collect();
     let live: std::collections::BTreeSet<&str> = keyed.iter().map(|(k, _)| k.as_str()).collect();
     for key in existing.keys().filter(|k| !live.contains(k.as_str())) {
@@ -782,8 +855,8 @@ async fn persist_snapshot(
                 };
                 let next = if keep { state.as_str() } else { "pending" };
                 tx.execute(
-                    "UPDATE import_list_items SET seq=?,tvdb_id=?,tmdb_id=?,imdb_id=?,title=?,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
-                    params![seq, item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
+                    "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=?,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
+                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
                 )
                 .await?;
             }
@@ -810,7 +883,7 @@ async fn settle(
     c: &Connection,
     run_id: &str,
     list_id: &str,
-    key: &str,
+    item: &PendingItem,
     outcome: &Outcome,
 ) -> Result<()> {
     let (state, error, library, counter) = match outcome {
@@ -824,8 +897,8 @@ async fn settle(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     tx.execute(
-        "UPDATE import_list_items SET state=?,error_code=?,library_id=?,updated_at=? WHERE list_id=? AND key=?",
-        params![state, error, library, now(), list_id, key],
+        "UPDATE import_list_items SET state=?,error_code=?,library_id=?,tvdb_id=?,updated_at=? WHERE list_id=? AND key=?",
+        params![state,error,library,item.tvdb_id,now(),list_id,item.key.clone()],
     )
     .await?;
     // A settled item is never redone, so it restores the interruption budget in the same commit.

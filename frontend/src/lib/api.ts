@@ -774,6 +774,10 @@ export const bulkDeleteImportListExclusions = (ids: number[]) => Array.isArray(i
 // the service, and the server paces polls to the interval the service asked for.
 import type { ImportListAuthorization } from './api.generated';
 const AUTHORIZATION_TIMEOUT_MS = 30_000;
+export const startTmdbGrant = (app_token: string) =>
+  request<string>(`${IL}/tmdb/request`, { app_token }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
+export const createTmdbList = (app_token: string, request_token: string, draft: ImportListInput) =>
+  request<ImportList>(`${IL}/tmdb/complete`, { app_token, request_token, draft }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 const ilAuth = (id: string, suffix = '') => `${IL}/${id}/authorization${suffix}`;
 export const getImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, undefined, true) : badListId<ImportListAuthorization>();
 export const startImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badListId<ImportListAuthorization>();

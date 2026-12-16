@@ -304,3 +304,61 @@ test('chunked search progress distinguishes pending, partial, admitted and block
   assert.match(describeSearch('pending','key_unavailable',p('blocked',null,null,null)),/^Search blocked: /);
   assert.ok(!ERROR_MESSAGES.search_on_add_target_limit.includes('_'));
 });
+
+test('TMDb TV drafts validate the selected list, relative dates and credit roles before submission',()=>{
+  const spec=(implementation,fields)=>({...trakt,implementation,fields,default_interval_minutes:360,min_interval_minutes:360});
+  const number=name=>field({name,kind:'number'});
+  const list=spec('tmdb_tv_list',[number('list_id'),number('account_list_id')]);
+  const draft=blankDraft(list);draft.enableAutomaticAdd=false;
+  assert.equal(buildInput(draft,list).ok,false);
+  draft.settings.list_id=41;
+  assert.deepEqual(buildInput(draft,list).data.settings,{list_id:41});
+  draft.settings.account_list_id=42;
+  assert.equal(buildInput(draft,list).ok,false);
+  delete draft.settings.list_id;
+  assert.deepEqual(buildInput(draft,list).data.settings,{account_list_id:42});
+  const discover=spec('tmdb_tv_discover',[number('air_date_min_days'),number('air_date_max_days')]);
+  const dates=blankDraft(discover);dates.enableAutomaticAdd=false;
+  dates.settings={air_date_min_days:4,air_date_max_days:-2};
+  assert.equal(buildInput(dates,discover).ok,false);
+  dates.settings.air_date_min_days=-14;
+  assert.equal(buildInput(dates,discover).ok,true);
+  const person=spec('tmdb_tv_person',[field({name:'include_cast',kind:'boolean',default:true}),field({name:'writing',kind:'boolean',default:false})]);
+  const roles=blankDraft(person);roles.enableAutomaticAdd=false;roles.settings.include_cast=false;
+  assert.equal(buildInput(roles,person).ok,false);
+  roles.settings.writing=true;
+  assert.deepEqual(buildInput(roles,person).data.settings,{include_cast:false,writing:true});
+});
+
+test('Smart List modes enforce the polling minimum advertised by the generated schema',()=>{
+  const impl={...trakt,fields:[
+    field({name:'list_type',kind:'select',options:['popular','smart_list'],option_minimum_minutes:{smart_list:720},default:'popular'}),
+    field({name:'smart_list_id',kind:'text'}),
+  ]};
+  const draft=blankDraft(impl);draft.enableAutomaticAdd=false;draft.intervalMinutes=60;
+  assert.equal(buildInput(draft,impl).ok,true);
+  draft.settings.list_type='smart_list';
+  assert.match(buildInput(draft,impl).error,/720/);
+  draft.intervalMinutes=720;draft.settings.smart_list_id='other/path';
+  assert.match(buildInput(draft,impl).error,/Smart List ID/);
+  draft.settings.smart_list_id='weekly-3';
+  assert.equal(buildInput(draft,impl).ok,true);
+});
+
+test('TMDb approval uses POST bodies and keeps credentials out of API URLs',async()=>{
+  const {startTmdbGrant,createTmdbList}=await import('../src/lib/api.ts');
+  const draft={name:'TV',implementation:'tmdb_tv_account',settings:{account_list_type:0}};
+  const calls=[];
+  await withFetch(async(url,init)=>{
+    calls.push([url,init.method,JSON.parse(init.body)]);
+    return calls.length===1?json('approval'):json({id:ID},201);
+  },async()=>{
+    const request=await startTmdbGrant('read');
+    assert.equal(request.data,'approval');
+    assert.equal((await createTmdbList('read',request.data,draft)).data.id,ID);
+  });
+  assert.deepEqual(calls,[
+    ['/api/v1/importlist/tmdb/request','POST',{app_token:'read'}],
+    ['/api/v1/importlist/tmdb/complete','POST',{app_token:'read',request_token:'approval',draft}],
+  ]);
+});

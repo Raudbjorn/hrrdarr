@@ -32,6 +32,8 @@ fn body<T>(v: std::result::Result<Json<T>, JsonRejection>) -> Result<T> {
 pub fn router(engine: Arc<Engine>) -> Router {
     Router::new()
         .route("/api/v1/importlist", get(list).post(create))
+        .route("/api/v1/importlist/tmdb/request", post(tmdb_request))
+        .route("/api/v1/importlist/tmdb/complete", post(tmdb_complete))
         .route("/api/v1/importlist/schema", get(schema))
         .route("/api/v1/importlist/test", post(test_draft))
         .route("/api/v1/importlist/sync", post(sync_all))
@@ -78,6 +80,79 @@ pub fn router(engine: Arc<Engine>) -> Router {
 }
 
 type S = State<Arc<Engine>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TmdbRequest {
+    app_token: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TmdbComplete {
+    app_token: String,
+    request_token: String,
+    draft: ImportListInput,
+}
+fn tmdb_error(err: super::providers::FetchError) -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "tmdb_authorization_failed",
+        format!(
+            "TMDb authorization failed ({}). Check approval or request a new grant.",
+            err.code()
+        ),
+    )
+}
+async fn tmdb_request(
+    State(e): S,
+    input: std::result::Result<Json<TmdbRequest>, JsonRejection>,
+) -> Result<impl axum::response::IntoResponse> {
+    if e.store.key.is_none() {
+        return Err(ApiError::key_unavailable());
+    }
+    let token = super::providers::tmdb_scoped::request_token(&e.transport, &body(input)?.app_token)
+        .await
+        .map_err(tmdb_error)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(token),
+    ))
+}
+async fn tmdb_complete(
+    State(e): S,
+    input: std::result::Result<Json<TmdbComplete>, JsonRejection>,
+) -> Result<(StatusCode, Json<ImportList>)> {
+    use super::providers::tmdb_scoped::{MOVIE_USER, TV_ACCOUNT, grant};
+    if e.store.key.is_none() {
+        return Err(ApiError::key_unavailable());
+    }
+    let TmdbComplete {
+        app_token,
+        request_token,
+        mut draft,
+    } = body(input)?;
+    if !matches!(draft.implementation.as_str(), TV_ACCOUNT | MOVIE_USER)
+        || draft.settings.contains_key("account_id")
+        || !draft.secrets.is_empty()
+    {
+        return Err(ApiError::invalid(
+            "Use a new TMDb account list without existing credentials",
+        ));
+    }
+    // Reject malformed drafts before consuming the single-use approval.
+    draft
+        .settings
+        .insert("account_id".into(), SettingValue::Text("pending".into()));
+    super::store::validate(&draft, &["access_token".to_owned()].into())?;
+    let (account, access) = grant(&e.transport, &app_token, &request_token)
+        .await
+        .map_err(tmdb_error)?;
+    draft
+        .settings
+        .insert("account_id".into(), SettingValue::Text(account));
+    draft.secrets.insert("access_token".into(), Some(access));
+    Ok((StatusCode::CREATED, Json(e.store.create(&draft).await?)))
+}
 
 async fn list(State(e): S) -> Result<Json<ImportListCollection>> {
     Ok(Json(ImportListCollection {

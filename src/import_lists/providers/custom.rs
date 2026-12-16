@@ -19,6 +19,19 @@ pub fn implementation() -> Implementation {
         available: true,
     }
 }
+/// Bare IDs are explicitly opt-in. Other custom endpoints often expose a
+/// database row ID that has no relationship to either media catalog.
+pub fn radarr() -> Implementation {
+    Implementation {
+        name: "radarr_custom",
+        label: "Custom Radarr list",
+        description: "Movie JSON array with a numeric TMDb id in each id field.",
+        domains: &[MediaDomain::Movies],
+        default_interval_minutes: 720,
+        min_interval_minutes: 720,
+        ..implementation()
+    }
+}
 fn fields() -> Vec<Field> {
     vec![
         field(
@@ -71,7 +84,28 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     if let Some(value) = &bearer {
         headers.push(("authorization", value));
     }
-    let document = get_json(transport, url, &headers).await?;
+    let mut document = get_json(transport, url, &headers).await?;
+    if list.implementation == "radarr_custom" {
+        let rows = document.as_array_mut().ok_or(FetchError::InvalidResponse)?;
+        for row in rows {
+            let object = row.as_object_mut().ok_or(FetchError::InvalidResponse)?;
+            let id = object
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|n| (1..=MAX_SAFE).contains(n))
+                .ok_or(FetchError::InvalidResponse)?;
+            if ["tmdb_id", "tmdbId"]
+                .iter()
+                .any(|key| object.get(*key).is_some_and(|v| v.as_i64() != Some(id)))
+                || object.get("media_type").is_some_and(|kind| kind != "movie")
+                || object.contains_key("tvdb_id")
+                || object.contains_key("tvdbId")
+            {
+                return Err(FetchError::InvalidResponse);
+            }
+            object.insert("tmdb_id".into(), Value::from(id));
+        }
+    }
     parse(list.media, &document)
 }
 

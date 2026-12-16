@@ -8,7 +8,7 @@
 use super::*;
 use crate::import_lists::model::{ListItem, SettingValue};
 
-const ORIGIN: &str = "https://api.themoviedb.org";
+pub(super) const ORIGIN: &str = "https://api.themoviedb.org";
 const LIMIT_DEFAULT: i64 = 200;
 /// 25 requests of 20 results: a larger limit could never be satisfied within the request budget.
 const LIMIT_MAX: i64 = 500;
