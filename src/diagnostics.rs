@@ -1,5 +1,7 @@
 //! Diagnostics are bounded projections of allowlisted facts. Never copy raw
 //! log lines, request values, paths or provider responses into this channel.
+pub mod releases;
+
 use crate::{api::ApiErrorEnvelope, db::Database};
 use axum::{
     Json, Router,
