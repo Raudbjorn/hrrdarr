@@ -197,7 +197,7 @@ pub(super) async fn best(
         return Err(bad());
     }
     let oldest = oldest(items);
-    let mut best: Option<(crate::search::revision::ReleasePreference, Uuid)> = None;
+    let mut best: Option<((bool, crate::search::revision::ReleasePreference), Uuid)> = None;
     for item in items {
         let p = &item.work.public;
         if matches!(
@@ -210,7 +210,7 @@ pub(super) async fn best(
         if !singleton(&p.target) || !valid_target(c, p.source, p.origin.operation()).await? {
             continue;
         }
-        let decision = match crate::search::evaluate_with_pending(
+        let mut decision = match crate::search::evaluate_with_pending(
             c,
             p.source.media_type,
             p.source.indexer_id,
@@ -231,6 +231,7 @@ pub(super) async fn best(
                 continue;
             }
         };
+        grab::apply(p, &mut decision);
         if decision.disposition != Disposition::Accept || decision.target != p.target {
             continue;
         }
@@ -249,6 +250,7 @@ pub(super) async fn best(
                 continue;
             }
         };
+        let rank = (p.queue_grab_requested, rank);
         if best
             .as_ref()
             .is_none_or(|(prior, id)| rank > *prior || (rank == *prior && p.id < *id))

@@ -190,6 +190,15 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
             assert_eq!(bulk(vec![id]).await.unwrap().status(), 200);
             assert_eq!(send(&url).await.unwrap().status(), 200);
         }
+        // Cancellation is replayable, but that receipt can no longer be grabbed.
+        assert_eq!(
+            http.post(format!("{base}{path}/grab/{id}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
         assert_eq!(
             request(&base, "GET", &path, Value::Null).await.1["totalRecords"],
             0
@@ -200,4 +209,172 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
     }
     assert_eq!(count(&app.db,"SELECT count(*) FROM rss_candidates WHERE status='cancelled' AND private_payload IS NULL").await,1026);
     assert!(app.state.adds.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn queue_grab_skips_only_configured_delay_and_reuses_receipt() {
+    use hrrdarr::{api::MediaDomain, v3};
+    for veto in [false, true] {
+        let app = usenet_app(
+            if veto { "v3-grab-veto" } else { "v3-grab" },
+            UsenetFixture::Sab,
+        )
+        .await;
+        app.state.recent_release.store(true, Ordering::SeqCst);
+        let c = app.db.connect().await.unwrap();
+        c.execute(
+            "UPDATE release_delay_policies SET usenet_delay_minutes=60",
+            (),
+        )
+        .await
+        .unwrap();
+        let (base, _server) = serve(
+            axum::Router::new()
+                .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+                .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)),
+        )
+        .await;
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let driver = commands::start_driven_with_metadata(
+            app.db.clone(),
+            app.client.clone(),
+            app.metadata.clone(),
+        )
+        .await
+        .unwrap();
+        for media in ["tv", "movies"] {
+            let (code, v) = enqueue(&app.base, target(&app.indexer, &app.sab, media)).await;
+            assert_eq!(code, 202, "{v}");
+        }
+        for _ in 0..40 {
+            driver.step().await.unwrap();
+            if count(&app.db,"SELECT count(*) FROM rss_candidates WHERE status='pending' AND not_before>unixepoch()").await==2 { break; }
+        }
+        assert!(app.state.adds.lock().unwrap().is_empty());
+        for (media, mount, other) in [("tv", "sonarr", "movies"), ("movies", "radarr", "tv")] {
+            let path = format!("/{mount}/api/v3/queue");
+            let (code, queue) = request(&base, "GET", &path, Value::Null).await;
+            assert_eq!(code, 200, "{queue}");
+            let row = &queue["records"][0];
+            assert_eq!(row["status"], "delay", "{queue}");
+            let id = row["id"].as_i64().unwrap();
+            let (_, receipts) = request(
+                &app.base,
+                "GET",
+                &format!("/api/v1/rss/candidates?media_type={media}"),
+                Value::Null,
+            )
+            .await;
+            let uuid = receipts["items"][0]["id"].as_str().unwrap();
+            let native = format!("/api/v1/{media}/queue/grab");
+            assert_eq!(
+                request(
+                    &app.base,
+                    "POST",
+                    &format!("/api/v1/{other}/queue/grab/{uuid}"),
+                    Value::Null
+                )
+                .await
+                .0,
+                404
+            );
+            let batch = |ids: Vec<i64>| {
+                http.post(format!("{base}{path}/grab/bulk"))
+                    .header("content-type", "application/json")
+                    .body(json!({"ids":ids}).to_string())
+                    .send()
+            };
+            assert_eq!(batch(vec![id, id]).await.unwrap().status(), 400);
+            assert_eq!(
+                batch(vec![id, if id == 1 { 2 } else { 1 }])
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+            assert_eq!(
+                request(
+                    &app.base,
+                    "POST",
+                    &format!("{native}/bulk"),
+                    json!({"ids":[uuid,"00000000-0000-0000-0000-000000000000"]})
+                )
+                .await
+                .0,
+                404
+            );
+            // The first UUID in a failed batch must retain its delay.
+            assert_eq!(count(&app.db,&format!("SELECT count(*) FROM rss_candidates WHERE media_type='{media}' AND queue_grab_requested=0 AND not_before>unixepoch()")).await,1);
+            let single = || http.post(format!("{base}{path}/grab/{id}")).send();
+            if veto {
+                assert_eq!(
+                    request(&app.base, "POST", &format!("{native}/{uuid}"), Value::Null)
+                        .await
+                        .0,
+                    202
+                );
+            }
+            assert_eq!(single().await.unwrap().status(), 200);
+            assert_eq!(batch(vec![id]).await.unwrap().status(), 200);
+            assert_eq!(
+                request(
+                    &app.base,
+                    "POST",
+                    &format!("{native}/bulk"),
+                    json!({"ids":[uuid]})
+                )
+                .await,
+                (202, json!(1))
+            );
+        }
+        assert_eq!(count(&app.db,"SELECT count(*) FROM rss_candidates WHERE queue_grab_requested=1 AND status='pending' AND not_before IS NULL").await,2);
+        assert!(app.state.adds.lock().unwrap().is_empty());
+        // Restart before dispatch. A grab remains RSS work and must see changes
+        // made since the operator request, even on the first recovered step.
+        drop(driver);
+        if veto {
+            c.execute_batch("UPDATE episodes SET monitored=0; UPDATE movie_metadata SET digital_release='2099-01-01T00:00:00Z';").await.unwrap();
+        }
+        let driver = commands::start_driven_with_metadata(
+            app.db.clone(),
+            app.client.clone(),
+            app.metadata.clone(),
+        )
+        .await
+        .unwrap();
+        for _ in 0..60 {
+            driver.step().await.unwrap();
+            if count(
+                &app.db,
+                "SELECT count(*) FROM rss_candidates WHERE status IN ('observed','rejected')",
+            )
+            .await
+                == 2
+            {
+                break;
+            }
+        }
+        if veto {
+            for (media, reason) in [("tv", "not_monitored"), ("movies", "movie_unavailable")] {
+                assert_eq!(count(&app.db,&format!("SELECT count(*) FROM rss_candidates WHERE media_type='{media}' AND EXISTS(SELECT 1 FROM json_each(decision_reasons_json) WHERE value='{reason}')")).await,1);
+            }
+        }
+        let expected = if veto { "rejected" } else { "observed" };
+        assert_eq!(
+            count(
+                &app.db,
+                &format!("SELECT count(*) FROM rss_candidates WHERE status='{expected}'")
+            )
+            .await,
+            2
+        );
+        assert_eq!(
+            app.state.adds.lock().unwrap().len(),
+            if veto { 0 } else { 2 }
+        );
+    }
 }
