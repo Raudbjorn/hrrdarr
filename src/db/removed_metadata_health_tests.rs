@@ -451,6 +451,11 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
             row.push(language);
         }
     }
+    // 0113 appends nullable certification after 0101's language reorder. A schema45
+    // movie has no certification and must stay unknown until refreshed.
+    for row in &mut upgraded[4] {
+        row.push(Value::Null);
+    }
     // Reasoning: 0079 wanted_last_search appends a NULL native_last_search_at to episodes [2] and
     // movies [5]; every predecessor column value stays exact.
     for index in [2, 5] {

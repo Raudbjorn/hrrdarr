@@ -90,6 +90,9 @@ pub fn render() -> String {
     registry.visit::<crate::autotagging::Input>();
     registry.visit::<crate::autotagging::Rule>();
     registry.visit::<crate::autotagging::SchemaEntry>();
+    registry.visit::<crate::autotagging::AutoTagPreview>();
+    registry.visit::<crate::autotagging::AutoTagReapply>();
+    registry.visit::<crate::autotagging::AutoTagProgress>();
     registry.visit::<crate::collections::Collection>();
     registry.visit::<crate::collections::Patch>();
     registry.visit::<crate::collections::BulkPatch>();

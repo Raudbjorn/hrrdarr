@@ -671,6 +671,10 @@ export const listCalendar = <T extends TvCalendarEntry | MovieCalendarEntry>(dom
 
 // AutoTagging rules (per media domain) and movie collections; native errors carry status/code.
 const autoTagPath = (domain: MediaDomain) => `/api/v1/${domain}/autotagging`;
+export const previewAutoTagReapply = (domain: MediaDomain) =>
+  send<import('./api.generated').AutoTagPreview>(`${autoTagPath(domain)}/reapply`, {cache:'no-store'}, undefined, true, REQUEST_TIMEOUT_MS);
+export const reapplyAutoTags = (domain: MediaDomain, batch: import('./api.generated').AutoTagReapply) =>
+  request<import('./api.generated').AutoTagProgress>(`${autoTagPath(domain)}/reapply`, batch, 'POST', true);
 export const listAutoTags = (domain: MediaDomain) => request<import('./api.generated').AutoTag[]>(autoTagPath(domain), undefined, undefined, true);
 export const getAutoTagSchema = (domain: MediaDomain) => request<import('./api.generated').AutoTagSchemaEntry[]>(`${autoTagPath(domain)}/schema`, undefined, undefined, true);
 export const createAutoTag = (domain: MediaDomain, input: import('./api.generated').AutoTagInput) => request<import('./api.generated').AutoTag>(autoTagPath(domain), input, 'POST', true);

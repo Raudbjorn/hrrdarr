@@ -132,6 +132,7 @@ pub struct EpisodeDetails {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct MovieDetails {
+    pub certification: Option<String>,
     pub studio: Option<String>,
     pub genres: Option<Vec<String>>,
     pub keywords: Option<Vec<String>>,
@@ -666,6 +667,7 @@ impl Show {
 struct Movie {
     #[serde(default)]
     collection: collections::WireAssociation,
+    certification: Option<String>,
     studio: Option<String>,
     genres: Option<Vec<String>>,
     keywords: Option<Vec<String>>,
@@ -827,6 +829,7 @@ impl Movie {
             chrono::Utc::now(),
         )?;
         Ok(MovieDetails {
+            certification: certification(self.certification)?,
             studio: canonical_scalar(self.studio)?,
             genres: canonical_set(self.genres)?,
             keywords: canonical_set(self.keywords)?,
@@ -987,6 +990,14 @@ pub(crate) fn validate_credits(credits: Vec<CreditDetails>) -> Result<Vec<Credit
         })
         .collect()
 }
+fn certification(value: Option<String>) -> Result<Option<String>> {
+    let value = canonical_scalar(value)?;
+    if value.as_ref().is_some_and(|s| s.len() > 256) {
+        return Err(MetadataError::InvalidResponse);
+    }
+    Ok(value)
+}
+
 impl MovieDetails {
     pub(crate) fn validated(mut self) -> Result<Self> {
         identity(self.tmdb_id)?;
@@ -994,6 +1005,7 @@ impl MovieDetails {
         validate_year(self.year)?;
         validate_year(self.secondary_year)?;
         self.imdb_id = imdb(self.imdb_id)?;
+        self.certification = certification(self.certification)?;
         self.studio = canonical_scalar(self.studio)?;
         self.genres = canonical_set(self.genres)?;
         self.keywords = canonical_set(self.keywords)?;

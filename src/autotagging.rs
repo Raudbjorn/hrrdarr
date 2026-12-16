@@ -75,6 +75,7 @@ pub enum Condition {
     Keyword(TextValues),
     Network(TextValues),
     Studio(TextValues),
+    Certification(TextValues),
     OriginalCountry(TextValues),
     Year(Range),
     Runtime(Range),
@@ -95,6 +96,7 @@ impl Condition {
             }
             Self::Keyword(_)
             | Self::Studio(_)
+            | Self::Certification(_)
             | Self::MinimumAvailability(_)
             | Self::Collection(_) => d == MediaDomain::Movies,
             _ => true,
@@ -182,7 +184,7 @@ fn field(
         options: options.to_vec(),
     }
 }
-/// Implementations offered for a domain; deliberately omits certification (not stored).
+/// Implementations offered for a domain.
 pub fn schema(d: MediaDomain) -> Vec<SchemaEntry> {
     use FieldKind::*;
     let statuses: &[&str] = if d == MediaDomain::Tv {
@@ -205,6 +207,11 @@ pub fn schema(d: MediaDomain) -> Vec<SchemaEntry> {
             "network",
             "Network",
             vec![field("values", "Networks", TextList, &[])],
+        ),
+        (
+            "certification",
+            "Certification",
+            vec![field("values", "Certifications", TextList, &[])],
         ),
         (
             "studio",
@@ -300,6 +307,7 @@ fn sample(implementation: &str) -> Option<Condition> {
         "genre" => Condition::Genre(text()),
         "keyword" => Condition::Keyword(text()),
         "network" => Condition::Network(text()),
+        "certification" => Condition::Certification(text()),
         "studio" => Condition::Studio(text()),
         "original_country" => Condition::OriginalCountry(text()),
         "year" => Condition::Year(range()),
@@ -404,6 +412,9 @@ fn normalize_condition(
         Condition::Network(v) => Condition::Network(TextValues {
             values: clean_values(&v.values, None)?,
         }),
+        Condition::Certification(v) => Condition::Certification(TextValues {
+            values: clean_values(&v.values, None)?,
+        }),
         Condition::Studio(v) => Condition::Studio(TextValues {
             values: clean_values(&v.values, None)?,
         }),
@@ -494,6 +505,7 @@ pub struct Facts {
     pub keywords: Option<Vec<String>>,
     pub network: Option<String>,
     pub studio: Option<String>,
+    pub certification: Option<String>,
     pub original_country: Option<String>,
     pub year: Option<i64>,
     pub runtime: Option<i64>,
@@ -527,6 +539,7 @@ fn raw(condition: &Condition, facts: &Facts) -> Option<bool> {
         Condition::Genre(v) => any_text(&v.values, &facts.genres),
         Condition::Keyword(v) => any_text(&v.values, &facts.keywords),
         Condition::Network(v) => one_text(&v.values, &facts.network),
+        Condition::Certification(v) => one_text(&v.values, &facts.certification),
         Condition::Studio(v) => one_text(&v.values, &facts.studio),
         Condition::OriginalCountry(v) => one_text(&v.values, &facts.original_country),
         Condition::SeriesType(v) => one_text(&v.values, &facts.series_type),
@@ -592,9 +605,9 @@ fn json_set(raw: Option<String>) -> Result<Option<Vec<String>>> {
 }
 async fn load_facts(c: &Connection, d: MediaDomain, id: i64) -> Result<Option<Facts>> {
     let sql = if d == MediaDomain::Tv {
-        "SELECT r.genres_json,NULL,r.network,NULL,r.original_country,r.year,r.runtime,r.path,r.original_language,s.quality_profile_id,s.series_type,r.status,NULL,r.monitored,NULL FROM series r LEFT JOIN library_settings s ON s.series_id=r.id AND s.media_type='tv' WHERE r.id=?"
+        "SELECT r.genres_json,NULL,r.network,NULL,r.original_country,r.year,r.runtime,r.path,r.original_language,s.quality_profile_id,s.series_type,r.status,NULL,r.monitored,NULL,NULL FROM series r LEFT JOIN library_settings s ON s.series_id=r.id AND s.media_type='tv' WHERE r.id=?"
     } else {
-        "SELECT m.genres_json,m.keywords_json,NULL,m.studio,NULL,m.year,m.runtime,r.path,m.original_language,s.quality_profile_id,NULL,m.status,s.minimum_availability,r.monitored,r.metadata_id FROM movies r JOIN movie_metadata m ON m.id=r.metadata_id LEFT JOIN library_settings s ON s.movie_id=r.id AND s.media_type='movies' WHERE r.id=?"
+        "SELECT m.genres_json,m.keywords_json,NULL,m.studio,NULL,m.year,m.runtime,r.path,m.original_language,s.quality_profile_id,NULL,m.status,s.minimum_availability,r.monitored,r.metadata_id,m.certification FROM movies r JOIN movie_metadata m ON m.id=r.metadata_id LEFT JOIN library_settings s ON s.movie_id=r.id AND s.media_type='movies' WHERE r.id=?"
     };
     let Some(row) = c.query(sql, [id]).await?.next().await? else {
         return Ok(None);
@@ -605,6 +618,7 @@ async fn load_facts(c: &Connection, d: MediaDomain, id: i64) -> Result<Option<Fa
         keywords: json_set(row.get(1)?)?,
         network: row.get(2)?,
         studio: row.get(3)?,
+        certification: row.get(15)?,
         original_country: row.get(4)?,
         year: row.get(5)?,
         runtime: row.get(6)?,
@@ -717,6 +731,10 @@ pub(crate) async fn load_rules(
 /// tag assignment changed. Automatic assignments are not recorded as local user edits.
 pub(crate) async fn apply_item(c: &Connection, d: MediaDomain, id: i64) -> Result<bool> {
     let rules = load_rules(c, d, None).await?;
+    apply_rules(c, d, id, &rules).await
+}
+
+async fn apply_rules(c: &Connection, d: MediaDomain, id: i64, rules: &[Rule]) -> Result<bool> {
     if rules.is_empty() {
         return Ok(false);
     }
@@ -727,7 +745,7 @@ pub(crate) async fn apply_item(c: &Connection, d: MediaDomain, id: i64) -> Resul
         .await?
         .into_iter()
         .collect::<BTreeSet<_>>();
-    let next = plan(&rules, &facts, &existing);
+    let next = plan(rules, &facts, &existing);
     if next == existing {
         return Ok(false);
     }
@@ -778,6 +796,128 @@ fn body(v: std::result::Result<Json<Input>, JsonRejection>) -> Result<Input> {
         .map_err(|_| invalid("Expected a valid AutoTagging rule object"))
 }
 
+#[derive(Serialize, ts_rs::TS)]
+pub struct AutoTagPreview {
+    rules: Vec<Rule>,
+    revision: String,
+    through_id: i64,
+    total: i64,
+}
+
+#[derive(Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct AutoTagReapply {
+    revision: String,
+    through_id: i64,
+    after_id: i64,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct AutoTagProgress {
+    examined: usize,
+    changed: usize,
+    next_after_id: Option<i64>,
+}
+
+fn revision(d: MediaDomain, through: i64, rules: &[Rule]) -> Result<String> {
+    let bytes = serde_json::to_vec(&(d, through, rules)).map_err(|_| storage_invariant())?;
+    Ok(crate::db::sha256_hex(&bytes))
+}
+
+async fn preview(
+    State(db): State<Arc<Database>>,
+    Extension(m): Extension<String>,
+) -> Result<Json<AutoTagPreview>> {
+    let d = domain(&m)?;
+    let c = db.connect().await?;
+    let tx = c.transaction().await?;
+    let rules = load_rules(&tx, d, None).await?;
+    let sql = format!("SELECT coalesce(max(id),0),count(*) FROM {}", d.table());
+    let row = tx
+        .query(&sql, ())
+        .await?
+        .next()
+        .await?
+        .ok_or_else(storage_invariant)?;
+    let through_id = row.get(0)?;
+    let total = row.get(1)?;
+    drop(row);
+    tx.commit().await?;
+    Ok(Json(AutoTagPreview {
+        revision: revision(d, through_id, &rules)?,
+        rules,
+        through_id,
+        total,
+    }))
+}
+
+// Commit short batches independently. Never apply edited rules under an old confirmation.
+async fn reapply(
+    State(db): State<Arc<Database>>,
+    Extension(m): Extension<String>,
+    input: std::result::Result<Json<AutoTagReapply>, JsonRejection>,
+) -> Result<Json<AutoTagProgress>> {
+    const BATCH: usize = 25;
+    let d = domain(&m)?;
+    let Json(input) = input.map_err(|_| invalid("Expected a rule revision and library cursor"))?;
+    if !(0..=MAX_ID).contains(&input.through_id)
+        || !(0..=input.through_id).contains(&input.after_id)
+    {
+        return Err(invalid("Invalid library cursor"));
+    }
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        let rules = load_rules(&tx, d, None).await?;
+        if input.revision != revision(d, input.through_id, &rules)? {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "autotagging_changed",
+                "Rules changed. Review them before continuing.",
+            ));
+        }
+        let sql = format!(
+            "SELECT id FROM {} WHERE id>? AND id<=? ORDER BY id LIMIT ?",
+            d.table()
+        );
+        let mut rows = tx
+            .query(
+                &sql,
+                params![input.after_id, input.through_id, (BATCH + 1) as i64],
+            )
+            .await?;
+        let mut ids = Vec::with_capacity(BATCH + 1);
+        while let Some(row) = rows.next().await? {
+            ids.push(row.get::<i64>(0)?);
+        }
+        drop(rows);
+        let next_after_id = (ids.len() > BATCH).then(|| ids[BATCH - 1]);
+        ids.truncate(BATCH);
+        let mut changed = 0;
+        for &id in &ids {
+            changed += usize::from(apply_rules(&tx, d, id, &rules).await?);
+        }
+        Ok(AutoTagProgress {
+            examined: ids.len(),
+            changed,
+            next_after_id,
+        })
+    }
+    .await;
+    match outcome {
+        Ok(progress) => {
+            tx.commit().await?;
+            Ok(Json(progress))
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e)
+        }
+    }
+}
+
 pub fn router(db: Arc<Database>) -> Router {
     let mut r = Router::new();
     for d in ["tv", "movies"] {
@@ -786,6 +926,7 @@ pub fn router(db: Arc<Database>) -> Router {
             Router::new()
                 .route(&p, get(list).post(create))
                 .route(&format!("{p}/schema"), get(schema_route))
+                .route(&format!("{p}/reapply"), get(preview).post(reapply))
                 .route(
                     &format!("{p}/{{id}}"),
                     get(read).put(replace).delete(remove),
@@ -1148,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_is_domain_scoped_and_has_no_certification() {
+    fn schema_limits_certification_to_movies() {
         let tv: Vec<_> = schema(MediaDomain::Tv)
             .iter()
             .map(|e| e.implementation)
@@ -1159,6 +1300,8 @@ mod tests {
             .collect();
         assert!(tv.contains(&"network") && !tv.contains(&"studio"));
         assert!(movies.contains(&"studio") && movies.contains(&"collection"));
+        // Only movie metadata supplies a certification.
+        assert!(movies.contains(&"certification"));
         assert!(!movies.contains(&"network") && !tv.contains(&"certification"));
     }
 }

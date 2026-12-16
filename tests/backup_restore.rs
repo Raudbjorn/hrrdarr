@@ -1878,6 +1878,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "movie_certification" => "ALTER TABLE movie_metadata DROP COLUMN certification;",
             "release_push" => {
                 // 0111 replaces only the RSS admission guard in 0099.
                 let source = include_str!("../migrations/0099_release_capacity.sql");

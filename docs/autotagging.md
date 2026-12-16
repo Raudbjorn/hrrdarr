@@ -10,6 +10,8 @@ Per-domain rules that add tags to library items from stored catalog facts. TV an
 | `GET /api/v1/{tv,movies}/autotagging` | All rules of the domain (at most 256), ordered by name. |
 | `POST` | Create. 201 with the stored rule. Duplicate names in a domain are 409. |
 | `GET/PUT/DELETE /{id}` | Read, replace the whole rule, delete (204). Another domain's id is 404. |
+| `GET /reapply` | Read the rules, revision, library count and highest included ID together. |
+| `POST /reapply` | Apply a confirmed revision to the next 25 items, in ascending ID order. |
 | `GET /schema` | Implementations and fields available for the domain, for editors. |
 
 A rule is `{name, remove_tags_automatically, tag_ids[1..64], specifications[1..64]}`. A specification is
@@ -17,7 +19,7 @@ A rule is `{name, remove_tags_automatically, tag_ids[1..64], specifications[1..6
 `{"implementation":"genre","values":["Drama"]}`.
 
 Implementations. Both domains: `genre`, `year`, `runtime`, `root_folder`, `original_language`, `quality_profile`,
-`status`, `monitored`. TV only: `network`, `original_country`, `series_type`. Movies only: `keyword`, `studio`,
+`status`, `monitored`. TV only: `network`, `original_country`, `series_type`. Movies only: `keyword`, `studio`, `certification`,
 `minimum_availability`, `collection` (TMDB collection ids). Text matches are case-insensitive; `root_folder`
 matches the longest configured root folder that contains the item path.
 
@@ -34,16 +36,26 @@ matches the longest configured root folder that contains the item path.
 * Automatic assignments are not recorded as user edits. Tags referenced by a rule (or by a collection) cannot be
   deleted (409 `tag_in_use`); `GET /tags/detail` lists `auto_tagging_ids` and `collection_ids`.
 
-Storage: migration `0065_autotagging_rules.sql` (rules, tag links with restrictive tag FK, ordered
+Storage: migration `0066_autotagging_rules.sql` (rules, tag links with restrictive tag FK, ordered
 specifications with validated JSON conditions). Facts come from migration 0045 columns and library settings.
+
+## Reapplying rules
+
+After reviewing the preview, send its `revision` and `through_id` with `after_id` set to zero.
+Use the returned `next_after_id` until it is null. Each batch reports `examined` and `changed`.
+Each batch commits separately. A change to the rules invalidates the revision with HTTP 409.
+A stopped run leaves earlier batches in place. Item facts and tags are read when each batch runs.
+New items above the preview boundary are excluded. Review a fresh preview before resuming after edits.
+
+Migration `0113_movie_certification.sql` adds a nullable movie certification. A supplied scalar rating
+matches case-insensitively. Missing ratings remain unknown, and an omitted rating on refresh preserves
+the previous value. No country-specific rating is inferred from the release year or title.
 
 ## Not claimed
 
-* Certification rules: certification is not stored, so no such implementation exists.
 * `collection` conditions only match movies with a stored collection membership; a movie without one has an unknown
   collection fact (so even a negated collection condition does not match it).
-* No bulk "re-apply all rules to the existing library" operation: existing items are re-evaluated on their next
-  add/refresh/update only. Creating or editing a rule does not retroactively tag or untag anything.
+* Saving a rule alone does not retroactively change assignments. Reapplication is explicit.
 * No snapshot (Sonarr/Radarr backup) import of AutoTagging rules.
 * Upstream V3 wire compatibility is not claimed; the schema and field names are hrrdarr's own.
 * A rule whose application would push an item past 200 tags makes that write fail (400) instead of truncating.
