@@ -193,11 +193,16 @@ fn application_for(path: &str) -> Option<KeyApplication> {
     if let Some(rest) = path.strip_prefix("/api/v1/") {
         return (rest != "auth" && !rest.starts_with("auth/")).then_some(KeyApplication::Native);
     }
-    for app in [KeyApplication::Sonarr, KeyApplication::Radarr] {
+    for (app, domain) in [
+        (KeyApplication::Sonarr, crate::api::MediaDomain::Tv),
+        (KeyApplication::Radarr, crate::api::MediaDomain::Movies),
+    ] {
         if let Some(rest) = path
             .strip_prefix('/')
             .and_then(|p| p.strip_prefix(app.name()))
-            && (matches!(rest, "/ping" | "/api" | "/api/v3") || rest.starts_with("/api/v3/"))
+            && (matches!(rest, "/ping" | "/api" | "/api/v3")
+                || rest.starts_with("/api/v3/")
+                || crate::v3::calendar_paths(domain).contains(&rest))
         {
             return Some(app);
         }

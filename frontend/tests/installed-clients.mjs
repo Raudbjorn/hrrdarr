@@ -85,12 +85,18 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     assert.ok(advertised.delete('GET /api'));
     assert.ok(advertised.delete('GET /ping'));
     const feed = '/feed/v3/calendar/' + app.name + '.ics';
-    advertised.delete('GET ' + feed);
+    // Both subscriptions are mounted now. A 404 is a regression, even
+    // though these routes are separate from the 454 OpenAPI operations.
+    step('check ' + app.name + ' calendar feed and key scope');
+    assert.ok(advertised.delete('GET ' + feed));
     const calendar = await own(prefix + feed);
-    if (calendar.status === 200) {
-      assert.match(calendar.headers.get('content-type'), /^text\/calendar/);
-      assert.match(calendar.text, /^BEGIN:VCALENDAR/);
-    } else assert.equal(calendar.status, 404);
+    assert.equal(calendar.status, 200);
+    assert.match(calendar.headers.get('content-type'), /^text\/calendar/);
+    assert.ok(calendar.text.startsWith('BEGIN:VCALENDAR\r\n'));
+    assert.ok(calendar.text.includes('X-WR-CALNAME:' + app.name + '\r\n'));
+    assert.ok(calendar.text.endsWith('END:VCALENDAR\r\n'));
+    const siblingFeed = await other(prefix + feed);
+    assert.equal(siblingFeed.status, 401);
 
     const allowed = new Set();
     // Probe only advertised templates. A missing literal (e.g. /update)
@@ -156,7 +162,8 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     const missing = [...expected].filter((op) => !allowed.has(op)).sort();
     console.log('Installed inventory ' + JSON.stringify({
       application: app.name, expected: expected.size, mounted: allowed.size,
-      siblingDenied: allowed.size, reads, missing, base: ['api', 'ping'], feed: calendar.status,
+      siblingDenied: allowed.size, reads, missing, base: ['api', 'ping'],
+      feed: calendar.status, siblingFeed: siblingFeed.status,
     }));
   }
 }

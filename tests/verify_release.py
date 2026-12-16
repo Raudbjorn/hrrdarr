@@ -115,7 +115,10 @@ def complete_inventory(rows: list[dict]) -> bool:
         len(rows) == 2
         and {row["application"]: row["mounted"] for row in rows}
         == {"Sonarr": 226, "Radarr": 228}
-        and all(not row["missing"] and row["feed"] == 200 for row in rows)
+        and all(
+            not row["missing"] and row["feed"] == 200 and row.get("siblingFeed") == 401
+            for row in rows
+        )
     )
 
 

@@ -248,6 +248,51 @@ async fn rotated_application_keys_remain_separate_across_restart_and_revoke() {
         if index > 0 {
             let own = &keys[index];
             let other = &keys[3 - index];
+            let (mount, filename) = if index == 1 {
+                ("sonarr", "Sonarr")
+            } else {
+                ("radarr", "Radarr")
+            };
+            let feed = format!("/{mount}/feed/v3/calendar/{filename}.ics");
+            for request in [
+                server.get(&feed),
+                server.get(&feed).header("x-api-key", &keys[0]),
+                server.get(&feed).header("x-api-key", other),
+                server.get(&feed).header(COOKIE, &admin.cookie),
+            ] {
+                assert_eq!(request.send().await.unwrap().status(), 401);
+            }
+            // A subscription link uses the query carrier. The host must strip
+            // the disposable key before the feed validates its own selectors.
+            for request in [
+                server.get(&feed).header("x-api-key", own),
+                server
+                    .get(&feed.to_ascii_lowercase())
+                    .header("x-api-key", own),
+                server.get(&format!("{feed}?pastDays=0&apikey={own}&futureDays=1")),
+            ] {
+                let response = request
+                    .send()
+                    .await
+                    .map_err(reqwest::Error::without_url)
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+                assert!(
+                    response.headers()["content-type"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("text/calendar")
+                );
+                let body = response
+                    .text()
+                    .await
+                    .map_err(reqwest::Error::without_url)
+                    .unwrap();
+                assert!(body.starts_with("BEGIN:VCALENDAR\r\n"));
+                assert!(body.ends_with("END:VCALENDAR\r\n"));
+                assert!(!keys.iter().any(|key| body.contains(key)));
+            }
             // V3 chooses one carrier. A bad higher-priority value cannot fall back.
             for (request, expected) in [
                 (server.get(path).header("authorization", own), 200),

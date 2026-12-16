@@ -24,14 +24,32 @@ class ReportTests(unittest.TestCase):
 
     def test_collects_failed_ignored_and_omitted_operations(self) -> None:
         clients = [
-            {"application": "Sonarr", "mounted": 226, "missing": [], "feed": 200},
-            {"application": "Radarr", "mounted": 228, "missing": [], "feed": 200},
+            {
+                "application": "Sonarr",
+                "mounted": 226,
+                "missing": [],
+                "feed": 200,
+                "siblingFeed": 401,
+            },
+            {
+                "application": "Radarr",
+                "mounted": 228,
+                "missing": [],
+                "feed": 200,
+                "siblingFeed": 401,
+            },
         ]
         self.assertTrue(runner.complete_inventory(clients))
         self.assertFalse(runner.complete_inventory(clients[:1]))
         clients[1]["feed"] = 404
         self.assertFalse(runner.complete_inventory(clients))
         clients[1]["feed"] = 200
+        # A successful subscription alone cannot prove application isolation.
+        clients[0]["siblingFeed"] = 200
+        self.assertFalse(runner.complete_inventory(clients))
+        del clients[0]["siblingFeed"]
+        self.assertFalse(runner.complete_inventory(clients))
+        clients[0]["siblingFeed"] = 401
         clients[0]["mounted"] = 225
         clients[0]["missing"] = ["GET /api/v3/series"]
         with tempfile.TemporaryDirectory() as directory:

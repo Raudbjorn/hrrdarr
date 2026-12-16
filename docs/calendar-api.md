@@ -2,9 +2,9 @@
 
 Native calendar for both domains: TV episode air times and library-movie release dates, with each release type (in cinemas, digital, physical) as its own entry. Implementation: `src/calendar.rs` (HTTP, selection), `src/calendar/ical.rs` (RFC 5545 writer). UI: `frontend/src/lib/CalendarPanel.svelte`, `frontend/src/lib/calendar-view.ts`, route `#/calendar`.
 
-Sonarr/Radarr calendar controllers, feeds and frontends were used as requirements only (iteration60 discovery/schema contract). This is a native contract; no V3/V5 wire compatibility is claimed. No migration: the query reads existing columns (`episodes.air_date`/`air_date_utc`, `series.runtime`/`network`, `movie_metadata.in_cinemas`/`digital_release`/`physical_release`/`studio`/`status`, tags).
+Sonarr/Radarr calendar controllers, feeds and frontends were used as requirements only (iteration60 discovery/schema contract). The native contract below is separate from the [application subscriptions](#application-subscriptions). No migration: the query reads existing columns (`episodes.air_date`/`air_date_utc`, `series.runtime`/`network`, `movie_metadata.in_cinemas`/`digital_release`/`physical_release`/`studio`/`status`, tags).
 
-## Routes
+## Native routes
 
 | Route | Body |
 | --- | --- |
@@ -61,7 +61,7 @@ Ordering: TV by air instant, then series, season, number, episode ID; movies by 
 
 Bodies are the static `ApiErrorEnvelope`.
 
-## iCalendar feed
+## Native iCalendar feed
 
 Query: `past_days`, `future_days` (0–365, defaults 7 and 28; `past_days + future_days + 1 ≤ 366`), plus `unmonitored`, `tags`, `specials` (TV), `release_types` (movies) with the JSON semantics. The window is the UTC dates `[today − past_days, today + future_days]`. Explicit `start`/`end` are not accepted on the feed.
 
@@ -72,9 +72,28 @@ Output (RFC 5545): UTF-8, CRLF line endings, content lines folded at 75 octets (
 - An empty selection is a valid empty `VCALENDAR`.
 - **Fail closed:** if `invalid_dates > 0` under the feed's filters the feed returns 500 `calendar_state_invalid` instead of publishing a partial subscription. Responses carry `Cache-Control: private, no-store`.
 
-### Authentication decision
+### Native feed access
 
-The feed has no separate credential, token or API key and no anonymous bypass. It is merged into the same application router as every `/api/v1` route and therefore passes the deployment host-authority and trusted-forwarding guard applied last by `HostConfig::apply` (see `docs/host-api.md`): a disallowed `Host` gets 403 `host_not_allowed`, exactly like the JSON API. Installed sessions require the same tab proof as library reads. Calendar offers authenticated TV and movie ICS snapshots. Live subscriptions are unavailable on the installed session interface. Unauthenticated development builds retain copy and subscription links using the current origin and selected filters. No credentials go into the links. The ICS body excludes request host and forwarding values.
+Native feeds use the same [host policy](host-api.md) as the JSON API. A disallowed host gets 403. Installed sessions require the same tab proof as library reads. Calendar offers authenticated TV and movie ICS snapshots. A live subscription requires a separate application key and the application endpoint below. Development builds without sign-in retain native copy and subscription links using the current origin and selected filters. The calendar body omits request host and forwarding headers.
+
+## Application subscriptions
+
+Use the matching application key with each installed [calendar subscription](../src/calendar/client.rs). The server accepts the same header or subscription query key as the other application routes. Treat a subscription URL containing a key as private. The host removes the key before parsing filters and sets `Cache-Control: no-store`.
+
+| Application | GET path | Events |
+| --- | --- | --- |
+| TV | `/sonarr/feed/v3/calendar/Sonarr.ics` | Timed episodes including specials. `premieresOnly=true` selects episode 1 in a numbered season. `asAllDay=true` uses the UTC date. |
+| Movies | `/radarr/feed/v3/calendar/Radarr.ics` | All-day cinema, digital and physical releases. Any release inside the window selects the movie. A selected movie can publish other releases outside that window. |
+
+The lower-case filenames also work. The route graph advertises one canonical path per application. Each response is a complete UTF-8 calendar, including when the selection is empty. The TV UID uses the episode ID. Each movie UID uses the movie metadata ID and release type.
+
+- `pastDays` defaults to 7 and `futureDays` to 28. The inclusive bounds are midnight UTC on the first and last dates. The span can cover up to 366 dates.
+- `unmonitored=true` includes unmonitored entries. `tags` accepts up to 64 distinct comma-separated tag IDs or labels from this application. A number selects a tag by ID first. If that ID is absent in this application, the number is matched as a label. Entries matching any supplied tag qualify.
+- Repeat `releaseTypes` on Radarr to select `cinemaRelease`, `digitalRelease` or `physicalRelease`. All three are enabled by default. The Radarr link generator can send `asAllDay` and movie entries remain all-day.
+- Invalid filters return 400. Missing or sibling keys return 401 on the installed host. The 10,000-event and 4 MiB limits apply, with an eight-second client request deadline.
+
+[Loopback contracts](../tests/v3_contract/activity/feeds.rs) check mixed library data, release filtering, malformed dates and both sets of event identifiers. [Installed identity tests](../tests/application_credentials.rs) check key scope after restarting the listener.
+
 
 ## UI
 
@@ -104,10 +123,10 @@ changes subscription URLs.
 ## Not claimed
 
 - **Indexes and scale:** no date indexes were added (no migration); each request scans the filtered episodes/movies with `unixepoch()`. No query-plan or load evidence beyond 2001 episodes / 2001 movie entries.
-- **Timezones:** the server has no named-timezone engine. Feed windows and movie dates are UTC dates; the feed has no `asAllDay`/viewer-zone option, and TV events are timed UTC only. The UI relies on the browser's zone; DST correctness is exercised for New York only in the browser and via `TZ` in unit tests. A zone whose local midnight does not exist sends the first existing local time, which widens the movie overlap rule by one date at an `end` bound (TV/movie requests use different forms, so only TV is affected, and only for diagnostics).
-- **Date-only TV episodes** are reported, not rendered as all-day events. Premieres-only, cutoff-unmet icons, collapsed multi-episode groups, server-synced calendar preferences, first-day-of-week setting, day and forecast views and saved custom filters are not implemented.
+- **Timezones:** the server has no named-timezone engine. Feed windows and movie dates are UTC dates; the native TV feed uses timed UTC events. The Sonarr subscription also supports UTC all-day events. The UI relies on the browser's zone; DST correctness is exercised for New York only in the browser and via `TZ` in unit tests. A zone whose local midnight does not exist sends the first existing local time, which widens the movie overlap rule by one date at an `end` bound (TV/movie requests use different forms, so only TV is affected, and only for diagnostics).
+- **Date-only TV episodes** are reported, not rendered as all-day events. Native premieres-only filtering, cutoff-unmet icons, collapsed multi-episode groups, server-synced calendar preferences, first-day-of-week setting, day and forecast views and saved custom filters are not implemented.
 - **Queue/download state and search:** calendar entries carry no queued/downloading status and offer no search action (the discovery notes Sonarr's pinned calendar search callback is empty; no inert button was added).
 - **Movie overview** is not persisted, so movie feed events have no description. Movie `status` is often unknown (live metadata leaves it `null`), so most movie events are `CONFIRMED`.
 - **Invalid-date detection** relies on SQLite `unixepoch()` plus a date-portion check and strict Rust re-validation of selected rows; out-of-window values SQLite reads but Rust would reject for other reasons (e.g. missing seconds) are not counted. A single invalid stored date blocks the whole feed of that domain until repaired.
-- No V3/V5 wire compatibility, no real calendar client subscription test (only the RFC 5545 rules listed above are checked, with a hand-written unfolder — no third-party parser), no live services, no remote/Turso topology test.
+- No complete V3/V5 interoperability claim, no third-party calendar client subscription test (only the RFC 5545 rules listed above are checked, with a hand-written unfolder — no third-party parser), no live services, no remote/Turso topology test.
 - Snapshot-imported movie release dates are not produced by the current Radarr snapshot reader (verified from source: `src/snapshots/readers.rs` maps no release-date columns; its `inCinemas` token is the minimum-availability enum). Movie calendar dates therefore come from live metadata add/refresh only.

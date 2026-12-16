@@ -7,7 +7,9 @@
 //! Stored dates are selected with SQLite `unixepoch()` (which accepts both stored producer
 //! encodings) and every selected value is re-validated strictly in Rust; values SQLite cannot
 //! read, or reads differently, are reported as `invalid_dates` and never shown or guessed.
+mod client;
 mod ical;
+pub(crate) use client::client_feed;
 
 use crate::{
     api::{ApiErrorEnvelope, MediaDomain},
@@ -282,6 +284,7 @@ struct Selector {
     media: MediaDomain,
     include_unmonitored: bool,
     include_specials: bool,
+    premieres_only: bool,
     tags: BTreeSet<i64>,
     release_types: BTreeSet<MovieReleaseType>,
 }
@@ -423,6 +426,7 @@ fn selector(media: MediaDomain) -> Selector {
         media,
         include_unmonitored: false,
         include_specials: true,
+        premieres_only: false,
         tags: BTreeSet::new(),
         release_types: MovieReleaseType::ALL.into_iter().collect(),
     }
@@ -487,6 +491,9 @@ fn parse_feed_query(raw: Option<&str>, media: MediaDomain, now: i64) -> Result<(
             }
         }
     }
+    Ok((out, feed_window(past, future, now)?))
+}
+fn feed_window(past: i64, future: i64, now: i64) -> Result<Window> {
     if past + future + 1 > MAX_WINDOW_DAYS {
         return Err(invalid(
             "past_days + future_days + 1 must not exceed 366 dates",
@@ -506,7 +513,7 @@ fn parse_feed_query(raw: Option<&str>, media: MediaDomain, now: i64) -> Result<(
         date,
         midnight: true,
     };
-    Ok((out, window(bound(first), bound(end))?))
+    window(bound(first), bound(end))
 }
 fn clock_error() -> Error {
     Error(
@@ -602,6 +609,9 @@ fn filter_sql(selector: &Selector) -> String {
     }
     if selector.media == MediaDomain::Tv && !selector.include_specials {
         parts.push("e.season<>0".into());
+    }
+    if selector.media == MediaDomain::Tv && selector.premieres_only {
+        parts.push("e.season<>0 AND e.number=1".into());
     }
     if !selector.tags.is_empty() {
         parts.push(match selector.media {
@@ -1062,12 +1072,15 @@ async fn feed(
     if invalid_dates > 0 {
         return Err(feed_incomplete());
     }
-    let stamp = DateTime::from_timestamp(now, 0).ok_or_else(clock_error)?;
     let name = match media {
         MediaDomain::Tv => "hrrdarr TV",
         MediaDomain::Movies => "hrrdarr Movies",
     };
-    let body = ical::render(name, &stamp, &events).ok_or_else(state_invalid)?;
+    render_feed(name, now, &events)
+}
+fn render_feed(name: &str, now: i64, events: &[ical::Event]) -> Result<Response> {
+    let stamp = DateTime::from_timestamp(now, 0).ok_or_else(clock_error)?;
+    let body = ical::render(name, &stamp, events).ok_or_else(state_invalid)?;
     if body.len() > MAX_FEED_BYTES {
         return Err(resource_limit());
     }

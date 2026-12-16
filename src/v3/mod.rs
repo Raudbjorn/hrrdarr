@@ -79,11 +79,37 @@ fn missing() -> Failure {
     Failure(StatusCode::NOT_FOUND)
 }
 
+// The pinned clients publish title-case filenames. Keep the lower-case link
+// usable without double-counting the same subscription in route diagnostics.
+pub(crate) fn calendar_paths(domain: MediaDomain) -> [&'static str; 2] {
+    match domain {
+        MediaDomain::Tv => [
+            "/feed/v3/calendar/Sonarr.ics",
+            "/feed/v3/calendar/sonarr.ics",
+        ],
+        MediaDomain::Movies => [
+            "/feed/v3/calendar/Radarr.ics",
+            "/feed/v3/calendar/radarr.ics",
+        ],
+    }
+}
+
+async fn calendar_feed(
+    axum::extract::State(app): axum::extract::State<Application>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
+) -> Result<Response> {
+    crate::calendar::client_feed(&app.db, app.domain, raw.as_deref())
+        .await
+        .map_err(Failure)
+}
+
 // Only handlers validating their own selectors may receive a query string.
 async fn boundary(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if !library::accepts_query(path)
         && !activity::accepts_query(path)
+        && !calendar_paths(MediaDomain::Tv).contains(&path)
+        && !calendar_paths(MediaDomain::Movies).contains(&path)
         && !decision::accepts_query(path)
         && path != "/api/v3/log"
         && !path.starts_with("/api/v3/log/file/")
@@ -116,7 +142,9 @@ pub fn router_with_metadata(
 
 pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     use axum::extract::DefaultBodyLimit;
+    let [feed, alias] = calendar_paths(domain);
     let mut routes = vec![
+        (feed, get(calendar_feed)),
         (
             "/api/v3/command",
             get(library::command::list)
@@ -250,6 +278,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             .collect(),
     );
     let mut app = Router::new()
+        .route(alias, get(calendar_feed))
         .route(RESTART, post(crate::lifecycle::restart))
         .route(SHUTDOWN, post(crate::lifecycle::shutdown));
     // The literal movie endpoint must never bind to Sonarr's importlist/{id}.
