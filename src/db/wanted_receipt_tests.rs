@@ -286,7 +286,7 @@ async fn upgrade_from_the_previous_head_preserves_data_and_survives_reopen() -> 
         "INSERT INTO series(id,title,path,monitored,runtime) VALUES(1,'Kept','/owned/kept',1,30);
          INSERT INTO seasons(series_id,number) VALUES(1,1);
          INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc) VALUES(1,1,1,1,'Pilot',1,'2020-01-01T00:00:00Z');
-         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,201,'Kept',2020);
+         INSERT INTO movie_metadata(id,tmdb_id,title,year,original_language,runtime) VALUES(1,201,'Kept',2020,1,90);
          INSERT INTO movies(id,metadata_id,path,monitored) VALUES(1,1,'/owned/film',1);",
     )
     .await?;
@@ -302,7 +302,18 @@ async fn upgrade_from_the_previous_head_preserves_data_and_survives_reopen() -> 
     ];
     let mut before = Vec::new();
     for table in preserved {
-        before.push(rows(&c, table).await?);
+        let mut expected = rows(&c, table).await?;
+        if table == "movie_metadata" {
+            // 0101 moves original_language to the end. 0113 then appends
+            // certification, which must remain unknown for existing movies.
+            const PRIOR_LANGUAGE_COLUMN: usize = 10;
+            for row in &mut expected {
+                let language = row.remove(PRIOR_LANGUAGE_COLUMN);
+                row.push(language);
+                row.push(libsql::Value::Null);
+            }
+        }
+        before.push(expected);
     }
     drop(c);
     drop(raw);
