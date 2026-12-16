@@ -26,6 +26,7 @@ mod preferences;
 mod providers;
 mod releases;
 mod system;
+mod tag_details;
 mod transport;
 
 #[derive(Clone)]
@@ -175,6 +176,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         ("/api/v3/language", get(catalog::languages)),
         ("/api/v3/language/{id}", get(catalog::language)),
         ("/api/v3/tag", get(catalog::tags).post(catalog::create_tag)),
+        ("/api/v3/tag/detail", get(tag_details::read)),
+        ("/api/v3/tag/detail/{id}", get(tag_details::read)),
         (
             "/api/v3/tag/{id}",
             get(catalog::tag)

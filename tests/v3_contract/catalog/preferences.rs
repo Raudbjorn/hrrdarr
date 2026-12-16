@@ -26,6 +26,8 @@ pub(super) async fn tagging(
     let mut saved = write(client.post(&collection), input.clone(), 201).await;
     let id = saved["id"].as_i64().unwrap();
     let one = format!("{collection}/{id}");
+    let details = response(client, &format!("{api}/tag/detail/{tag}"), 200).await;
+    assert_eq!(details["autoTagIds"], json!([id]));
     let wrong = format!("{foreign}/autotagging/{id}");
     assert_eq!(
         saved["specifications"][0]["fields"][0]["value"],
