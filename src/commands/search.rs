@@ -223,13 +223,16 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
         .next()
         .await?
         .ok_or_else(bad)?;
-    // A policy edit can stop a pending grab, but cannot revoke an observed receipt.
-    if command.selected_candidate_status.as_deref() != Some("observed") && !stored.get::<bool>(1)? {
-        return Err(Error(StatusCode::CONFLICT, "provider_changed"));
-    }
-    if stored.get::<bool>(3)? && !crate::wanted::scope_still_eligible(c, command.id, now()?).await?
-    {
-        return Err(Error(StatusCode::CONFLICT, "target_changed"));
+    // Policy and Wanted eligibility can stop dispatch, but cannot revoke an observed receipt.
+    if command.selected_candidate_status.as_deref() != Some("observed") {
+        if !stored.get::<bool>(1)? {
+            return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+        }
+        if stored.get::<bool>(3)?
+            && !crate::wanted::scope_still_eligible(c, command.id, now()?).await?
+        {
+            return Err(Error(StatusCode::CONFLICT, "target_changed"));
+        }
     }
     if (stored.get::<bool>(2)? && !super::failures::eligible(c, &command.target, now()?).await?)
         || identity(c, &command.target).await? != stored.get::<String>(0)?
