@@ -11,10 +11,12 @@
       {/each}
     </ul>
   </nav>
+  {#if UNAVAILABLE_SECTIONS.length}
   <h2>Not available in this build</h2>
   <ul aria-label="Settings sections not available in this build">
     {#each UNAVAILABLE_SECTIONS as name (name)}<li>{name}</li>{/each}
   </ul>
+  {/if}
 </section>
 
 <style>

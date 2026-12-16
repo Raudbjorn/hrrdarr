@@ -128,7 +128,7 @@ export async function downloadFile(path: string, name: string) {
   return true;
 }
 
-async function send<T>(path: string, init: RequestInit, method: string | undefined, native: boolean, timeout: number): Promise<Result<T>> {
+async function send<T>(path: string, init: RequestInit, method: string | undefined, native: boolean, timeout: number, plainText=false): Promise<Result<T>> {
   try {
     const result = await fetchApi(path, init, timeout);
     if (!result.ok) return result;
@@ -152,6 +152,10 @@ async function send<T>(path: string, init: RequestInit, method: string | undefin
       text += decoder.decode();
     } finally {
       reader.releaseLock();
+    }
+    if (plainText && response.ok) {
+      if (response.headers.get('content-type')?.split(';')[0] !== 'text/plain') return {ok:false,error:'Expected a plain text log.'};
+      return {ok:true,data:text as T};
     }
     let data: unknown;
     try { data = JSON.parse(text); }
@@ -976,3 +980,19 @@ export function recoverDownloadFailure(input: import('./api.generated').FailureR
   if (!validOperation(receipt.receipt_id) || !validOperation(receipt.provider_id) || !validOperation(receipt.command_id) || !validId(receipt.provider_revision) || !validId(receipt.target.id) || !receipt.confirm) return invalidProvider<string>();
   return request<string>('/api/v1/queue/recover-failure', input, 'POST', true);
 }
+
+import type {EventPage,EventQuery,LogCatalog,LogClear,UpdateStatus} from './api.generated';
+export type DiagnosticLog='application'|'update';
+export function systemEvents({level,scope,ascending,limit=50,offset=0}:EventQuery) {
+  const query=new URLSearchParams({offset:String(offset),limit:String(limit)});
+  if(level)query.set('level',level);
+  if(scope)query.set('scope',scope);
+  if(ascending)query.set('ascending','true');
+  return request<EventPage>(`/api/v1/system/events?${query}`,undefined,undefined,true);
+}
+export const updateStatus=()=>request<UpdateStatus>('/api/v1/system/updates',undefined,undefined,true);
+export const diagnosticLog=(stream:DiagnosticLog)=>request<LogCatalog>(`/api/v1/system/logs/${stream}`,undefined,undefined,true);
+export const logPath=(stream:DiagnosticLog)=>`/api/v1/system/logs/${stream}/${stream}.txt`;
+export const readLog=(stream:DiagnosticLog)=>send<string>(logPath(stream),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
+export const clearDiagnostics=(stream:DiagnosticLog|'events',body:LogClear)=>
+  request<void>(stream==='events'?'/api/v1/system/events':`/api/v1/system/logs/${stream}`,body,'DELETE',true);

@@ -365,6 +365,10 @@ export type EpisodeSeriesProjection = { runtime: number | null, id: number, tvdb
 
 export type EvaluatedRelease = { metadata: ReleaseMetadata, decision: ReleaseDecision, };
 
+export type EventPage = { items: Array<SystemEvent>, total: number, offset: number, limit: number, through: number, };
+
+export type EventQuery = { scope?: string, level?: string, offset?: number, limit?: number, ascending?: boolean, };
+
 export type FailureRecoveryAction = "retry" | "release";
 
 export type FailureRecoveryInput = { receipt: MarkFailedInput, action: FailureRecoveryAction, };
@@ -800,6 +804,10 @@ export type LibraryTotalsQuery = { saved_filter?: number, filter_revision?: stri
 export type LibraryUpdate = { id: number, patch: LibraryPatch, };
 
 export type LibraryView = { layout: LibraryLayout, limit: number, sort: LibrarySort, descending: boolean, filters: Array<string>, };
+
+export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, };
+
+export type LogClear = { through: number, confirm: boolean, };
 
 export type LookupResult = { media_type: MediaDomain, external_id: number, title: string, year: number | null, imdb_id: string | null, };
 
@@ -1391,6 +1399,8 @@ export type SourceHistoryIdentity = { application: SnapshotApplication, fingerpr
 
 export type SystemDisk = { roots: Array<SystemRoot>, free_bytes: number | null, total_bytes: number | null, };
 
+export type SystemEvent = { id: number, recorded_at: number, scope: string, source: string, level: string, message: string, };
+
 export type SystemRoot = { media_type: MediaDomain, id: number, path: string, };
 
 export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, };
@@ -1465,9 +1475,13 @@ export type UiSettings = { revision: number, library: LibraryPreferences, };
 
 export type UnmappedFolder = { name: string, path: string, relative_path: string, };
 
+export type UpdateStatus = { version: string, operator_managed: boolean, installable: boolean, observations: Array<VersionObservation>, };
+
 export type UsenetPriority = "default" | "paused" | "low" | "normal" | "high" | "force";
 
 export type UsenetScope = { category: string, recent_priority?: UsenetPriority, older_priority?: UsenetPriority, tags?: Array<number>, };
+
+export type VersionObservation = { version: string, observed_at: number, };
 
 export type VortexTest = { nzbvortex_version: string, api_level: string, domains: Array<MediaDomain>, };
 

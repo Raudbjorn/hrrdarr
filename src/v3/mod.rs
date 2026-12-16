@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 mod catalog;
+mod diagnostics;
 mod ids;
 mod library;
 mod preferences;
@@ -74,7 +75,8 @@ async fn boundary(request: Request, next: Next) -> Response {
     let removal = request.method() == axum::http::Method::DELETE
         && (path.starts_with("/api/v3/series/") || path.starts_with("/api/v3/movie/"));
     if !removal
-        && path != "/api/v3/alttitle"
+        && !matches!(path, "/api/v3/alttitle" | "/api/v3/log")
+        && !path.starts_with("/api/v3/log/file/")
         && request.uri().query().is_some_and(|q| !q.is_empty())
     {
         return Failure(StatusCode::BAD_REQUEST).into_response();
@@ -118,6 +120,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         routes.push(("/api/v3/alttitle", get(library::alttitle::read)));
         routes.push(("/api/v3/alttitle/{id}", get(library::alttitle::read)));
     }
+    routes.extend(diagnostics::routes());
     let (one, many) = match domain {
         MediaDomain::Tv => ("/api/v3/series/{id}", "/api/v3/series/editor"),
         MediaDomain::Movies => ("/api/v3/movie/{id}", "/api/v3/movie/editor"),

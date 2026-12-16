@@ -4,6 +4,7 @@ pub mod backup;
 pub mod collections;
 pub mod credits;
 pub mod db;
+pub mod diagnostics;
 pub mod episodes;
 pub mod library;
 pub mod media_files;

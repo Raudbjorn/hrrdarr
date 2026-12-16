@@ -1,6 +1,7 @@
 // Pure hash-route table. No DOM access: callers pass in `location.hash`.
 import type { MediaDomain } from './api.generated';
 export type ViewId =
+  | 'events' | 'logs' | 'update-logs' | 'updates'
   | 'statistics' | 'ui' | 'status'
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
@@ -25,6 +26,10 @@ export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   statistics: '/statistics',
   ui: '/settings/ui',
   status: '/system/status',
+  events: '/system/events',
+  logs: '/system/logs/files',
+  'update-logs': '/system/logs/files/update',
+  updates: '/system/updates',
   health: '/system/health',
   backup: '/system/backup',
   rss: '/system/rss',
@@ -73,7 +78,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 
 /** Listed as text only, never as links. */
 export const UNAVAILABLE_SECTIONS: readonly string[] = [
-  'Updates', 'Logs',
 ];
 
 const PATH_TO_VIEW = new Map<string, ViewId>(VIEW_IDS.map((v) => [VIEW_PATHS[v], v]));

@@ -66,6 +66,10 @@
         <strong>System</strong>
         {@render link('Status', hashFor('status'))}
         {@render link('Health', hashFor('health'))}
+        {@render link('Events', hashFor('events'))}
+        {@render link('Application logs', hashFor('logs'))}
+        {@render link('Update logs', hashFor('update-logs'))}
+        {@render link('Updates', hashFor('updates'))}
         {@render link('Backup', hashFor('backup'))}
         {@render link('RSS', hashFor('rss'))}
       </div>

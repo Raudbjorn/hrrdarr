@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {parseHash,hashFor,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
 
-// Both import lists and System Backup are implemented after merging the feature branches.
-// System status is a separate view from health diagnostics.
-// Metadata exports have their own settings route.
-const EXPECTED_VIEWS=['library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','metadata','import-lists'];
+// System status is a directly addressable view, separate from health diagnostics.
+// The four system destinations share diagnostics data and have distinct deep links.
+const EXPECTED_VIEWS=['events','logs','update-logs','updates','library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','metadata','import-lists'];
 
 test('table covers exactly the existing views',()=>{
   assert.deepEqual([...VIEW_IDS].sort(),[...EXPECTED_VIEWS].sort());
@@ -117,7 +116,11 @@ test('settings index lists only implemented views and no unavailable section',()
   // The local metadata writer is now a navigable settings section.
   assert.deepEqual(parseHash('#/settings/metadata'),{kind:'view',view:'metadata'});
   assert.ok(SETTINGS_SECTIONS.some(s=>s.view==='metadata'&&s.label==='Metadata'));
-  assert.deepEqual(UNAVAILABLE_SECTIONS,['Updates','Logs']);
+  // Logs and updates moved to System. Settings must not advertise broken routes.
+  assert.deepEqual(UNAVAILABLE_SECTIONS,[]);
+  for(const [name,path] of [['events','events'],['logs','logs/files'],['update-logs','logs/files/update'],['updates','updates']]){
+    assert.equal(hashFor(name),'#/system/'+path);
+  }
   const labels=SETTINGS_SECTIONS.map(s=>s.label.toLowerCase());
   for(const name of UNAVAILABLE_SECTIONS) assert.equal(labels.includes(name.toLowerCase()),false,name);
   for(const bad of ['importlists','backup','updates','logs']) assert.equal(parseHash(`#/settings/${bad}`).kind,'not-found',bad);
