@@ -35,6 +35,7 @@ async fn run(
     batch: &str,
     p: Plan,
     stored: Option<String>,
+    entries: Option<String>,
 ) -> Result<()> {
     let mut stage = stored
         .map(|s| serde_json::from_str::<disk::Id>(&s).map_err(|_| changed()))
@@ -48,6 +49,21 @@ async fn run(
         if c.execute("UPDATE library_moves SET stage_json=? WHERE batch_id=? AND owner_id=? AND phase='moving' AND stage_json IS NULL",params![serde_json::to_string(&id).map_err(|_|changed())?,batch,p.owner]).await?!=1{return Err(changed());}
         stage = Some(id);
     }
+    let stage = match (stage, entries) {
+        (None, None) => None,
+        (None, Some(_)) => return Err(changed()),
+        (Some(id), Some(saved)) => Some((id, serde_json::from_str(&saved).map_err(|_| changed())?)),
+        (Some(id), None) => {
+            let item = p.clone();
+            let entries = guard
+                .run_blocking(move || disk::copy(&item, id))
+                .await
+                .map_err(|_| changed())??;
+            let saved = serde_json::to_string(&entries).map_err(|_| changed())?;
+            if c.execute("UPDATE library_moves SET stage_entries_json=? WHERE batch_id=? AND owner_id=? AND phase='moving' AND stage_entries_json IS NULL",params![saved,batch,p.owner]).await?!=1{return Err(changed());}
+            Some((id, entries))
+        }
+    };
     let item = p.clone();
     guard
         .run_blocking(move || disk::execute(&item, stage))
@@ -58,7 +74,7 @@ async fn run(
 
 pub(crate) async fn step(db: &Arc<Database>) -> std::result::Result<bool, commands::Error> {
     let c = commands::connection(db).await?;
-    let Some(row)=c.query("SELECT batch_id,owner_id,plan_json,phase,stage_json FROM library_moves WHERE phase IN ('queued','moving') ORDER BY phase,created_at,batch_id,owner_id LIMIT 1",()).await?.next().await? else{return Ok(false)};
+    let Some(row)=c.query("SELECT batch_id,owner_id,plan_json,phase,stage_json,stage_entries_json FROM library_moves WHERE phase IN ('queued','moving') ORDER BY phase,created_at,batch_id,owner_id LIMIT 1",()).await?.next().await? else{return Ok(false)};
     let Ok(guard) = import::acquire_deletion_guard(db, "library-move") else {
         return Ok(false);
     };
@@ -78,7 +94,7 @@ pub(crate) async fn step(db: &Arc<Database>) -> std::result::Result<bool, comman
         }
         if c.execute("UPDATE library_moves SET phase='moving' WHERE batch_id=? AND owner_id=? AND phase='queued'",params![batch.as_str(),owner]).await?==0{return Ok(false);}
     }
-    if let Err(error) = run(&c, &guard, &batch, p, row.get(4)?).await {
+    if let Err(error) = run(&c, &guard, &batch, p, row.get(4)?, row.get(5)?).await {
         eprintln!(
             "event=library_move_attention batch_id={batch} owner_id={owner} code={}",
             error.1
