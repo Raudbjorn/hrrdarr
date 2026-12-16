@@ -200,7 +200,12 @@ fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
         source,
         scope,
         level,
-        message: format!("{label} {detail}"),
+        message: match row.get::<Option<i64>>(6)? {
+            Some(count) => format!(
+                "Import list sync found {count} library titles absent from all enabled lists"
+            ),
+            None => format!("{label} {detail}"),
+        },
     })
 }
 
@@ -245,7 +250,7 @@ pub(crate) async fn events(
         .await?
         .ok_or_else(unavailable)?
         .get(0)?;
-    let mut rows=tx.query(&format!("SELECT id,recorded_at,scope,source,state,level FROM system_events WHERE {FILTER} ORDER BY id {order} LIMIT ?4 OFFSET ?5"),params![q.scope,i64::from(include_system),q.level,i64::from(limit),i64::from(offset)]).await?;
+    let mut rows=tx.query(&format!("SELECT id,recorded_at,scope,source,state,level,list_missing_count FROM system_events WHERE {FILTER} ORDER BY id {order} LIMIT ?4 OFFSET ?5"),params![q.scope,i64::from(include_system),q.level,i64::from(limit),i64::from(offset)]).await?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().await? {
         items.push(event(&row)?)
@@ -326,7 +331,7 @@ pub(crate) async fn contents(
     let mut text = String::new();
     match stream {
         Stream::Application => {
-            let mut rows=c.query("SELECT id,recorded_at,scope,source,state,level FROM system_events WHERE logged=1 AND (?1 IS NULL OR scope=?1 OR scope='system') ORDER BY id LIMIT ?2",params![scope.map(str::to_owned),MAX_EVENTS]).await?;
+            let mut rows=c.query("SELECT id,recorded_at,scope,source,state,level,list_missing_count FROM system_events WHERE logged=1 AND (?1 IS NULL OR scope=?1 OR scope='system') ORDER BY id LIMIT ?2",params![scope.map(str::to_owned),MAX_EVENTS]).await?;
             while let Some(row) = rows.next().await? {
                 let e = event(&row)?;
                 writeln!(

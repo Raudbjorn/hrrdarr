@@ -57,7 +57,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
         ),
     ] {
         routes.push((list, get(settings).layer(Extension(section))));
-        let resource = if matches!(section, Section::Lists | Section::Host) {
+        let resource = if matches!(section, Section::Host) {
             get(settings)
         } else {
             get(settings).put(save::update)
@@ -106,6 +106,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
 
 pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
     let mut out = vec![
+        ("PUT", "/api/v3/config/importlist/{id}"),
         ("PUT", "/api/v3/config/downloadclient/{id}"),
         ("PUT", "/api/v3/config/mediamanagement/{id}"),
         ("PUT", "/api/v3/config/naming/{id}"),
@@ -242,6 +243,11 @@ fn unavailable() -> Failure {
     Failure(StatusCode::SERVICE_UNAVAILABLE)
 }
 
+async fn list_settings(c: &libsql::Connection, app: &Application) -> Result<(String, i32, bool)> {
+    let row=c.query("SELECT level,coalesce(tag_id,0),EXISTS(SELECT 1 FROM list_cleanup_policies WHERE media_type=?1) FROM v3_import_list_settings WHERE media_type=?1",[app.media()]).await?.next().await?.ok_or_else(unavailable)?;
+    Ok((row.get(0)?, wire_id(row.get(1)?)?, row.get::<i64>(2)? != 0))
+}
+
 async fn settings(
     State(app): State<Application>,
     Extension(section): Extension<Section>,
@@ -293,23 +299,17 @@ async fn settings(
             json!({"id":1,"uiLanguage":1,"enableColorImpairedMode":mode==1})
         }
         Section::Lists => {
-            // Per-list consent has no global representation. Do not suggest cleanup is
-            // disabled when even one native grant is active.
-            let active = tx
-                .query(
-                    "SELECT EXISTS(SELECT 1 FROM list_cleanup_policies WHERE media_type=?)",
-                    [app.media()],
-                )
-                .await?
-                .next()
-                .await?
-                .ok_or_else(unavailable)?
-                .get::<i64>(0)?;
-            if active == 0 {
-                json!({"id":1,"listSyncLevel":"disabled"})
-            } else {
-                json!({"id":1})
+            // Per-list consent has no global representation. While a grant
+            // exists, suspend global reporting and omit its level.
+            let (level, tag, active) = list_settings(&tx, &app).await?;
+            let mut result = json!({"id":1});
+            if !active {
+                result["listSyncLevel"] = json!(level);
             }
+            if app.is_tv() {
+                result["listSyncTag"] = json!(tag);
+            }
+            result
         }
         Section::Downloads => {
             let policy = crate::import_policy::read(&tx, app.domain)

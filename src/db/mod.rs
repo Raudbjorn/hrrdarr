@@ -518,6 +518,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "library_moves",
         include_str!("../../migrations/0134_library_moves.sql"),
     ),
+    (
+        "v3_import_list",
+        include_str!("../../migrations/0135_v3_import_list.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
