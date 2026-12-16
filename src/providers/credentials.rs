@@ -218,6 +218,14 @@ impl CredentialKey {
         envelope.extend(body);
         Ok(envelope)
     }
+    /// Health gets only a yes/no result, never a saved user name or API key.
+    pub(crate) fn ptp_user_missing(&self, id: &str, envelope: &[u8]) -> Result<bool, &'static str> {
+        let credentials = Some(self.open(id, "passthepopcorn", envelope)?);
+        Ok(IndexerAccess::from_credentials(&credentials)
+            .username
+            .is_none_or(|name| name.trim().is_empty()))
+    }
+
     pub(super) fn open(
         &self,
         id: &str,
@@ -548,6 +556,20 @@ impl Credentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ptp_readiness_distinguishes_blank_user_and_locked_settings() {
+        let key = CredentialKey::from_hex(&"ab".repeat(32)).unwrap();
+        for (name, missing) in [("", true), ("  ", true), ("fixture", false)] {
+            let account = Credentials::UsernamePassword {
+                username: name.into(),
+                password: "fixture".into(),
+            };
+            let envelope = key.seal("fixture", "passthepopcorn", &account).unwrap();
+            assert_eq!(key.ptp_user_missing("fixture", &envelope).unwrap(), missing);
+            assert!(key.ptp_user_missing("other", &envelope).is_err());
+        }
+    }
 
     #[test]
     fn private_indexer_parameters_validate_and_roundtrip_without_changing_old_credentials() {

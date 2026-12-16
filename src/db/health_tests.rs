@@ -292,10 +292,10 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         (),
     )
     .await?;
-    // Reasoning: 0129 brings the registry to eighteen TV identities; every admission retains generation1.
+    // Reasoning: 0136 brings the registry to twenty TV identities; every admission retains generation1.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        18 // Reasoning: 0129 adds two TV outage checks.
+        20 // Reasoning: 0136 adds two TV deployment checks.
     );
     assert_eq!(
         scalar(
@@ -303,7 +303,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_command_checks WHERE admitted_generation=1"
         )
         .await?,
-        18, // Reasoning: 0129 adds two TV outage checks.
+        20, // Reasoning: 0136 adds two TV deployment checks.
         "later dirty generation is not cancellation ownership"
     );
     c.execute(
@@ -466,7 +466,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_checks WHERE scope='movies' AND severity=0"
         )
         .await?,
-        20 // Reasoning: 0129 adds two movie outage checks.
+        24 // Reasoning: 0136 adds four movie readiness checks.
     );
     assert!(
         c.execute(
@@ -477,8 +477,8 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         .is_err(),
         "byte ceiling, not scalar count"
     );
-    // Reasoning: 0129 brings the registry to 38 rows, leaving 90 slots within the 128 cap.
-    for i in 0..90 {
+    // Reasoning: 0136 brings the registry to 44 rows, leaving 84 slots within the 128 cap.
+    for i in 0..84 {
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system',?,0,0,'FutureCheck')",[format!("check_{i}")]).await?;
     }
     assert!(c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system','overflow',0,0,'FutureCheck')",()).await.is_err());
@@ -497,7 +497,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        2304 // Reasoning: 0129 gives eighteen TV identities per retained command (128 * 18).
+        2560 // Reasoning: 0136 gives twenty TV identities per retained command (128 * 20).
     );
     // Migration43 requires explicit attempt provenance on all new diagnostic events.
     let event_command = uuid::Uuid::new_v4().to_string();
@@ -781,7 +781,7 @@ async fn health_communication_upgrade_rollback_reopen_and_attempt_identity() -> 
         assert_eq!(version(&c).await?, crate::db::latest_schema_version());
         assert_eq!(rows(&c, "health_transitions").await?, before);
         assert_eq!(rows(&c, "sqlite_sequence").await?, sequence);
-        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 38); // Reasoning: 0129 adds two outage checks per domain.
+        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 44); // Reasoning: 0136 adds six readiness checks.
     }
     Ok(())
 }
@@ -913,5 +913,53 @@ async fn health_communication_sequence_empty_exhausted_invalid_and_ring() -> Res
     integrity(&c).await?;
     drop(c);
     drop(raw);
+    Ok(())
+}
+
+#[tokio::test]
+async fn health_readiness_upgrade_rollback_keeps_pending_membership_and_settings()
+-> Result<(), Error> {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("db");
+    let raw = libsql::Builder::new_local(&path).build().await?;
+    let c = raw.connect()?;
+    c.execute("PRAGMA foreign_keys=OFF", ()).await?;
+    c.execute(HISTORY_SQL, ()).await?;
+    let version = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "health_readiness")
+        .unwrap();
+    let tx = c.transaction().await?;
+    for (i, (name, sql)) in MIGRATIONS.iter().take(version).enumerate() {
+        tx.execute_batch(sql).await?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+            params![i as i64 + 1, *name, checksum(sql), *sql],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    c.execute("PRAGMA foreign_keys=ON", ()).await?;
+    c.execute("UPDATE naming_settings SET movie_folder_format='{Original Title}',revision=revision+1 WHERE domain='movies'",()).await?;
+    let command = enqueue(&c).await?;
+    member(&c, &command, "movies").await?;
+    let members = rows(&c, "health_command_checks").await?;
+    let settings = rows(&c, "naming_settings").await?;
+    let registry = rows(&c, "health_checks").await?;
+    let tx = c.transaction().await?;
+    tx.execute_batch(MIGRATIONS[version].1).await?;
+    assert!(tx.execute_batch(MIGRATIONS[version].1).await.is_err());
+    tx.rollback().await?;
+    assert_eq!(rows(&c, "health_checks").await?, registry);
+    drop(c);
+    drop(raw);
+    for _ in 0..2 {
+        let db = Database::open_local(&path).await?;
+        let c = db.connect().await?;
+        assert_eq!(rows(&c, "health_command_checks").await?, members);
+        assert_eq!(rows(&c, "naming_settings").await?, settings);
+        assert_eq!(scalar(&c,"SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key IN ('ptp_old_settings','movie_folder_naming') AND generation=0 AND startup=1 AND scheduled=1 AND observed_generation IS NULL").await?,2);
+        integrity(&c).await?;
+    }
     Ok(())
 }

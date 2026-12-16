@@ -158,7 +158,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             ]
         );
     }
-    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 38); // Reasoning: 0129 adds two outage checks per domain.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 44); // Reasoning: 0136 adds six readiness checks.
     // Reasoning: the preserved predecessor prefix is all 8 schema47 health rows (was 4 at schema43).
     assert_eq!(
         rows(&c, "SELECT * FROM health_checks ORDER BY rowid LIMIT 8").await?,
@@ -247,8 +247,8 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
         assert!(c.execute(sql, ()).await.is_err(), "accepted {sql}");
     }
     let tx = c.transaction().await?;
-    // Reasoning: 0129 brings the registry to 38 rows, so 90 fixtures reach the 128-row cap.
-    for i in 0..90 {
+    // Reasoning: 0136 brings the registry to 44 rows, so 84 fixtures reach the 128-row cap.
+    for i in 0..84 {
         tx.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system',?,0,0,'fixture')",[format!("fixture_{i}")]).await?;
     }
     assert!(tx.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system','overflow',0,0,'fixture')",()).await.is_err());
@@ -259,7 +259,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
     assert_eq!(rows(&c, policy_sql).await?, policies);
-    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 38); // Reasoning: 0129 adds two outage checks per domain.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 44); // Reasoning: 0136 adds six readiness checks.
     c.execute("DELETE FROM providers WHERE id=?", [torznab.clone()])
         .await?;
     assert_eq!(
@@ -287,7 +287,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             "SELECT count(*) FROM health_checks"
         )
         .await?,
-        38 // Reasoning: 0129 adds two outage checks per domain.
+        44 // Reasoning: 0136 adds six readiness checks.
     );
     Ok(())
 }

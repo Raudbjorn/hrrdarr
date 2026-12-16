@@ -1878,6 +1878,11 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "health_readiness" => "DROP TRIGGER health_movie_naming_update;
+                DROP TRIGGER health_ptp_insert;
+                DROP TRIGGER health_ptp_update;
+                DROP TRIGGER health_ptp_delete;
+                DELETE FROM health_checks WHERE check_key IN ('ptp_old_settings','movie_folder_naming','app_data_location','allowed_hosts');",
             "v3_import_list" => "DROP TRIGGER v3_import_list_report;
                 ALTER TABLE system_events DROP COLUMN list_missing_count;
                 DROP TABLE v3_import_list_settings;",

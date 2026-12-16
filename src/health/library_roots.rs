@@ -1,6 +1,6 @@
 //! hc.034 RootFolderCheck (TV series, movies) and MovieCollectionRootFolderCheck (movies scope).
 //! Every library item's root folder must exist as a directory reachable by hrrdarr's anchored,
-//! symlink-refusing walk. Observation only: never creates, writes into or enumerates folders.
+//! symlink-refusing walk. For series, stop at the first non-dot entry. Never create or write into folders.
 //! Shared bounded-probe helpers are also used by the hc.035 mount detector.
 use super::{HealthIdentity, HealthIssue, HealthScope, HealthSeverity};
 use crate::db::Database;
@@ -141,6 +141,7 @@ where
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RootState {
     Present,
+    Empty,
     Missing,
     NotDirectory,
     Symlink,
@@ -154,6 +155,7 @@ impl RootState {
     fn text(self) -> &'static str {
         match self {
             Self::Present => "present",
+            Self::Empty => "empty",
             Self::Missing => "not found",
             Self::NotDirectory => "not a folder",
             Self::Symlink => "path traverses a symbolic link, which hrrdarr refuses",
@@ -166,6 +168,7 @@ impl RootState {
     fn reason(self) -> &'static str {
         match self {
             Self::Present => "present",
+            Self::Empty => "empty",
             Self::Missing => "missing",
             Self::NotDirectory => "not_directory",
             Self::Symlink => "symlink",
@@ -179,7 +182,27 @@ impl RootState {
 
 /// Read-only anchored walk: each component opened O_DIRECTORY|O_NOFOLLOW, nothing created.
 pub(super) fn classify(path: &str) -> RootState {
+    probe_root(path, false)
+}
+
+fn probe_root(path: &str, check_empty: bool) -> RootState {
     match crate::import::filesystem_directory(Path::new(path)) {
+        Ok(dir) if check_empty => {
+            // Read through the same anchored descriptor, without reopening a path
+            // that could have been replaced. Names need not be UTF-8.
+            let entries = match rustix::fs::Dir::read_from(&dir) {
+                Ok(entries) => entries,
+                Err(err) => return classify_error(&err.into()),
+            };
+            for entry in entries {
+                match entry {
+                    Ok(e) if matches!(e.file_name().to_bytes(), b"." | b"..") => continue,
+                    Ok(_) => return RootState::Present,
+                    Err(err) => return classify_error(&err.into()),
+                }
+            }
+            RootState::Empty
+        }
         Ok(_) => RootState::Present,
         // O_DIRECTORY|O_NOFOLLOW reports a symlinked component as ENOTDIR; lstat tells them apart.
         Err(error) => match classify_error(&error) {
@@ -392,11 +415,12 @@ pub(super) async fn evaluate_with(
             &ROOT_PROBES,
             roots.clone(),
             limits.budget,
-            |root: &String| classify(root),
+            move |root: &String| probe_root(root, kind == Kind::Series),
         )
         .await?
     };
     let mut problems = Vec::new();
+    let mut empty = Vec::new();
     for (index, root) in roots.iter().enumerate() {
         let state = match states.get(index) {
             Some(state) => *state,
@@ -406,7 +430,9 @@ pub(super) async fn evaluate_with(
                 continue;
             }
         };
-        if state != RootState::Present {
+        if state == RootState::Empty {
+            empty.push(display(root, PATH_BYTES));
+        } else if state != RootState::Present {
             let group = scan.groups.remove(root).ok_or("check_failed")?;
             problems.push((display(root, PATH_BYTES), state, group));
         }
@@ -417,6 +443,33 @@ pub(super) async fn evaluate_with(
             RootState::Invalid,
             std::mem::take(&mut scan.invalid),
         ));
+    }
+    // A missing root or incomplete scan takes priority over the empty-root warning.
+    if problems.is_empty() && scan.unevaluated == 0 && !empty.is_empty() {
+        let count = empty.len();
+        empty.truncate(LISTED_GROUPS);
+        let more = if count > empty.len() {
+            format!(" and {} more", count - empty.len())
+        } else {
+            String::new()
+        };
+        return Ok(Some(HealthIssue {
+            identity: identity.clone(),
+            severity: HealthSeverity::Warning,
+            reason: if count == 1 {
+                "root_folder_empty"
+            } else {
+                "root_folder_multiple_empty"
+            }
+            .into(),
+            message: bounded_message(format!(
+                "Empty series root {}: {}{more}. Check that the expected storage is mounted.",
+                if count == 1 { "folder" } else { "folders" },
+                empty.join(" | ")
+            )),
+            wiki_url: "https://wiki.servarr.com/sonarr/system#empty-root-folder".into(),
+            compatibility_type: "RootFolderCheck".into(),
+        }));
     }
     Ok(issue(identity, kind, problems, scan.unevaluated))
 }
