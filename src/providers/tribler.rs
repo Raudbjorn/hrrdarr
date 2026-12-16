@@ -12,6 +12,12 @@ use super::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+pub(super) fn default_hops() -> i32 {
+    1
+}
+pub(super) fn default_safe_seeding() -> bool {
+    true
+}
 type Result<T> = std::result::Result<T, QbitError>;
 fn text<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
     row[key]
@@ -37,12 +43,18 @@ pub(crate) struct TriblerWire<'o, 'a> {
     base: String,
     key: String,
     root: String,
+    hops: i32,
+    safe_seeding: bool,
+    directory: Option<String>,
 }
 impl<'o, 'a> TriblerWire<'o, 'a> {
     pub(crate) fn new(
         op: &'o HttpOperation<'a>,
         base: &str,
         credentials: Option<&Credentials>,
+        hops: i32,
+        safe_seeding: bool,
+        directory: Option<&str>,
     ) -> Result<Self> {
         let Some(Credentials::ApiKey { api_key }) = credentials else {
             return Err(HttpError::Authentication.into());
@@ -55,6 +67,9 @@ impl<'o, 'a> TriblerWire<'o, 'a> {
             base: format!("{}/api", base.trim_end_matches('/')),
             key: api_key.clone(),
             root: String::new(),
+            hops,
+            safe_seeding,
+            directory: directory.map(str::to_owned),
         })
     }
     async fn request(&self, path: &str, body: HttpRequestBody) -> Result<Value> {
@@ -83,11 +98,14 @@ impl<'o, 'a> TriblerWire<'o, 'a> {
             return Err(QbitError::InvalidResponse);
         }
         let path = text(v, "destination")?.trim_end_matches('/');
-        let label = path
-            .strip_prefix(&self.root)
-            .and_then(|tail| tail.strip_prefix('/'))
-            .filter(|s| super::valid_torrent_label(s) && !matches!(*s, "." | ".."))
-            .unwrap_or("");
+        let label = if let Some(directory) = &self.directory {
+            if path == directory { "tribler" } else { "" }
+        } else {
+            path.strip_prefix(&self.root)
+                .and_then(|tail| tail.strip_prefix('/'))
+                .filter(|s| super::valid_torrent_label(s) && !matches!(*s, "." | ".."))
+                .unwrap_or("")
+        };
         let (size_bytes, downloaded_bytes) = bytes(v)?;
         let state = match text(v, "status")? {
             "WAITING4HASHCHECK" | "HASHCHECKING" => RawState::Checking,
@@ -132,7 +150,7 @@ impl Wire for TriblerWire<'_, '_> {
         self.root = root.to_string();
         Ok(WireInfo {
             version: "REST".into(),
-            default_dir: self.root.clone(),
+            default_dir: self.directory.clone().unwrap_or_else(|| self.root.clone()),
             labels_supported: true,
         })
     }
@@ -190,7 +208,11 @@ impl Wire for TriblerWire<'_, '_> {
         if r.first || r.paused {
             return Err(QbitError::UnsupportedFeature);
         }
-        let payload = json!({"uri":uri,"destination":format!("{}/{}",self.root,r.label),"safe_seeding":true,"anon_hops":1});
+        let destination = self
+            .directory
+            .clone()
+            .unwrap_or_else(|| format!("{}/{}", self.root, r.label));
+        let payload = json!({"uri":uri,"destination":destination,"safe_seeding":self.safe_seeding,"anon_hops":self.hops});
         let reply = self
             .request(
                 "downloads",

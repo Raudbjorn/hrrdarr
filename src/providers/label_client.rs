@@ -855,11 +855,20 @@ macro_rules! with_wire {
                 )?;
                 $body
             }
-            ProviderSettings::Tribler { endpoint, .. } => {
+            ProviderSettings::Tribler {
+                endpoint,
+                anonymity_level,
+                safe_seeding,
+                directory,
+                ..
+            } => {
                 let mut $wire = $crate::providers::tribler::TriblerWire::new(
                     $operation,
                     endpoint,
                     $credentials,
+                    *anonymity_level,
+                    *safe_seeding,
+                    directory.as_deref(),
                 )?;
                 $body
             }

@@ -961,6 +961,12 @@ pub enum ProviderSettings {
     /// Tribler base URL, excluding /api.
     Tribler {
         endpoint: String,
+        #[serde(default = "tribler::default_hops")]
+        anonymity_level: i32,
+        #[serde(default = "tribler::default_safe_seeding")]
+        safe_seeding: bool,
+        #[serde(default)]
+        directory: Option<String>,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<TorrentLabelScope>,
         #[serde(deserialize_with = "required_nullable")]
@@ -1241,11 +1247,6 @@ impl ProviderSettings {
                 tv,
                 movies,
             },
-            "tribler" => Self::Tribler {
-                endpoint,
-                tv,
-                movies,
-            },
             _ => return None,
         })
     }
@@ -1301,8 +1302,17 @@ impl ProviderSettings {
                 tv,
                 movies,
             }),
-            Self::Tribler { endpoint, .. } => Some(Self::Tribler {
+            Self::Tribler {
+                endpoint,
+                anonymity_level,
+                safe_seeding,
+                directory,
+                ..
+            } => Some(Self::Tribler {
                 endpoint: endpoint.clone(),
+                anonymity_level: *anonymity_level,
+                safe_seeding: *safe_seeding,
+                directory: directory.clone(),
                 tv,
                 movies,
             }),
@@ -1596,8 +1606,16 @@ impl ProviderSettings {
                         })
                         .map_err(|_| bad())?;
                     }
-                    if matches!(self, Self::Tribler { .. })
-                        && (movies.is_some()
+                    if let Self::Tribler {
+                        anonymity_level,
+                        directory,
+                        ..
+                    } = self
+                        && (*anonymity_level < 0
+                            || directory
+                                .as_ref()
+                                .is_some_and(|d| !rqbit::valid_root(d) || s.category != "tribler")
+                            || movies.is_some()
                             || s.add_paused
                             || s.recent_priority != TorrentQueuePriority::Last
                             || s.older_priority != TorrentQueuePriority::Last
@@ -3525,6 +3543,17 @@ async fn read(conn: &Connection, id: &str) -> Result<(Provider, Option<Vec<u8>>)
                 }
             }
         }
+        "tribler" => {
+            let options=conn.query("SELECT anonymity_level,safe_seeding,directory FROM tribler_settings WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
+            ProviderSettings::Tribler {
+                endpoint,
+                tv: tv_label,
+                movies: movie_label,
+                anonymity_level: i32::try_from(options.get::<i64>(0)?).map_err(|_| corrupt())?,
+                safe_seeding: options.get::<i64>(1)? == 1,
+                directory: options.get(2)?,
+            }
+        }
         "rqbit" => {
             let root = conn
                 .query(
@@ -3697,6 +3726,17 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             }
         );
         conn.execute("INSERT INTO blackhole_roots(provider_id,watch_folder,save_magnet_files) VALUES(?,?,?) ON CONFLICT(provider_id) DO UPDATE SET watch_folder=excluded.watch_folder,save_magnet_files=excluded.save_magnet_files", params![id,watch_folder.clone(),i64::from(magnet)]).await?;
+    }
+    conn.execute("DELETE FROM tribler_settings WHERE provider_id=?", [id])
+        .await?;
+    if let ProviderSettings::Tribler {
+        anonymity_level,
+        safe_seeding,
+        directory,
+        ..
+    } = settings
+    {
+        conn.execute("INSERT INTO tribler_settings(provider_id,anonymity_level,safe_seeding,directory) VALUES(?,?,?,?)",params![id,i64::from(*anonymity_level),i64::from(*safe_seeding),directory.clone()]).await?;
     }
     conn.execute("DELETE FROM rqbit_roots WHERE provider_id=?", [id])
         .await?;
@@ -5484,7 +5524,9 @@ pub(crate) async fn import_configuration(
     if let ProviderSettings::Qbittorrent { tv, movies, .. } = &mut settings {
         let scope = tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?;
         scope.tags = download_client_tags;
-    } else if let ProviderSettings::Hadouken { tv, movies, .. } = &mut settings {
+    } else if let ProviderSettings::Hadouken { tv, movies, .. }
+    | ProviderSettings::Tribler { tv, movies, .. } = &mut settings
+    {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::NzbVortex { tv, movies, .. }
     | ProviderSettings::TorrentBlackhole { tv, movies, .. }
@@ -5516,6 +5558,11 @@ pub(crate) async fn import_configuration(
             ..
         }
         | ProviderSettings::Qbittorrent {
+            tv: Some(_),
+            movies: None,
+            ..
+        }
+        | ProviderSettings::Tribler {
             tv: Some(_),
             movies: None,
             ..
