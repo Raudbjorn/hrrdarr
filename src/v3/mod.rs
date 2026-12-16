@@ -1,4 +1,4 @@
-//! Application-specific client reads. Mount inside the authenticated router,
+//! Application-specific client contracts. Mount inside the authenticated router,
 //! separately under /sonarr and /radarr. The caller fixes the media domain.
 use crate::{api::MediaDomain, db::Database};
 use axum::{
@@ -14,13 +14,14 @@ use std::{sync::Arc, time::Duration};
 
 mod catalog;
 mod ids;
+mod preferences;
 mod system;
 
 #[derive(Clone)]
 struct Application {
     db: Arc<Database>,
     domain: MediaDomain,
-    paths: Arc<Vec<&'static str>>,
+    paths: Arc<Vec<(&'static str, &'static str)>>,
     started: chrono::DateTime<chrono::Utc>,
 }
 impl Application {
@@ -80,6 +81,16 @@ async fn boundary(request: Request, next: Next) -> Response {
 
 pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     let routes = [
+        (
+            "/api/v3/customfilter",
+            get(preferences::filters).post(preferences::save_filter),
+        ),
+        (
+            "/api/v3/customfilter/{id}",
+            get(preferences::filters)
+                .put(preferences::save_filter)
+                .delete(preferences::delete_filter),
+        ),
         ("/api", get(system::discovery)),
         ("/ping", get(system::ping)),
         ("/api/v3/system/status", get(system::status)),
@@ -97,7 +108,17 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         ("/api/v3/qualitydefinition/{id}", get(catalog::quality)),
         ("/api/v3/qualitydefinition/limits", get(catalog::limits)),
     ];
-    let paths = Arc::new(routes.iter().map(|(path, _)| *path).collect());
+    let paths = Arc::new(
+        routes
+            .iter()
+            .map(|(path, _)| ("GET", *path))
+            .chain([
+                ("POST", "/api/v3/customfilter"),
+                ("PUT", "/api/v3/customfilter/{id}"),
+                ("DELETE", "/api/v3/customfilter/{id}"),
+            ])
+            .collect(),
+    );
     let mut app = Router::new();
     for (path, handler) in routes {
         app = app.route(path, handler);

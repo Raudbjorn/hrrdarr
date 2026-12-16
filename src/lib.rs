@@ -39,6 +39,7 @@ pub mod parse;
 
 pub mod languages;
 
+mod custom_filters;
 pub mod custom_formats;
 
 pub mod tags;

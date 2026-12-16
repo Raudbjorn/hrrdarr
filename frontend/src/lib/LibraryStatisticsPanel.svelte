@@ -1,9 +1,12 @@
 <script lang="ts">
+  import LibraryFilters from './LibraryFilters.svelte';
   import { libraryTotals, type Result } from './api';
-  import type { LibraryTotals, MediaDomain } from './api.generated';
+  import type { LibraryTotals, LibrarySavedFilter, MediaDomain } from './api.generated';
   import { formatBytes } from './backup-view';
   import { libraryHash } from './routes';
   const breakdowns = [
+    ['statuses','Status','Unknown status'],
+    ['series_types','Series types','Unknown type'],
     ['profiles','Quality profiles','No profile'],
     ['qualities','File qualities','Unknown quality'],
     ['tags','Tags','Untagged'],
@@ -11,6 +14,7 @@
   const domains: MediaDomain[] = ['tv', 'movies'];
   let filter = $state(''), query = $state(''), revision = $state(0);
   let results = $state<Partial<Record<MediaDomain, Result<LibraryTotals>>>>({});
+  let selected = $state<Record<MediaDomain, LibrarySavedFilter | null>>({tv: null, movies: null});
   function apply() { query = filter.trim(); revision++; }
   $effect(() => {
     revision;
@@ -18,7 +22,9 @@
     let stopped = false;
     results = {};
     for (const domain of domains) {
-      libraryTotals(domain, {q}).then(result => { if (!stopped) results[domain] = result; });
+      const saved = selected[domain];
+      libraryTotals(domain, {q, saved_filter: saved?.id, filter_revision: saved?.revision})
+        .then(result => { if (!stopped) results[domain] = result; });
     }
     return () => { stopped = true; };
   });
@@ -29,24 +35,36 @@
   <button>Apply filter</button>
   {#if query}<button type="button" onclick={()=>{filter='';apply();}}>Clear filter</button>{/if}
 </form>
-<p>{query ? `Matching “${query}”` : 'All library titles'}. Shared episode files count once. Sizes come from library records, not a disk scan.</p>
+<p>{#if query}Matching “{query}”. {/if}Shared episode files count once. Sizes come from library records.</p>
 {#each domains as domain}
   {@const result = results[domain]}
+  {@const saved = selected[domain]}
   <section aria-labelledby={`stats-${domain}`}>
     <h2 id={`stats-${domain}`}><a href={libraryHash(domain)}>{domain==='tv'?'TV series':'Movies'}</a></h2>
+    <LibraryFilters {domain} statistics active={saved} disabled={false} onapply={next => selected[domain] = next} />
     {#if !result}<p role="status">Loading statistics…</p>
     {:else if !result.ok}<p role="alert">{result.error}</p><button onclick={()=>revision++}>Retry statistics</button>
-    {:else if !result.data.titles}<p role="status">{query?'No matching titles.':'No titles yet.'}</p>
+    {:else if !result.data.titles}<p role="status">{query||saved?'No matching titles.':'No titles yet.'}</p>
     {:else}
       {@const data = result.data}
       <dl>
         <div><dt>Titles</dt><dd>{data.titles}</dd></div>
         <div><dt>Monitored</dt><dd>{data.monitored}</dd></div>
-        {#if data.episodes!==null}<div><dt>Episodes</dt><dd>{data.episodes}</dd></div>{/if}
+        {#if data.episodes!==null}
+          <div><dt>Completed series</dt><dd>{data.completed_series}</dd></div>
+          <div><dt>Seasons</dt><dd>{data.seasons}</dd></div>
+          <div><dt>Completed seasons</dt><dd>{data.completed_seasons}</dd></div>
+          <div><dt>Episodes</dt><dd>{data.episodes}</dd></div>
+          <div><dt>Monitored episodes</dt><dd>{data.monitored_episodes}</dd></div>
+          <div><dt>Downloaded episodes</dt><dd>{data.downloaded_episodes}</dd></div>
+          <div><dt>Missing episodes</dt><dd>{data.missing_episodes}</dd></div>
+          <div><dt>Unaired or undated without files</dt><dd>{data.unaired_episodes}</dd></div>
+        {/if}
         <div><dt>Files</dt><dd>{data.files}</dd></div>
         <div><dt>Recorded size</dt><dd>{data.bytes===null?'Unknown':formatBytes(data.bytes)}</dd></div>
       </dl>
-      {#each breakdowns as [key,label,fallback]}
+      {#if domain==='tv'}<p>Series totals include specials. Season counts exclude specials. Completion requires at least one download and files for every aired monitored episode.</p>{/if}
+      {#each breakdowns.filter(([key])=>domain==='tv'||key!=='series_types') as [key,label,fallback]}
         <details>
           <summary>{label}</summary>
           {#if !data[key].length}
@@ -57,7 +75,7 @@
             <table aria-label={label}>
               <thead><tr><th scope="col">Name</th><th scope="col">Titles</th><th scope="col">Files</th><th scope="col">Size</th></tr></thead>
               <tbody>
-                {#each data[key] as group (group.id)}
+                {#each data[key] as group (group.id??group.name)}
                   <tr><th scope="row">{group.name ?? fallback}</th><td>{group.titles}</td><td>{group.files}</td><td>{group.bytes===null?'Unknown':formatBytes(group.bytes)}</td></tr>
                 {/each}
               </tbody>

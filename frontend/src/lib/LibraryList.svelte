@@ -1,13 +1,15 @@
 <script lang="ts">
-  import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibraryPatch, MediaDomain} from './api.generated';
+  import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibrarySavedFilter, LibraryPatch, MediaDomain} from './api.generated';
   import {fileBlob, installedFiles} from './api';
   import {formatBytes} from './backup-view';
   import LibraryBulkEditor from './LibraryBulkEditor.svelte';
+  import LibraryFilters from './LibraryFilters.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,loading,locked:parentLocked,presetLocked,ontags,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+  let {domain,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
+    savedFilter:LibrarySavedFilter|null;onfilter:(value:LibrarySavedFilter|null)=>void;
     ontags:(ids:number[])=>void;
     onrefresh:(ids:number[])=>Promise<void>;refreshingTitles:boolean;
     onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch)=>Promise<boolean>;
@@ -54,8 +56,10 @@
 
 <aside aria-label="Library collection" aria-busy={loading}>
   <div class="row"><h2>{collection}</h2><button disabled={loading} onclick={()=>load(page?.offset??0)}>Refresh library</button></div>
+  <LibraryFilters {domain} active={savedFilter} disabled={loading||locked}
+    onapply={next=>{checked=[];preset='';onfilter(next);}} />
   {#if loading}<p role="status">Loading library…</p>{/if}
-  {#if page && (page.total || query)}
+  {#if page && (page.total || query || savedFilter)}
     <form class="row" role="search" onsubmit={e=>{e.preventDefault();query=search.trim();load();}}>
       <label>Filter titles<input type="search" maxlength="120" bind:value={search} /></label>
       <button disabled={loading}>Filter</button>
@@ -79,7 +83,7 @@
         <button aria-pressed={layout==='posters'} onclick={()=>layout='posters'}>Posters</button>
       </div>
     </div>
-    <p class="muted" aria-live="polite">{page.total} {query?'matches':'in library'}</p>
+    <p class="muted" aria-live="polite">{page.total} {query||savedFilter?'matches':'in library'}</p>
     {#if page.items.length}
       <button disabled={locked||loading} onclick={()=>checked=page.items.map(item=>item.id)}>Select titles on this page</button>
     {/if}

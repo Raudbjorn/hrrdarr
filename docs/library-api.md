@@ -297,3 +297,96 @@ Library items expose nullable `runtime` in minutes: series runtime for TV and mo
 The downloaded TV scan decision helper uses each selected episode's positive runtime, falling back to series runtime for missing or zero episode values. An absent series value contributes zero to this policy calculation; only a zero aggregate selects the 45-minute expected-runtime fallback, once per file. This policy default is never written into metadata. Changes to series runtime invalidate an earlier scan decision proof. Sample checking still requires actual measured file duration unless an explicit domain exemption applies.
 
 The downloaded-scan worker consumes this helper while it evaluates each candidate, so the runtime policy already decides which downloaded TV files a scan may import.
+
+## Filtered statistics
+
+`GET /api/v1/{tv,movies}/statistics` accepts `q` and the same saved filter
+ID and revision pair as the library list. Totals and breakdowns use one read
+transaction and include all matching titles before pagination. Status, profile,
+tag and file quality groups report distinct titles, active files and recorded
+bytes. A missing size makes its group's byte count unknown. A title can occur
+in multiple tag or quality groups. Unknown values use a null group name. The
+response is limited to 4,096 groups across all breakdowns.
+
+TV also groups by series type and counts episodes, monitored episodes and
+episodes with files, including specials. Missing episodes have an aired UTC
+date, no file and monitoring enabled on both the episode and its series.
+Unaired totals count future or undated episodes without files regardless of
+monitoring. Seasons with episodes exclude season zero. A complete season or
+series has at least one episode with a file and no aired monitored episode
+without a file. Series completion includes specials. Movie responses return
+null TV counts and an empty series type breakdown.
+
+## Saved list filters
+
+The V3 `customfilter` routes store bounded filter records for each application.
+The native library reads summaries from `GET /api/v1/{tv,movies}/custom-filters`.
+Each contains an ID, label, view, revision, typed conditions, readable criteria and an `unsupported`
+reason when the library cannot apply the entire record. V3 retains unknown
+criteria. The native catalog returns no partial criteria for those records.
+
+| Library | Accepted view names |
+| --- | --- |
+| TV | `series`, `seriesIndex` |
+| Movies | `movie`, `movies`, `movieIndex` |
+| Statistics | `statistics` and the selected domain's library views |
+
+Each criterion must have exactly the three fields below.
+
+| key | type | value |
+| --- | --- | --- |
+| `title` | `contains`, `equal`, `notContains` | Nonblank string up to 120 bytes. Compare the primary title using SQLite lowercasing. Percent and underscore are literal. |
+| `year` | `equal`, `lessThan`, `greaterThan` | Integer 1 through 9999. Missing years never match. |
+| `monitored` | `equal`, `notEqual` | One JSON boolean for the series or movie |
+| `tags` | `contains`, `notContains` | Tag IDs |
+| `qualityProfileId` | `equal`, `notEqual` | Quality profile IDs |
+| `rootFolderPath` | `equal`, `notEqual` | Absolute POSIX root paths. Comparison respects path component boundaries. |
+| `seriesType` | `equal`, `notEqual` | TV only. Choose `standard`, `daily` or `anime`. |
+
+V3 selections support a single value or an array of 1 to 200 distinct values.
+Any selected value can match. A negative condition excludes the entire set and
+retains titles without an assignment. ID selections use positive safe integers.
+The native editor loads up to 10,000 root folders or profiles per selection.
+
+Pass the summary's `id` as `saved_filter` and its `revision` as `filter_revision`
+to the collection or statistics GET. Every condition and any separate title query must match.
+The count and page use the same filter snapshot, with sorting and pagination
+after filtering. A changed revision returns 409. An absent or foreign ID returns
+404. An incomplete selector or unsupported filter returns 400.
+
+In either library open **Saved list filters**, choose a record, review its
+conditions and select **Apply list filter**. **Reload filters** refreshes the
+available revisions. **Clear saved filter** keeps the separate title search.
+The UI settings title shortcuts remain independent.
+
+**New list filter** creates a record. Use **Edit list filter** to rename,
+change conditions or delete a supported record. Changes appear in V3 as well.
+Unknown criteria and other views stay read-only in the library editor.
+
+| Native method under `/api/v1/{tv,movies}/custom-filters` | Contract |
+| --- | --- |
+| POST | Send `label`, `revision: null` and 1 to 64 `conditions`. Returns 201 with the new record. |
+| PUT `/{id}` | Same body with the last observed revision. Returns the updated record. |
+| DELETE `/{id}?revision=...` | Deletes only the current supported record. Returns 204 without a body. |
+
+Each native condition contains an `operator` and a typed `value`.
+
+| Operator | Value |
+| --- | --- |
+| `title_contains`, `title_equals`, `title_excludes` | String |
+| `year`, `year_before`, `year_after` | Integer |
+| `monitored` | Boolean |
+| `tag_includes`, `tag_excludes` | Array of tag IDs |
+| `profile_includes`, `profile_excludes` | Array of quality profile IDs |
+| `root_includes`, `root_excludes` | Array of root paths |
+| `type_includes`, `type_excludes` | Array of TV series types |
+
+Edits and deletes check the revision under a write transaction. A stale editor
+receives 409 and should reload before retrying. New records use the `series` or
+`movie` view by default. Supply `"view":"statistics"` on creation to restrict
+the record to Statistics. A native edit preserves the existing view name.
+
+The loopback test `saved_filters_are_complete_scoped_and_checked_before_pagination`
+covers V3 writes and native reads. The UI fixture runs with
+`UI_URL=http://127.0.0.1:PORT node frontend/tests/library-filters-browser.mjs`
+against a local frontend with mocked API responses.

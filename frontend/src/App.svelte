@@ -14,7 +14,7 @@
   import TagsPanel from './lib/TagsPanel.svelte';
   import LibraryTagsPanel from './lib/LibraryTagsPanel.svelte';
   import CreateTags from './lib/CreateTags.svelte';
-  import type { UiSettings, LibraryLayout, MetadataRefreshTarget } from './lib/api.generated';
+  import type { UiSettings, LibraryLayout, LibrarySavedFilter, MetadataRefreshTarget } from './lib/api.generated';
   import { createMetadataCommand, type Result as UiResult } from './lib/api';
   import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
   import LibraryList from './lib/LibraryList.svelte';
@@ -204,6 +204,7 @@
   let profileWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), qualityWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
   let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
   let layout=$state<LibraryLayout>('table');
+  let savedFilter=$state<LibrarySavedFilter|null>(null);
   let filter=$state(''), sort=$state<'title'|'year'|'added'>('title'), descending=$state(false);
   function resetView() {
     const defaults = preferences?.[domain];
@@ -217,7 +218,7 @@
     void load();
   }
   function libraryQuery() {
-    return {q:filter, sort, descending, limit:preferences?.[domain].limit ?? 25};
+    return {q:filter, saved_filter:savedFilter?.id, filter_revision:savedFilter?.revision, sort, descending, limit:preferences?.[domain].limit ?? 25};
   }
   let rootId=$state<number|null>(null), newProfileId=$state<number|null>(null), rootLocked=$state(false);
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
@@ -301,7 +302,15 @@
         const edit=pendingListEdits.get(item.id);
         return edit ? {...item,...edit} : item;
       })};
-    } else error=result.error;
+    } else {
+      if (savedFilter) page = null;
+      error = result.error;
+    }
+  }
+  function applySavedFilter(next:LibrarySavedFilter|null) {
+    savedFilter=next;
+    page=null;
+    void load();
   }
   async function loadProfiles(offset = 0) {
     const version = ++profileVersion, scope = domain; profilesLoading = true; profilesError = '';
@@ -383,11 +392,12 @@
       if(settingsEdit) await select(selected.id,episodeOffset);
       else selected={...selected,monitored:updated.get(selected.id)!.monitored};
     }
+    if(savedFilter && scope===domain) await load();
     notice=settingsEdit && !patch.episode_monitor ? `Saved settings for ${result.data.length} selected titles.` : `Updated monitoring for ${result.data.length} selected titles.`;
     return true;
   }
   function changeDomain(next: MediaDomain) {
-    filter='';searchAddedId=null;bulkError='';
+    filter='';savedFilter=null;searchAddedId=null;bulkError='';
     domain=next; resetView(); ++profileVersion; profiles=null; profilesError=''; profilesLoading=false;
     ++searchVersion; page=null; adding=false; results=[]; choice=null;
     searching=false; searched=false; resetDestination(); void load();
@@ -710,7 +720,7 @@
     </article>
     {#key domain}
       <LibraryList {domain} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
-        bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
+        {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
         onselect={id=>transition(libraryHash(domain,id))} />
     {/key}
   </div>

@@ -1,5 +1,7 @@
 //! Paths are declarations unless a selected catalog add explicitly names a local root.
 pub(crate) mod covers;
+mod filters;
+pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
 mod folder;
 pub mod refresh;
 use crate::db::Database;
@@ -335,6 +337,8 @@ pub struct Page {
     tvdb_id: Option<i64>,
     tmdb_id: Option<i64>,
     q: Option<String>,
+    saved_filter: Option<i32>,
+    filter_revision: Option<String>,
     path: Option<String>,
     sort: Option<LibrarySort>,
     descending: Option<bool>,
@@ -427,6 +431,14 @@ pub struct LegacySeries {
 pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
         .route("/api/v1/config/ui", get(ui_settings).put(save_ui_settings))
+        .route(
+            "/api/v1/tv/custom-filters",
+            get(filters::catalog).post(filters::save),
+        )
+        .route(
+            "/api/v1/tv/custom-filters/{id}",
+            put(filters::save).delete(filters::remove),
+        )
         .route("/api/v1/tv/statistics", get(statistics))
         .route("/api/v1/tv/series", get(list).post(create))
         .route("/api/v1/tv/series/bulk", put(bulk))
@@ -442,6 +454,14 @@ pub fn router(db: Arc<Database>) -> Router {
             domain: Domain::Tv,
         });
     let movies = Router::new()
+        .route(
+            "/api/v1/movies/custom-filters",
+            get(filters::catalog).post(filters::save),
+        )
+        .route(
+            "/api/v1/movies/custom-filters/{id}",
+            put(filters::save).delete(filters::remove),
+        )
         .route("/api/v1/movies/statistics", get(statistics))
         .route("/api/v1/movies", get(list).post(create))
         .route("/api/v1/movies/bulk", put(bulk))
@@ -651,11 +671,20 @@ pub struct LibraryTotals {
     titles: i64,
     monitored: i64,
     episodes: Option<i64>,
+    seasons: Option<i64>,
+    completed_seasons: Option<i64>,
+    completed_series: Option<i64>,
+    monitored_episodes: Option<i64>,
+    downloaded_episodes: Option<i64>,
+    missing_episodes: Option<i64>,
+    unaired_episodes: Option<i64>,
     files: i64,
     bytes: Option<i64>,
     profiles: Vec<LibraryBreakdown>,
     qualities: Vec<LibraryBreakdown>,
     tags: Vec<LibraryBreakdown>,
+    statuses: Vec<LibraryBreakdown>,
+    series_types: Vec<LibraryBreakdown>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -670,6 +699,10 @@ pub struct LibraryBreakdown {
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryTotalsQuery {
+    #[ts(optional)]
+    saved_filter: Option<i32>,
+    #[ts(optional)]
+    filter_revision: Option<String>,
     #[ts(optional)]
     q: Option<String>,
 }
@@ -689,81 +722,143 @@ async fn statistics(
     State(ctx): State<Context>,
     q: std::result::Result<Query<LibraryTotalsQuery>, QueryRejection>,
 ) -> Result<Json<LibraryTotals>> {
-    let term = q.map_err(|_| bad("Invalid statistics query"))?.0.q;
-    if let Some(value) = &term {
+    let query = q.map_err(|_| bad("Invalid statistics query"))?.0;
+    if let Some(value) = &query.q {
         title(Some(value))?;
     }
     let d = ctx.domain;
-    let (join, episodes, files, key) = match d {
+    let (join, status, series_type, files, key) = match d {
         Domain::Tv => (
             "",
-            "(SELECT count(*) FROM episodes JOIN owners ON owners.id=episodes.series_id)",
+            "r.status",
+            "s.series_type",
             "episode_files",
             "episode_file_id",
         ),
         Domain::Movies => (
             "JOIN movie_metadata m ON m.id=r.metadata_id",
+            "m.status",
             "NULL",
             "movie_files",
             "movie_file_id",
         ),
     };
+    // Resolve the saved revision and compute every group in the same snapshot.
+    let connection = ctx.db.connect().await?;
+    let tx = connection.transaction().await?;
+    let mut filter = format!("(?1 IS NULL OR {})", title_filter(d, 1));
+    let mut values = vec![
+        query.q.map_or(Value::Null, Value::Text),
+        Value::Text(d.name().to_owned()),
+    ];
+    filters::apply(
+        &tx,
+        d,
+        query.saved_filter,
+        query.filter_revision,
+        true,
+        &mut filter,
+        &mut values,
+    )
+    .await?;
+    // Specials affect series progress but are not counted as a season.
+    let tv_rollup = if d == Domain::Tv {
+        "WITH progress AS (
+           SELECT e.series_id,e.season,count(*) episodes,sum(e.monitored) monitored,
+             count(e.episode_file_id) downloaded,
+             count(*) FILTER (WHERE e.episode_file_id IS NULL AND e.monitored=1
+               AND julianday(e.air_date_utc)<=julianday('now')) pending,
+             o.monitored AS series_monitored,
+             count(*) FILTER (WHERE e.episode_file_id IS NULL AND
+               (julianday(e.air_date_utc) IS NULL OR julianday(e.air_date_utc)>julianday('now'))) unaired
+           FROM episodes e JOIN owners o ON o.id=e.series_id GROUP BY e.series_id,e.season
+         )
+         SELECT coalesce(sum(episodes),0),count(*) FILTER (WHERE season>0),
+           count(*) FILTER (WHERE season>0 AND downloaded>0 AND pending=0),
+           coalesce(sum(monitored),0),coalesce(sum(downloaded),0),
+           coalesce(sum(pending) FILTER (WHERE series_monitored=1),0),coalesce(sum(unaired),0),
+           (SELECT count(*) FROM (SELECT series_id FROM progress GROUP BY series_id
+             HAVING sum(downloaded)>0 AND sum(pending)=0))
+         FROM progress"
+    } else {
+        "SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL"
+    };
     // Aggregate files before joining tags. A shared file counts once per tag and once overall.
     const MAX_GROUPS: usize = 4096;
     let sql = format!(
         "WITH owners AS (
-            SELECT r.id,r.monitored,s.quality_profile_id FROM {table} r {join}
+            SELECT r.id,r.monitored,s.quality_profile_id,{status} status,{series_type} series_type FROM {table} r {join}
             LEFT JOIN library_settings s ON s.{owner}=r.id AND s.media_type=?2
-            WHERE ?1 IS NULL OR {filter}
+            WHERE {filter}
         ), active AS (
             SELECT f.{owner} AS owner,meta.quality_id,meta.size FROM {files} f
             JOIN owners ON owners.id=f.{owner}
             LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2
             WHERE {active}
         ), per_title AS (
-            SELECT o.id,o.monitored,o.quality_profile_id,count(a.owner) AS files,
+            SELECT o.id,o.monitored,o.quality_profile_id,o.status,o.series_type,count(a.owner) AS files,
                    CASE WHEN count(a.owner)=count(a.size) THEN coalesce(sum(a.size),0) END AS bytes
             FROM owners o LEFT JOIN active a ON a.owner=o.id GROUP BY o.id
         )
+        SELECT groups.*,tv.* FROM (
         SELECT 'all' AS kind,NULL AS id,NULL AS name,count(*) AS titles,
                coalesce(sum(files),0),CASE WHEN count(*)=count(bytes) THEN coalesce(sum(bytes),0) END,
-               coalesce(sum(monitored),0),{episodes} FROM per_title
+               coalesce(sum(monitored),0) FROM per_title
         UNION ALL
-        SELECT 'profile',p.id,p.name,count(*),sum(t.files),{size},NULL,NULL FROM per_title t
+        SELECT 'profile',p.id,p.name,count(*),sum(t.files),{size},NULL FROM per_title t
             LEFT JOIN quality_profiles p ON p.id=t.quality_profile_id AND p.media_type=?2 GROUP BY p.id
         UNION ALL
         SELECT 'quality',q.quality_id,q.title,count(DISTINCT a.owner),count(*),
-               CASE WHEN count(*)=count(a.size) THEN sum(a.size) END,NULL,NULL FROM active a
+               CASE WHEN count(*)=count(a.size) THEN sum(a.size) END,NULL FROM active a
             LEFT JOIN quality_definitions q ON q.quality_id=a.quality_id AND q.media_type=?2 GROUP BY q.quality_id
         UNION ALL
-        SELECT 'tag',g.id,g.label,count(*),sum(t.files),{size},NULL,NULL FROM per_title t
+        SELECT 'tag',g.id,g.label,count(*),sum(t.files),{size},NULL FROM per_title t
             LEFT JOIN {tags} x ON x.{owner}=t.id
             LEFT JOIN tags g ON g.id=x.tag_id AND g.media_type=?2 GROUP BY g.id
+        UNION ALL
+        SELECT 'status',NULL,t.status,count(*),sum(t.files),{size},NULL FROM per_title t GROUP BY t.status
+        UNION ALL
+        SELECT 'type',NULL,t.series_type,count(*),sum(t.files),{size},NULL FROM per_title t
+            WHERE ?2='tv' GROUP BY t.series_type
+        ) AS groups CROSS JOIN ({tv_rollup}) tv
         ORDER BY kind,name,id LIMIT {limit}",
         table=d.table(),
         owner=d.target(),
-        filter=title_filter(d, 1),
         active=crate::media_files::active_file_sql(d.name()),
         tags=if d == Domain::Tv { "series_tags" } else { "movie_tags" },
         size="CASE WHEN count(*)=count(t.bytes) THEN sum(t.bytes) END",
         limit=MAX_GROUPS+2,
     );
-    let c = ctx.db.connect().await?;
-    let mut rows = c.query(&sql, params![term, d.name()]).await?;
+    let mut rows = tx.query(&sql, values).await?;
     let row = rows.next().await?.ok_or_else(missing)?;
     let mut result = LibraryTotals {
         media_type: d,
         titles: row.get(3)?,
         monitored: row.get(6)?,
         episodes: row.get(7)?,
+        seasons: row.get(8)?,
+        completed_seasons: row.get(9)?,
+        monitored_episodes: row.get(10)?,
+        downloaded_episodes: row.get(11)?,
+        missing_episodes: row.get(12)?,
+        unaired_episodes: row.get(13)?,
+        completed_series: row.get(14)?,
         files: row.get(4)?,
         bytes: row.get(5)?,
         profiles: Vec::new(),
         qualities: Vec::new(),
         tags: Vec::new(),
+        statuses: Vec::new(),
+        series_types: Vec::new(),
     };
     while let Some(row) = rows.next().await? {
-        if result.profiles.len() + result.qualities.len() + result.tags.len() >= MAX_GROUPS {
+        if result.profiles.len()
+            + result.qualities.len()
+            + result.tags.len()
+            + result.statuses.len()
+            + result.series_types.len()
+            >= MAX_GROUPS
+        {
             return Err(Error(
                 StatusCode::CONFLICT,
                 "statistics_group_limit",
@@ -774,6 +869,8 @@ async fn statistics(
             "profile" => &mut result.profiles,
             "quality" => &mut result.qualities,
             "tag" => &mut result.tags,
+            "status" => &mut result.statuses,
+            "type" => &mut result.series_types,
             _ => return Err(bad("Invalid statistics group")),
         };
         groups.push(LibraryBreakdown {
@@ -784,6 +881,8 @@ async fn statistics(
             bytes: row.get(5)?,
         });
     }
+    drop(rows);
+    tx.commit().await?;
     budget(&result)?;
     Ok(Json(result))
 }
@@ -851,6 +950,16 @@ async fn list(
     };
     let c = ctx.db.connect().await?;
     let tx = c.transaction().await?;
+    filters::apply(
+        &tx,
+        ctx.domain,
+        q.saved_filter,
+        q.filter_revision,
+        false,
+        &mut filter,
+        &mut values,
+    )
+    .await?;
     let count_sql = format!(
         "SELECT count(*) FROM {} r {} WHERE {filter}",
         ctx.domain.table(),
