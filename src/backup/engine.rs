@@ -595,10 +595,11 @@ async fn off_executor<T: Send + 'static>(
 
 /// Every table whose `credentials` column holds sealed (AEAD) secrets.
 /// Each credential table and the migration (by recorded name) that creates it.
-const CREDENTIAL_TABLES: [(&str, &str); 3] = [
+const CREDENTIAL_TABLES: [(&str, &str); 4] = [
     ("providers", "provider_configuration"),
     ("notifications", "notifications"),
     ("import_lists", "import_lists"),
+    ("import_list_oauth_connections", "import_list_authorization"),
 ];
 /// Sealed credential rows in the snapshot. A table absent from an older accepted history (its
 /// migration is not recorded) counts as zero; a table whose migration is recorded but which is
@@ -959,11 +960,14 @@ mod tests {
         const PROVIDERS: &str = "CREATE TABLE providers(id TEXT, credentials BLOB); INSERT INTO providers VALUES('p1',x'01'),('p2',NULL);";
         const NOTIFICATIONS: &str = "CREATE TABLE notifications(id TEXT, credentials BLOB); INSERT INTO notifications VALUES('n1',x'02');";
         const LISTS: &str = "CREATE TABLE import_lists(id TEXT, credentials BLOB); INSERT INTO import_lists VALUES('l1',x'03'),('l2',NULL),('l3',x'04');";
+        // An import list's sealed OAuth access/refresh pair (0096) is credential ciphertext too.
+        const CONNECTIONS: &str = "CREATE TABLE import_list_oauth_connections(list_id TEXT, credentials BLOB); INSERT INTO import_list_oauth_connections VALUES('l1',x'05'),('l2',NULL);";
         for (name, sql, expected) in [
             // An older accepted history without the import-list table still counts what it has.
             ("older.db", format!("{PROVIDERS}{NOTIFICATIONS}"), 2),
             ("lists-only.db", LISTS.to_owned(), 2),
             ("mixed.db", format!("{PROVIDERS}{NOTIFICATIONS}{LISTS}"), 4),
+            ("oauth.db", CONNECTIONS.to_owned(), 1),
             ("none.db", "CREATE TABLE unrelated(x);".to_owned(), 0),
         ] {
             let path = inventory_fixture(&dir, name, &sql).await;
