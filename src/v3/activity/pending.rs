@@ -17,20 +17,45 @@ pub(super) struct Pending {
     cancelled: bool,
 }
 
-pub(super) async fn load(c: &Connection, app: &Application, replay: bool) -> Result<Vec<Pending>> {
-    let mut rows=c.query("SELECT r.id,r.title,r.series_id,e.episode_id,r.movie_id,p.implementation,
+pub(super) async fn load(
+    c: &Connection,
+    app: &Application,
+    requested: Option<&BTreeSet<String>>,
+) -> Result<Vec<Pending>> {
+    let (selection, ids) = match requested {
+        Some(keys) => {
+            let ids = keys
+                .iter()
+                .map(|key| {
+                    Uuid::parse_str(key.get(..32).ok_or_else(unavailable)?)
+                        .map_err(|_| unavailable())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            (
+                "r.id IN (SELECT value FROM json_each(?2)) AND r.status IN ('pending','cancelled')",
+                json!(ids).to_string(),
+            )
+        }
+        None => ("r.status='pending'", String::new()),
+    };
+    let sql = format!("SELECT r.id,r.title,r.series_id,e.episode_id,r.movie_id,p.implementation,
       EXISTS(SELECT 1 FROM json_each(r.decision_reasons_json) WHERE value='configured_delay'),r.status
       FROM rss_candidates r
       LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
       LEFT JOIN providers p ON p.id=r.indexer_id AND p.revision=r.indexer_revision
-      WHERE r.media_type=? AND (r.status='pending' OR (? AND r.status='cancelled'))
+      WHERE r.media_type=?1 AND {selection}
       AND r.search_result_id IS NULL AND r.attempts=0 AND r.submission_identity_json IS NULL
       AND NOT EXISTS(SELECT 1 FROM rss_client_attempts WHERE candidate_id=r.id)
       AND NOT EXISTS(SELECT 1 FROM rss_hash_claims WHERE candidate_id=r.id)
       AND ((r.media_type='movies' AND r.movie_id IS NOT NULL) OR
            (r.media_type='tv' AND e.episode_id IS NOT NULL AND NOT EXISTS
                 (SELECT 1 FROM rss_candidate_episodes x WHERE x.candidate_id=r.id AND x.episode_id!=e.episode_id)))
-      ORDER BY r.id LIMIT 1025",params![app.media(),i64::from(replay)]).await?;
+      ORDER BY r.id LIMIT 1025");
+    let mut rows = if requested.is_some() {
+        c.query(&sql, params![app.media(), ids]).await?
+    } else {
+        c.query(&sql, [app.media()]).await?
+    };
     let mut result = vec![];
     while let Some(row) = rows.next().await? {
         if result.len() >= 1024 {
@@ -50,7 +75,13 @@ pub(super) async fn load(c: &Connection, app: &Application, replay: bool) -> Res
         result.push(Pending {
             id,
             title: row.get(1)?,
-            key: ids::digest(&("pending", id, owner, episode))?,
+            // Encode the UUID for indexed lookup. Recheck the entire target before acting.
+            key: format!(
+                "{}{:016x}{:016x}",
+                id.simple(),
+                owner,
+                episode.unwrap_or_default()
+            ),
             owner,
             episode,
             protocol,
@@ -115,7 +146,7 @@ async fn cancel(app: &Application, query: Filters, requested: Vec<i32>) -> Resul
         while let Some(row)=rows.next().await? {keys.insert(row.get::<String>(0)?);}
         drop(rows);
         if keys.len()!=requested.len(){return Err(missing());}
-        for row in load(&tx,app,true).await? {
+        for row in load(&tx,app,Some(&keys)).await? {
             if keys.remove(&row.key) && !row.cancelled {
                 crate::commands::rss::cancel_pending_in_transaction(&tx,row.id,app.domain).await.map_err(|e|Failure(e.0))?;
             }
