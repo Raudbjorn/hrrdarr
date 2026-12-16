@@ -109,6 +109,22 @@ INSERT INTO operations(id,media_type,movie_id,source,mode,destination,status,mes
         count(&c, "SELECT count(*) FROM notification_events").await,
         0
     );
+    // A terminal command still needs its owner until the worker settles its journal.
+    // The same numeric ID in TV must remain removable.
+    c.execute_batch("INSERT INTO rename_commands(id,name,media_type,next_attempt_at,created_at)
+        VALUES('fa4cce24-2980-4d13-bdb9-35187c7b466f','rename_movie','movies',1,1);
+        UPDATE rename_commands SET status='running',attempts=1,started_at=1;
+        INSERT INTO rename_command_targets(command_id,ordinal,movie_id) SELECT id,0,7 FROM rename_commands;
+        INSERT INTO rename_items(command_id,kind,movie_id,file_id,old_path,new_path,identity_json)
+        SELECT id,'file',7,3,'/old.mkv','/new.mkv','{}' FROM rename_commands;
+        UPDATE rename_commands SET status='failed',completed_at=2,error_code='interrupted';").await?;
+    write(
+        client.delete(format!("{native}/bulk")),
+        json!({"ids":[8,7],"delete_files":false}),
+        409,
+    )
+    .await;
+    assert_eq!(count(&c, "SELECT count(*) FROM movies").await, 3);
     assert_eq!(
         client
             .delete(format!("{tv}/series/7?deleteFiles=false"))
@@ -119,6 +135,11 @@ INSERT INTO operations(id,media_type,movie_id,source,mode,destination,status,mes
     );
     assert_eq!(count(&c, "SELECT count(*) FROM movies WHERE id=7").await, 1);
     assert_eq!(count(&c, "SELECT count(*) FROM movie_files").await, 1);
+    c.execute(
+        "UPDATE rename_items SET state='rolled_back' WHERE movie_id=7",
+        (),
+    )
+    .await?;
     write(
         client.delete(format!("{movie}/editor")),
         json!({"movieIds":[7],"deleteFiles":false}),

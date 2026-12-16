@@ -118,6 +118,7 @@ async fn remove(c: &Connection, d: Domain, selected: &[i64]) -> Result<()> {
     let dependencies=format!("SELECT 1 FROM metadata_refresh_commands WHERE {owner} IN ({owners}) AND status IN {active}
       UNION ALL SELECT 1 FROM rescan_commands WHERE {owner} IN ({owners}) AND status IN {active}
       UNION ALL SELECT 1 FROM rename_command_targets t JOIN rename_commands r ON r.id=t.command_id WHERE t.{owner} IN ({owners}) AND r.status IN {active}
+      UNION ALL SELECT 1 FROM rename_items WHERE {owner} IN ({owners}) AND state='planned'
       UNION ALL SELECT 1 FROM search_commands s WHERE s.media_type=?1 AND s.status IN {active} AND ({search})
       UNION ALL SELECT 1 FROM file_deletions WHERE media_type=?1 AND owner_id IN ({owners}) AND phase NOT IN ('complete','aborted')
       UNION ALL SELECT 1 FROM upgrade_recycles WHERE media_type=?1 AND owner_id IN ({owners}) AND phase IN ('admitted','copied')
