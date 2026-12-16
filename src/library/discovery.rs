@@ -62,7 +62,7 @@ pub struct DiscoveryResult {
     pub excluded: Vec<i64>,
 }
 
-// A single deterministic list row supplies the title and year together when
+// A single deterministic list row supplies the title, year and IMDb ID together when
 // the local catalog does not already know this TMDB identity.
 const FEED:&str="WITH grouped AS (
  SELECT i.tmdb_id, min(i.list_id||i.key) AS source, group_concat(DISTINCT i.list_id) AS lists, count(DISTINCT i.list_id) AS sources
@@ -73,7 +73,7 @@ const FEED:&str="WITH grouped AS (
 ), candidates AS (
  SELECT g.tmdb_id, coalesce(d.title,i.title) AS title,
  CASE WHEN d.id IS NULL THEN i.year ELSE d.year END AS year,
- d.imdb_id, g.lists, g.sources
+ CASE WHEN d.id IS NULL THEN i.imdb_id ELSE d.imdb_id END AS imdb_id, g.lists, g.sources
  FROM grouped g
  JOIN import_list_items i ON i.list_id=substr(g.source,1,36) AND i.key=substr(g.source,37)
  LEFT JOIN movie_metadata d ON d.tmdb_id=g.tmdb_id

@@ -1048,6 +1048,8 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
  SELECT id,'tmdb:2',2,2,'Second',2020,1 FROM import_lists WHERE media_type='movies' AND name='A';
  INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at)
  SELECT id,'tmdb:3',3,3,'Hidden',2021,1 FROM import_lists WHERE media_type='tv' OR enabled=0;
+ UPDATE import_list_items SET imdb_id=CASE WHEN tmdb_id=2 THEN 'tt0000002'
+ WHEN list_id='00000000-0000-0000-0000-000000000001' THEN 'tt0000001' ELSE 'tt9999999' END;
  INSERT INTO import_list_exclusions(media_type,external_id,title,created_at) VALUES('tv',1,'TV',1);"
  ).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1061,6 +1063,8 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     assert_eq!(page["total"], 2);
     assert_eq!(page["items"][0]["list_count"], 2);
     assert_eq!(page["items"][0]["tmdb_id"], 1);
+    // Use the same deterministic source for all uncatalogued identity fields.
+    assert_eq!(page["items"][0]["imdb_id"], "tt0000001");
     let (_, next) = request(addr, "GET", &format!("{feed}?q=second&sort=newest"), "").await;
     assert_eq!(next["total"], 1);
     assert_eq!(next["items"][0]["tmdb_id"], 2);
@@ -1140,6 +1144,8 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     assert_eq!(current["total"], 2);
     assert_eq!(current["items"][0]["title"], "New title");
     assert_eq!(current["items"][0]["year"], 2022);
+    // A catalog row with a null identifier is still authoritative.
+    assert_eq!(current["items"][0]["imdb_id"], Value::Null);
     c.execute(
         "UPDATE movie_metadata SET title='Second',year=2020 WHERE tmdb_id=2",
         (),
@@ -1165,9 +1171,10 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     let id = result["added"][0].as_i64().unwrap();
     let (_, item) = request(addr, "GET", &format!("/api/v1/movies/{id}"), "").await;
     assert_eq!(item["path"], "/films/First (2000)");
+    assert_eq!(item["imdb_id"], "tt0000001");
     assert_eq!(item["settings"]["minimum_availability"], "announced");
     assert_eq!(request(addr, "GET", wire, "").await.1, json!([]));
-    c.execute("INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at) VALUES('00000000-0000-0000-0000-000000000001','tmdb:4',4,4,'Fourth',2004,1)",()).await?;
+    c.execute("INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,imdb_id,updated_at) VALUES('00000000-0000-0000-0000-000000000001','tmdb:4',4,4,'Fourth',2004,'tt0000004',1)",()).await?;
     c.execute(
         "INSERT INTO tags(id,media_type,label) VALUES(1,'tv','shared'),(2,'movies','shared')",
         (),
@@ -1191,6 +1198,7 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     let (status, added) = request(addr, "POST", wire, &input.to_string()).await;
     assert_eq!(status, 200, "{added}");
     assert_eq!(added[0]["tmdbId"], 4);
+    assert_eq!(added[0]["imdbId"], "tt0000004");
     assert_eq!(added[0]["tags"], json!([2]));
     assert_eq!(added[0]["monitored"], false);
     assert_eq!(added[0]["minimumAvailability"], "inCinemas");
@@ -1201,6 +1209,7 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
         "",
     )
     .await;
+    assert_eq!(record["imdb_id"], "tt0000004");
     assert_eq!(record["tag_ids"], json!([2]));
     assert_eq!(record["settings"]["minimum_availability"], "in_cinemas");
     assert_eq!(record["settings"]["quality_profile_id"], 2);
