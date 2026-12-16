@@ -716,7 +716,7 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 | api.121 | TV | S `CustomFilters/CustomFilterController.cs` | activity | api.007 | 6 | Partial | `GET,POST customfilter`; `DELETE,GET,PUT customfilter/{id}` |
 | api.122 | TV | S `History/HistoryController.cs` | activity | api.013 | 6 | Partial | `GET history`; `POST history/failed/{id}`; `GET history/series`; `GET history/since` |
 | api.123 | TV | S `Queue/QueueActionController.cs`, `Queue/QueueController.cs`, `Queue/QueueDetailsController.cs`, `Queue/QueueStatusController.cs` | activity | api.025 | 6 | Partial | `GET queue`; `DELETE queue/{id}`; `DELETE queue/bulk`; `GET queue/details`; `POST queue/grab/{id}`; `POST queue/grab/bulk`; `GET queue/status` |
-| api.124 | TV | S `Tags/TagController.cs`, `Tags/TagDetailsController.cs` | activity | api.029 | 6 | Partial | `GET,POST tag`; `DELETE,GET,PUT tag/{id}`; `GET tag/detail`; `GET tag/detail/{id}`. Deleted IDs stay absent after replacement (`sonarr_catalog_mutations`, [#132][i132]). |
+| api.124 | TV | S `Tags/TagController.cs`, `Tags/TagDetailsController.cs` | activity | api.029 | 6 | Partial | `GET,POST tag`; `DELETE,GET,PUT tag/{id}`; `GET tag/detail`; `GET tag/detail/{id}` |
 | api.125 | TV | S `Wanted/CutoffController.cs`, `Wanted/MissingController.cs` | activity | api.031 | 6 | Partial | `GET wanted/cutoff`; `GET wanted/cutoff/{id}`; `GET wanted/missing`; `GET wanted/missing/{id}` |
 | api.126 | Movie | R `AutoTagging/AutoTaggingController.cs` | activity | api.002 | 6 | Partial | `GET,POST autotagging`; `DELETE,GET,PUT autotagging/{id}`; `GET autotagging/schema` |
 | api.127 | Movie | R `Blocklist/BlocklistController.cs` | activity | api.003 | 6 | Partial | `GET blocklist`; `DELETE blocklist/{id}`; `DELETE blocklist/bulk`; `GET blocklist/movie` |
@@ -724,12 +724,17 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 | api.129 | Movie | R `CustomFilters/CustomFilterController.cs` | activity | api.007 | 6 | Partial | `GET,POST customfilter`; `DELETE,GET,PUT customfilter/{id}` |
 | api.130 | Movie | R `History/HistoryController.cs` | activity | api.013 | 6 | Partial | `GET history`; `POST history/failed/{id}`; `GET history/movie`; `GET history/since` |
 | api.131 | Movie | R `Queue/QueueActionController.cs`, `Queue/QueueController.cs`, `Queue/QueueDetailsController.cs`, `Queue/QueueStatusController.cs` | activity | api.025 | 6 | Partial | `GET queue`; `DELETE queue/{id}`; `DELETE queue/bulk`; `GET queue/details`; `POST queue/grab/{id}`; `POST queue/grab/bulk`; `GET queue/status` |
-| api.132 | Movie | R `Tags/TagController.cs`, `Tags/TagDetailsController.cs` | activity | api.029 | 6 | Partial | `GET,POST tag`; `DELETE,GET,PUT tag/{id}`; `GET tag/detail`; `GET tag/detail/{id}`. Deleted IDs stay absent after replacement (`radarr_catalog_mutations`, [#132][i132]). |
+| api.132 | Movie | R `Tags/TagController.cs`, `Tags/TagDetailsController.cs` | activity | api.029 | 6 | Partial | `GET,POST tag`; `DELETE,GET,PUT tag/{id}`; `GET tag/detail`; `GET tag/detail/{id}` |
 | api.133 | Movie | R `Wanted/CutoffController.cs`, `Wanted/MissingController.cs` | activity | api.031 | 6 | Partial | `GET wanted/cutoff`; `GET wanted/missing` |
 | api.134 | TV | S `DownloadClient/DownloadClientController.cs` | transport | api.010 | 6 | Partial | `GET,POST downloadclient`; `DELETE,GET,PUT downloadclient/{id}`; `POST downloadclient/action/{name}`; `DELETE,PUT downloadclient/bulk`; `GET downloadclient/schema`; `POST downloadclient/test`; `POST downloadclient/testall` |
 | api.135 | TV | S `Indexers/IndexerController.cs` | transport | api.015 | 6 | Partial | `GET,POST indexer`; `DELETE,GET,PUT indexer/{id}`; `POST indexer/action/{name}`; `DELETE,PUT indexer/bulk`; `GET indexer/schema`; `POST indexer/test`; `POST indexer/testall` |
 | api.136 | Movie | R `DownloadClient/DownloadClientController.cs` | transport | api.010 | 6 | Partial | `GET,POST downloadclient`; `DELETE,GET,PUT downloadclient/{id}`; `POST downloadclient/action/{name}`; `DELETE,PUT downloadclient/bulk`; `GET downloadclient/schema`; `POST downloadclient/test`; `POST downloadclient/testall` |
 | api.137 | Movie | R `Indexers/IndexerController.cs` | transport | api.015 | 6 | Partial | `GET,POST indexer`; `DELETE,GET,PUT indexer/{id}`; `POST indexer/action/{name}`; `DELETE,PUT indexer/bulk`; `GET indexer/schema`; `POST indexer/test`; `POST indexer/testall` |
+
+For api.124 and api.132, [the catalog tests](../tests/v3_contract/catalog.rs)
+verify that TV and movie tag URLs stay retired after a replacement tag is created.
+Migration 0140 tracks deletions across restarts. Other resource types remain
+under [#132][i132].
 
 [V3 movie extra files](../src/v3/library/browse.rs) for api.084 and the native
 `GET /api/v1/{domain}/files/{id}/extras` share a [read-only scanner](../src/media_files/extras.rs).
