@@ -381,6 +381,12 @@ export type EventPage = { items: Array<SystemEvent>, total: number, offset: numb
 
 export type EventQuery = { scope?: string, level?: string, offset?: number, limit?: number, ascending?: boolean, };
 
+export type ExtraFile = { kind: ExtraFileKind, relative_path: string, extension: string, language_tags: Array<string>, size: number | null, };
+
+export type ExtraFileKind = "subtitle" | "metadata" | "other";
+
+export type ExtraFileList = { media_type: MediaDomain, owner_id: number, file_id: number, items: Array<ExtraFile>, };
+
 export type FailureRecoveryAction = "retry" | "release";
 
 export type FailureRecoveryInput = { receipt: MarkFailedInput, action: FailureRecoveryAction, };

@@ -3,7 +3,7 @@
 // and delayed reads. Pagination and shared-TV associations use the opt-in actual fixture seed.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
-import {readFile, realpath, stat} from 'node:fs/promises';
+import {readFile, realpath, stat, writeFile} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
 
@@ -126,7 +126,22 @@ try {
 
   // Every supported field uses actual UI controls and actual mutation/readback endpoints.
   for (const [domain, title, file] of [['tv', 'Fixture series', tvFiles[0]], ['movies', 'Fixture movie', movieFile]]) {
-    await choose(domain, title); await begin(file.id);
+    await choose(domain, title);
+    const summary = panel.getByLabel(`Extra files for file ${file.id}`, {exact: true});
+    await summary.press('Enter');
+    await panel.getByText('No matching companion files found.', {exact: true}).waitFor();
+    const name = domain === 'tv' ? 'first.en.srt' : 'movie.nfo';
+    const folder = join(scratch, domain);
+    assert.equal(await realpath(folder), folder);
+    const companion = join(folder, name);
+    await writeFile(companion, 'fixture', {flag: 'wx'});
+    beforeDisk.push(...await disk([companion]));
+    await button('Refresh extra files').click();
+    const entry = panel.getByRole('listitem').filter({hasText: name});
+    await entry.waitFor();
+    assert.match(await entry.innerText(), domain === 'tv' ? /Subtitle\s*· en\s*· 7 bytes/ : /Metadata\s*· 7 bytes/);
+    await summary.press('Enter');
+    await begin(file.id);
     assert.equal(await form.getByLabel(domain === 'tv' ? 'Edition action' : 'Release type action', {exact: true}).count(), 0);
     await action('Quality', 'set');
     const quality = form.getByLabel(/^QualityChoose a quality/);

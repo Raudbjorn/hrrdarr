@@ -347,6 +347,7 @@ pub fn render() -> String {
         crate::media_files::FileBulk,
         crate::media_files::FileEditor,
         crate::media_files::FileResource,
+        crate::media_files::extras::ExtraFileList,
         crate::api::ApiPage<crate::media_files::FileResource>,
         crate::naming::NamingErrorEnvelope,
         crate::naming::ColonReplacement,

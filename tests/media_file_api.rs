@@ -671,3 +671,130 @@ async fn file_detail_scores_current_owner_policy_for_each_domain() -> Result<(),
     let _ = server.await;
     Ok(())
 }
+
+#[tokio::test]
+async fn companion_lists_scope_equal_ids_and_report_current_files_only() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    let c = db.connect().await?;
+    let tv = files.0.join("series");
+    let movies = files.0.join("film");
+    std::fs::create_dir_all(tv.join("Season 1"))?;
+    std::fs::create_dir(&movies)?;
+    c.execute(
+        "INSERT INTO series(id,title,path) VALUES(2,'Show',?)",
+        [tv.to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path) VALUES(7,2,?)",
+        [tv.join("Season 1/Show.mkv").to_str().unwrap()],
+    )
+    .await?;
+    c.execute("INSERT INTO movie_metadata(id,title) VALUES(1,'Film')", ())
+        .await?;
+    c.execute(
+        "INSERT INTO movies(id,metadata_id,path) VALUES(3,1,?)",
+        [movies.to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO movie_files(id,movie_id,path) VALUES(7,3,?)",
+        [movies.join("Film.mkv").to_str().unwrap()],
+    )
+    .await?;
+    for name in [
+        "Film.mkv",
+        "Film.nfo",
+        "Film.pt-BR.forced.SRT",
+        "Film.sfv",
+        "Film.xml",
+        "Film.metathumb",
+        "Film.exe",
+        "Film.Part2.mkv",
+        "Film.Part2.en.srt",
+        "Other.srt",
+    ] {
+        std::fs::write(movies.join(name), b"sample")?;
+    }
+    std::os::unix::fs::symlink(movies.join("Film.nfo"), movies.join("Film.link.srt"))?;
+    std::fs::write(tv.join("Season 1/Show.mkv"), b"sample")?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(listener, media_files::router(db))
+            .await
+            .unwrap();
+    });
+    let series = "/api/v1/tv/files/7/extras";
+    let movie = "/api/v1/movies/files/7/extras";
+    let read = |path: &'static str| request(address, "GET", path, "");
+    assert_eq!(
+        read(series).await,
+        (
+            200,
+            json!({"media_type":"tv","owner_id":2,"file_id":7,"items":[]})
+        )
+    );
+    std::fs::write(tv.join("Season 1/Show.en.srt"), b"text")?;
+    let (status, show) = read(series).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        show["items"],
+        json!([{"relative_path":"Season 1/Show.en.srt","extension":".srt","kind":"subtitle","language_tags":["en"],"size":4}])
+    );
+    let (status, film) = read(movie).await;
+    assert_eq!(status, 200);
+    assert_eq!(film["media_type"], "movies");
+    assert_eq!(film["owner_id"], 3);
+    assert_eq!(film["file_id"], 7);
+    let items = film["items"].as_array().unwrap();
+    // WDTV's XML and thumbnail belong to this file alongside its NFO, subtitle and checksum.
+    assert_eq!(items.len(), 5);
+    for (path, kind) in [
+        ("Film.nfo", "metadata"),
+        ("Film.xml", "metadata"),
+        ("Film.metathumb", "metadata"),
+        ("Film.sfv", "other"),
+        ("Film.pt-BR.forced.SRT", "subtitle"),
+    ] {
+        let item = items.iter().find(|i| i["relative_path"] == path).unwrap();
+        assert_eq!(item["kind"], kind);
+        if kind == "subtitle" {
+            assert_eq!(item["language_tags"], json!(["pt-br"]));
+        }
+    }
+    assert!(!film.to_string().contains(movies.to_str().unwrap()));
+    assert_eq!(
+        read("/api/v1/movies/files/7/extras?seriesId=2").await.0,
+        400
+    );
+    assert_eq!(read("/api/v1/tv/files/8/extras").await.0, 404);
+    assert_eq!(read("/api/v1/books/files/7/extras").await.0, 400);
+    assert_eq!(read("/api/v1/tv/files/0/extras").await.0, 400);
+    // A missing season directory must fail closed, even when the same stem exists
+    // in its parent. The filesystem browser normally falls back to that parent.
+    std::fs::write(tv.join("Show.mkv"), b"another")?;
+    std::fs::write(tv.join("Show.en.srt"), b"unrelated")?;
+    std::fs::rename(tv.join("Season 1"), tv.join("Season 1 offline"))?;
+    assert_eq!(read(series).await.0, 503);
+    // An imported path can be off-root, or a library subdirectory replaced by a symlink.
+    std::os::unix::fs::symlink(&movies, tv.join("link"))?;
+    for path in [movies.join("Film.mkv"), tv.join("link/Film.mkv")] {
+        c.execute(
+            "UPDATE episode_files SET path=? WHERE id=7",
+            [path.to_str().unwrap()],
+        )
+        .await?;
+        let (status, error) = read(series).await;
+        assert_eq!(status, 503);
+        assert!(!error.to_string().contains("Film"));
+    }
+    std::fs::write(movies.join("Film.mp4"), b"another")?;
+    assert_eq!(read(movie).await.0, 409);
+    std::fs::remove_file(movies.join("Film.mkv"))?;
+    assert_eq!(read(movie).await.0, 404);
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}

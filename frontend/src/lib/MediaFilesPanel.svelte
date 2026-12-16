@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import ExtraFilesPanel from './ExtraFilesPanel.svelte';
   import type { ApiPage, FilePatch, FileResource, MediaDomain } from './api.generated';
   import type { SettingsWriteState } from './api';
   import { listMediaFiles, getMediaFile, readMediaFiles, updateMediaFile, editMediaFiles, listQualityDefinitions, getCustomFormatSchema, getRecycleBin, deleteMediaFile, deleteMediaFiles } from './api';
@@ -277,7 +278,11 @@
       <div class="scroll"><table><thead><tr><th scope="col">Select</th><th scope="col">File</th><th scope="col">Stored quality / languages</th><th scope="col">Actions</th></tr></thead><tbody>
         {#each page.items as file (file.id)}<tr>
           <td><input type="checkbox" aria-label={`Select file ${file.id}`} value={file.id} bind:group={selected} disabled={locked || editing.length > 0} /></td>
-          <td>File {file.id}<span class="path">{file.relative_path ?? file.path}</span><span>{file.size === null ? 'Size unknown' : `${file.size} stored bytes`}</span></td>
+          <td>File {file.id}<span class="path">{file.relative_path ?? file.path}</span><span>{file.size === null ? 'Size unknown' : `${file.size} stored bytes`}</span>
+            {#if !locked}
+              {#key file}<ExtraFilesPanel domain={owner.domain} ownerId={owner.id} fileId={file.id} />{/key}
+            {/if}
+          </td>
           <td>{qualityLabel(file)}<br />{languageLabel(file.languages)}
             {#if file.quality_cutoff_not_met !== null}<br />{file.quality_cutoff_not_met ? 'Below quality cutoff' : 'Quality cutoff met'}{/if}
           </td>

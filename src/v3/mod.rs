@@ -75,7 +75,10 @@ async fn boundary(request: Request, next: Next) -> Response {
     let removal = request.method() == axum::http::Method::DELETE
         && (path.starts_with("/api/v3/series/") || path.starts_with("/api/v3/movie/"));
     if !removal
-        && !matches!(path, "/api/v3/alttitle" | "/api/v3/log")
+        && !matches!(
+            path,
+            "/api/v3/alttitle" | "/api/v3/log" | "/api/v3/extrafile"
+        )
         && !path.starts_with("/api/v3/log/file/")
         && path != "/api/v3/importlist/movie"
         && request.uri().query().is_some_and(|q| !q.is_empty())
@@ -122,6 +125,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             "/api/v3/importlist/movie",
             get(library::discovery::feed).post(library::discovery::add),
         ));
+        routes.push(("/api/v3/extrafile", get(library::browse::extras)));
         routes.push(("/api/v3/alttitle", get(library::alttitle::read)));
         routes.push(("/api/v3/alttitle/{id}", get(library::alttitle::read)));
     }

@@ -5,6 +5,7 @@ use axum::extract::{Path, RawQuery, State};
 use std::collections::BTreeMap;
 
 pub(super) mod alttitle;
+pub(super) mod browse;
 pub(super) mod discovery;
 pub(super) mod removal;
 const MAX_SELECTORS: usize = 200;

@@ -24,7 +24,7 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_DEPTH: usize = 32;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 #[derive(Debug)]
-struct Error(StatusCode, &'static str);
+pub(crate) struct Error(pub(crate) StatusCode, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -212,7 +212,7 @@ fn bounded<T: Serialize>(value: T) -> Result<Json<T>> {
     }
     Ok(Json(value))
 }
-async fn contents(
+pub(crate) async fn contents(
     q: std::result::Result<Query<FilesystemLookup>, QueryRejection>,
 ) -> Result<Json<FilesystemContents>> {
     let q = query(q)?;
@@ -472,7 +472,7 @@ fn lookup(
         files,
     })
 }
-fn recognized(name: &str, domain: MediaDomain) -> bool {
+pub(crate) fn recognized(name: &str, domain: MediaDomain) -> bool {
     let ext = extension(name).to_ascii_lowercase();
     matches!(
         ext.as_str(),
