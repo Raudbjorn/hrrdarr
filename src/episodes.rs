@@ -33,7 +33,7 @@ pub(crate) const METADATA_COLUMNS: &[&str] = &[
     "images_json",
 ];
 #[derive(Debug)]
-pub(crate) struct Error(StatusCode, &'static str, &'static str);
+pub(crate) struct Error(pub(crate) StatusCode, &'static str, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -467,7 +467,7 @@ async fn legacy(
     }
     Ok(Json(items))
 }
-async fn set_monitoring(
+pub(crate) async fn set_monitoring(
     db: &Database,
     ids: Vec<i64>,
     monitored: bool,

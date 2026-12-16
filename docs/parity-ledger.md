@@ -610,6 +610,14 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 - `api.057` implements the [deprecated TV profile](language-profile-disposition.md). `api.058` and `api.067` expose a subset of English UI labels and the current locale. Only TV exposes localization by ID.
 - `api.060` and `api.069` project [task detail and inventory](../src/v3/system.rs) for available RSS, download, import-list, recycle and backup schedules. Backup inventory is instance-wide, with separate wire IDs per application and no native paths or download handles. Task and backup lists fail above 1,000 entries. Restore, upload, deletion, restart and shutdown remain outside these routes.
 
+**V3 libraries and files ([#134][i134]).** The [installed-client test](../tests/v3_contract/system/library.rs) checks the route graph against all 39 TV and 44 movie operations in the table. It uses two scoped keys, equal numeric IDs, a file shared by two episodes and separate movie bytes. It checks owner mismatches, failed bulk edits and persisted metadata after reopening the database. Each row remains Partial. A matching route graph establishes the published methods and paths only.
+
+- `api.071`, `api.079–080`, `api.088` use the [library adapter](../src/v3/library.rs) for membership reads, declared imports, single and bulk edits, monitoring and TV season passes. [Loopback cases](../tests/v3_contract/library.rs) exercise failed batches, calendar-compatible file links and keep-files removal. [Catalog fixtures](../tests/v3_contract/library/lookup.rs) check remote selections against provider facts and isolate TVDB, TMDb and IMDb lookups. Mounted adds use the configured metadata client. Import batches register declared memberships without transferring media. Folder moves and automatic searches on add are unsupported here.
+- `api.072` and `api.089` use a [transactional editor](../src/v3/library/file_edits.rs) for release group, language and quality changes plus movie edition. [Deletion cases](../tests/v3_contract/library/file_deletion.rs) require explicit deletion intent and a compatible recycle or permanent mode before invoking the native journal. This is stricter than a bare V3 DELETE.
+- `api.073–074` and `api.085–086` use the [native filesystem browser](../src/v3/library/browse.rs) and [manual preview](../src/v3/library/manual.rs). [Path reprocessing tests](../tests/v3_contract/library/manual.rs) cover missing files, rejected execution options and unchanged bytes. A preview accepts up to 32 candidates and cannot authorize a transfer. The [installed clients](../tests/v3_contract/system/library.rs) observe both native imports across a failed history transaction and a database reopen. Published files appear in V3 only after journal recovery commits their associations. The [manual command suite](../tests/manual_import_commands.rs) checks ownership and recovery separately. V3 import execution remains open.
+- `api.075` and `api.087` serve [existing artwork](../tests/v3_contract/library/covers.rs) beneath registered roots. `api.076`, `api.078`, `api.090` and `api.092` reuse native root registration and [revision-checked mapping writes](../tests/v3_contract/catalog/mappings.rs). `api.077` and `api.091` provide [folder and rename previews](../src/v3/library/rename.rs) without moving files.
+- `api.081–084` separate movie and catalog identities for aliases, [collection policy and exclusions](../tests/v3_contract/library/collections.rs), [credits](../tests/v3_contract/library/credits.rs) and [local companion files](../tests/v3_contract/system/extras.rs). No external client or complete provider equivalence is established.
+
 | ID | Domain | Reference controllers | Module | Native ID | Slice | Status | Method and path |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | api.052 | TV | S `Commands/CommandController.cs` | access | api.005 | 6 | Partial | `GET,POST command`; `DELETE,GET command/{id}` |
@@ -631,27 +639,27 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 | api.068 | Movie | R `Logs/LogController.cs`, `Logs/LogFileController.cs`, `Logs/UpdateLogFileController.cs` | access | api.017 | 6 | Partial | `GET log`; `GET log/file`; `GET log/file/{filename}`; `GET log/file/update`; `GET log/file/update/{filename}` |
 | api.069 | Movie | R `System/Backup/BackupController.cs`, `System/SystemController.cs`, `System/Tasks/TaskController.cs` | access | api.028 | 6 | Partial | `GET system/backup`; `DELETE system/backup/{id}`; `POST system/backup/restore/{id}`; `POST system/backup/restore/upload`; `POST system/restart`; `GET system/routes`; `GET system/routes/duplicate`; `POST system/shutdown`; `GET system/status`; `GET system/task`; `GET system/task/{id}` |
 | api.070 | Movie | R `Update/UpdateController.cs` | access | api.030 | 6 | Partial | `GET update` |
-| api.071 | TV | S `Episodes/EpisodeController.cs` | library | api.033 | 6 | Missing | `GET episode`; `GET,PUT episode/{id}`; `PUT episode/monitor` |
-| api.072 | TV | S `EpisodeFiles/EpisodeFileController.cs` | library | api.032 | 6 | Missing | `GET episodefile`; `DELETE,GET,PUT episodefile/{id}`; `DELETE,PUT episodefile/bulk`; `PUT episodefile/editor` |
-| api.073 | TV | S `FileSystem/FileSystemController.cs` | library | api.011 | 6 | Missing | `GET filesystem`; `GET filesystem/mediafiles`; `GET filesystem/type` |
-| api.074 | TV | S `ManualImport/ManualImportController.cs` | library | api.018 | 6 | Missing | `GET,POST manualimport` |
-| api.075 | TV | S `MediaCovers/MediaCoverController.cs` | library | api.019 | 6 | Missing | `GET mediacover/{seriesId}/{filename}` |
-| api.076 | TV | S `RemotePathMappings/RemotePathMappingController.cs` | library | api.026 | 6 | Missing | `GET,POST remotepathmapping`; `DELETE,GET,PUT remotepathmapping/{id}` |
-| api.077 | TV | S `Episodes/RenameEpisodeController.cs` | library | api.044 | 6 | Missing | `GET rename`; `GET rename/bulk` |
+| api.071 | TV | S `Episodes/EpisodeController.cs` | library | api.033 | 6 | Partial | `GET episode`; `GET,PUT episode/{id}`; `PUT episode/monitor` |
+| api.072 | TV | S `EpisodeFiles/EpisodeFileController.cs` | library | api.032 | 6 | Partial | `GET episodefile`; `DELETE,GET,PUT episodefile/{id}`; `DELETE,PUT episodefile/bulk`; `PUT episodefile/editor` |
+| api.073 | TV | S `FileSystem/FileSystemController.cs` | library | api.011 | 6 | Partial | `GET filesystem`; `GET filesystem/mediafiles`; `GET filesystem/type` |
+| api.074 | TV | S `ManualImport/ManualImportController.cs` | library | api.018 | 6 | Partial | `GET,POST manualimport` |
+| api.075 | TV | S `MediaCovers/MediaCoverController.cs` | library | api.019 | 6 | Partial | `GET mediacover/{seriesId}/{filename}` |
+| api.076 | TV | S `RemotePathMappings/RemotePathMappingController.cs` | library | api.026 | 6 | Partial | `GET,POST remotepathmapping`; `DELETE,GET,PUT remotepathmapping/{id}` |
+| api.077 | TV | S `Episodes/RenameEpisodeController.cs` | library | api.044 | 6 | Partial | `GET rename`; `GET rename/bulk` |
 | api.078 | TV | S `RootFolders/RootFolderController.cs` | library | api.027 | 6 | Partial | `GET,POST rootfolder`; `DELETE,GET rootfolder/{id}` |
-| api.079 | TV | S `SeasonPass/SeasonPassController.cs` | library | api.034 | 6 | Missing | `POST seasonpass` |
+| api.079 | TV | S `SeasonPass/SeasonPassController.cs` | library | api.034 | 6 | Partial | `POST seasonpass` |
 | api.080 | TV | S `Series/SeriesController.cs`, `Series/SeriesEditorController.cs`, `Series/SeriesFolderController.cs`, `Series/SeriesImportController.cs`, `Series/SeriesLookupController.cs` | library | api.035 | 6 | Partial | `GET,POST series`; `DELETE,GET,PUT series/{id}`; `GET series/{id}/folder`; `DELETE,PUT series/editor`; `POST series/import`; `GET series/lookup` |
 | api.081 | Movie | R `Movies/AlternativeTitleController.cs` | library | api.049 | 6 | Partial | `GET alttitle`; `GET alttitle/{id}` |
-| api.082 | Movie | R `Collections/CollectionController.cs` | library | api.036 | 6 | Missing | `GET,PUT collection`; `GET,PUT collection/{id}` |
-| api.083 | Movie | R `Credits/CreditController.cs` | library | api.037 | 6 | Missing | `GET credit`; `GET credit/{id}` |
+| api.082 | Movie | R `Collections/CollectionController.cs` | library | api.036 | 6 | Partial | `GET,PUT collection`; `GET,PUT collection/{id}` |
+| api.083 | Movie | R `Credits/CreditController.cs` | library | api.037 | 6 | Partial | `GET credit`; `GET credit/{id}` |
 | api.084 | Movie | R `ExtraFiles/ExtraFileController.cs` | library | api.038 | 6 | Partial | `GET extrafile` |
-| api.085 | Movie | R `FileSystem/FileSystemController.cs` | library | api.011 | 6 | Missing | `GET filesystem`; `GET filesystem/mediafiles`; `GET filesystem/type` |
-| api.086 | Movie | R `ManualImport/ManualImportController.cs` | library | api.018 | 6 | Missing | `GET,POST manualimport` |
-| api.087 | Movie | R `MediaCovers/MediaCoverController.cs` | library | api.019 | 6 | Missing | `GET mediacover/{movieId}/{filename}` |
+| api.085 | Movie | R `FileSystem/FileSystemController.cs` | library | api.011 | 6 | Partial | `GET filesystem`; `GET filesystem/mediafiles`; `GET filesystem/type` |
+| api.086 | Movie | R `ManualImport/ManualImportController.cs` | library | api.018 | 6 | Partial | `GET,POST manualimport` |
+| api.087 | Movie | R `MediaCovers/MediaCoverController.cs` | library | api.019 | 6 | Partial | `GET mediacover/{movieId}/{filename}` |
 | api.088 | Movie | R `Movies/MovieController.cs`, `Movies/MovieEditorController.cs`, `Movies/MovieFolderController.cs`, `Movies/MovieImportController.cs`, `Movies/MovieLookupController.cs` | library | api.040 | 6 | Partial | `GET,POST movie`; `DELETE,GET,PUT movie/{id}`; `GET movie/{id}/folder`; `DELETE,PUT movie/editor`; `POST movie/import`; `GET movie/lookup`; `GET movie/lookup/imdb`; `GET movie/lookup/tmdb` |
-| api.089 | Movie | R `MovieFiles/MovieFileController.cs` | library | api.039 | 6 | Missing | `GET moviefile`; `DELETE,GET,PUT moviefile/{id}`; `DELETE,PUT moviefile/bulk`; `PUT moviefile/editor` |
-| api.090 | Movie | R `RemotePathMappings/RemotePathMappingController.cs` | library | api.026 | 6 | Missing | `GET,POST remotepathmapping`; `DELETE,GET,PUT remotepathmapping/{id}` |
-| api.091 | Movie | R `Movies/RenameMovieController.cs` | library | api.048 | 6 | Missing | `GET rename` |
+| api.089 | Movie | R `MovieFiles/MovieFileController.cs` | library | api.039 | 6 | Partial | `GET moviefile`; `DELETE,GET,PUT moviefile/{id}`; `DELETE,PUT moviefile/bulk`; `PUT moviefile/editor` |
+| api.090 | Movie | R `RemotePathMappings/RemotePathMappingController.cs` | library | api.026 | 6 | Partial | `GET,POST remotepathmapping`; `DELETE,GET,PUT remotepathmapping/{id}` |
+| api.091 | Movie | R `Movies/RenameMovieController.cs` | library | api.048 | 6 | Partial | `GET rename` |
 | api.092 | Movie | R `RootFolders/RootFolderController.cs` | library | api.027 | 6 | Partial | `GET,POST rootfolder`; `DELETE,GET rootfolder/{id}` |
 | api.093 | TV | S `ImportLists/ImportListController.cs` | discovery | api.014 | 6 | Missing | `GET,POST importlist`; `DELETE,GET,PUT importlist/{id}`; `POST importlist/action/{name}`; `DELETE,PUT importlist/bulk`; `GET importlist/schema`; `POST importlist/test`; `POST importlist/testall` |
 | api.094 | TV | S `ImportLists/ImportListExclusionController.cs` | discovery | api.014 | 6 | Missing | `GET,POST importlistexclusion`; `DELETE,GET,PUT importlistexclusion/{id}`; `DELETE importlistexclusion/bulk`; `GET importlistexclusion/paged` |

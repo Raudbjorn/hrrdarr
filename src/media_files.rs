@@ -492,21 +492,31 @@ async fn editor(
     Ok(Json(persist(&db, d, changes).await?))
 }
 // Omitted fields preserve values; explicit null clears them. Identity and factual scan fields are read-only.
-async fn persist(
+pub(crate) async fn persist(
     db: &Database,
     d: Domain,
     changes: Vec<(i64, JsonValue)>,
 ) -> Result<Vec<FileResource>> {
-    let selected = ids(changes.iter().map(|(id, _)| *id).collect())?;
-    let mut validated = vec![];
-    for (id, patch) in changes {
-        validated.push((id, validate_patch(d, &patch)?));
-    }
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
+    persist_in(tx, d, changes).await
+}
+
+/// The V3 resource editor must check the echoed owner and paths in the same
+/// writer transaction that updates the selected files.
+pub(crate) async fn persist_in(
+    tx: libsql::Transaction,
+    d: Domain,
+    changes: Vec<(i64, JsonValue)>,
+) -> Result<Vec<FileResource>> {
     let outcome: Result<Vec<FileResource>> = async {
+        let selected = ids(changes.iter().map(|(id, _)| *id).collect())?;
+        let mut validated = vec![];
+        for (id, patch) in changes {
+            validated.push((id, validate_patch(d, &patch)?));
+        }
         for (id, patch) in &validated {
             let mut found = tx
                 .query(

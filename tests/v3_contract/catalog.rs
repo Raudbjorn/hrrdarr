@@ -1,5 +1,6 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
+mod mappings;
 mod preferences;
 use axum::Router;
 use hrrdarr::{
@@ -74,6 +75,7 @@ async fn check(tv: bool) -> Result<(), Error> {
         .build()?;
     let api = format!("{base}/{app}/api/v3");
     let foreign = format!("{base}/{other}/api/v3");
+    mappings::check(&client, &api, &foreign, tv, &sandbox.0).await?;
     let tags = format!("{api}/tag");
     write(client.post(&tags), json!({"label":"bad label"}), 400).await;
     let tag = write(client.post(&tags), json!({"label":"Film-TV"}), 201).await;

@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -18,6 +18,7 @@ mod config;
 mod diagnostics;
 mod ids;
 mod library;
+mod mappings;
 mod preferences;
 mod system;
 
@@ -74,14 +75,9 @@ fn missing() -> Failure {
 // Only handlers validating their own selectors may receive a query string.
 async fn boundary(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let removal = request.method() == axum::http::Method::DELETE
-        && (path.starts_with("/api/v3/series/") || path.starts_with("/api/v3/movie/"));
-    if !removal
+    if !library::accepts_query(path)
         && !activity::accepts_query(path)
-        && !matches!(
-            path,
-            "/api/v3/alttitle" | "/api/v3/log" | "/api/v3/extrafile"
-        )
+        && path != "/api/v3/log"
         && !path.starts_with("/api/v3/log/file/")
         && path != "/api/v3/importlist/movie"
         && path != "/api/v3/config/naming/examples"
@@ -93,6 +89,16 @@ async fn boundary(request: Request, next: Next) -> Response {
         Ok(response) => response,
         Err(_) => Failure(StatusCode::SERVICE_UNAVAILABLE).into_response(),
     }
+}
+
+/// Supply only the configured metadata client. Plain routers perform no
+/// provider requests, including when the request contains a provider ID.
+pub fn router_with_metadata(
+    db: Arc<Database>,
+    domain: MediaDomain,
+    metadata: Arc<crate::metadata::MetadataClient>,
+) -> Router {
+    router(db, domain).layer(axum::Extension(metadata))
 }
 
 pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
@@ -136,8 +142,24 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         ("/api/v3/system/routes/duplicate", get(system::duplicates)),
         ("/api/v3/health", get(system::health)),
         ("/api/v3/diskspace", get(system::disks)),
-        ("/api/v3/rootfolder", get(system::roots)),
-        ("/api/v3/rootfolder/{id}", get(system::root)),
+        (
+            "/api/v3/rootfolder",
+            get(system::roots).post(library::create_root),
+        ),
+        (
+            "/api/v3/remotepathmapping",
+            get(mappings::read).post(mappings::save),
+        ),
+        (
+            "/api/v3/remotepathmapping/{id}",
+            get(mappings::read)
+                .put(mappings::save)
+                .delete(mappings::remove),
+        ),
+        (
+            "/api/v3/rootfolder/{id}",
+            get(system::root).delete(library::delete_root),
+        ),
         ("/api/v3/language", get(catalog::languages)),
         ("/api/v3/language/{id}", get(catalog::language)),
         ("/api/v3/tag", get(catalog::tags).post(catalog::create_tag)),
@@ -156,29 +178,24 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             "/api/v3/importlist/movie",
             get(library::discovery::feed).post(library::discovery::add),
         ));
-        routes.push(("/api/v3/extrafile", get(library::browse::extras)));
-        routes.push(("/api/v3/alttitle", get(library::alttitle::read)));
-        routes.push(("/api/v3/alttitle/{id}", get(library::alttitle::read)));
     }
+    routes.extend(library::routes(domain));
     routes.extend(diagnostics::routes());
     routes.extend(config::routes(domain));
     routes.extend(activity::routes(domain));
-    let (one, many) = match domain {
-        MediaDomain::Tv => ("/api/v3/series/{id}", "/api/v3/series/editor"),
-        MediaDomain::Movies => ("/api/v3/movie/{id}", "/api/v3/movie/editor"),
-    };
     const RESTART: &str = "/api/v3/system/restart";
     const SHUTDOWN: &str = "/api/v3/system/shutdown";
     let paths = Arc::new(
         routes
             .iter()
-            .filter(|(path, _)| !activity::write_only(path))
+            .filter(|(path, _)| !activity::write_only(path) && !library::write_only(path))
             .map(|(path, _)| ("GET", *path))
             .chain(
                 matches!(domain, MediaDomain::Movies)
                     .then_some(("POST", "/api/v3/importlist/movie")),
             )
             .chain(activity::WRITES)
+            .chain(library::writes(domain))
             .chain([
                 ("POST", "/api/v3/autotagging"),
                 ("PUT", "/api/v3/autotagging/{id}"),
@@ -186,10 +203,11 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
                 ("POST", "/api/v3/tag"),
                 ("PUT", "/api/v3/tag/{id}"),
                 ("DELETE", "/api/v3/tag/{id}"),
-                ("DELETE", one),
-                ("DELETE", many),
                 ("POST", RESTART),
                 ("POST", SHUTDOWN),
+                ("POST", "/api/v3/remotepathmapping"),
+                ("PUT", "/api/v3/remotepathmapping/{id}"),
+                ("DELETE", "/api/v3/remotepathmapping/{id}"),
                 ("POST", "/api/v3/command"),
                 ("DELETE", "/api/v3/command/{id}"),
                 ("POST", "/api/v3/customfilter"),
@@ -201,9 +219,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     );
     let mut app = Router::new()
         .route(RESTART, post(crate::lifecycle::restart))
-        .route(SHUTDOWN, post(crate::lifecycle::shutdown))
-        .route(one, delete(library::removal::one))
-        .route(many, delete(library::removal::many));
+        .route(SHUTDOWN, post(crate::lifecycle::shutdown));
     for (path, handler) in routes {
         app = app.route(path, handler);
     }

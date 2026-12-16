@@ -3,7 +3,7 @@ use super::*;
 use hrrdarr::host::HostConfig;
 use std::net::SocketAddr;
 
-async fn installed(db: Arc<Database>) -> Result<(String, Listener), Error> {
+pub(super) async fn installed(db: Arc<Database>) -> Result<(String, Listener), Error> {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = socket.local_addr()?;
     let app = HostConfig::from_values(None, None)
@@ -24,7 +24,10 @@ async fn installed(db: Arc<Database>) -> Result<(String, Listener), Error> {
     ))
 }
 
-async fn clients(root: &std::path::Path, origin: &str) -> Result<Vec<reqwest::Client>, Error> {
+pub(super) async fn clients(
+    root: &std::path::Path,
+    origin: &str,
+) -> Result<Vec<reqwest::Client>, Error> {
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(20))

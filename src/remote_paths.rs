@@ -359,7 +359,7 @@ fn row(row: libsql::Row, media: MediaDomain) -> Result<Mapping> {
     }
     Ok(mapping)
 }
-async fn read(c: &Connection, media: MediaDomain, key: i64) -> Result<Mapping> {
+pub(crate) async fn read(c: &Connection, media: MediaDomain, key: i64) -> Result<Mapping> {
     row(c.query("SELECT id,host,remote_path,local_path,revision,remote_kind,remote_key FROM remote_path_mappings WHERE media_type=? AND id=?",params![name(media),key]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"mapping_not_found"))?,media)
 }
 pub(crate) async fn resolve(
@@ -502,13 +502,37 @@ async fn detail(
     q.map_err(|_| bad())?;
     bounded(read(&connection(&db).await?, media, id(&key)?).await?)
 }
-async fn write(
-    c: &Connection,
+pub(crate) async fn all(db: &Database, media: MediaDomain) -> Result<Vec<Mapping>> {
+    let c = connection(db).await?;
+    let mut rows=c.query("SELECT id,host,remote_path,local_path,revision,remote_kind,remote_key FROM remote_path_mappings WHERE media_type=? ORDER BY id LIMIT 1001",[name(media)]).await?;
+    let mut result = Vec::new();
+    while let Some(r) = rows.next().await? {
+        if result.len() == 1000 {
+            return Err(Error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "mapping_response_limit",
+            ));
+        }
+        result.push(row(r, media)?);
+    }
+    Ok(bounded(result)?.0)
+}
+
+pub(crate) async fn write(
+    db: &Database,
     media: MediaDomain,
     input: MappingInput,
     old: Option<(i64, i64)>,
+    maximum_id: i64,
 ) -> Result<Mapping> {
     let (input, kind, key) = normalize(input).map_err(|_| bad())?;
+    if !crate::root_folders::existing_directory(input.local_path.clone()).await {
+        return Err(Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "mapping_local_directory_unavailable",
+        ));
+    }
+    let c = connection(db).await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
@@ -518,6 +542,7 @@ async fn write(
    if !(1..9007199254740991).contains(&revision){return Err(bad())}
    if tx.execute("UPDATE remote_path_mappings SET host=?,remote_path=?,remote_kind=?,remote_key=?,local_path=?,revision=revision+1 WHERE id=? AND media_type=? AND revision=?",params![input.host,input.remote_path,kind,key,input.local_path,id,name(media),revision]).await?!=1{return Err(conflict())}id
   }else{tx.execute("INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path) VALUES(?,?,?,?,?,?)",params![name(media),input.host,input.remote_path,kind,key,input.local_path]).await?;tx.last_insert_rowid()};
+  if id>maximum_id{return Err(conflict())}
   crate::health::download_roots_changed(&tx, Some(media)).await?;
   read(&tx,media,id).await
  }.await;
@@ -569,16 +594,10 @@ async fn create(
     input: std::result::Result<Json<MappingInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Mapping>)> {
     q.map_err(|_| bad())?;
-    let (input, _, _) = normalize(input.map_err(|_| bad())?.0).map_err(|_| bad())?;
-    if !crate::root_folders::existing_directory(input.local_path.clone()).await {
-        return Err(Error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "mapping_local_directory_unavailable",
-        ));
-    }
+    let input = input.map_err(|_| bad())?.0;
     Ok((
         StatusCode::CREATED,
-        bounded(write(&connection(&db).await?, media, input, None).await?)?,
+        bounded(write(&db, media, input, None, i64::MAX).await?)?,
     ))
 }
 async fn update(
@@ -590,24 +609,18 @@ async fn update(
 ) -> Result<Json<Mapping>> {
     q.map_err(|_| bad())?;
     let update = input.map_err(|_| bad())?.0;
-    let (input, _, _) = normalize(update.config).map_err(|_| bad())?;
-    if !crate::root_folders::existing_directory(input.local_path.clone()).await {
-        return Err(Error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "mapping_local_directory_unavailable",
-        ));
-    }
     bounded(
         write(
-            &connection(&db).await?,
+            &db,
             media,
-            input,
+            update.config,
             Some((id(&key)?, update.revision)),
+            i64::MAX,
         )
         .await?,
     )
 }
-async fn delete(
+pub(crate) async fn delete(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<MediaDomain>,
     Path(key): Path<String>,

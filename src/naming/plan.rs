@@ -187,7 +187,7 @@ fn abs_ok(v: &str) -> bool {
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != ".." && p.len() <= 255)
 }
-fn relative(root: &str, path: &str) -> Option<String> {
+pub(crate) fn relative(root: &str, path: &str) -> Option<String> {
     let root = root.trim_end_matches('/');
     if root.is_empty() || !abs_ok(root) || !abs_ok(path) {
         return None;

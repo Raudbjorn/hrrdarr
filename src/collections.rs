@@ -311,7 +311,7 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
         movies,
     })
 }
-async fn read(c: &Connection, id: i64, with_members: bool) -> Result<Collection> {
+pub(crate) async fn read(c: &Connection, id: i64, with_members: bool) -> Result<Collection> {
     let row = c
         .query(&format!("{} WHERE c.id=?", select()), [id])
         .await?
@@ -442,7 +442,7 @@ async fn finish<T>(tx: libsql::Transaction, r: Result<T>) -> Result<T> {
 }
 
 /// Validates and writes one patch inside the caller's transaction.
-async fn apply_patch(tx: &Connection, id: i64, p: &Patch) -> Result<()> {
+pub(crate) async fn apply_patch(tx: &Connection, id: i64, p: &Patch) -> Result<()> {
     let current = read(tx, id, false).await?;
     if let Some(Some(profile)) = p.quality_profile_id {
         if tx
@@ -626,6 +626,7 @@ pub(crate) async fn add_missing(
                AND m.release_status IN ('in_cinemas','released')
                AND NOT EXISTS(SELECT 1 FROM movies mv WHERE mv.metadata_id=d.id)
                AND NOT EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1)
+               AND NOT EXISTS(SELECT 1 FROM import_list_exclusions x WHERE x.media_type='movies' AND x.external_id=d.tmdb_id)
              ORDER BY d.id LIMIT 1000",
             [id],
         )

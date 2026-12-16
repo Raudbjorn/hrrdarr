@@ -1,20 +1,170 @@
-//! Library operations for the selected application.
+//! Application-scoped library views and native edits. Never return a truncated V3 list.
 use super::*;
-use crate::library as native;
-use axum::extract::{Path, RawQuery, State};
-use std::collections::BTreeMap;
+use crate::{
+    episodes, languages::language_choices, library as native, media_files as files, qualities,
+};
+use axum::{
+    extract::{Path, RawQuery, State},
+    routing::MethodRouter,
+};
+use libsql::{Connection, Value as Sql};
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) mod alttitle;
-pub(super) mod browse;
+mod alttitle;
+mod browse;
+mod collections;
 pub(super) mod command;
+mod covers;
+mod credits;
 pub(super) mod discovery;
-pub(super) mod removal;
+mod file_deletion;
+mod file_edits;
+mod lookup;
+mod manual;
+mod parse;
+mod removal;
+mod rename;
 pub(super) mod schedule;
+
+// Each of these handlers rejects unknown selectors itself. Root and mapping
+// handlers have no query parameters and remain behind the common check.
+pub(super) fn accepts_query(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/v3/")
+            .and_then(|p| p.split('/').next()),
+        Some(
+            "series"
+                | "movie"
+                | "episode"
+                | "episodefile"
+                | "moviefile"
+                | "collection"
+                | "credit"
+                | "alttitle"
+                | "extrafile"
+                | "filesystem"
+                | "manualimport"
+                | "rename"
+        )
+    )
+}
+
+pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<Application>)> {
+    let mut routes = vec![
+        (
+            "/api/v3/manualimport",
+            get(manual::list).post(manual::reprocess),
+        ),
+        ("/api/v3/filesystem", get(browse::contents)),
+        ("/api/v3/filesystem/type", get(browse::kind)),
+        ("/api/v3/filesystem/mediafiles", get(browse::media)),
+        ("/api/v3/rename", get(rename::one)),
+    ];
+    match domain {
+        MediaDomain::Tv => routes.extend([
+            (
+                "/api/v3/mediacover/{seriesId}/{filename}",
+                get(covers::read),
+            ),
+            ("/api/v3/seasonpass", axum::routing::post(season_pass)),
+            ("/api/v3/rename/bulk", get(rename::bulk)),
+            ("/api/v3/series/{id}/folder", get(rename::folder)),
+            ("/api/v3/series/lookup", get(lookup::search)),
+            ("/api/v3/series", get(library).post(add)),
+            (
+                "/api/v3/series/import",
+                axum::routing::post(import_memberships),
+            ),
+            (
+                "/api/v3/series/editor",
+                axum::routing::put(edit_many).delete(removal::many),
+            ),
+            (
+                "/api/v3/series/{id}",
+                get(library).put(edit).delete(removal::one),
+            ),
+            ("/api/v3/episode", get(episode)),
+            ("/api/v3/episode/{id}", get(episode).put(monitor)),
+            ("/api/v3/episode/monitor", axum::routing::put(monitor)),
+            ("/api/v3/episodefile", get(file)),
+            (
+                "/api/v3/episodefile/{id}",
+                get(file).put(file_edits::one).delete(file_deletion::one),
+            ),
+            (
+                "/api/v3/episodefile/editor",
+                axum::routing::put(file_edits::editor),
+            ),
+            (
+                "/api/v3/episodefile/bulk",
+                axum::routing::put(file_edits::bulk).delete(file_deletion::bulk),
+            ),
+        ]),
+        MediaDomain::Movies => routes.extend([
+            (
+                "/api/v3/collection",
+                get(collections::read).put(collections::edit),
+            ),
+            (
+                "/api/v3/collection/{id}",
+                get(collections::read).put(collections::edit),
+            ),
+            ("/api/v3/mediacover/{movieId}/{filename}", get(covers::read)),
+            ("/api/v3/extrafile", get(browse::extras)),
+            ("/api/v3/alttitle", get(alttitle::read)),
+            ("/api/v3/alttitle/{id}", get(alttitle::read)),
+            ("/api/v3/credit", get(credits::read)),
+            ("/api/v3/credit/{id}", get(credits::read)),
+            ("/api/v3/movie/{id}/folder", get(rename::folder)),
+            ("/api/v3/movie/lookup", get(lookup::search)),
+            ("/api/v3/movie/lookup/tmdb", get(lookup::tmdb)),
+            ("/api/v3/movie/lookup/imdb", get(lookup::imdb)),
+            ("/api/v3/movie", get(library).post(add)),
+            (
+                "/api/v3/movie/import",
+                axum::routing::post(import_memberships),
+            ),
+            (
+                "/api/v3/movie/editor",
+                axum::routing::put(edit_many).delete(removal::many),
+            ),
+            (
+                "/api/v3/movie/{id}",
+                get(library).put(edit).delete(removal::one),
+            ),
+            ("/api/v3/moviefile", get(file)),
+            (
+                "/api/v3/moviefile/{id}",
+                get(file).put(file_edits::one).delete(file_deletion::one),
+            ),
+            (
+                "/api/v3/moviefile/editor",
+                axum::routing::put(file_edits::editor),
+            ),
+            (
+                "/api/v3/moviefile/bulk",
+                axum::routing::put(file_edits::bulk).delete(file_deletion::bulk),
+            ),
+        ]),
+    }
+    routes
+        .into_iter()
+        .map(|(path, route)| {
+            (
+                path,
+                route.layer(axum::extract::DefaultBodyLimit::max(match path {
+                    "/api/v3/episodefile/editor" | "/api/v3/moviefile/editor" => 8192,
+                    "/api/v3/episode/monitor" | "/api/v3/episode/{id}" => 16 * 1024,
+                    _ => 256 * 1024,
+                })),
+            )
+        })
+        .collect()
+}
+
+const MAX_ITEMS: i64 = 500;
 const MAX_SELECTORS: usize = 200;
-
-const MAX_ITEMS: i64 = 64;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-
 fn invalid() -> Failure {
     Failure(StatusCode::BAD_REQUEST)
 }
@@ -61,6 +211,20 @@ impl Selectors {
             _ => Err(invalid()),
         }
     }
+    fn ids(&mut self, key: &str) -> Result<Option<Vec<i64>>> {
+        let Some(values) = self.0.remove(key) else {
+            return Ok(None);
+        };
+        let mut seen = BTreeSet::new();
+        for value in values {
+            for s in value.split(',') {
+                if !seen.insert(i64::from(positive(s)?)) || seen.len() > MAX_SELECTORS {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(Some(seen.into_iter().collect()))
+    }
     fn finish(self) -> Result<()> {
         if self.0.is_empty() {
             Ok(())
@@ -70,21 +234,25 @@ impl Selectors {
     }
 }
 
+pub(super) fn select(column: &'static str, ids: Vec<i64>) -> (String, Vec<Sql>) {
+    (
+        format!("{column} IN ({})", vec!["?"; ids.len()].join(",")),
+        ids.into_iter().map(Sql::Integer).collect(),
+    )
+}
+
 #[derive(Default)]
 struct Output {
     items: Vec<Value>,
     bytes: usize,
 }
 impl Output {
-    fn push(&mut self, v: Value) -> Result<()> {
-        self.push_bounded(v, MAX_ITEMS as usize)
-    }
-    fn push_bounded(&mut self, mut v: Value, max_items: usize) -> Result<()> {
+    fn push(&mut self, mut v: Value) -> Result<()> {
         if let Some(map) = v.as_object_mut() {
             map.retain(|_, value| !value.is_null());
         }
         self.bytes += serde_json::to_vec(&v).map_err(|_| unavailable())?.len() + 1;
-        if self.bytes + 2 > MAX_BYTES || self.items.len() >= max_items {
+        if self.bytes + 2 > MAX_BYTES || self.items.len() >= MAX_ITEMS as usize {
             return Err(unavailable());
         }
         self.items.push(v);
@@ -97,6 +265,352 @@ impl Output {
             Value::Array(self.items)
         }))
     }
+}
+
+fn stats(s: &native::Statistics) -> Value {
+    let mut result = json!({"episodeFileCount":s.episode_file_count,"episodeCount":s.episode_count,"totalEpisodeCount":s.total_episode_count});
+    if let Some(count) = s.season_count {
+        result["seasonCount"] = json!(count);
+    }
+    if let Some(size) = s.size_on_disk {
+        result["sizeOnDisk"] = json!(size);
+    }
+    result
+}
+
+async fn library(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    raw: RawQuery,
+) -> Result {
+    let id = detail(path)?;
+    let mut q = Selectors::new(raw)?;
+    if app.is_tv() {
+        if q.boolean("includeSeasonImages")? {
+            return Err(invalid());
+        }
+    } else if id.is_none() {
+        // Local cover caching is absent. Neither mode exposes a local cover URL.
+        q.boolean("excludeLocalCovers")?;
+    }
+    let filter = if let Some(id) = id {
+        select("r.id", vec![id.into()])
+    } else {
+        let (key, column) = if app.is_tv() {
+            ("tvdbId", "r.tvdb_id")
+        } else {
+            ("tmdbId", "m.tmdb_id")
+        };
+        match q.single(key)? {
+            Some(raw) => select(column, vec![positive(&raw)?.into()]),
+            None => ("1".into(), vec![]),
+        }
+    };
+    q.finish()?;
+    membership_output(&app, filter, id).await
+}
+pub(super) async fn membership_output(
+    app: &Application,
+    filter: (String, Vec<Sql>),
+    id: Option<i32>,
+) -> Result {
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let items = native::fetch(
+        &tx,
+        app.domain,
+        &filter.0,
+        filter.1,
+        "r.id",
+        MAX_ITEMS + 1,
+        0,
+        app.is_tv(),
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let mut movies = BTreeMap::new();
+    let mut dates = BTreeMap::new();
+    if !app.is_tv() && !items.is_empty() {
+        let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
+        let (filter, values) = select("m.id", ids.clone());
+        let mut rows=tx.query(&format!("SELECT m.id,d.in_cinemas,d.digital_release,d.physical_release FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE {filter}"),values).await?;
+        while let Some(row) = rows.next().await? {
+            dates.insert(
+                row.get::<i64>(0)?,
+                [
+                    row.get::<Option<String>>(1)?,
+                    row.get::<Option<String>>(2)?,
+                    row.get::<Option<String>>(3)?,
+                ],
+            );
+        }
+        drop(rows);
+        let selected = select("f.movie_id", ids);
+        for f in file_records(&tx, app, selected).await? {
+            movies.insert(f["movieId"].as_i64().ok_or_else(unavailable)?, f);
+        }
+    }
+    let mut output = Output::default();
+    for item in items {
+        let s = &item.settings;
+        let tags = item
+            .tag_ids
+            .into_iter()
+            .map(wire_id)
+            .collect::<Result<Vec<_>>>()?;
+        let mut row = json!({"id":wire_id(item.id)?,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":s.added,"runtime":item.runtime});
+        let fields = if app.is_tv() {
+            let seasons=item.seasons.unwrap_or_default().into_iter().map(|season|json!({"seasonNumber":season.number,"monitored":season.monitored,"statistics":stats(&season.statistics)})).collect::<Vec<_>>();
+            json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"seriesType":s.series_type,"seasonFolder":s.season_folder,"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
+        } else {
+            let file = movies.remove(&item.id);
+            let [cinema, digital, physical] = dates.remove(&item.id).ok_or_else(unavailable)?;
+            let minimum = s
+                .minimum_availability
+                .as_deref()
+                .map(|m| if m == "in_cinemas" { "inCinemas" } else { m });
+            json!({"inCinemas":cinema,"digitalRelease":digital,"physicalRelease":physical,"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk})
+        };
+        row.as_object_mut()
+            .ok_or_else(unavailable)?
+            .extend(fields.as_object().ok_or_else(unavailable)?.clone());
+        output.push(row)?;
+    }
+    tx.commit().await?;
+    output.finish(id)
+}
+
+pub(super) async fn episode(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    raw: RawQuery,
+) -> Result {
+    let id = detail(path)?;
+    let mut q = Selectors::new(raw)?;
+    let mut includes = episodes::Includes::default();
+    let (filter, values) = if let Some(id) = id {
+        select("e.id", vec![id.into()])
+    } else {
+        includes.include_series = q.boolean("includeSeries")?;
+        includes.include_images = q.boolean("includeImages")?;
+        includes.include_episode_file = q.boolean("includeEpisodeFile")?;
+        if let Some(series) = q.single("seriesId")? {
+            let mut filter = select("e.series_id", vec![positive(&series)?.into()]);
+            if let Some(raw) = q.single("seasonNumber")? {
+                let season = raw.parse::<u32>().map_err(|_| invalid())?;
+                if season > i32::MAX as u32 {
+                    return Err(invalid());
+                }
+                filter.0.push_str(" AND e.season=?");
+                filter.1.push(Sql::Integer(season.into()));
+            }
+            filter
+        } else if let Some(ids) = q.ids("episodeIds")? {
+            select("e.id", ids)
+        } else if let Some(raw) = q.single("episodeFileId")? {
+            select("e.episode_file_id", vec![positive(&raw)?.into()])
+        } else {
+            return Err(invalid());
+        }
+    };
+    q.finish()?;
+    episode_records(&app, (filter, values), includes, id).await
+}
+
+async fn episode_records(
+    app: &Application,
+    (filter, values): (String, Vec<Sql>),
+    includes: episodes::Includes,
+    id: Option<i32>,
+) -> Result {
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let episodes = episodes::fetch(&tx, &filter, values, MAX_ITEMS + 1, 0, &includes)
+        .await
+        .map_err(|_| unavailable())?;
+    let mut by_id = BTreeMap::new();
+    if includes.include_episode_file {
+        let ids = episodes
+            .iter()
+            .filter_map(|e| e.episode_file_id)
+            .collect::<BTreeSet<_>>();
+        if !ids.is_empty() {
+            for f in file_records(&tx, app, select("f.id", ids.into_iter().collect())).await? {
+                by_id.insert(f["id"].as_i64().ok_or_else(unavailable)?, f);
+            }
+        }
+    }
+    tx.commit().await?;
+    episode_output(episodes, by_id, id)
+}
+fn episode_output(
+    episodes: Vec<episodes::Episode>,
+    by_id: BTreeMap<i64, Value>,
+    id: Option<i32>,
+) -> Result {
+    let mut output = Output::default();
+    for e in episodes {
+        let series_id = wire_id(e.series_id)?;
+        let file_id = wire_id(e.episode_file_id.unwrap_or(0))?;
+        let mut row = json!({"id":wire_id(e.id)?,"seriesId":series_id,"seasonNumber":e.season,"episodeNumber":e.number,"title":e.title,
+            "monitored":e.monitored,"hasFile":e.has_file,"episodeFileId":file_id,"episodeFile":by_id.get(&i64::from(file_id)),
+            "tvdbId":e.tvdb_id.map(wire_id).transpose()?,"airDate":e.air_date,"airDateUtc":e.air_date_utc,"lastSearchTime":e.last_search_time,
+            "runtime":e.runtime,"finaleType":e.finale_type,"overview":e.overview,"absoluteEpisodeNumber":e.absolute_episode_number,
+            "sceneAbsoluteEpisodeNumber":e.scene_absolute_episode_number,"sceneEpisodeNumber":e.scene_episode_number,
+            "sceneSeasonNumber":e.scene_season_number,"unverifiedSceneNumbering":e.unverified_scene_numbering,"images":e.images});
+        if let Some(series) = e.series {
+            row["series"] = json!({"id":series_id,"title":series.title,"path":series.path,"monitored":series.monitored,"tvdbId":series.tvdb_id.map(wire_id).transpose()?,"year":series.year});
+        }
+        output.push(row)?;
+    }
+    output.finish(id)
+}
+
+async fn file(State(app): State<Application>, path: Option<Path<String>>, raw: RawQuery) -> Result {
+    let id = detail(path)?;
+    let mut q = Selectors::new(raw)?;
+    let selected = if let Some(id) = id {
+        select("f.id", vec![id.into()])
+    } else if app.is_tv() {
+        if let Some(raw) = q.single("seriesId")? {
+            select("f.series_id", vec![positive(&raw)?.into()])
+        } else {
+            select("f.id", q.ids("episodeFileIds")?.ok_or_else(invalid)?)
+        }
+    } else if let Some(ids) = q.ids("movieId")? {
+        select("f.movie_id", ids)
+    } else {
+        select("f.id", q.ids("movieFileIds")?.ok_or_else(invalid)?)
+    };
+    q.finish()?;
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let items = file_records(&tx, &app, selected).await?;
+    tx.commit().await?;
+    Output { items, bytes: 0 }.finish(id)
+}
+
+fn language(domain: MediaDomain, id: i32) -> Result<Value> {
+    let (_, name) = language_choices(domain)
+        .into_iter()
+        .find(|(key, _)| *key == id)
+        .ok_or_else(unavailable)?;
+    Ok(json!({"id":id,"name":name,"nameLower":name.to_lowercase()}))
+}
+fn quality(catalog: &[qualities::Definition], id: i64) -> Result<&qualities::Quality> {
+    catalog
+        .iter()
+        .find(|q| q.quality.id == id)
+        .map(|d| &d.quality)
+        .ok_or_else(unavailable)
+}
+async fn file_records(
+    tx: &Connection,
+    app: &Application,
+    (filter, values): (String, Vec<Sql>),
+) -> Result<Vec<Value>> {
+    let domain = files::domain(app.media()).map_err(|_| unavailable())?;
+    let records = files::fetch(tx, domain, &filter, values, MAX_ITEMS + 1, 0)
+        .await
+        .map_err(|_| unavailable())?;
+    let catalog = qualities::fetch(tx, app.media(), false)
+        .await
+        .map_err(|_| unavailable())?;
+    let mut out = Output::default();
+    for record in records {
+        let (f, mut row) = match record {
+            files::FileResource::Tv(tv) => (
+                tv.core,
+                json!({"seriesId":wire_id(tv.series_id)?,"seasonNumber":tv.season_number}),
+            ),
+            files::FileResource::Movies(movie) => (
+                movie.core,
+                json!({"movieId":wire_id(movie.movie_id)?,"edition":movie.edition,"originalFilePath":movie.original_file_path}),
+            ),
+        };
+        row["id"] = json!(wire_id(f.id)?);
+        row["path"] = json!(f.path);
+        row["relativePath"] = json!(f.relative_path);
+        row["size"] = json!(f.size);
+        row["dateAdded"] = json!(f.date_added);
+        row["releaseGroup"] = json!(f.release_group);
+        row["qualityCutoffNotMet"] = json!(f.quality_cutoff_not_met);
+        if let Some(languages) = f.languages {
+            row["languages"] = Value::Array(
+                languages
+                    .into_iter()
+                    .map(|id| language(app.domain, wire_id(id)?))
+                    .collect::<Result<Vec<_>>>()?,
+            );
+        }
+        if let Some(q) = f.quality {
+            let mut model = json!({"quality":quality(&catalog,q.quality_id)?});
+            if let Some(rev) = q.revision {
+                model["revision"] =
+                    json!({"version":rev.version,"real":rev.real,"isRepack":rev.is_repack});
+            }
+            row["quality"] = model;
+        }
+        out.push(row)?;
+    }
+    Ok(out.items)
+}
+
+pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
+    let mut methods = match domain {
+        MediaDomain::Tv => vec![
+            ("POST", "/api/v3/seasonpass"),
+            ("POST", "/api/v3/series"),
+            ("POST", "/api/v3/series/import"),
+            ("PUT", "/api/v3/series/{id}"),
+            ("PUT", "/api/v3/series/editor"),
+            ("DELETE", "/api/v3/series/editor"),
+            ("DELETE", "/api/v3/series/{id}"),
+            ("PUT", "/api/v3/episode/{id}"),
+            ("PUT", "/api/v3/episodefile/{id}"),
+            ("DELETE", "/api/v3/episodefile/{id}"),
+            ("PUT", "/api/v3/episodefile/bulk"),
+            ("DELETE", "/api/v3/episodefile/bulk"),
+            ("PUT", "/api/v3/episodefile/editor"),
+            ("PUT", "/api/v3/episode/monitor"),
+        ],
+        MediaDomain::Movies => vec![
+            ("PUT", "/api/v3/collection"),
+            ("PUT", "/api/v3/collection/{id}"),
+            ("POST", "/api/v3/movie"),
+            ("POST", "/api/v3/movie/import"),
+            ("PUT", "/api/v3/movie/{id}"),
+            ("PUT", "/api/v3/moviefile/{id}"),
+            ("DELETE", "/api/v3/moviefile/{id}"),
+            ("PUT", "/api/v3/moviefile/bulk"),
+            ("DELETE", "/api/v3/moviefile/bulk"),
+            ("PUT", "/api/v3/moviefile/editor"),
+            ("PUT", "/api/v3/movie/editor"),
+            ("DELETE", "/api/v3/movie/editor"),
+            ("DELETE", "/api/v3/movie/{id}"),
+        ],
+    };
+    methods.extend([
+        ("POST", "/api/v3/manualimport"),
+        ("POST", "/api/v3/rootfolder"),
+        ("DELETE", "/api/v3/rootfolder/{id}"),
+    ]);
+    methods
+}
+pub(super) fn write_only(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/v3/seasonpass"
+            | "/api/v3/episodefile/bulk"
+            | "/api/v3/episodefile/editor"
+            | "/api/v3/moviefile/bulk"
+            | "/api/v3/moviefile/editor"
+            | "/api/v3/episode/monitor"
+            | "/api/v3/series/import"
+            | "/api/v3/series/editor"
+            | "/api/v3/movie/import"
+            | "/api/v3/movie/editor"
+    )
 }
 
 type Body = std::result::Result<
@@ -122,4 +636,402 @@ fn id_list(value: Value) -> Result<Vec<i64>> {
         return Err(invalid());
     }
     ids.iter().cloned().map(id_field).collect()
+}
+
+pub(super) async fn create_root(
+    State(app): State<Application>,
+    input: Body,
+) -> Result<(StatusCode, Json<Value>)> {
+    let mut fields = body(input)?;
+    if fields.remove("id").is_some_and(|id| id != 0) {
+        return Err(invalid());
+    }
+    let input = serde_json::from_value::<crate::root_folders::RootInput>(Value::Object(fields))
+        .map_err(|_| invalid())?;
+    let root = crate::root_folders::add_for_client(&app.db, app.domain, input)
+        .await
+        .map_err(Failure)?;
+    Ok((StatusCode::CREATED, Json(system::root_item(root)?)))
+}
+pub(super) async fn delete_root(
+    State(app): State<Application>,
+    Path(raw): Path<String>,
+) -> Result<StatusCode> {
+    crate::root_folders::remove_for_client(app.db, app.domain, positive(&raw)?)
+        .await
+        .map_err(Failure)?;
+    Ok(StatusCode::OK)
+}
+
+fn settings(mut fields: Fields, editor: bool) -> Result<native::Patch> {
+    let mut patch = Fields::new();
+    for (wire, key) in [
+        ("monitored", "monitored"),
+        ("seriesType", "series_type"),
+        ("seasonFolder", "season_folder"),
+        ("useSceneNumbering", "use_scene_numbering"),
+        ("monitorNewItems", "monitor_new_items"),
+        ("minimumAvailability", "minimum_availability"),
+    ] {
+        if let Some(mut value) = fields.remove(wire) {
+            if value.is_null() {
+                return Err(invalid());
+            }
+            if wire == "minimumAvailability" && value == "inCinemas" {
+                value = json!("in_cinemas");
+            }
+            patch.insert(key.into(), value);
+        }
+    }
+    if let Some(value) = fields.remove("qualityProfileId") {
+        patch.insert("quality_profile_id".into(), json!(id_field(value)?));
+    }
+    if let Some(value) = fields.remove("tags") {
+        let mode = if editor {
+            fields.remove("applyTags").ok_or_else(invalid)?
+        } else {
+            json!("replace")
+        };
+        patch.insert("tags".into(), json!({"mode":mode,"ids":id_list(value)?}));
+    }
+    if !editor && let Some(seasons) = fields.remove("seasons") {
+        let mut mapped = vec![];
+        for season in seasons.as_array().ok_or_else(invalid)? {
+            let mut item = season.as_object().ok_or_else(invalid)?.clone();
+            let number = item.remove("seasonNumber").ok_or_else(invalid)?;
+            let monitored = item.remove("monitored").ok_or_else(invalid)?;
+            item.remove("statistics");
+            if !item.is_empty() {
+                return Err(invalid());
+            }
+            mapped.push(json!({"number":number,"monitored":monitored}));
+        }
+        patch.insert("seasons".into(), Value::Array(mapped));
+    }
+    if !fields.is_empty() || patch.is_empty() {
+        return Err(invalid());
+    }
+    serde_json::from_value(Value::Object(patch)).map_err(|_| invalid())
+}
+
+fn create_input(
+    app: &Application,
+    mut fields: Fields,
+    provider: bool,
+) -> Result<(native::Create, i64)> {
+    if fields.remove("id").is_some_and(|value| value != 0) {
+        return Err(invalid());
+    }
+    let path = fields
+        .remove("path")
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .ok_or_else(invalid)?;
+    let title = fields
+        .remove("title")
+        .map(|value| value.as_str().map(str::to_owned).ok_or_else(invalid))
+        .transpose()?;
+    let year = fields
+        .remove("year")
+        .map(|value| value.as_i64().ok_or_else(invalid))
+        .transpose()?;
+    let tvdb_id = fields.remove("tvdbId").map(id_field).transpose()?;
+    let tmdb_id = fields.remove("tmdbId").map(id_field).transpose()?;
+    let imdb_id = fields
+        .remove("imdbId")
+        .map(|value| value.as_str().map(str::to_owned).ok_or_else(invalid))
+        .transpose()?;
+    if !fields.contains_key("qualityProfileId") {
+        return Err(invalid());
+    }
+    let external = match (app.domain, tvdb_id, tmdb_id) {
+        (MediaDomain::Tv, Some(id), None) | (MediaDomain::Movies, None, Some(id)) => id,
+        _ => return Err(invalid()),
+    };
+    let options = if provider {
+        fields.remove("addOptions")
+    } else {
+        None
+    };
+    let mut patch = settings(fields, false)?;
+    if let Some(options) = options {
+        lookup::add_options(app, options, &mut patch)?;
+    }
+    Ok((
+        native::Create {
+            path,
+            title,
+            year,
+            tvdb_id,
+            tmdb_id,
+            imdb_id,
+            metadata_id: None,
+            settings: patch,
+        },
+        external,
+    ))
+}
+
+async fn import_memberships(
+    State(app): State<Application>,
+    raw: RawQuery,
+    input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
+) -> Result {
+    Selectors::new(raw)?.finish()?;
+    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    if rows.is_empty() || rows.len() > MAX_SELECTORS {
+        return Err(invalid());
+    }
+    let requests = rows
+        .into_iter()
+        .map(|row| create_input(&app, row, false).map(|(request, _)| request))
+        .collect::<Result<Vec<_>>>()?;
+    let items = native::add_memberships(&app.db, app.domain, requests, i64::from(i32::MAX))
+        .await
+        .map_err(|e| Failure(e.0))?;
+    membership_output(
+        &app,
+        select("r.id", items.into_iter().map(|item| item.id).collect()),
+        None,
+    )
+    .await
+}
+
+async fn add(
+    State(app): State<Application>,
+    client: lookup::Client,
+    raw: RawQuery,
+    input: Body,
+) -> Result<(StatusCode, Json<Value>)> {
+    Selectors::new(raw)?.finish()?;
+    let (request, external) = create_input(&app, body(input)?, client.is_some())?;
+    let item = if let Some(axum::Extension(client)) = client {
+        let selection = native::CatalogSelection {
+            title: request.title,
+            year: request.year,
+            imdb_id: request.imdb_id,
+            max_id: i64::from(i32::MAX),
+        };
+        native::add_selected(
+            &app.db,
+            &client,
+            app.domain,
+            external,
+            request.path,
+            request.settings,
+            selection,
+        )
+        .await
+        .map_err(|e| Failure(e.status()))?
+    } else {
+        // The isolated declaration-only router has no provider. A provider
+        // failure on a mounted router never falls back to this path.
+        native::add_membership(&app.db, app.domain, request, i64::from(i32::MAX))
+            .await
+            .map_err(|e| Failure(e.0))?
+    };
+    let row =
+        membership_output(&app, select("r.id", vec![item.id]), Some(wire_id(item.id)?)).await?;
+    Ok((StatusCode::CREATED, row))
+}
+
+async fn edit(
+    State(app): State<Application>,
+    Path(key): Path<String>,
+    raw: RawQuery,
+    input: Body,
+) -> Result<(StatusCode, Json<Value>)> {
+    let id = positive(&key)?;
+    let mut q = Selectors::new(raw)?;
+    if q.boolean("moveFiles")? {
+        return Err(invalid());
+    }
+    q.finish()?;
+    let mut fields = body(input)?;
+    if fields.is_empty() {
+        return Err(invalid());
+    }
+    let current = membership_output(&app, select("r.id", vec![id.into()]), Some(id))
+        .await?
+        .0;
+    // Permit a client to PUT a retrieved resource, without treating changes to
+    // read-only metadata, identities, paths or unknown fields as successful.
+    fields.retain(|key, value| current.get(key) != Some(value));
+    if !fields.is_empty() {
+        let patch = settings(fields, false)?;
+        native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
+            .await
+            .map_err(|e| Failure(e.0))?;
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        membership_output(&app, select("r.id", vec![id.into()]), Some(id)).await?,
+    ))
+}
+async fn edit_many(
+    State(app): State<Application>,
+    raw: RawQuery,
+    input: Body,
+) -> Result<(StatusCode, Json<Value>)> {
+    Selectors::new(raw)?.finish()?;
+    let mut fields = body(input)?;
+    if fields.remove("moveFiles").is_some_and(|v| v != false) {
+        return Err(invalid());
+    }
+    let key = if app.is_tv() { "seriesIds" } else { "movieIds" };
+    let ids = id_list(fields.remove(key).ok_or_else(invalid)?)?;
+    let patch = settings(fields, true)?;
+    native::edit_memberships(app.db.clone(), app.domain, ids.clone(), patch)
+        .await
+        .map_err(|e| Failure(e.0))?;
+    let status = if app.is_tv() {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        status,
+        membership_output(&app, select("r.id", ids), None).await?,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SeasonPass {
+    series: Vec<PassEntry>,
+    monitoring_options: Option<PassOptions>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PassEntry {
+    id: i32,
+    monitored: Option<bool>,
+    seasons: Option<Vec<PassSeason>>,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PassSeason {
+    season_number: i32,
+    monitored: bool,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PassOptions {
+    monitor: String,
+    #[serde(default)]
+    ignore_episodes_with_files: bool,
+    #[serde(default)]
+    ignore_episodes_without_files: bool,
+}
+
+fn episode_preset(name: &str) -> Result<Option<native::EpisodeMonitor>> {
+    use native::EpisodeMonitor as Mode;
+    Ok(match name {
+        "all" => Some(Mode::All),
+        "future" => Some(Mode::Future),
+        "recent" => Some(Mode::Recent),
+        "missing" => Some(Mode::Missing),
+        "existing" => Some(Mode::Existing),
+        "pilot" => Some(Mode::Pilot),
+        "firstSeason" => Some(Mode::FirstSeason),
+        "lastSeason" => Some(Mode::LastSeason),
+        "monitorSpecials" => Some(Mode::MonitorSpecials),
+        "unmonitorSpecials" => Some(Mode::UnmonitorSpecials),
+        "none" => Some(Mode::None),
+        "skip" => None,
+        _ => return Err(invalid()),
+    })
+}
+
+async fn season_pass(
+    State(app): State<Application>,
+    raw: RawQuery,
+    input: std::result::Result<Json<SeasonPass>, axum::extract::rejection::JsonRejection>,
+) -> Result<(StatusCode, Json<Value>)> {
+    Selectors::new(raw)?.finish()?;
+    let Json(pass) = input.map_err(|error| {
+        Failure(if error.status() == StatusCode::UNPROCESSABLE_ENTITY {
+            StatusCode::BAD_REQUEST
+        } else {
+            error.status()
+        })
+    })?;
+    use native::EpisodeMonitor as Mode;
+    let preset = match pass.monitoring_options {
+        None => None,
+        Some(options) => {
+            if options.ignore_episodes_with_files || options.ignore_episodes_without_files {
+                return Err(invalid());
+            }
+            episode_preset(&options.monitor)?
+        }
+    };
+    let mut edits = Vec::new();
+    for entry in pass.series {
+        let monitored = if matches!(preset, Some(Mode::None)) {
+            native::Change::Value(false)
+        } else {
+            entry
+                .monitored
+                .map_or(native::Change::Missing, native::Change::Value)
+        };
+        let seasons = entry.seasons.filter(|rows| !rows.is_empty()).map(|rows| {
+            rows.into_iter()
+                .map(|s| native::SeasonInput {
+                    number: s.season_number.into(),
+                    monitored: s.monitored,
+                })
+                .collect()
+        });
+        let patch = native::Patch {
+            monitored,
+            seasons,
+            episode_monitor: preset,
+            ..Default::default()
+        };
+        edits.push((entry.id.into(), patch));
+    }
+    native::edit_tv_monitoring(app.db, edits)
+        .await
+        .map_err(|e| Failure(e.0))?;
+    Ok((StatusCode::ACCEPTED, Json(json!({}))))
+}
+
+async fn monitor(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    raw: RawQuery,
+    input: Body,
+) -> Result {
+    let id = detail(path)?;
+    let mut q = Selectors::new(raw)?;
+    let mut fields = body(input)?;
+    let monitored = fields
+        .remove("monitored")
+        .and_then(|value| value.as_bool())
+        .ok_or_else(invalid)?;
+    let mut includes = episodes::Includes::default();
+    let ids = if let Some(id) = id {
+        if !fields.is_empty() {
+            let current = episode(
+                State(app.clone()),
+                Some(Path(id.to_string())),
+                RawQuery(None),
+            )
+            .await?
+            .0;
+            fields.retain(|key, value| current.get(key) != Some(value));
+        }
+        vec![id.into()]
+    } else {
+        includes.include_images = q.boolean("includeImages")?;
+        id_list(fields.remove("episodeIds").ok_or_else(invalid)?)?
+    };
+    q.finish()?;
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    let rows = episodes::set_monitoring(&app.db, ids, monitored, includes)
+        .await
+        .map_err(|e| Failure(e.0))?;
+    episode_output(rows, BTreeMap::new(), id)
 }

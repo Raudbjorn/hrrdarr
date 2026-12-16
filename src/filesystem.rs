@@ -105,6 +105,9 @@ pub struct FilesystemContents {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct FilesystemMediaFile {
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) size_bytes: u64,
     pub path: String,
     pub relative_path: String,
     pub name: String,
@@ -230,7 +233,7 @@ pub(crate) async fn contents(
         .await?,
     )
 }
-async fn entity_type(
+pub(crate) async fn entity_type(
     q: std::result::Result<Query<FilesystemPath>, QueryRejection>,
 ) -> Result<Json<FilesystemType>> {
     let query = query(q)?;
@@ -253,7 +256,7 @@ async fn entity_type(
         .await?,
     )
 }
-async fn media_files(
+pub(crate) async fn media_files(
     q: std::result::Result<Query<FilesystemMediaQuery>, QueryRejection>,
 ) -> Result<Json<FilesystemMediaFiles>> {
     let q = query(q)?;
@@ -595,6 +598,7 @@ fn walk(
                 output_path_limit(full)?;
                 budget.charge(&[full, rel, n])?;
                 result.push(FilesystemMediaFile {
+                    size_bytes: u64::try_from(stat.st_size).map_err(|_| unavailable())?,
                     path: full.into(),
                     relative_path: rel.into(),
                     name: n.into(),

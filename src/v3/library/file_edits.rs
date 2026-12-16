@@ -1,0 +1,133 @@
+//! Only metadata goes to the native transactional writer. File selection
+//! always uses the application domain and never a client-supplied path.
+use super::*;
+
+fn patch(app: &Application, mut fields: Fields, current: Option<&Value>) -> Result<Value> {
+    let mut update = json!({});
+    if let Some(group) = fields.remove("releaseGroup") {
+        update["release_group"] = group;
+    }
+    if !app.is_tv()
+        && let Some(edition) = fields.remove("edition")
+    {
+        update["edition"] = edition;
+    }
+    if let Some(languages) = fields.remove("languages") {
+        update["languages"] = match languages {
+            Value::Null => Value::Null,
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|v| v.get("id").cloned().ok_or_else(invalid))
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+            _ => return Err(invalid()),
+        };
+    }
+    if let Some(model) = fields.remove("quality") {
+        update["quality"] = if model.is_null() {
+            Value::Null
+        } else {
+            let id = model.pointer("/quality/id").ok_or_else(invalid)?;
+            let revision = match model.get("revision") {
+                None | Some(Value::Null) => Value::Null,
+                Some(r) => {
+                    json!({"version":r["version"],"real":r["real"],"is_repack":r["isRepack"]})
+                }
+            };
+            json!({"quality_id":id,"revision":revision})
+        };
+    }
+    // Permit the exact immutable projection from GET, refuse changed or
+    // unknown fields instead of acknowledging an unsupported rename.
+    if fields
+        .iter()
+        .any(|(key, v)| current.and_then(|row| row.get(key)) != Some(v))
+    {
+        return Err(invalid());
+    }
+    Ok(update)
+}
+
+async fn save(app: &Application, changes: Vec<(i64, Value)>) -> Result<()> {
+    let domain = files::domain(app.media()).map_err(|_| unavailable())?;
+    files::persist(&app.db, domain, changes)
+        .await
+        .map_err(|e| Failure(e.into_response().status()))?;
+    Ok(())
+}
+
+async fn resources(app: &Application, rows: Vec<Fields>) -> Result<()> {
+    if rows.is_empty() || rows.len() > MAX_SELECTORS {
+        return Err(invalid());
+    }
+    let ids = rows
+        .iter()
+        .map(|v| id_field(v.get("id").cloned().ok_or_else(invalid)?))
+        .collect::<Result<Vec<_>>>()?;
+    let c = app.db.connect().await?;
+    // File IDs and their owners must remain the ones observed when checking
+    // the caller's immutable fields, including in a multi-file request.
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let records = file_records(&tx, app, select("f.id", ids.clone())).await?;
+    let mut changes = Vec::with_capacity(rows.len());
+    for (id, row) in ids.into_iter().zip(rows) {
+        let current = records.iter().find(|f| f["id"] == id).ok_or_else(missing)?;
+        changes.push((id, patch(app, row, Some(current))?));
+    }
+    let domain = files::domain(app.media()).map_err(|_| unavailable())?;
+    files::persist_in(tx, domain, changes)
+        .await
+        .map_err(|e| Failure(e.into_response().status()))?;
+    Ok(())
+}
+
+pub(super) async fn one(
+    State(app): State<Application>,
+    Path(raw): Path<String>,
+    query: RawQuery,
+    input: Body,
+) -> Result {
+    Selectors::new(query)?.finish()?;
+    let id = positive(&raw)?;
+    let mut row = body(input)?;
+    if row
+        .insert("id".into(), json!(id))
+        .is_some_and(|value| value != id)
+    {
+        return Err(invalid());
+    }
+    resources(&app, vec![row]).await?;
+    file(State(app), Some(Path(raw)), RawQuery(None)).await
+}
+
+pub(super) async fn bulk(
+    State(app): State<Application>,
+    query: RawQuery,
+    input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
+) -> Result {
+    Selectors::new(query)?.finish()?;
+    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    resources(&app, rows).await?;
+    Ok(Json(Value::Null))
+}
+
+pub(super) async fn editor(State(app): State<Application>, query: RawQuery, input: Body) -> Result {
+    Selectors::new(query)?.finish()?;
+    let mut fields = body(input)?;
+    let key = if app.is_tv() {
+        "episodeFileIds"
+    } else {
+        "movieFileIds"
+    };
+    let ids = id_list(fields.remove(key).ok_or_else(invalid)?)?;
+    let update = patch(&app, fields, None)?;
+    save(
+        &app,
+        ids.into_iter().map(|id| (id, update.clone())).collect(),
+    )
+    .await?;
+    Ok(Json(Value::Null))
+}

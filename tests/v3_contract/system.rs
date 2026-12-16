@@ -3,6 +3,7 @@
 mod access;
 mod commands;
 mod extras;
+mod library;
 mod removal;
 use axum::Router;
 use hrrdarr::{
