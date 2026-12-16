@@ -38,6 +38,23 @@ async function request<T>(path: string, body?: unknown, method?: 'POST' | 'PUT' 
 // until the user signs in again. In-flight calls cannot expire a newer session.
 type InstalledSession = { csrf: string | null; expired: () => void };
 let installedSession: InstalledSession | undefined;
+const PROOF_KEY = 'hrrdarr.session-proof';
+
+export function rememberSessionProof(token: string | null): boolean {
+  try {
+    if (token) sessionStorage.setItem(PROOF_KEY, token);
+    else sessionStorage.removeItem(PROOF_KEY);
+    return true;
+  } catch { return false; }
+}
+
+export function resumeInstalledSession(expired: () => void) {
+  let proof = null;
+  // Blocked tab storage requires a new login after reload.
+  try { proof = sessionStorage.getItem(PROOF_KEY); } catch { proof = null; }
+  enableInstalledSession(proof, expired);
+}
+
 export function enableInstalledSession(csrf: string | null, expired: () => void) {
   installedSession = { csrf, expired };
 }
@@ -47,26 +64,58 @@ export const setupOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/aut
 export const signIn = (input: AuthLogin) => request<AuthStatus>('/api/v1/auth/login', input, 'POST', true);
 export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
 
+async function fetchApi(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
+  const session = installedSession;
+  const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup';
+  if (session) {
+    if (!session.csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
+    const headers = new Headers(init.headers);
+    if (session.csrf && (!publicAuth || path === '/api/v1/auth/status')) {
+      headers.set('X-CSRF-Token', session.csrf);
+    }
+    init = { ...init, headers, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
+  }
+  const deadline = AbortSignal.timeout(timeout);
+  const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+  const response = await fetch(path, { ...init, signal });
+  if (response.status === 401 && session && session === installedSession && !publicAuth) {
+    installedSession = { ...session, csrf: null };
+    session.expired();
+    return { ok: false, status: 401, error: 'Your session ended. Sign in again.' };
+  }
+  return {ok:true, data:response};
+}
+
+// Native image and download links cannot send the tab proof.
+export function installedFiles() { return !!installedSession; }
+
+export async function fileBlob(path: string, signal?: AbortSignal): Promise<Blob | null> {
+  if (!path.startsWith('/api/v1/')) return null;
+  const session = installedSession;
+  try {
+    const result = await fetchApi(path, {signal}, 120_000);
+    if (!result.ok || !result.data.ok) return null;
+    const file = await result.data.blob();
+    return installedSession === session ? file : null;
+  } catch { return null; }
+}
+
+export async function downloadFile(path: string, name: string) {
+  const file = await fileBlob(path);
+  if (!file) return false;
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+  return true;
+}
+
 async function send<T>(path: string, init: RequestInit, method: string | undefined, native: boolean, timeout: number): Promise<Result<T>> {
   try {
-    const session = installedSession;
-    const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup';
-    if (session) {
-      if (!session.csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
-      const headers = new Headers(init.headers);
-      // Use the effective method so implicit JSON POSTs, uploads and bodyless
-      // deletes receive the same protection. Never follow a write redirect.
-      if (session.csrf && init.method && init.method !== 'GET' && !publicAuth) {
-        headers.set('X-CSRF-Token', session.csrf);
-      }
-      init = { ...init, headers, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
-    }
-    const response = await fetch(path, { signal: AbortSignal.timeout(timeout), ...init });
-    if (response.status === 401 && session && session === installedSession && !publicAuth) {
-      installedSession = { ...session, csrf: null };
-      session.expired();
-      return { ok: false, status: 401, error: 'Your session ended. Sign in again.' };
-    }
+    const result = await fetchApi(path, init, timeout);
+    if (!result.ok) return result;
+    const response = result.data;
     if (method === 'DELETE' && response.status === 204) return { ok: true, data: undefined as T };
     const reader = response.body?.getReader();
     if (!reader) return { ok: false, error: `Empty API response (${response.status}).` };

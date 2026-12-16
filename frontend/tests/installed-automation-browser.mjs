@@ -206,6 +206,8 @@ async function mappings(item) {
     await button(panel, 'Check mapping outcome').waitFor();
     assert.ok(await save.isDisabled());
     assert.equal(status, 201);
+    // Use the authenticated UI readback to identify the committed mapping.
+    const readback = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === path);
     await button(panel, 'Check mapping outcome').click();
     await panel.getByText('Matching saved mapping loaded.').waitFor();
     assert.equal(writes, 1);
@@ -214,7 +216,7 @@ async function mappings(item) {
     assert.equal(await label(panel, 'Remote directory').inputValue(), 'D:\\incoming');
     assert.equal(await label(panel, 'Local directory').inputValue(), incoming);
     assert.ok(await save.isDisabled());
-    const {items} = await (await page.request.get(origin + path)).json();
+    const {items} = await (await readback).json();
     assert.equal(items.length, 1);
     await draft(incoming + '/', incoming);
     const key = path + '/' + items[0].id;

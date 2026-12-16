@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  authStatus, createNotification, deleteNotification, enableInstalledSession, getUiSettings,
+  fileBlob, authStatus, createNotification, deleteNotification, enableInstalledSession, getUiSettings,
   saveUiSettings, setupOwner, signIn, signOut, uploadRestore,
 } from '../src/lib/api.ts';
 
@@ -41,6 +41,15 @@ test('installed session protects native writes without changing unmarked clients
   assert.deepEqual(calls.slice(4).map(({init}) => init.method), ['POST','PUT','DELETE','POST','POST']);
   assert.equal(calls.at(-2).init.headers.get('content-type'), 'application/zip');
   assert.ok(calls.slice(4).every(({init}) => init.headers.get('X-CSRF-Token') === 'first'));
+
+  // A second credential is required on reads, status and file transfers too.
+  await authStatus();
+  await getUiSettings();
+  assert.ok(await fileBlob('/api/v1/movies/1/cover'));
+  assert.ok(calls.slice(-3).every(({init}) => init.headers.get('X-CSRF-Token') === 'first'));
+  const count = calls.length;
+  assert.equal(await fileBlob('https://example.invalid/cover'), null);
+  assert.equal(calls.length, count);
 
   let release;
   stub.mock.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));

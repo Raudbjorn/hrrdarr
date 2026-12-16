@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -87,10 +88,11 @@ async function check(origin, firstRun) {
   page.setDefaultTimeout(12_000);
   page.on('console', message => inspect(message.text()));
   page.on('pageerror', () => { pageError = true; });
+  let blankUrl;
   await page.route('**/*', route => {
     const url = route.request().url();
     inspect(url);
-    if (new URL(url).origin === origin) return route.continue();
+    if (url === blankUrl || new URL(url).origin === origin) return route.continue();
     unexpectedRequest = true;
     return route.abort();
   });
@@ -100,6 +102,7 @@ async function check(origin, firstRun) {
     phase = 'sign out and reload';
     await button('Sign out').click();
     await button('Sign in').waitFor();
+    assert.ok(await page.evaluate(() => !sessionStorage.getItem('hrrdarr.session-proof')));
     await page.reload();
     await button('Sign in').waitFor();
   };
@@ -124,6 +127,23 @@ async function check(origin, firstRun) {
   await button('Sign out').waitFor();
   const library = page.getByLabel('Starting library');
   if (firstRun) {
+    phase = 'isolate tab state between two loopback origins';
+    const hasProof = () => page.evaluate(() => sessionStorage.getItem('hrrdarr.session-proof') !== null);
+    assert.equal(await hasProof(), true);
+    const blank = createServer((_req, res) => res.writeHead(200, {'content-type':'text/html'}).end('<title>Other port</title>'));
+    blank.listen(0, '127.0.0.1');
+    await once(blank, 'listening');
+    try {
+      blankUrl = 'http://127.0.0.1:' + blank.address().port + '/';
+      assert.notEqual(new URL(blankUrl).origin, origin);
+      await page.goto(blankUrl);
+      assert.equal(await hasProof(), false);
+      await page.goto(origin + '/#/settings/ui');
+      await button('Sign out').waitFor();
+    } finally {
+      blankUrl = undefined;
+      blank.close();
+    }
     phase = 'save and reload preferences';
     await library.selectOption('movies');
     await button('Save UI settings').click();
@@ -133,6 +153,17 @@ async function check(origin, firstRun) {
   phase = 'read saved preference';
   assert.equal(await library.inputValue(), 'movies');
   inspect(await page.locator('body').innerText());
+  if (firstRun) {
+    phase = 'download a private backup using the installed session';
+    await page.goto(origin + '/#/system/backup');
+    await button('Back up now').click();
+    const download = page.getByRole('button', {name:/^Download hrrdarr_backup_/}).first();
+    await download.waitFor({timeout:60_000});
+    const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+    assert.match(file.suggestedFilename(), /^hrrdarr_backup_.*\.zip$/);
+    assert.ok((await stat(await file.path())).size > 0);
+    await file.delete();
+  }
   // Keep the first login active in this browser across the server restart.
   // The account and settings should survive, while the session should expire.
   if (!firstRun) await signOut();

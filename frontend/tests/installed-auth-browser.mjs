@@ -30,6 +30,7 @@ try {
     if (!path.startsWith('/api/')) return route.fulfill({status:404});
     calls.push(path);
     const json = (data,code=200) => route.fulfill({status:code,json:data});
+    if (authenticated && request.headers()['x-csrf-token'] !== 'fixture-csrf') return json({},401);
     if (path === '/api/v1/auth/status') return json(invalidStatus ? {} : status());
     if (path.startsWith('/api/v1/auth/')) {
       const headers = request.headers();

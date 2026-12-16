@@ -274,6 +274,27 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
                 .header(CONTENT_TYPE, "application/json")
                 .body("{}")
         };
+        // A cookie alone no longer identifies a session, even on the status route.
+        let info = client
+            .get(format!("{origin}/api/v1/auth/status"))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap();
+        let public: serde_json::Value =
+            serde_json::from_slice(&info.bytes().await.unwrap()).unwrap();
+        assert_eq!(public["authenticated"], false);
+        assert!(public["csrf_token"].is_null());
+        assert_eq!(
+            client
+                .get(format!("{origin}/api/v1/movies"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
         assert_eq!(
             mutation()
                 .header(ORIGIN, &origin)
@@ -281,7 +302,7 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
                 .await
                 .unwrap()
                 .status(),
-            403
+            401
         );
         assert_eq!(
             mutation()
@@ -307,6 +328,7 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
             let res = client
                 .get(format!("{origin}{path}"))
                 .header("cookie", cookie)
+                .header("x-csrf-token", csrf)
                 .send()
                 .await
                 .unwrap();
@@ -330,6 +352,7 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
             client
                 .get(format!("{origin}/api/v1/movies"))
                 .header("cookie", cookie)
+                .header("x-csrf-token", csrf)
                 .send()
                 .await
                 .unwrap()

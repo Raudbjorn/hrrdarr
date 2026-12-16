@@ -265,6 +265,13 @@ impl Auth {
             .iter()
             .position(|s| bool::from(s.token.as_bytes().ct_eq(supplied.as_bytes())))?;
         let s = &sessions[i];
+        // Cookies span ports. Require the tab's separate proof even for status and reads.
+        let mut proofs = headers.get_all("x-csrf-token").iter();
+        if !bool::from(proofs.next()?.as_bytes().ct_eq(s.csrf.as_bytes()))
+            || proofs.next().is_some()
+        {
+            return None;
+        }
         let result = AuthStatus {
             configured: true,
             authenticated: true,
@@ -319,15 +326,6 @@ fn cookie(ctx: &EffectiveRequestContext, value: &str, seconds: u64) -> String {
     };
     format!("{COOKIE_NAME}={value}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}")
 }
-fn csrf(headers: &HeaderMap, status: &AuthStatus) -> bool {
-    let mut values = headers.get_all("x-csrf-token").iter();
-    headers.contains_key(ORIGIN)
-        && values
-            .next()
-            .zip(status.csrf_token.as_ref())
-            .is_some_and(|(v, expected)| bool::from(v.as_bytes().ct_eq(expected.as_bytes())))
-        && values.next().is_none()
-}
 async fn no_store(request: Request, next: Next) -> Response {
     let sensitive = request.uri().path().starts_with("/api/");
     let mut res = next.run(request).await;
@@ -344,10 +342,10 @@ async fn require(State(auth): State<Auth>, request: Request, next: Next) -> Resp
     if matches!(path, "/" | "/index.html") || path.starts_with("/assets/") {
         return next.run(request).await;
     }
-    let Some(session) = auth.identify(request.headers(), false).await else {
+    if auth.identify(request.headers(), false).await.is_none() {
         return denied();
-    };
-    if !request.method().is_safe() && !csrf(request.headers(), &session) {
+    }
+    if !request.method().is_safe() && !request.headers().contains_key(ORIGIN) {
         return forbidden();
     }
     next.run(request).await
@@ -496,13 +494,12 @@ async fn logout(
     Extension(ctx): Extension<EffectiveRequestContext>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(session) = auth.identify(&headers, false).await else {
-        return denied();
-    };
-    if !csrf(&headers, &session) {
+    if !headers.contains_key(ORIGIN) {
         return forbidden();
     }
-    auth.identify(&headers, true).await;
+    if auth.identify(&headers, true).await.is_none() {
+        return denied();
+    }
     (
         [(SET_COOKIE, cookie(&ctx, "", 0))],
         Json(AuthStatus {

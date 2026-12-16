@@ -132,6 +132,8 @@ private. See [host configuration](docs/host-api.md).
 4. Use **Sign out** before leaving a shared browser. Sign back in with the same username
    and password. Sessions expire after eight hours or when the process restarts. If a
    session ends during a save, sign in and check the saved state before trying again.
+   Keep the tab open. The app keeps a second session proof in origin-specific tab
+   storage. A new tab or a reload with tab storage disabled can require sign-in again.
 
 The account and library preferences persist in the database. Removing the web bundle
 does not clear the account. A fresh API-only development database has no administrator

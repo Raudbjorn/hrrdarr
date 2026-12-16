@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import App from './App.svelte';
-  import { authStatus, enableInstalledSession, getUiSettings, setupOwner, signIn, signOut } from './lib/api';
+  import { authStatus, enableInstalledSession, rememberSessionProof, resumeInstalledSession, getUiSettings, setupOwner, signIn, signOut } from './lib/api';
   import type { AuthStatus } from './lib/api.generated';
 
   const { installed }: { installed: boolean } = $props();
@@ -16,6 +16,7 @@
   let generation = 0;
 
   function expire() {
+    rememberSessionProof(null);
     ++generation;
     initialSettings = undefined;
     stage = 'login';
@@ -51,9 +52,11 @@
     if (status?.configured === true && status.authenticated === true && typeof status.username === 'string' &&
         status.username.trim() && typeof status.csrf_token === 'string' && status.csrf_token.trim()) {
       username = status.username;
+      rememberSessionProof(status.csrf_token);
       enableInstalledSession(status.csrf_token, expire);
       loadPreferences();
     } else if (status?.authenticated === false && typeof status.configured === 'boolean') {
+      rememberSessionProof(null);
       enableInstalledSession(null, expire);
       stage = status.configured ? 'login' : 'setup';
     } else {
@@ -64,7 +67,7 @@
   async function check() {
     stage = 'checking';
     message = '';
-    enableInstalledSession(null, expire);
+    resumeInstalledSession(expire);
     const result = await authStatus();
     if (result.ok) enter(result.data);
     else unavailable('Could not check sign-in status. Check your connection and try again.');

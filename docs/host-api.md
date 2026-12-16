@@ -279,6 +279,13 @@ check results separately; existence of tests is not evidence they passed.
 
 This backend prerequisite does not complete `sys.001`, `api.006` or `ui.011`.
 The plan retains “System parity includes authentication/API keys and host settings”.
+The installed browser sends an HttpOnly cookie and the separate `X-CSRF-Token`
+returned by setup or login. Every session request requires both, including status,
+artwork and downloads. A cookie alone yields public status. Mutations also require
+the approved Origin. The browser stores the proof in sessionStorage for its origin
+and tab, clears it on sign-out or expiry, and sends it only to the same origin.
+If storage is disabled the proof lives in memory until reload.
+
 Installed setup, login, logout and preference persistence are covered by
 `frontend/tests/installed-session-browser.mjs`.
 Persisted editable settings, TLS, URL base, backup/update,
