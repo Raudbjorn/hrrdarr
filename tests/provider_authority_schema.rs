@@ -131,7 +131,7 @@ async fn seed(c: &Connection) -> Result<(), Error> {
         c.execute("INSERT INTO provider_tests(provider_id,config_revision,tested_at,status) VALUES(?,1,100,'success')",[id]).await?;
     }
     c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'TV','/tv/one');
-     INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,101,'Movie');
+     INSERT INTO movie_metadata(id,tmdb_id,title,original_language,runtime) VALUES(1,101,'Movie',1,90);
      INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/one');
      INSERT INTO snapshot_imports(application,fingerprint,schema_version) VALUES('sonarr','tv',233),('radarr','movie',242);
      INSERT INTO tags(id,media_type,label) VALUES(1,'tv','tv'),(2,'movies','movies');").await?;
@@ -144,7 +144,8 @@ async fn witness(c: &Connection) -> Vec<Vec<String>> {
         "SELECT * FROM provider_scopes ORDER BY provider_id,media_type",
         "SELECT * FROM provider_tests ORDER BY provider_id",
         "SELECT * FROM series ORDER BY id",
-        "SELECT * FROM movie_metadata ORDER BY id",
+        // 0101 moves original_language. Compare all 15 predecessor fields by name.
+        "SELECT id,tmdb_id,imdb_id,title,year,status,in_cinemas,digital_release,physical_release,secondary_year,original_language,runtime,studio,genres_json,keywords_json FROM movie_metadata ORDER BY id",
         "SELECT * FROM movies ORDER BY id",
         "SELECT * FROM tags ORDER BY id",
         "SELECT application,fingerprint,collection_version FROM snapshot_imports ORDER BY application",
@@ -187,6 +188,15 @@ async fn upgrade77_preserves_test_evidence_domains_and_reopens() -> Result<(), E
     assert!(db.migration_backup().is_some());
     let c = db.connect().await?;
     assert_eq!(witness(&c).await, before);
+    // 0113 must not invent certification for existing catalog entries.
+    assert_eq!(
+        number(
+            &c,
+            "SELECT count(*) FROM movie_metadata WHERE certification IS NOT NULL"
+        )
+        .await,
+        0
+    );
     objects(&c).await;
     // Reasoning: operation modes are main's 0048 provider_scopes columns, not 0051 rows;
     // 0051 backfills no tag authority.
