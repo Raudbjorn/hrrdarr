@@ -396,3 +396,107 @@ async fn rotated_application_keys_remain_separate_across_restart_and_revoke() {
         200
     );
 }
+
+#[tokio::test]
+async fn local_reset_expires_consumes_once_and_revokes_other_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let root =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-reset-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("library.db");
+    let reset = path.with_added_extension("reset");
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(Some(&path)).await;
+    let key = server.issue(&admin, "native", 0).await;
+    let issue = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+            .env_clear()
+            .args(["issue-admin-reset"])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        !issue().status.success(),
+        "a running instance owns this database"
+    );
+    server.shutdown().await;
+    let output = issue();
+    assert!(output.status.success());
+    assert_eq!(
+        std::fs::metadata(&reset).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let token = std::fs::read_to_string(&reset).unwrap();
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(token.trim()));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(token.trim()));
+    assert!(
+        !issue().status.success(),
+        "do not replace an outstanding file"
+    );
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(None).await;
+    let submit = || {
+        server.post("/api/v1/auth/reset",json!({"username":"recovered","password":"a new local password","setup_token":token.trim()}))
+    };
+    assert_eq!(
+        submit()
+            .header("x-forwarded-for", "127.0.0.1")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let c = server.db.connect().await.unwrap();
+    c.execute("UPDATE administrator_reset SET expires_at=1", ())
+        .await
+        .unwrap();
+    assert_eq!(submit().send().await.unwrap().status(), 403);
+    assert_eq!(
+        server
+            .get(TARGETS[0].1)
+            .header("x-api-key", &key)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    // Move only this fixture's clock boundary so the same token can exercise one-use admission.
+    c.execute(
+        "UPDATE administrator_reset SET expires_at=unixepoch()+60",
+        (),
+    )
+    .await
+    .unwrap();
+    assert_eq!(submit().send().await.unwrap().status(), 200);
+    assert!(!reset.exists());
+    assert_eq!(submit().send().await.unwrap().status(), 403);
+    assert_eq!(
+        server
+            .get(LIST)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        server
+            .get(TARGETS[0].1)
+            .header("x-api-key", &key)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let login = server.post(
+        "/api/v1/auth/login",
+        json!({"username":"recovered","password":"a new local password"}),
+    );
+    assert_eq!(login.send().await.unwrap().status(), 200);
+}

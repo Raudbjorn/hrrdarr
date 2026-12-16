@@ -1,7 +1,8 @@
 // Exercise the installed process and its own adjacent assets. Never connect to
 // an operator-provided URL, inherit deployment settings or record form values.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -19,7 +20,9 @@ const database = join(root, 'library.db');
 const setup = database + '.setup';
 const key = randomBytes(32).toString('hex');
 const password = randomBytes(24).toString('hex');
-let token;
+const replacement = randomBytes(24).toString('hex');
+const resetFile = database + '.reset';
+let token, recoveryToken;
 const clientKeys = new Map();
 let phase = 'copy binary and frontend/dist';
 let browser;
@@ -31,7 +34,7 @@ let pageError = false;
 // Check the process output again after setup has supplied the one-use token.
 // Playwright error messages can include form contents. Report only the phase.
 function inspect(text) {
-  if ([key, password, token, ...clientKeys.values()].some(value => value && text.includes(value))) leaked = true;
+  if ([key, password, replacement, token, recoveryToken, ...clientKeys.values()].some(value => value && text.includes(value))) leaked = true;
 }
 
 async function withServer(run) {
@@ -82,7 +85,23 @@ async function withServer(run) {
   }
 }
 
-async function check(origin, firstRun) {
+async function issueRecovery() {
+  phase = 'issue offline recovery for the stopped installation';
+  await assert.rejects(stat(resetFile), { code: 'ENOENT' });
+  const { stdout, stderr } = await promisify(execFile)(executable, ['issue-admin-reset', database], {
+    cwd: root, env: { HOME: root, TMPDIR: root, PATH: process.env.PATH },
+    timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
+  });
+  assert.equal((await stat(resetFile)).mode & 0o777, 0o600);
+  recoveryToken = (await readFile(resetFile, 'utf8')).trim();
+  assert.ok(recoveryToken && recoveryToken !== token);
+  inspect(stdout);
+  inspect(stderr);
+}
+
+async function check(origin, operation) {
+  const firstRun = operation === 'setup';
+  const recovering = operation === 'recover';
   phase = firstRun ? 'open setup' : 'open after restart';
   const page = await context.newPage();
   await page.setViewportSize({ width: firstRun ? 1280 : 390, height: 844 });
@@ -121,9 +140,33 @@ async function check(origin, firstRun) {
     await signOut();
   }
   await assert.rejects(stat(setup), { code: 'ENOENT' });
-  phase = 'sign in';
-  await field('Username').fill('owner');
-  await field('Password').fill(password);
+  if (recovering) {
+    phase = 'navigate recovery by keyboard on a phone';
+    await button('Use a recovery token').press('Enter');
+    await field('Reset token').waitFor();
+    assert.equal(await page.title(), 'Reset administrator · hrrdarr');
+    assert.ok(await field('Reset token').evaluate(node => document.activeElement === node));
+    await button('Back to sign in').press('Enter');
+    assert.ok(await field('Username').evaluate(node => document.activeElement === node));
+    await button('Use a recovery token').press('Enter');
+    phase = 'recover administrator and consume the private reset file';
+    await field('Reset token').fill(recoveryToken);
+    await field('Administrator username').fill('recovered');
+    await field('New password').fill('short');
+    await button('Reset account and revoke keys').click();
+    // A valid reset token must survive local password validation. The error
+    // should address the password without directing the owner to a setup file.
+    await page.getByRole('alert').filter({ hasText: 'Use a password of 12 to 256 bytes.' }).waitFor();
+    assert.ok(await field('Reset token').inputValue() === recoveryToken);
+    await field('New password').fill(replacement);
+    await button('Reset account and revoke keys').click();
+    await button('Sign out').waitFor();
+    await assert.rejects(stat(resetFile), { code: 'ENOENT' });
+    await signOut();
+  }
+  phase = recovering ? 'sign in with the recovered account' : 'sign in';
+  await field('Username').fill(recovering ? 'recovered' : 'owner');
+  await field('Password').fill(recovering ? replacement : password);
   await button('Sign in').click();
   await button('Sign out').waitFor();
   const library = page.getByLabel('Starting library');
@@ -155,7 +198,7 @@ async function check(origin, firstRun) {
   assert.equal(await library.inputValue(), 'movies');
   phase = 'verify independent installed application clients';
   await page.goto(origin + '/#/settings/general');
-  const apps = ['Sonarr', 'Radarr'];
+  const apps = ['Sonarr', 'Radarr', 'Native'];
   for (const name of apps) {
     if (firstRun) {
       await button('Generate ' + name + ' key').click();
@@ -165,19 +208,22 @@ async function check(origin, firstRun) {
       clientKeys.set(name, value);
       await button('Hide key').click();
     }
-    await button('Rotate ' + name + ' key').waitFor();
+    // Active keys survive an ordinary restart. Only after reset should
+    // each row offer generation again instead of rotation.
+    await button((recovering ? 'Generate ' : 'Rotate ') + name + ' key').waitFor();
   }
   for (const name of apps) {
-    const url = origin + '/' + name.toLowerCase() + '/api/v3/system/status';
+    const url = name === 'Native' ? origin + '/api/v1/config/ui'
+      : origin + '/' + name.toLowerCase() + '/api/v3/system/status';
     for (const [owner, value] of clientKeys) {
       const response = await fetch(url, {
         headers: { 'X-Api-Key': value }, redirect: 'error', signal: AbortSignal.timeout(10_000),
       });
-      assert.equal(response.status, owner === name ? 200 : 401);
+      assert.equal(response.status, !recovering && owner === name ? 200 : 401);
       assert.equal(response.headers.get('cache-control'), 'no-store');
       const body = await response.text();
       inspect(body);
-      if (response.ok) assert.equal(JSON.parse(body).appName, name);
+      if (response.ok && name !== 'Native') assert.equal(JSON.parse(body).appName, name);
     }
   }
   inspect(await page.locator('body').innerText());
@@ -217,11 +263,13 @@ try {
   process.env.TMPDIR = root;
   browser = await launchChromium();
   context = await browser.newContext({ serviceWorkers: 'block' });
-  await withServer(origin => check(origin, true));
-  await withServer(origin => check(origin, false));
+  await withServer(origin => check(origin, 'setup'));
+  await withServer(origin => check(origin, 'restart'));
+  await issueRecovery();
+  await withServer(origin => check(origin, 'recover'));
   phase = 'check page errors, request origins and credential redaction';
   assert.ok(!leaked && !unexpectedRequest && !pageError);
-  console.log('Installed administrator setup, login, preferences, V3 application isolation, logout and restart passed.');
+  console.log('Installed administrator setup, login, preferences, V3 application isolation, restart, offline recovery and key revocation passed.');
 } catch {
   console.error('Failed to ' + phase + '.');
   process.exitCode = 1;

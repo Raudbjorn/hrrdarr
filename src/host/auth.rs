@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -63,6 +63,7 @@ struct Session {
 struct Service {
     db: Arc<Database>,
     sessions: Mutex<VecDeque<Session>>,
+    credentials: RwLock<()>,
     attempts: Mutex<VecDeque<Instant>>,
     hashing: Arc<Semaphore>,
 }
@@ -165,6 +166,10 @@ async fn prepare_setup(
     if changed != 1 {
         return Err("administrator changed during setup".into());
     }
+    write_token(path, secret).await
+}
+
+async fn write_token(path: PathBuf, secret: String) -> Result<(), crate::db::Error> {
     tokio::task::spawn_blocking(move || -> io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .create_new(true)
@@ -176,6 +181,58 @@ async fn prepare_setup(
     })
     .await??;
     Ok(())
+}
+
+const RESET_SECONDS: i64 = 15 * 60;
+
+/// Only the offline operator command can issue a local reset. The database lock
+/// prevents a running server from accepting a partially published request.
+pub async fn issue_reset(path: &Path) -> Result<(), crate::db::Error> {
+    let meta = tokio::fs::symlink_metadata(path).await?;
+    if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() || meta.nlink() != 1 {
+        return Err("expected an existing locally owned database".into());
+    }
+    let db = Database::open_local(path).await?;
+    let c = db.connect().await?;
+    let target = path.with_added_extension("reset");
+    let secret = token();
+    let digest = sha256_hex(secret.as_bytes());
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let updated=tx.execute(
+        "INSERT INTO administrator_reset(singleton,digest,expires_at)
+         SELECT singleton,?,unixepoch()+? FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL
+         ON CONFLICT(singleton) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at",
+        params![digest,RESET_SECONDS]
+    ).await?;
+    if updated != 1 {
+        return Err("no local administrator".into());
+    }
+    write_token(target, secret).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn recover_account(
+    c: &libsql::Connection,
+    expected: &str,
+    username: &str,
+    hash: &str,
+) -> Result<bool, libsql::Error> {
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let consumed=tx.execute("DELETE FROM administrator_reset WHERE singleton=1 AND digest=? AND expires_at>unixepoch()",[expected]).await?;
+    if consumed!=1 || tx.execute(
+        "UPDATE administrator SET username=?,password_hash=? WHERE singleton=1 AND password_hash IS NOT NULL",
+        params![username,hash]).await?!=1 {
+        tx.rollback().await?;
+        return Ok(false)
+    }
+    tx.execute("UPDATE application_credentials SET revision=revision+1,key_digest=NULL WHERE key_digest IS NOT NULL",()).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 fn denied() -> Response {
@@ -231,6 +288,7 @@ impl Auth {
         Ok(Some(Self(Arc::new(Service {
             db,
             sessions: Mutex::default(),
+            credentials: RwLock::default(),
             attempts: Mutex::default(),
             hashing: Arc::new(Semaphore::new(2)),
         }))))
@@ -239,6 +297,7 @@ impl Auth {
         let routes = Router::new()
             .route("/api/v1/auth/status", get(status))
             .route("/api/v1/auth/setup", post(setup))
+            .route("/api/v1/auth/reset", post(setup))
             .route("/api/v1/auth/login", post(login))
             .route("/api/v1/auth/logout", post(logout))
             .layer(DefaultBodyLimit::max(4096))
@@ -452,6 +511,7 @@ async fn status(
     }))
 }
 async fn setup(
+    OriginalUri(uri): OriginalUri,
     State(auth): State<Auth>,
     Extension(ctx): Extension<EffectiveRequestContext>,
     Extension(proxied): Extension<Forwarded>,
@@ -480,11 +540,14 @@ async fn setup(
     }
     let permit = auth.begin().await?;
     let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
+    let reset = uri.path() == "/api/v1/auth/reset";
+    let sql = if reset {
+        "SELECT digest FROM administrator_reset WHERE singleton=1 AND expires_at>unixepoch()"
+    } else {
+        "SELECT setup_digest FROM administrator WHERE singleton=1 AND setup_digest IS NOT NULL"
+    };
     let expected = c
-        .query(
-            "SELECT setup_digest FROM administrator WHERE singleton=1 AND setup_digest IS NOT NULL",
-            (),
-        )
+        .query(sql, ())
         .await
         .map_err(|_| unavailable())?
         .next()
@@ -513,13 +576,28 @@ async fn setup(
     .await
     .map_err(|_| unavailable())?
     .ok_or_else(unavailable)?;
-    if c.execute(
+    let path = auth
+        .0
+        .db
+        .local_path()
+        .ok_or_else(unavailable)?
+        .with_added_extension(if reset { "reset" } else { "setup" });
+    let _write = auth.0.credentials.write().await;
+    if reset {
+        // Restoring an older backup must not resurrect a spent recovery token.
+        let check_path=path.clone();
+        let published=tokio::task::spawn_blocking(move||setup_digest(&check_path)).await.map_err(|_|unavailable())?.map_err(|_|forbidden())?;
+        if published.as_ref()!=Some(&expected) || !recover_account(&c,&expected,&input.username,&hash).await.map_err(|_|unavailable())? {
+            return Err(forbidden());
+        }
+        auth.0.sessions.lock().await.clear();
+    } else if c.execute(
         "UPDATE administrator SET setup_digest=NULL,username=?,password_hash=? WHERE singleton=1 AND setup_digest=?",
         params![input.username.clone(),hash,expected.clone()],
     ).await.map_err(|_|unavailable())?!=1 {
         return Err(forbidden());
     }
-    if let Ok(path) = setup_path(&auth.0.db) {
+    {
         let removed = tokio::task::spawn_blocking(move || -> io::Result<()> {
             if setup_digest(&path)?.as_ref() != Some(&expected) {
                 return Err(io::Error::other("setup file changed"));
@@ -545,6 +623,7 @@ async fn login(
     if !headers.contains_key(ORIGIN) || input.password.len() > PASSWORD_LIMIT {
         return Err(forbidden());
     }
+    let _read = auth.0.credentials.read().await;
     let permit = auth.begin().await?;
     let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
     let row=c.query("SELECT username,password_hash FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",()).await.map_err(|_|unavailable())?.next().await.map_err(|_|unavailable())?.ok_or_else(denied)?;

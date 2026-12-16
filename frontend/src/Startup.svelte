@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import App from './App.svelte';
-  import { authStatus, enableInstalledSession, rememberSessionProof, resumeInstalledSession, getUiSettings, setupOwner, signIn, signOut } from './lib/api';
+  import { authStatus, enableInstalledSession, rememberSessionProof, resumeInstalledSession, getUiSettings, resetOwner, setupOwner, signIn, signOut } from './lib/api';
   import type { AuthStatus } from './lib/api.generated';
 
   const { installed }: { installed: boolean } = $props();
-  type Stage = 'checking' | 'unavailable' | 'setup' | 'login' | 'loading' | 'ready' | 'leaving';
+  type Stage = 'checking' | 'unavailable' | 'setup' | 'reset' | 'login' | 'loading' | 'ready' | 'leaving';
   let stage = $state<Stage>('checking');
   let username = $state('');
   let password = $state('');
@@ -14,6 +14,17 @@
   let busy = $state(false);
   let initialSettings = $state.raw<Awaited<ReturnType<typeof getUiSettings>>>();
   let generation = 0;
+  let resetField = $state<HTMLInputElement>();
+  let usernameField = $state<HTMLInputElement>();
+
+  async function switchAccessForm() {
+    if (busy) return;
+    const recovering = stage === 'login';
+    message = password = setupToken = '';
+    stage = recovering ? 'reset' : 'login';
+    await tick();
+    (recovering ? resetField : usernameField)?.focus();
+  }
 
   function expire() {
     rememberSessionProof(null);
@@ -78,20 +89,25 @@
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
-    const setup = stage === 'setup';
+    const reset = stage === 'reset';
+    const setup = stage === 'setup' || reset;
     username = username.trim();
     if (!username || byteLength(username) > 64 || /\p{Cc}/u.test(username)) {
       message = 'Use a username of 1 to 64 bytes without control characters.';
       return;
     }
-    if (setup && (!setupToken.trim() || byteLength(password) < 12 || byteLength(password) > 256)) {
-      message = 'Enter the setup token and a password of 12 to 256 bytes.';
+    if (setup && !setupToken.trim()) {
+      message = reset ? 'Enter the reset token from the .reset file.' : 'Enter the setup token from the .setup file.';
+      return;
+    }
+    if (setup && (byteLength(password) < 12 || byteLength(password) > 256)) {
+      message = 'Use a password of 12 to 256 bytes.';
       return;
     }
     busy = true;
     message = '';
     const result = setup
-      ? await setupOwner({ username, password, setup_token: setupToken.trim() })
+      ? await (reset ? resetOwner : setupOwner)({ username, password, setup_token: setupToken.trim() })
       : await signIn({ username, password });
     password = setupToken = '';
     busy = false;
@@ -100,6 +116,7 @@
       unavailable('Could not confirm the account state. Check the status before submitting again.');
     } else {
       message = result.status === 429 ? 'Too many attempts. Wait before trying again.'
+        : reset ? 'Reset failed. Check the one-use token, its expiry and your local connection.'
         : setup ? 'Setup failed. Check the setup token and use a direct localhost connection without a proxy.'
         : 'Sign-in failed. Check your username and password.';
     }
@@ -125,7 +142,7 @@
 
 <svelte:head>
   {#if installed && stage !== 'ready'}
-    <title>{stage === 'setup' ? 'Set up administrator' : 'Sign in'} · hrrdarr</title>
+    <title>{stage === 'reset' ? 'Reset administrator' : stage === 'setup' ? 'Set up administrator' : 'Sign in'} · hrrdarr</title>
   {/if}
 </svelte:head>
 
@@ -145,21 +162,28 @@
         <p role="alert">{message}</p>
         <button type="button" onclick={check}>Check status</button>
       {:else}
-        {@const setup = stage === 'setup'}
-        <h1 id="access-title">{setup ? 'Set up administrator' : 'Sign in'}</h1>
+        {@const reset = stage === 'reset'}
+        {@const setup = stage === 'setup' || reset}
+        <h1 id="access-title">{reset ? 'Reset administrator' : setup ? 'Set up administrator' : 'Sign in'}</h1>
         <form onsubmit={submit}>
-          {#if setup}
+          {#if reset}
+            <p id="reset-help">Connect directly on the server. Use the one-time token in the database’s <code>.reset</code> file within 15 minutes. Completing recovery signs out every session and revokes all application API keys.</p>
+            <label>Reset token<input bind:this={resetField} required type="password" autocomplete="off" aria-describedby="reset-help" disabled={busy} bind:value={setupToken} /></label>
+          {:else if setup}
             <p id="setup-help">Connect directly to hrrdarr on the server using localhost. Open the owner-only setup file beside your database. For <code>library.db</code>, use <code>library.db.setup</code>.</p>
             <label>Setup token<input required type="password" autocomplete="off" aria-describedby="setup-help" disabled={busy} bind:value={setupToken} /></label>
           {/if}
-          <label>{setup ? 'Administrator username' : 'Username'}<input required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={username} /></label>
+          <label>{setup ? 'Administrator username' : 'Username'}<input bind:this={usernameField} required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={username} /></label>
           <label>{setup ? 'New password' : 'Password'}
             <input type="password" required autocomplete={setup ? 'new-password' : 'current-password'} aria-describedby={setup ? 'password-help' : undefined} disabled={busy} bind:value={password} />
           </label>
           {#if setup}<small id="password-help">Use 12 to 256 bytes. Some characters use more than one byte.</small>{/if}
           {#if message}<p role="alert">{message}</p>{/if}
-          <button type="submit" class="primary" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create administrator' : 'Sign in'}</button>
-          {#if setup && message && !busy}<button type="button" onclick={check}>Check setup status</button>{/if}
+          <button type="submit" class="primary" disabled={busy}>{busy ? 'Please wait…' : reset ? 'Reset account and revoke keys' : setup ? 'Create administrator' : 'Sign in'}</button>
+          {#if reset || !setup}
+            <button type="button" disabled={busy} onclick={switchAccessForm}>{reset ? 'Back to sign in' : 'Use a recovery token'}</button>
+          {/if}
+          {#if setup && message && !busy}<button type="button" onclick={check}>Check account status</button>{/if}
         </form>
       {/if}
     </section>

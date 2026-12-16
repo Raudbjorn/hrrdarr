@@ -44,7 +44,7 @@ and what it does not claim.
   views are listed in [docs/frontend-routes.md](docs/frontend-routes.md).
 
 Many areas are partial or missing: for example metadata consumers (NFO/artwork files),
-account recovery, logs, updates and system status, several download-client and
+external sign-in, logs, updates and system status, several download-client and
 notification providers, movie discovery, advanced TV numbering and season packs, and
 deeper failed-download handling. Each gap is a row in the
 [ledger](docs/parity-ledger.md), linked to an issue where one exists.
@@ -147,6 +147,21 @@ startup. With the service stopped, verify its origin and move it aside before
 restarting. The database backup includes administrator password hashes and pending setup
 token digests. Protect backups as private data and review credentials after restore.
 
+#### Recover the local administrator
+
+Stop the service and run `hrrdarr issue-admin-reset /absolute/path/to/library.db` as
+the database owner. Use the path to the existing local installation. This creates
+a private `library.db.reset` file and leaves the current login and API keys active.
+Restart on loopback. Within 15 minutes, open **Use a recovery token** on the sign-in
+page, paste the file contents, and enter a new username and password. Completing
+the reset signs out all sessions and revokes all three application keys. Generate
+new keys for clients in General settings. The consumed token cannot be used again.
+
+An expired or interrupted request can leave a file behind. Stop the service,
+check the file belongs to this installation, move it into private storage, then
+issue a new request. The command refuses to overwrite an existing file. Never
+send recovery tokens in a URL or include them in support logs.
+
 #### Deployment variables
 
 | Variable | Purpose |
@@ -188,6 +203,8 @@ To exercise the [installed UI](#installed-loopback-ui) after building the releas
 and frontend and installing Chromium, run `npm --prefix frontend run browser:installed`.
 It copies `target/release/hrrdarr` and `frontend/dist/` into a temporary directory, uses
 a fresh database and loopback port, and tests setup, login, settings, logout and restart.
+It then issues an offline reset on the stopped test database and verifies recovery,
+removal of the private reset file and revocation of all three application keys.
 Set `HRRDARR_TEST_BINARY` to an absolute executable path for a different build.
 
 ## Continuous integration

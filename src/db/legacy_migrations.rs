@@ -449,4 +449,5 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
     ("pneumatic", include_str!("../../migrations/0117_pneumatic.sql")),
     ("application_credentials", include_str!("../../migrations/0118_application_credentials.sql")),
     ("v3_wire_ids", include_str!("../../migrations/0119_v3_wire_ids.sql")),
+    ("administrator_reset", include_str!("../../migrations/0120_administrator_reset.sql")),
 ];

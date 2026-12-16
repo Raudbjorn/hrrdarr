@@ -1881,6 +1881,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "administrator" => "DROP TABLE administrator;",
             "application_credentials" => "DROP TABLE application_credentials;",
             "v3_wire_ids" => "DROP TABLE v3_wire_ids;",
+            "administrator_reset" => "DROP TABLE administrator_reset;",
             "tribler_settings" => "DROP TABLE tribler_settings;",
             "movie_certification" => "ALTER TABLE movie_metadata DROP COLUMN certification;",
             "release_push" => {
