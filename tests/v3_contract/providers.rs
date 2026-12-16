@@ -185,7 +185,11 @@ async fn check(tv: bool) -> Result<(), Error> {
         Some(key.clone()),
         hrrdarr::notifications::transport::Transport::new()
             .unwrap()
-            .with_origin_map(vec![("https://api.pushbullet.com".into(), base.clone())]),
+            .with_origin_map(vec![
+                ("https://api.pushbullet.com".into(), base.clone()),
+                ("https://api.trakt.tv".into(), base.clone()),
+                ("https://api.themoviedb.org".into(), base.clone()),
+            ]),
     ));
     let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = received.clone();
@@ -198,6 +202,10 @@ async fn check(tv: bool) -> Result<(), Error> {
         "/radarr/api/v3/"
     };
     let router = Router::new()
+        .route("/api/fixture-key/movie.list/",axum::routing::get(||async{axum::Json(json!({"movies":[],"total":0}))}))
+        .route("/shows/trending",axum::routing::get(||async{axum::Json(json!([]))}))
+        .route("/movies/trending",axum::routing::get(||async{axum::Json(json!([]))}))
+        .route("/3/movie/top_rated",axum::routing::get(||async{axum::Json(json!({"results":[],"total_pages":1}))}))
         .route("/v2/devices",axum::routing::get(||async{axum::Json(json!({"devices":[{"iden":"one","nickname":"Tablet","private":"hidden-sentinel"},{"iden":"two","nickname":null}]}))}))
         .route("/owned/api/v3/tag",axum::routing::get(||async{axum::Json(json!([{"id":2,"label":"Zed"},{"id":1,"label":"Alpha","unknown":"hidden-sentinel"}]))}))
         .route("/owned/api/v3/qualityprofile",axum::routing::get(||async{axum::Json(json!([{"id":1,"name":"credential-sentinel"}]))}))
@@ -566,6 +574,64 @@ async fn check(tv: bool) -> Result<(), Error> {
         json!({})
     );
     response(&client, &format!("{route}/{id}"), 404).await;
+
+    if !tv {
+        // The untouched optional URL prefix is absent in the advertised template.
+        let mut draft = templates
+            .iter()
+            .find(|t| t["implementation"] == "CouchPotatoImport")
+            .unwrap()
+            .clone();
+        draft["name"] = json!("Local CouchPotato");
+        let peer = reqwest::Url::parse(&base)?;
+        for field in draft["fields"].as_array_mut().unwrap() {
+            match field["name"].as_str().unwrap() {
+                "apiKey" => field["value"] = json!("fixture-key"),
+                "link" => field["value"] = json!("http://127.0.0.1"),
+                "port" => field["value"] = json!(peer.port().unwrap()),
+                "urlBase" => assert!(field["value"].is_null()),
+                _ => {}
+            }
+        }
+        test_success(&client, &route, tv, &draft).await;
+        let saved = write(client.post(&route), draft, 201).await;
+        assert!(!saved.to_string().contains("fixture-key"));
+        assert_eq!(
+            client
+                .delete(format!("{route}/{}", saved["id"]))
+                .send()
+                .await?
+                .status(),
+            200
+        );
+    }
+    // Only the original endpoints exist on this listener. Falling back to popular must fail.
+    for (provider, kind, secret) in [
+        ("trakt", "trending", "client_id"),
+        ("tmdb", "top_rated", "access_token"),
+    ] {
+        if tv && provider == "tmdb" {
+            continue;
+        }
+        let input = json!({"implementation":provider,"name":kind,"media_type":domain,
+          "enabled":true,"enable_automatic_add":false,"settings":{"list_type":kind},"secrets":{(secret):"fixture-value"}});
+        let native = store.create(&serde_json::from_value(input)?).await.unwrap();
+        let mut projected = response(&client, &route, 200).await[0].clone();
+        let detail = format!("{route}/{}", projected["id"]);
+        projected["name"] = json!("Edited list");
+        write(client.put(&detail), projected, 202).await;
+        let saved = store
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|l| l.id == native.id)
+            .unwrap();
+        assert_eq!(serde_json::to_value(&saved.settings["list_type"])?, kind);
+        let results = write(client.post(format!("{route}/testall")), json!({}), 200).await;
+        assert_eq!(results[0]["isValid"], true);
+        assert_eq!(client.delete(&detail).send().await?.status(), 200);
+    }
 
     // Exercise private account fields only through storage and readback.
     // The saved list is removed before any other provider probes.
