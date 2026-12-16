@@ -108,6 +108,19 @@ async fn check(tv: bool) -> Result<(), Error> {
             .status(),
         200
     );
+    let retired = format!("{tags}/{}", duplicate["id"]);
+    let next = write(client.post(&tags), json!({"label":"replacement"}), 201).await;
+    assert_ne!(next["id"], duplicate["id"]);
+    response(&client, &retired, 404).await;
+    assert_eq!(client.delete(&retired).send().await?.status(), 404);
+    assert_eq!(
+        client
+            .delete(format!("{tags}/{}", next["id"]))
+            .send()
+            .await?
+            .status(),
+        200
+    );
     if tv {
         conn.execute(
             "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,111,'TV','/tv/item')",

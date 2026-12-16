@@ -10,6 +10,40 @@ async fn scalar(c: &Connection, sql: &str) -> Result<i64, Error> {
     Ok(c.query(sql, ()).await?.next().await?.unwrap().get(0)?)
 }
 #[tokio::test]
+async fn retired_tag_ids_survive_upgrade_deletion_and_reopen() -> Result<(), Error> {
+    use super::published_prefix_tests::{Scratch, seed_lineage};
+    let files = Scratch::new();
+    let path = files.0.join("db");
+    let (raw, c) = seed_lineage(&path, MIGRATIONS, 139).await?;
+    c.execute_batch(
+        "INSERT INTO tags(id,media_type,label) VALUES (8,'tv','one'),(21,'movies','two')",
+    )
+    .await?;
+    drop(c);
+    drop(raw);
+    {
+        let db = Database::open_local(&path).await?;
+        let c = db.connect().await?;
+        let tx = c.transaction().await?;
+        tx.execute("DELETE FROM tags", ()).await?;
+        tx.rollback().await?;
+        assert_eq!(scalar(&c, "SELECT count(*) FROM retired_tag_ids").await?, 0);
+        // Deleting an older tag last must not lower the next ID.
+        c.execute_batch("DELETE FROM tags WHERE id=21; DELETE FROM tags WHERE id=8;")
+            .await?;
+    }
+    let db = Database::open_local(&path).await?;
+    let c = db.connect().await?;
+    let tx = c.transaction().await?;
+    let id = crate::tags::insert(&tx, crate::api::MediaDomain::Tv, "next")
+        .await
+        .unwrap();
+    assert_eq!(id, 22);
+    tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn tags_schema36_rollback_reopen_archive_backfill_and_empty_local_edit() -> Result<(), Error>
 {
     let _guard = crate::snapshots::IMPORT_TEST_LOCK.lock().await;

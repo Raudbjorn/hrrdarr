@@ -173,7 +173,20 @@ pub(crate) async fn insert(c: &Connection, d: MediaDomain, normalized: &str) -> 
     if catalog(c, d).await?.len() >= MAX_TAGS {
         return Err(invalid("Tag catalog limit reached"));
     };
-    let id=c.query("SELECT COALESCE(MAX(id),0) FROM (SELECT id FROM tags UNION ALL SELECT destination_id AS id FROM snapshot_mappings WHERE destination_table='tags')",()).await?.next().await?.ok_or_else(missing)?.get::<i64>(0)?;
+    let id = c
+        .query(
+            "SELECT COALESCE(MAX(id),0) FROM (
+            SELECT id FROM tags
+            UNION ALL SELECT high_water FROM retired_tag_ids
+            UNION ALL SELECT destination_id FROM snapshot_mappings WHERE destination_table='tags'
+        )",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get::<i64>(0)?;
     let id = id
         .checked_add(1)
         .filter(|id| (1..=9_007_199_254_740_991).contains(id))

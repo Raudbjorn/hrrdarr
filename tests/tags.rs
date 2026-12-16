@@ -192,6 +192,8 @@ async fn tags_http_both_domains_bulk_and_assignment_transactions() {
         );
         let (_, tag) = request(&base, "POST", &p, json!({"label":"new"})).await;
         let new = tag["id"].as_i64().unwrap();
+        // A stale owner edit must never refer to the replacement tag.
+        assert!(new > id, "{media} reused retired tag {id}");
         let mut create = json!({"title":"Created","path":format!("/scratch/{media}/created"),"settings":{"tags":{"mode":"replace","ids":[new]}}});
         create[if media == "tv" { "tvdb_id" } else { "tmdb_id" }] = json!(5432);
         let (code, created) = request(&base, "POST", library, create).await;
