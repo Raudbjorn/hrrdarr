@@ -2,6 +2,7 @@
   import MediaFilesPanel from './lib/MediaFilesPanel.svelte';
   import MovieRenamePreviewPanel from './lib/MovieRenamePreviewPanel.svelte';
   import SeasonEditor, {type SeasonChoices} from './lib/SeasonEditor.svelte';
+  import TvSearchGroups from './lib/TvSearchGroups.svelte';
   import SeriesRenamePanel from './lib/SeriesRenamePanel.svelte';
   import ReleaseProfilesPanel from './lib/ReleaseProfilesPanel.svelte';
   import DelayProfilesPanel from './lib/DelayProfilesPanel.svelte';
@@ -719,6 +720,11 @@
           {#key `tv:${selected.id}`}<SeriesRenamePanel seriesId={selected.id} onrenamed={() => void renamed()} />{/key}
           <h2>Seasons</h2><p class="muted">Changing a season updates its episodes. Series monitoring leaves individual flags intact.</p><div class="seasons">{#each selected.seasons ?? [] as season (season.number)}<button disabled={libraryLocked||settingsDirty||seasonDirty} aria-pressed={season.monitored} onclick={() => patch({seasons:[{number:season.number,monitored:!season.monitored}]})}>{season.number === 0 ? 'Specials' : `Season ${season.number}`}: {season.monitored ? 'monitored' : 'unmonitored'}</button>{/each}</div>
           <SeasonEditor bind:choices={seasonChoices} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty} save={seasons=>patch({seasons})}/>
+          {#if view === 'library'}
+            {#key selected.id}
+              <TvSearchGroups seriesId={selected.id} monitored={selected.monitored} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty||fileDirty||seasonDirty}/>
+            {/key}
+          {/if}
           <h2>Episodes</h2>
           {#if episodes.length}
             <div class="actions" role="group" aria-label="Episode selection">

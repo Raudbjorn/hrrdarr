@@ -1,4 +1,5 @@
-//! Single-target refresh commands backed by the shared durable metadata queue.
+//! Metadata refresh and TV searches share a domain-scoped V3 command namespace.
+mod search;
 use super::*;
 use crate::commands::{
     self, CommandPriority, CommandStatus,
@@ -51,6 +52,7 @@ fn resource(id: i32, command: &MetadataCommand) -> Result<Value> {
 pub(in crate::v3) async fn start(
     State(app): State<Application>,
     raw: RawQuery,
+    client: Option<axum::Extension<crate::providers::RefreshClient>>,
     input: Body,
 ) -> Result<(StatusCode, [(HeaderName, String); 1], Json<Value>)> {
     Selectors::new(raw)?.finish()?;
@@ -61,6 +63,15 @@ pub(in crate::v3) async fn start(
         && !matches!(value.as_str(), Some("normal" | "high" | "low"))
     {
         return Err(invalid());
+    }
+    if app.is_tv()
+        && let Some(name) = fields.get("name").and_then(Value::as_str)
+    {
+        let season = name.eq_ignore_ascii_case("SeasonSearch");
+        if season || name.eq_ignore_ascii_case("SeriesSearch") {
+            fields.remove("name");
+            return search::start(&app, fields, season, client).await;
+        }
     }
     let (name, key) = if app.is_tv() {
         ("RefreshSeries", "seriesIds")
@@ -131,21 +142,9 @@ pub(in crate::v3) async fn start(
 pub(in crate::v3) async fn list(State(app): State<Application>, raw: RawQuery) -> Result {
     Selectors::new(raw)?.finish()?;
     let c = commands::connection(&app.db).await.map_err(failure)?;
-    let mut rows = metadata::scoped_commands(&c, app.media())
+    let rows = metadata::scoped_commands(&c, app.media())
         .await
         .map_err(failure)?;
-    // V3 lists active work first, then orders each status by priority.
-    // Keep native newest-first history for entries tied on both fields.
-    rows.sort_by_key(|cmd| {
-        let group = match cmd.status {
-            CommandStatus::Running => 0,
-            CommandStatus::Queued | CommandStatus::RetryWait => 1,
-            CommandStatus::Succeeded => 2,
-            CommandStatus::Failed => 3,
-            CommandStatus::Cancelled => 4,
-        };
-        (group, std::cmp::Reverse(cmd.priority.number()))
-    });
     // Native history is already bounded. Respect the wire allocator's
     // smaller batch limit without dropping older commands from the list.
     let mut items = Vec::with_capacity(rows.len());
@@ -156,10 +155,28 @@ pub(in crate::v3) async fn list(State(app): State<Application>, raw: RawQuery) -
             .collect::<Result<Vec<_>>>()?;
         let assigned = ids::resolve(&app, Resource::Command, &keys).await?;
         for (cmd, id) in batch.iter().zip(assigned) {
-            items.push(resource(id, cmd)?);
+            items.push((cmd.status, cmd.priority, cmd.created_at, resource(id, cmd)?));
         }
     }
-    Ok(Json(Value::Array(items)))
+    search::append(&c, &app, &mut items).await?;
+    // Order both command families together, with active work first.
+    items.sort_by_key(|(status, priority, created, _)| {
+        let group = match status {
+            CommandStatus::Running => 0,
+            CommandStatus::Queued | CommandStatus::RetryWait => 1,
+            CommandStatus::Succeeded => 2,
+            CommandStatus::Failed => 3,
+            CommandStatus::Cancelled => 4,
+        };
+        (
+            group,
+            std::cmp::Reverse(priority.number()),
+            std::cmp::Reverse(*created),
+        )
+    });
+    Ok(Json(Value::Array(
+        items.into_iter().map(|(_, _, _, row)| row).collect(),
+    )))
 }
 
 async fn lookup(tx: &Connection, app: &Application, id: i32) -> Result<MetadataCommand> {
@@ -195,6 +212,9 @@ pub(in crate::v3) async fn one(
     Selectors::new(raw)?.finish()?;
     let id = positive(&key)?;
     let c = commands::connection(&app.db).await.map_err(failure)?;
+    if let Some(group) = search::lookup(&c, &app, id).await? {
+        return Ok(Json(search::resource(id, &group)?));
+    }
     let cmd = lookup(&c, &app, id).await?;
     Ok(Json(resource(id, &cmd)?))
 }
@@ -210,6 +230,13 @@ pub(in crate::v3) async fn cancel(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    if let Some(group) = search::lookup(&tx, &app, id).await? {
+        commands::search::groups::cancel_in(&tx, group.id)
+            .await
+            .map_err(failure)?;
+        tx.commit().await?;
+        return Ok(StatusCode::OK);
+    }
     let cmd = lookup(&tx, &app, id).await?;
     let _cancelled = metadata::cancel_in(&tx, cmd.id).await.map_err(failure)?;
     tx.commit().await?;

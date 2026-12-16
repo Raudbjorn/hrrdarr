@@ -1856,3 +1856,185 @@ async fn series_and_season_capture_monitored_aired_members_and_keep_group_progre
     assert_eq!(status, 202, "{v}");
     assert_eq!(command_targets(&v), [("episode".into(), 15)]);
 }
+
+#[tokio::test]
+async fn tv_search_groups_keep_membership_replay_and_cancellation_scoped() {
+    const GROUPS: &str = "/api/v1/tv/search/groups";
+    let app = app().await;
+    seed(&app).await;
+    let c = app.db.connect().await.unwrap();
+    c.execute(
+        "UPDATE episodes SET air_date_utc='2099-01-01T00:00:00Z' WHERE id=17",
+        (),
+    )
+    .await
+    .unwrap();
+    let key = uuid::Uuid::new_v4();
+    let input = json!({"request_id":key,"series_id":1,"season":1});
+    // A missing source is a visible refusal, and cannot consume a replay key.
+    assert_eq!(
+        request(&app.base, "POST", GROUPS, Some(input.clone()))
+            .await
+            .0,
+        409
+    );
+    let (indexer, _) = providers(&app).await;
+    let (status, season) = request(&app.base, "POST", GROUPS, Some(input.clone())).await;
+    assert_eq!(status, 202, "{season}");
+    assert_eq!(season["indexer_id"], indexer["id"]);
+    let path = format!("{GROUPS}/{}", season["id"].as_str().unwrap());
+    let members = |group: &Value| {
+        let mut ids = group["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["episode_id"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    };
+    // The two shared-file episodes are below cutoff. Future, unmonitored,
+    // unknown-quality and at-cutoff episodes must not join this season.
+    assert_eq!(members(&season), [1, 2, 3, 18]);
+    assert_eq!(get(&app.base, &path).await, season);
+    let summaries = get(&app.base, &format!("{GROUPS}?series_id=1")).await;
+    assert_eq!(summaries[0]["id"], season["id"]);
+    assert_eq!(summaries[0]["request_id"], key.to_string());
+    assert_eq!(
+        summaries[0]["commands"],
+        json!([]),
+        "history omits individual members"
+    );
+    assert_eq!(
+        get(&app.base, &format!("{GROUPS}?series_id=2")).await,
+        json!([])
+    );
+    assert_eq!(request(&app.base, "GET", GROUPS, None).await.0, 400);
+    let changed = json!({"request_id":key,"series_id":1});
+    assert_eq!(
+        request(&app.base, "POST", GROUPS, Some(changed)).await.0,
+        409
+    );
+    let series = json!({"request_id":uuid::Uuid::new_v4(),"series_id":1});
+    let (status, rest) = request(&app.base, "POST", GROUPS, Some(series)).await;
+    assert_eq!(status, 202, "{rest}");
+    assert_eq!(
+        members(&rest),
+        [5],
+        "active season children cannot be duplicated"
+    );
+    c.execute("UPDATE seasons SET monitored=0 WHERE series_id=1", ())
+        .await
+        .unwrap();
+    let (status, cancelled) = request(&app.base, "POST", &format!("{path}/cancel"), None).await;
+    assert_eq!(status, 200, "{cancelled}");
+    assert_eq!(cancelled["cancelled"], 4);
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(
+        get(
+            &app.base,
+            &format!("{GROUPS}/{}", rest["id"].as_str().unwrap())
+        )
+        .await["status"],
+        "queued"
+    );
+    c.execute("DELETE FROM search_commands WHERE status='cancelled'", ())
+        .await
+        .unwrap();
+    let replay = request(&app.base, "POST", GROUPS, Some(input)).await;
+    assert_eq!(
+        replay,
+        (202, cancelled),
+        "terminal history pruning cannot recreate a child"
+    );
+    for series_id in [2, 3, 4] {
+        // The fixtures respectively have an unmonitored series, unknown air
+        // facts, and a low-quality file on a profile with upgrades disabled.
+        assert_eq!(
+            request(
+                &app.base,
+                "POST",
+                GROUPS,
+                Some(json!({"request_id":uuid::Uuid::new_v4(),"series_id":series_id}))
+            )
+            .await
+            .0,
+            409
+        );
+    }
+    assert_eq!(search_rows(&c).await, 1);
+}
+
+#[tokio::test]
+async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = app().await;
+    seed(&app).await;
+    providers(&app).await;
+    let c = app.db.connect().await.unwrap();
+    c.execute_batch("UPDATE episodes SET air_date_utc='2099-01-01T00:00:00Z' WHERE id=17;
+        UPDATE seasons SET monitored=0 WHERE series_id=1;
+        INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc) VALUES(20,1,2,3,'Other season',1,'2019-02-03T00:00:00Z');").await.unwrap();
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies))
+            .layer(axum::Extension(app.client.clone())),
+    )
+    .await;
+    let route = "/sonarr/api/v3/command";
+    let series = json!({"name":"SeriesSearch","seriesId":1});
+    let season = json!({"name":"SeasonSearch","seriesId":1,"seasonNumber":0});
+    for invalid in [
+        json!({"name":"SeasonSearch","seriesId":1}),
+        json!({"name":"SeasonSearch","seriesId":1,"seasonNumber":-1}),
+        json!({"name":"SeriesSearch","seriesId":1,"seasonNumber":0}),
+    ] {
+        assert_eq!(request(&wire, "POST", route, Some(invalid)).await.0, 400);
+    }
+    assert_eq!(
+        request(
+            &wire,
+            "POST",
+            "/radarr/api/v3/command",
+            Some(series.clone())
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        request(&wire, "POST", route, Some(season.clone())).await.0,
+        409
+    );
+    let (status, row) = request(&wire, "POST", route, Some(series.clone())).await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(row["body"], series);
+    let path = format!("{route}/{}", row["id"]);
+    assert_eq!(get(&wire, &path).await, row);
+    assert_eq!(
+        request(&wire, "POST", route, Some(series)).await,
+        (201, row.clone())
+    );
+    assert_eq!(get(&wire, route).await, json!([row]));
+    assert_eq!(get(&wire, "/radarr/api/v3/command").await, json!([]));
+    let other = path.replace("sonarr", "radarr");
+    assert_eq!(request(&wire, "DELETE", &other, None).await.0, 404);
+    // With no monitored season, only aired, individually monitored missing
+    // episodes remain. Cutoff work is intentionally excluded from fallback.
+    let ids=c.query("SELECT group_concat(episode_id,',') FROM (SELECT episode_id FROM tv_search_members ORDER BY episode_id)",()).await.unwrap().next().await.unwrap().unwrap().get::<String>(0).unwrap();
+    assert_eq!(ids, "1,5,18,20");
+    assert_eq!(request(&wire, "DELETE", &path, None).await.0, 200);
+    assert_eq!(get(&wire, &path).await["status"], "cancelled");
+    c.execute(
+        "UPDATE seasons SET monitored=1 WHERE series_id=1 AND number=0",
+        (),
+    )
+    .await
+    .unwrap();
+    let (status, specials) = request(&wire, "POST", route, Some(season.clone())).await;
+    assert_eq!(status, 201, "{specials}");
+    assert_eq!(specials["body"], season);
+    assert_ne!(specials["id"], row["id"]);
+    assert_eq!(search_rows(&c).await, 5);
+}
