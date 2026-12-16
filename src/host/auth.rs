@@ -599,6 +599,18 @@ async fn require(
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
             Ok(true) => {
+                // Both applications run in one process. Require the operator as well.
+                if matches!(
+                    path,
+                    "/sonarr/api/v3/system/restart"
+                        | "/sonarr/api/v3/system/shutdown"
+                        | "/radarr/api/v3/system/restart"
+                        | "/radarr/api/v3/system/shutdown"
+                ) && (!request.headers().contains_key(ORIGIN)
+                    || auth.identify(request.headers(), false).await.is_none())
+                {
+                    return forbidden();
+                }
                 request.headers_mut().remove("x-api-key");
                 request.headers_mut().remove(AUTHORIZATION);
                 return next.run(request).await;

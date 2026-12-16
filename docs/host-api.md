@@ -132,7 +132,9 @@ replacement. A plain shutdown or a failed worker ends the supervisor.
 These routes require the installed session or a Native key. Browser mutations
 also require the session's CSRF token. The two POST operations are available
 under `/sonarr/api/v3/system/` and `/radarr/api/v3/system/` with the corresponding
-application key. Supply no query parameters. A competing action can receive 409.
+application key **and** a same-origin administrator session with its CSRF token.
+An application key alone receives 403 because both libraries share one process.
+Supply no query parameters. A competing action can receive 409.
 
 Acceptance starts a graceful stop. Open requests and the active command
 iteration can take time to finish. An acknowledgment does not guarantee that
