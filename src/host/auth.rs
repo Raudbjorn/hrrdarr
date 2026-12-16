@@ -7,7 +7,7 @@ use axum::{
     extract::{DefaultBodyLimit, OriginalUri, Request, State},
     http::{
         HeaderMap, StatusCode,
-        header::{COOKIE, ORIGIN, SET_COOKIE},
+        header::{AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE},
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -243,10 +243,19 @@ impl Auth {
             .route("/api/v1/auth/logout", post(logout))
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone());
-        app.merge(credentials::router(self.0.db.clone()))
-            .route_layer(middleware::from_fn_with_state(self.clone(), require))
-            .merge(routes)
-            .layer(middleware::from_fn(no_store))
+        use crate::api::MediaDomain;
+        app.nest(
+            "/sonarr",
+            crate::v3::router(self.0.db.clone(), MediaDomain::Tv),
+        )
+        .nest(
+            "/radarr",
+            crate::v3::router(self.0.db.clone(), MediaDomain::Movies),
+        )
+        .merge(credentials::router(self.0.db.clone()))
+        .route_layer(middleware::from_fn_with_state(self.clone(), require))
+        .merge(routes)
+        .layer(middleware::from_fn(no_store))
     }
     async fn identify(&self, headers: &HeaderMap, logout: bool) -> Option<AuthStatus> {
         let mut values = headers
@@ -327,8 +336,8 @@ fn cookie(ctx: &EffectiveRequestContext, value: &str, seconds: u64) -> String {
     };
     format!("{COOKIE_NAME}={value}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}")
 }
-async fn no_store(request: Request, next: Next) -> Response {
-    let sensitive = request.uri().path().starts_with("/api/");
+async fn no_store(OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
+    let sensitive = uri.path().starts_with("/api/") || credentials::requires_client_key(uri.path());
     let mut res = next.run(request).await;
     if sensitive {
         res.headers_mut().insert(
@@ -338,6 +347,51 @@ async fn no_store(request: Request, next: Next) -> Response {
     }
     res
 }
+// Preserve unrelated filters byte-for-byte, including repeated parameters. The
+// nested router and OriginalUri must both lose the key before any handler runs.
+fn client_query(request: &mut Request, uri: &axum::http::Uri) -> Result<(), Response> {
+    let Some(query) = uri.query() else {
+        return Ok(());
+    };
+    let mut key = None;
+    let mut kept = Vec::new();
+    for part in query.split('&') {
+        if let Some((name, value)) = url::form_urlencoded::parse(part.as_bytes()).next() {
+            if name.eq_ignore_ascii_case("apikey") && credentials::requires_client_key(uri.path()) {
+                if key.replace(value).is_some() {
+                    return Err(denied());
+                }
+                continue;
+            }
+            if ["apikey", "api_key", "api-key", "x-api-key"]
+                .iter()
+                .any(|k| name.eq_ignore_ascii_case(k))
+            {
+                return Err(forbidden());
+            }
+        }
+        kept.push(part);
+    }
+    let Some(key) = key else { return Ok(()) };
+    let value = axum::http::HeaderValue::from_bytes(key.as_bytes()).map_err(|_| denied())?;
+    request.headers_mut().insert("x-api-key", value);
+    let suffix = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", kept.join("&"))
+    };
+    let strip = |path: &str| {
+        format!("{path}{suffix}")
+            .parse::<axum::http::Uri>()
+            .map_err(|_| forbidden())
+    };
+    *request.uri_mut() = strip(request.uri().path())?;
+    request
+        .extensions_mut()
+        .insert(OriginalUri(strip(uri.path())?));
+    Ok(())
+}
+
 async fn require(
     State(auth): State<Auth>,
     OriginalUri(uri): OriginalUri,
@@ -347,19 +401,14 @@ async fn require(
     // A nested client router sees a stripped path. Authorize using the original
     // application prefix, never the relative path or a caller-selected domain.
     let path = uri.path();
-    if uri.query().is_some_and(|q| {
-        url::form_urlencoded::parse(q.as_bytes()).any(|(name, _)| {
-            ["apikey", "api_key", "api-key", "x-api-key"]
-                .iter()
-                .any(|k| name.eq_ignore_ascii_case(k))
-        })
-    }) {
-        return forbidden();
+    if let Err(response) = client_query(&mut request, &uri) {
+        return response;
     }
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
             Ok(true) => {
                 request.headers_mut().remove("x-api-key");
+                request.headers_mut().remove(AUTHORIZATION);
                 return next.run(request).await;
             }
             Ok(false) => return denied(),

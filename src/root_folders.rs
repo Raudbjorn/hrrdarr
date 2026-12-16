@@ -18,6 +18,7 @@ use libsql::params;
 use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 pub use status::SystemStatus;
+pub(crate) use status::domain_disks;
 use std::{
     collections::HashSet,
     path::Path as FsPath,
@@ -441,6 +442,40 @@ async fn detail(
     let root = read(&db, media, id(&key)?).await?;
     let mut roots = observe(vec![root], mapped(&db, media).await?, false).await?;
     bounded(roots.remove(0))
+}
+/// The unpaged client interface must fail rather than silently drop later roots.
+/// Use the same read-only observation and size limits as the native handlers.
+pub(crate) async fn observed_roots(
+    db: Arc<Database>,
+    media: MediaDomain,
+    key: Option<i32>,
+) -> std::result::Result<Vec<RootFolder>, StatusCode> {
+    if let Some(id) = key {
+        let Json(root) = detail(
+            State(db),
+            Extension(media),
+            Path(id.to_string()),
+            Ok(Query(EmptyQuery {})),
+        )
+        .await
+        .map_err(|e| e.0)?;
+        return Ok(vec![root]);
+    }
+    let Json(page) = list(
+        State(db),
+        Extension(media),
+        Ok(Query(RootQuery {
+            limit: 100,
+            offset: 0,
+            path: None,
+        })),
+    )
+    .await
+    .map_err(|e| e.0)?;
+    if page.total != page.items.len() as i64 {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(page.items)
 }
 async fn create(
     State(db): State<Arc<Database>>,

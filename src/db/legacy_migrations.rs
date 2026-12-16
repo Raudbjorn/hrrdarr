@@ -448,4 +448,5 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
     ("tribler_settings",include_str!("../../migrations/0116_tribler_settings.sql")),
     ("pneumatic", include_str!("../../migrations/0117_pneumatic.sql")),
     ("application_credentials", include_str!("../../migrations/0118_application_credentials.sql")),
+    ("v3_wire_ids", include_str!("../../migrations/0119_v3_wire_ids.sql")),
 ];

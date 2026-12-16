@@ -202,9 +202,20 @@ pub(super) async fn authorize(
     let Some(application) = application_for(path) else {
         return Ok(false);
     };
-    let mut keys = headers.get_all(KEY_HEADER).iter();
+    let authorization = !matches!(application, KeyApplication::Native) && !key_present(headers);
+    let mut keys = headers
+        .get_all(if authorization {
+            "authorization"
+        } else {
+            KEY_HEADER
+        })
+        .iter();
     let Some(key) = keys.next().and_then(|v| v.to_str().ok()) else {
         return Ok(false);
+    };
+    let key = match key.split_once(' ') {
+        Some((scheme, value)) if authorization && scheme.eq_ignore_ascii_case("bearer") => value,
+        _ => key,
     };
     if keys.next().is_some()
         || key.len() != 2 * KEY_BYTES

@@ -38,6 +38,44 @@ pub struct SystemStatus {
 pub(super) async fn read(
     State((db, started)): State<(Arc<Database>, Instant)>,
 ) -> Result<Json<SystemStatus>> {
+    inventory(db, started, None).await
+}
+
+pub(crate) struct DomainDisk {
+    pub path: String,
+    pub free: u64,
+    pub total: u64,
+}
+
+/// Restrict roots before opening directories or deduplicating devices. A
+/// shared volume must never reveal another application's configured path.
+pub(crate) async fn domain_disks(
+    db: Arc<Database>,
+    domain: MediaDomain,
+) -> std::result::Result<Vec<DomainDisk>, StatusCode> {
+    let Json(status) = inventory(db, Instant::now(), Some(domain))
+        .await
+        .map_err(|e| e.0)?;
+    if status.truncated {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(status
+        .disks
+        .into_iter()
+        .filter_map(|disk| {
+            Some(DomainDisk {
+                path: disk.roots.into_iter().next()?.path,
+                free: disk.free_bytes?,
+                total: disk.total_bytes?,
+            })
+        })
+        .collect())
+}
+async fn inventory(
+    db: Arc<Database>,
+    started: Instant,
+    domain: Option<MediaDomain>,
+) -> Result<Json<SystemStatus>> {
     let timeout = || Error(StatusCode::SERVICE_UNAVAILABLE, "system_status_timeout");
     let deadline = Instant::now() + BUDGET;
     let permit = OBSERVERS
@@ -55,8 +93,8 @@ pub(super) async fn read(
             .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "root_storage_error"))?;
         let mut rows = c
             .query(
-                "SELECT media_type,id,path FROM root_folders ORDER BY id LIMIT ?",
-                [(MAX_ROOTS + 1) as i64],
+                "SELECT media_type,id,path FROM root_folders WHERE (?1 IS NULL OR media_type=?1) ORDER BY id LIMIT ?2",
+                libsql::params![domain.map(|d|super::domain_name(d).to_owned()), (MAX_ROOTS + 1) as i64],
             )
             .await?;
         let mut roots = Vec::new();

@@ -20,6 +20,7 @@ const setup = database + '.setup';
 const key = randomBytes(32).toString('hex');
 const password = randomBytes(24).toString('hex');
 let token;
+const clientKeys = new Map();
 let phase = 'copy binary and frontend/dist';
 let browser;
 let context;
@@ -30,7 +31,7 @@ let pageError = false;
 // Check the process output again after setup has supplied the one-use token.
 // Playwright error messages can include form contents. Report only the phase.
 function inspect(text) {
-  if ([key, password, token].some(value => value && text.includes(value))) leaked = true;
+  if ([key, password, token, ...clientKeys.values()].some(value => value && text.includes(value))) leaked = true;
 }
 
 async function withServer(run) {
@@ -152,6 +153,33 @@ async function check(origin, firstRun) {
   }
   phase = 'read saved preference';
   assert.equal(await library.inputValue(), 'movies');
+  phase = 'verify independent installed application clients';
+  await page.goto(origin + '/#/settings/general');
+  const apps = ['Sonarr', 'Radarr'];
+  for (const name of apps) {
+    if (firstRun) {
+      await button('Generate ' + name + ' key').click();
+      await button('Confirm generation').click();
+      const value = await field('New ' + name + ' key').inputValue();
+      assert.ok(/^[a-f0-9]{32}$/.test(value));
+      clientKeys.set(name, value);
+      await button('Hide key').click();
+    }
+    await button('Rotate ' + name + ' key').waitFor();
+  }
+  for (const name of apps) {
+    const url = origin + '/' + name.toLowerCase() + '/api/v3/system/status';
+    for (const [owner, value] of clientKeys) {
+      const response = await fetch(url, {
+        headers: { 'X-Api-Key': value }, redirect: 'error', signal: AbortSignal.timeout(10_000),
+      });
+      assert.equal(response.status, owner === name ? 200 : 401);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const body = await response.text();
+      inspect(body);
+      if (response.ok) assert.equal(JSON.parse(body).appName, name);
+    }
+  }
   inspect(await page.locator('body').innerText());
   if (firstRun) {
     phase = 'export both signed-in calendars without sharing a subscription URL';
@@ -193,7 +221,7 @@ try {
   await withServer(origin => check(origin, false));
   phase = 'check page errors, request origins and credential redaction';
   assert.ok(!leaked && !unexpectedRequest && !pageError);
-  console.log('Installed administrator setup, login, preferences, logout and restart passed.');
+  console.log('Installed administrator setup, login, preferences, V3 application isolation, logout and restart passed.');
 } catch {
   console.error('Failed to ' + phase + '.');
   process.exitCode = 1;

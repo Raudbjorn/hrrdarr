@@ -457,6 +457,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "application_credentials",
         include_str!("../../migrations/0118_application_credentials.sql"),
     ),
+    (
+        "v3_wire_ids",
+        include_str!("../../migrations/0119_v3_wire_ids.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

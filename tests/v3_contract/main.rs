@@ -1,4 +1,5 @@
-//! Inventory checks only. Wire behavior requires independent HTTP cases for each application.
+//! Pinned operation inventories and application-specific HTTP contract tests.
+mod system;
 use std::collections::BTreeSet;
 
 fn check_inventory(domain: &str, variable: &str, expected_count: usize, expected_hash: &str) {
