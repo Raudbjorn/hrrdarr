@@ -364,8 +364,8 @@ async fn upgrade_witness(
     result.push(rows(c, "SELECT * FROM pragma_table_info('download_processing') WHERE name!='scan_command_id' ORDER BY cid").await?);
     // Compare every predecessor journal column definition exactly despite the additive column.
     result.push(rows(c, "SELECT * FROM pragma_table_info('import_journal') WHERE name!='path_failure_code' ORDER BY cid").await?);
-    // Reasoning: 0077 appends membership origin/revision; compare original columns, rows and FKs exactly.
-    result.push(rows(c, "SELECT * FROM pragma_table_info('movie_collection_members') WHERE name NOT IN ('origin','metadata_revision') ORDER BY cid").await?);
+    // 0077 adds origin/revision and 0106 adds release status. Preserve every schema 44 column.
+    result.push(rows(c, "SELECT * FROM pragma_table_info('movie_collection_members') WHERE name NOT IN ('origin','metadata_revision','release_status') ORDER BY cid").await?);
     Ok(result)
 }
 

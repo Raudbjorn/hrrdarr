@@ -21,7 +21,9 @@ Collection adoption retains local removal intent and protects it from stale snap
   `collection_policy_incomplete`; the invariant is also enforced by triggers). Profiles/roots/tags must be movie-domain.
   A collection's assigned quality profile cannot be deleted (`409 profile_in_use`), even without library members;
   clear or reassign the collection's profile first. The guard applies to the separate collection settings table.
-* Monitoring a collection immediately adds its known missing members to the library at
+* Monitoring adds only members marked `in_cinemas` or `released` by the latest complete collection refresh, at most 15 days old.
+  The catalog retains announced and undated titles. Unknown, stale or discovery-only membership awaits a new refresh.
+  The library path for an eligible movie is
   `<root>/<Title (Year)>` with the collection's profile, availability and tags (then AutoTagging). Existing paths,
   nested paths and existing library movies are skipped, never replaced. With `search_on_add`, each addition also
   commits a search intent (see [Search on add](#search-on-add)); the `PUT` response already lists it as pending.

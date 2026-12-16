@@ -108,6 +108,8 @@ pub struct Member {
     pub tmdb_id: Option<i64>,
     pub title: String,
     pub year: Option<i64>,
+    /// Release state at the last collection refresh. Missing for older snapshots.
+    pub release_status: Option<String>,
     /// Library movie id when the movie is in the library; null for catalog-only members.
     pub movie_id: Option<i64>,
     pub monitored: Option<bool>,
@@ -271,7 +273,7 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
     if with_members {
         let mut rows = c
             .query(
-                &format!("SELECT d.id,d.tmdb_id,d.title,d.year,mv.id,mv.monitored,q.status,q.skip_reason,q.error_code,q.next_attempt_at,{ACTIVE_SEARCHES} FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id LEFT JOIN collection_search_requests q ON q.movie_id=mv.id WHERE m.collection_id=? ORDER BY d.year IS NULL,d.year,d.title,d.id LIMIT 1001"),
+                &format!("SELECT d.id,d.tmdb_id,d.title,d.year,mv.id,mv.monitored,q.status,q.skip_reason,q.error_code,q.next_attempt_at,{ACTIVE_SEARCHES},m.release_status FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id LEFT JOIN collection_search_requests q ON q.movie_id=mv.id WHERE m.collection_id=? ORDER BY d.year IS NULL,d.year,d.title,d.id LIMIT 1001"),
                 [id],
             )
             .await?;
@@ -284,6 +286,7 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
                 movie_id: r.get(4)?,
                 monitored: r.get::<Option<i64>>(5)?.map(|v| v != 0),
                 search_request: search_request(&r, 6)?,
+                release_status: r.get(11)?,
             });
         }
     }
@@ -615,7 +618,15 @@ pub(crate) async fn add_missing(
     let mut candidates = vec![];
     let mut rows = c
         .query(
-            "SELECT d.id,d.title,d.year FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.collection_id=? AND NOT EXISTS(SELECT 1 FROM movies mv WHERE mv.metadata_id=d.id) AND NOT EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1) ORDER BY d.id LIMIT 1000",
+            "SELECT d.id,d.title,d.year FROM movie_collection_members m
+             JOIN movie_metadata d ON d.id=m.metadata_id
+             JOIN movie_collections g ON g.id=m.collection_id AND g.metadata_revision=m.metadata_revision
+             WHERE m.collection_id=? AND g.graph_complete=1 AND m.origin='graph'
+               AND unixepoch(g.last_info_sync) BETWEEN unixepoch('now','-15 days') AND unixepoch()
+               AND m.release_status IN ('in_cinemas','released')
+               AND NOT EXISTS(SELECT 1 FROM movies mv WHERE mv.metadata_id=d.id)
+               AND NOT EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1)
+             ORDER BY d.id LIMIT 1000",
             [id],
         )
         .await?;
@@ -763,8 +774,10 @@ pub(crate) async fn apply_graph(
         )
         .await?;
         c.execute(
-            "INSERT INTO movie_collection_members(collection_id,metadata_id,origin,metadata_revision) SELECT ?1,?2,'graph',metadata_revision FROM movie_collections WHERE id=?1 ON CONFLICT(collection_id,metadata_id) DO UPDATE SET origin='graph',metadata_revision=excluded.metadata_revision",
-            params![id, metadata_id],
+            "INSERT INTO movie_collection_members(collection_id,metadata_id,origin,metadata_revision,release_status)
+             SELECT ?1,?2,'graph',metadata_revision,?3 FROM movie_collections WHERE id=?1
+             ON CONFLICT(collection_id,metadata_id) DO UPDATE SET origin='graph',metadata_revision=excluded.metadata_revision,release_status=excluded.release_status",
+            params![id, metadata_id, part.status.clone()],
         )
         .await?;
     }

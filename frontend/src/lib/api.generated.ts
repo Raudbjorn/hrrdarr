@@ -126,6 +126,10 @@ export type CollectionMonitoring = "movie_only" | "movie_and_collection" | "none
 
 export type CollectionMovie = { metadata_id: number, tmdb_id: number | null, title: string, year: number | null,
 /**
+ * Release state at the last collection refresh. Missing for older snapshots.
+ */
+release_status: string | null,
+/**
  * Library movie id when the movie is in the library; null for catalog-only members.
  */
 movie_id: number | null, monitored: boolean | null,
