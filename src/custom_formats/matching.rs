@@ -21,10 +21,18 @@ pub(crate) struct Evidence {
     pub resolution: i32,
     pub modifier: i32,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 pub struct Score {
     pub format_ids: Vec<i64>,
     pub score: i64,
+}
+/// Caller-held naming score. The process-wide FIFO can drop it while later original
+/// scores are inserted; revalidation compares this key instead of treating the miss as a fact change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PinnedScore {
+    pub key: [u8; 32],
+    pub score: Score,
 }
 const MATCH_WORKER_SLOTS: usize = 2;
 const MATCH_CALL_TIMEOUT_SECONDS: u64 = 10;
@@ -150,9 +158,37 @@ pub(crate) async fn score(
     scores: Vec<FormatScore>,
     cached_only: bool,
 ) -> crate::search::Result<Score> {
+    score_with_pin(
+        formats,
+        media,
+        evidence,
+        original_language,
+        scores,
+        cached_only,
+        None,
+    )
+    .await
+    .map(|(score, _)| score)
+}
+pub(crate) async fn score_with_pin(
+    formats: &[Format],
+    media: MediaDomain,
+    evidence: Evidence,
+    original_language: Option<i64>,
+    scores: Vec<FormatScore>,
+    cached_only: bool,
+    pinned: Option<&PinnedScore>,
+) -> crate::search::Result<(Score, PinnedScore)> {
     validate_evidence(media, &evidence).map_err(crate::search::SearchError)?;
     if formats.is_empty() {
-        return Ok(Score::default());
+        let score = Score::default();
+        return Ok((
+            score.clone(),
+            PinnedScore {
+                key: [0; 32],
+                score,
+            },
+        ));
     }
     let bytes = serde_json::to_vec(&(media, formats, &evidence, original_language, &scores))
         .map_err(|_| crate::search::SearchError("custom_format_facts_invalid"))?;
@@ -168,7 +204,10 @@ pub(crate) async fn score(
         .find(|(k, _)| *k == key)
         .map(|(_, v)| v.clone())
     {
-        return Ok(value);
+        return Ok((value.clone(), PinnedScore { key, score: value }));
+    }
+    if let Some(pinned) = pinned.filter(|pinned| pinned.key == key) {
+        return Ok((pinned.score.clone(), pinned.clone()));
     }
     if cached_only {
         return Err(crate::search::SearchError("custom_format_state_changed"));
@@ -183,7 +222,7 @@ pub(crate) async fn score(
         cache.pop_front();
     }
     cache.push_back((key, result.clone()));
-    Ok(result)
+    Ok((result.clone(), PinnedScore { key, score: result }))
 }
 pub(crate) fn validate_evidence(
     media: MediaDomain,

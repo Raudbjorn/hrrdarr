@@ -551,10 +551,11 @@ async fn import_evidence(
     quality_id: i64,
     parsed: &parser::ParsedRelease,
     evidence: &crate::custom_formats::Evidence,
+    remembered: &mut Option<crate::custom_formats::PinnedScore>,
     render_error: impl FnOnce(crate::naming::destination::RenderFailure) -> SearchError,
 ) -> Result<crate::custom_formats::Evidence> {
     use crate::naming::destination::{
-        DestinationError, preview_episode_set_destination, resolve_owned_destination,
+        DestinationError, preview_episode_set_destination_pin, resolve_owned_destination_pin,
     };
     // Keep the grabbed title and source facts intact. Only the filename changes at import.
     let mut updated = evidence.clone();
@@ -569,7 +570,7 @@ async fn import_evidence(
             .ok_or(SearchError("scan_facts_invalid"))?;
         let path = match target {
             ImportTarget::Owned(target) => {
-                resolve_owned_destination(
+                resolve_owned_destination_pin(
                     c,
                     target,
                     root,
@@ -578,11 +579,12 @@ async fn import_evidence(
                     revision,
                     evidence.edition.as_deref(),
                     evidence,
+                    remembered,
                 )
                 .await
             }
-            ImportTarget::EpisodeSet(ids) => preview_episode_set_destination(
-                c, ids, root, basename, quality_id, revision, evidence,
+            ImportTarget::EpisodeSet(ids) => preview_episode_set_destination_pin(
+                c, ids, root, basename, quality_id, revision, evidence, remembered,
             )
             .await
             .map(|d| d.destination),
@@ -660,6 +662,7 @@ pub(super) async fn apply_quality(
                     let formats = crate::custom_formats::catalog(c, media)
                         .await
                         .map_err(|error| settings_error(error, "custom_format_catalog_invalid"))?;
+                    let mut naming_pin = None;
                     let destination = import_evidence(
                         c,
                         import.filter(|_| !formats.is_empty() && files.iter().any(Option::is_some))
@@ -667,6 +670,7 @@ pub(super) async fn apply_quality(
                         quality_id,
                         parsed,
                         evidence,
+                        &mut naming_pin,
                         |failure| {
                             eprintln!("{}",serde_json::json!({"level":"ERROR","event":"naming_render_failed","field":failure.field,"error_class":failure.class}));
                             SearchError("naming_render_failed")
@@ -879,6 +883,8 @@ pub(crate) struct ImportQualityAssessment {
     pub evidence_fingerprint: String,
     pub originals: Vec<ImportOldQuality>,
     pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming_pin: Option<crate::custom_formats::PinnedScore>,
 }
 pub(super) fn facts_digest(value: &impl serde::Serialize) -> Result<String> {
     struct Sink {
@@ -976,12 +982,14 @@ pub(super) async fn assess_downloaded_quality(
             ImportTarget::Owned(&movie)
         }
     };
+    let mut naming_pin = warmed.and_then(|warm| warm.naming_pin.clone());
     let destination = import_evidence(
         c,
         (!formats.is_empty()).then_some((owner, root)),
         quality_id,
         parsed,
         evidence,
+        &mut naming_pin,
         |failure| SearchError(failure.class),
     )
     .await?;
@@ -1159,6 +1167,7 @@ pub(super) async fn assess_downloaded_quality(
         evidence_fingerprint,
         originals,
         reasons: reasons.into_iter().collect(),
+        naming_pin,
     })
 }
 

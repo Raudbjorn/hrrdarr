@@ -2269,9 +2269,10 @@ async fn publish_in(
                 }
             }
             let e = &chosen.eligible;
+            let mut naming_pin = e.quality.naming_pin.clone();
             let resolved = if tv {
                 let ids: Vec<i64> = e.members.iter().map(|m| m.episode_id).collect();
-                crate::naming::destination::resolve_episode_set_destination(
+                crate::naming::destination::resolve_episode_set_destination_pin(
                     tx,
                     &ids,
                     &e.root,
@@ -2279,6 +2280,7 @@ async fn publish_in(
                     e.quality.quality_id,
                     &e.revision.effective,
                     &e.evidence,
+                    &mut naming_pin,
                 )
                 .await
                 .map(|d| d.destination)
@@ -2286,7 +2288,7 @@ async fn publish_in(
                 let ReleaseTarget::Movies { movie_id } = e.target else {
                     return Err(Failure::Fail("scan_facts_invalid"));
                 };
-                crate::naming::destination::resolve_owned_destination(
+                crate::naming::destination::resolve_owned_destination_pin(
                     tx,
                     &crate::db::MediaTarget::Movie(movie_id),
                     &e.root,
@@ -2295,6 +2297,7 @@ async fn publish_in(
                     &e.revision.effective,
                     e.evidence.edition.as_deref(),
                     &e.evidence,
+                    &mut naming_pin,
                 )
                 .await
             };

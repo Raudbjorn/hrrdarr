@@ -3602,7 +3602,9 @@ mod scan_tests {
         let specs=serde_json::json!([{"name":"English","negate":false,"required":true,"condition":{"kind":"language","value":1,"except_language":false}}]).to_string();
         // A nonempty unique catalog forces real scoring and prevents another parallel
         // fixture from restoring the first entry into the process-wide cache.
-        c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)VALUES(1,'tv',?,0,?)",params![format!("Capacity {}",uuid::Uuid::new_v4()),specs]).await.unwrap();
+        let format_name = format!("Capacity {}", uuid::Uuid::new_v4());
+        c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)VALUES(1,'tv',?,1,?)",params![format_name.clone(),specs]).await.unwrap();
+        c.execute("UPDATE naming_settings SET revision=revision+1,rename_enabled=1,multi_episode_style=4,standard_episode_format='{episode:00} {Custom Formats}' WHERE domain='tv'",()).await.unwrap();
         c.execute_batch("BEGIN;
           WITH RECURSIVE n(i) AS(VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2049) INSERT INTO episode_files(id,series_id,path)SELECT i,1,'/fictional/tv/old-'||i||'.mkv' FROM n;
           WITH RECURSIVE n(i) AS(VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i<2049) INSERT INTO episodes(id,series_id,season,number,title,runtime,episode_file_id)SELECT i,1,1,i,'Episode '||i,45,i FROM n;
@@ -3639,6 +3641,25 @@ mod scan_tests {
             .0,
             "custom_format_state_changed"
         );
+        let language = original_language(&c, &crate::db::MediaTarget::Episode(1))
+            .await
+            .unwrap();
+        // The episode-set naming score is inserted before those originals, so it is gone too.
+        assert_eq!(
+            crate::custom_formats::score(
+                &formats,
+                MediaDomain::Tv,
+                prepared.evidence.clone(),
+                language,
+                vec![],
+                true
+            )
+            .await
+            .unwrap_err()
+            .0,
+            "custom_format_state_changed"
+        );
+        assert!(prepared.quality.naming_pin.is_some());
         c.execute_batch("BEGIN IMMEDIATE").await.unwrap();
         let current = eligible(
             evaluate_scan_file(&c, &authority, file, Some(&prepared.proof), &warm)
@@ -3647,6 +3668,21 @@ mod scan_tests {
         );
         assert_eq!(current.quality.originals.len(), 2049);
         assert_eq!(current.runtime_minutes, Some(2049 * 45));
+        let ids: Vec<i64> = current.members.iter().map(|m| m.episode_id).collect();
+        let mut naming_pin = current.quality.naming_pin.clone();
+        let destination = crate::naming::destination::resolve_episode_set_destination_pin(
+            &c,
+            &ids,
+            &current.root,
+            file.basename,
+            current.quality.quality_id,
+            &current.revision.effective,
+            &current.evidence,
+            &mut naming_pin,
+        )
+        .await
+        .unwrap();
+        assert!(destination.destination.contains("01-2049"));
         c.execute_batch("ROLLBACK").await.unwrap();
     }
 }
