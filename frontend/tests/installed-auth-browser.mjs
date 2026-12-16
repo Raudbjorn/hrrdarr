@@ -96,9 +96,41 @@ try {
   assert.equal(calls[2],'/api/v1/auth/setup');
   assert.equal(calls[3],'/api/v1/config/ui');
   await page.goto(origin + '/#/settings/general');
-  await button('Generate Native key').click();
-  await button('Confirm generation').click();
+  await button('Generate Native key').waitFor();
+  // The route already names the page. Section headings should follow at level two.
+  assert.equal(await heading('General').count(), 1);
+  assert.equal(await page.getByRole('heading',{name:'Authentication',level:2,exact:true}).count(), 1);
+  await page.setViewportSize({width:320,height:640});
+  const brand = await page.locator('.masthead .brand').boundingBox();
+  const logout = await button('Sign out').boundingBox();
+  // Keep a short signed-in account beside the brand without a second row on phones.
+  assert.ok(brand && logout && logout.x >= brand.x + brand.width && logout.x + logout.width <= 320);
+  assert.ok(brand.y < logout.y + logout.height && logout.y < brand.y + brand.height);
+  await page.setViewportSize({width:375,height:790});
+  // The phone viewport can end before the confirmation. Focus its message
+  // instead of a destructive button or the one-time key value.
+  const focused = locator => locator.evaluate(node =>
+    document.activeElement === node && node.getBoundingClientRect().top >= 0 &&
+    node.getBoundingClientRect().bottom <= innerHeight);
+  for (const app of ['Native','Sonarr','Radarr']) {
+    const generate = button(`Generate ${app} key`);
+    await generate.press('Enter');
+    const prompt = page.getByText(`Confirm ${app} key generation?`, {exact:true});
+    await prompt.waitFor();
+    assert.ok(await focused(prompt));
+    await page.keyboard.press('Tab');
+    assert.ok(await focused(button('Confirm generation')));
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    assert.ok(await focused(generate));
+  }
+  assert.equal(revision,0);
+  await button('Generate Native key').press('Enter');
+  await button('Confirm generation').press('Enter');
   await field('New Native key').waitFor();
+  assert.ok(await focused(page.getByText(/Save this key now/)));
+  await page.keyboard.press('Tab');
+  assert.ok(await focused(field('New Native key')));
   assert.ok(await field('New Native key').inputValue() === fixtureKey);
   await page.goto(origin + '/#/library/tv');
   await field('New Native key').waitFor({state:'detached'});
@@ -107,9 +139,18 @@ try {
   lost = true;
   await button('Confirm rotation').click();
   await page.getByText(/change could not be confirmed/).waitFor();
+  assert.ok(await focused(page.getByText(/change could not be confirmed/)));
   await button('Reload key status').click();
   await page.getByText(/Active .* revision 2/).waitFor();
   assert.equal(revision,2);
+  assert.equal(await field('New Native key').count(),0);
+  // A subsequent confirmed rotation can be dismissed without losing the
+  // keyboard position or leaving the temporary field on the page.
+  lost = false;
+  await button('Rotate Native key').press('Enter');
+  await button('Confirm rotation').press('Enter');
+  await button('Hide key').press('Enter');
+  assert.ok(await focused(button('Rotate Native key')));
   assert.equal(await field('New Native key').count(),0);
   assert.equal(await page.evaluate(key=>[JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(v=>v.includes(key)),fixtureKey),false);
   await page.reload();
@@ -137,7 +178,7 @@ try {
   assert.ok(calls.every(path=>!path.startsWith('/api/v1/auth/')));
   assert.deepEqual(errors,[]);
   await checkOidc();
-  console.log('Installed setup, reload, sign-out, sign-in, expiry, offline OIDC and unmarked startup passed.');
+  console.log('Installed setup, mobile keyboard navigation, reload, sign-out, sign-in, expiry, offline OIDC and unmarked startup passed.');
 } finally {
   await browser.close();
 }
