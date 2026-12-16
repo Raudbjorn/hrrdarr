@@ -1389,6 +1389,10 @@ export type ScanTracked = { provider_id: string, remote_id: string, };
 
 export type ScanTracking = "untracked" | "pending" | "unknown_fallback" | "receipt";
 
+export type SceneRefreshSchedule = { series_id: number, tvdb_id: number | null, scene_numbering: boolean, revision: string | null, interval_seconds: number, next_run_at: number | null, running: boolean, started_at: number | null, completed_at: number | null, outcome: string | null, mapped: number, };
+
+export type SceneRefreshUpdate = { tvdb_id: number, enabled: boolean, revision: string | null, };
+
 export type Score = { format_ids: Array<number>, score: number, };
 
 export type SearchCapability = { available: boolean, parameters: Array<string>, aggregate_ids: boolean, search_engine: SearchEngine, };

@@ -1,10 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { ApiPage, MetadataCommand, MetadataRefreshSchedule, MetadataRefreshTarget } from './api.generated';
-  import { listMetadataSchedules, cancelMetadataPass, listMetadataCommands, getMetadataCommand, createMetadataCommand, cancelMetadataCommand, deleteMetadataCommand } from './api';
+  import type { ApiPage, MetadataCommand, MetadataRefreshSchedule, SceneRefreshSchedule, MetadataRefreshTarget } from './api.generated';
+  import { getSceneRefresh, updateSceneRefresh, listMetadataSchedules, cancelMetadataPass, listMetadataCommands, getMetadataCommand, createMetadataCommand, cancelMetadataCommand, deleteMetadataCommand } from './api';
   let {target, onreload}: {target:MetadataRefreshTarget; onreload:()=>void} = $props();
   let page: ApiPage<MetadataCommand> | null = $state(null), selected: MetadataCommand | null = $state(null);
   let schedule = $state<MetadataRefreshSchedule | null>(null);
+  let scene = $state<SceneRefreshSchedule | null>(null);
+  let sceneNotice = $state('');
+  const failures: Record<string, string> = {
+    ambiguous: 'Ambiguous scene numbers. More than one episode matched.',
+    unresolved: 'Unresolved scene numbers. The source and library do not fully match.',
+    invalid_response: 'The scene mapping response was invalid.',
+    unavailable: 'The scene mapping service was unavailable.',
+    rate_limited: 'The scene mapping service requested a delay.',
+    interrupted: 'The previous scene refresh was interrupted.',
+    storage_error: 'Could not save the scene mapping.'
+  };
   let scheduleError = $state(''), confirmPass = $state<string | null>(null);
   let offset = $state(0), busy = $state(false), ready = $state(false), uncertain = $state(false), confirming = $state(false), error = $state(''), notice = $state('');
   let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
@@ -19,8 +30,12 @@
     if (!alive || busy || document.hidden) return;
     busy = true; clearTimeout(timer);
     const query = target.media_type === 'tv' ? {media_type:target.media_type,series_id:target.series_id,limit:25,offset} : {media_type:target.media_type,movie_id:target.movie_id,limit:25,offset};
-    const [result, schedules] = await Promise.all([listMetadataCommands(query), listMetadataSchedules()]);
+    const [result, schedules, numbers] = await Promise.all([
+      listMetadataCommands(query), listMetadataSchedules(),
+      target.media_type === 'tv' ? getSceneRefresh(target.series_id) : null
+    ]);
     if (!alive) return;
+    scene = target.media_type === 'tv' && numbers?.ok && numbers.data?.series_id === target.series_id ? numbers.data : null;
     schedule = schedules.ok ? schedules.data.find(item => item.media_type === target.media_type) ?? null : null;
     scheduleError = schedule ? '' : 'Could not read the library refresh schedule.';
     if (confirmPass !== schedule?.run_id) confirmPass = null;
@@ -61,6 +76,26 @@
     }
     busy = false; await read();
   }
+  async function toggleSceneRefresh() {
+    if (busy || !scene?.scene_numbering || scene.tvdb_id === null || target.media_type !== 'tv') return;
+    busy = true;
+    clearTimeout(timer);
+    const enabled = scene.revision === null;
+    const result = await updateSceneRefresh(target.series_id, {
+      tvdb_id: scene.tvdb_id, revision: scene.revision, enabled
+    });
+    if (!alive) return;
+    sceneNotice = '';
+    if (result.ok && result.data.series_id === target.series_id) scene = result.data;
+    else {
+      scene = null;
+      sceneNotice = !result.ok && result.status === 409
+        ? 'The series settings changed. Review the latest schedule before trying again.'
+        : 'The change could not be confirmed. Check the current schedule before trying again.';
+    }
+    busy = false;
+    await read();
+  }
   async function cancelLibraryRefresh() {
     if (busy || !confirmPass || confirmPass !== schedule?.run_id) return;
     busy = true; clearTimeout(timer); notice = ''; error = '';
@@ -95,6 +130,33 @@
         {:else}
           <button disabled={busy} onclick={() => confirmPass = schedule?.run_id ?? null}>Cancel library refresh</button>
         {/if}
+      {/if}
+    </details>
+  {/if}
+  {#if target.media_type === 'tv'}
+    <details>
+      <summary>Scene mapping refresh{scene ? (scene.revision ? ' enabled' : ' disabled') : ''}</summary>
+      {#if sceneNotice}<p role="alert">{sceneNotice}</p>{/if}
+      {#if !scene}
+        <p role="status">{busy ? 'Checking scene schedule…' : 'Could not read the scene schedule.'}</p>
+      {:else if !scene.tvdb_id}
+        <p>A valid TVDB ID is required to refresh scene numbers.</p>
+      {:else if !scene.scene_numbering}
+        <p>Enable scene numbering under Library settings to use this schedule.</p>
+      {:else}
+        <p>Send TVDB ID {scene.tvdb_id} to TheXEM every {scene.interval_seconds / 3600} hours. A complete match replaces this series’ saved scene numbers.</p>
+        {#if scene.revision}
+          <p role="status">{scene.running ? 'Refreshing scene numbers…' : 'Next scene refresh ' + date(scene.next_run_at)}</p>
+          {#if scene.outcome}
+            <p>Last check {date(scene.completed_at)}</p>
+            {#if scene.outcome === 'succeeded'}
+              <p role="status">Verified scene numbers for {scene.mapped} episodes.</p>
+            {:else}
+              <p role="status">{failures[scene.outcome] ?? 'Scene refresh failed.'} Saved numbers are unchanged.</p>
+            {/if}
+          {/if}
+        {/if}
+        <button disabled={busy} onclick={toggleSceneRefresh}>{scene.revision ? 'Disable scene refresh' : 'Enable scene refresh'}</button>
       {/if}
     </details>
   {/if}

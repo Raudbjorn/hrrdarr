@@ -36,6 +36,7 @@ pub mod recycle_cleanup;
 pub mod rename;
 pub mod rescan;
 pub mod rss;
+pub mod scene_refresh;
 pub mod search;
 mod worker;
 pub use worker::{
@@ -444,7 +445,7 @@ async fn enqueue_origin(
 }
 
 pub fn router(db: Arc<Database>) -> Router {
-    let metadata = metadata::router(db.clone());
+    let metadata = metadata::router(db.clone()).merge(scene_refresh::router(db.clone()));
     let blocklist = blocklist::router(db.clone());
     let rss = rss::router(db.clone());
     let processing = processing::router(db.clone());

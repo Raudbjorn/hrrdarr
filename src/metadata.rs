@@ -88,6 +88,7 @@ impl From<HttpError> for MetadataError {
     }
 }
 pub mod collections;
+pub(crate) mod scene;
 pub mod tv_source;
 pub use collections::{
     CollectionAssociation, CollectionDetails, CollectionMember, CollectionSummary,
@@ -244,17 +245,20 @@ impl MetadataClient {
         path: &str,
         query: &[(String, String)],
     ) -> Result<T> {
+        let (lane, origin) = if tv { (1, &self.tv) } else { (2, &self.movies) };
+        self.fetch_service(lane, &format!("{origin}{path}"), query)
+            .await
+    }
+    async fn fetch_service<T: serde::de::DeserializeOwned>(
+        &self,
+        lane: u128,
+        url: &str,
+        query: &[(String, String)],
+    ) -> Result<T> {
         // One stable lane per service preserves cooldowns across requests without unbounded identities.
-        let operation = self
-            .http
-            .operation(Uuid::from_u128(if tv { 1 } else { 2 }))?;
+        let operation = self.http.operation(Uuid::from_u128(lane))?;
         let response = operation
-            .request(
-                &format!("{}{path}", if tv { &self.tv } else { &self.movies }),
-                query,
-                &[],
-                HttpRequestBody::Empty,
-            )
+            .request(url, query, &[], HttpRequestBody::Empty)
             .await?;
         match response.status {
             404 => return Err(MetadataError::NotFound),

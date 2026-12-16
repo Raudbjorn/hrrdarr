@@ -1878,6 +1878,12 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            // Restore the exact pre-opt-in schema, including triggers owned by existing tables.
+            "scene_refresh" => "DROP TRIGGER scene_refresh_removed;
+                DROP TRIGGER scene_refresh_preference;
+                DROP TRIGGER scene_refresh_identity;
+                DROP TRIGGER scene_refresh_target;
+                DROP TABLE scene_refresh_schedules;",
             "library_refresh_schedules" => "DROP TRIGGER library_refresh_settle;
                 DROP TRIGGER library_refresh_owner;
                 DROP TABLE library_refresh_children;

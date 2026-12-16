@@ -1,0 +1,39 @@
+-- Existing scene numbering preferences alone never authorise a new external read.
+CREATE TABLE scene_refresh_schedules (
+    series_id INTEGER PRIMARY KEY REFERENCES series(id) ON DELETE CASCADE,
+    tvdb_id INTEGER NOT NULL CHECK(tvdb_id BETWEEN 1 AND 2147483647),
+    revision TEXT UNIQUE NOT NULL,
+    next_run_at INTEGER NOT NULL CHECK(next_run_at>=0),
+    running INTEGER NOT NULL DEFAULT 0 CHECK(running IN (0,1)),
+    started_at INTEGER CHECK(started_at>=0),
+    completed_at INTEGER CHECK(completed_at>=0),
+    outcome TEXT CHECK(outcome IN ('succeeded','ambiguous','unresolved','invalid_response',
+        'unavailable','rate_limited','interrupted','storage_error')),
+    mapped INTEGER NOT NULL DEFAULT 0 CHECK(mapped BETWEEN 0 AND 10000),
+    CHECK(running=0 OR started_at IS NOT NULL),
+    CHECK((completed_at IS NULL)=(outcome IS NULL)),
+    CHECK(mapped=0 OR outcome='succeeded')
+) STRICT;
+CREATE INDEX scene_refresh_due ON scene_refresh_schedules(running,next_run_at);
+
+CREATE TRIGGER scene_refresh_target BEFORE INSERT ON scene_refresh_schedules
+WHEN NOT EXISTS(SELECT 1 FROM series s JOIN library_settings l ON l.series_id=s.id
+    WHERE s.id=NEW.series_id AND s.tvdb_id=NEW.tvdb_id AND l.use_scene_numbering=1)
+BEGIN
+    SELECT RAISE(ABORT,'invalid scene refresh target');
+END;
+-- Re-enabling the preference or reusing an ID must not resurrect an earlier consent.
+CREATE TRIGGER scene_refresh_identity AFTER UPDATE OF tvdb_id ON series
+WHEN OLD.tvdb_id IS NOT NEW.tvdb_id
+BEGIN
+    DELETE FROM scene_refresh_schedules WHERE series_id=OLD.id;
+END;
+CREATE TRIGGER scene_refresh_preference AFTER UPDATE OF series_id,use_scene_numbering ON library_settings
+WHEN OLD.series_id IS NOT NEW.series_id OR NEW.use_scene_numbering IS NOT 1
+BEGIN
+    DELETE FROM scene_refresh_schedules WHERE series_id=OLD.series_id;
+END;
+CREATE TRIGGER scene_refresh_removed AFTER DELETE ON library_settings
+BEGIN
+    DELETE FROM scene_refresh_schedules WHERE series_id=OLD.series_id;
+END;
