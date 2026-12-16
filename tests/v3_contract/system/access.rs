@@ -187,16 +187,48 @@ async fn access(tv: bool) -> Result<(), Error> {
         connection.execute("INSERT INTO download_refresh_schedules(provider_id,media_type,provider_revision,enabled,interval_seconds,next_run_at,intent,requested_enabled)VALUES(?,?,1,1,?,100,'explicit',1)",libsql::params![provider,media,seconds]).await?;
     }
     let tasks = response(&client, &format!("{api}/system/task"), 200).await;
-    assert_eq!(tasks.as_array().unwrap().len(), 2);
+    // Each mount exposes exactly its own automatic library pass alongside the configured tasks.
+    assert_eq!(tasks.as_array().unwrap().len(), 3);
+    let refresh = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["taskName"] == if tv { "RefreshSeries" } else { "RefreshMovie" })
+        .unwrap();
+    assert_eq!(refresh["interval"], if tv { 720 } else { 1440 });
+    assert!(refresh["nextExecution"].is_string());
+    let refresh_id = refresh["id"].as_i64().unwrap();
+    connection.execute("UPDATE library_refresh_schedules SET run_id=?,started_at=100,upper_id=7 WHERE media_type=?",libsql::params![uuid::Uuid::new_v4().to_string(),domain]).await?;
+    let active = response(&client, &format!("{api}/system/task/{refresh_id}"), 200).await;
+    assert_eq!(active["lastStartTime"], "1970-01-01T00:01:40Z");
+    assert!(active.get("nextExecution").is_none());
+    connection.execute("UPDATE library_refresh_schedules SET run_id=NULL,upper_id=NULL,completed_at=240,last_result='succeeded',next_run_at=240+interval_seconds WHERE media_type=?",[domain]).await?;
+    let completed = response(&client, &format!("{api}/system/task/{refresh_id}"), 200).await;
+    assert_eq!(completed["lastExecution"], "1970-01-01T00:04:00Z");
+    assert_eq!(
+        completed["nextExecution"],
+        if tv {
+            "1970-01-01T12:04:00Z"
+        } else {
+            "1970-01-02T00:04:00Z"
+        }
+    );
     let policy = &tasks[0];
     assert_eq!(policy["taskName"], "Backup");
     assert_eq!(policy["interval"], 2880);
     assert_eq!(policy["nextExecution"], "1970-01-03T00:00:00Z");
-    assert_eq!(tasks[1]["interval"], if tv { 3 } else { 10 });
-    let task_id = tasks[1]["id"].as_i64().unwrap();
+    // The new movie task sorts ahead of download polling, so identify the poll by name.
+    let poll = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["taskName"] == "RefreshMonitoredDownloads")
+        .unwrap();
+    assert_eq!(poll["interval"], if tv { 3 } else { 10 });
+    let task_id = poll["id"].as_i64().unwrap();
     assert_eq!(
         response(&client, &format!("{api}/system/task/{task_id}"), 200).await,
-        tasks[1]
+        *poll
     );
     response(&client, &format!("{api}/system/task/999999"), 404).await;
     let recycle_path = sandbox.0.join("recycle");
@@ -234,7 +266,7 @@ async fn access(tv: bool) -> Result<(), Error> {
     // Introducing two new tasks must not shift a previously issued ID.
     assert_eq!(
         response(&client, &format!("{api}/system/task/{task_id}"), 200).await,
-        tasks[1]
+        *poll
     );
     // A per-list grant cannot be represented by the singleton level. Omit
     // it only on the owning mount and prove reads cannot change the grant.

@@ -887,6 +887,8 @@ export type MetadataCommandQuery = { media_type?: MediaDomain, series_id?: numbe
 
 export type MetadataLookupQuery = { term: string, };
 
+export type MetadataRefreshSchedule = { media_type: MediaDomain, interval_seconds: number, next_run_at: number | null, run_id: string | null, started_at: number | null, completed_at: number | null, last_result: CommandStatus | null, refreshed: number, failed: number, skipped: number, };
+
 export type MetadataRefreshTarget = { "media_type": "tv", series_id: number, } | { "media_type": "movies", movie_id: number, };
 
 export type MinimumAvailability = "tba" | "announced" | "in_cinemas" | "released";

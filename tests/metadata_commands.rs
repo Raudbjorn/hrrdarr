@@ -378,7 +378,7 @@ async fn metadata_commands_share_worker_preserve_targets_and_recover_atomic_upda
     assert_eq!(filtered["items"][0]["target"], targets[0]);
     state.version.store(1, Ordering::SeqCst);
     state.calls.lock().unwrap().clear();
-    let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
+    let runtime = commands::start_with_metadata(db.clone(), refresh.clone(), client.clone())
         .await
         .unwrap();
     let done = until(&base, &tv["id"], "succeeded").await;
@@ -420,15 +420,28 @@ async fn metadata_commands_share_worker_preserve_targets_and_recover_atomic_upda
             0
         );
     }
+    // Drive the failing claim explicitly. A background retry can hit the trigger again
+    // before the reader has checked the rollback and removed the injected failure.
+    runtime.shutdown().await;
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh.clone(), client.clone())
+        .await
+        .unwrap();
     // Fail settlement after writer changes: the same transaction must roll back every fact.
     let c = db.connect().await.unwrap();
     c.execute_batch("CREATE TRIGGER fixture_settlement_failure BEFORE UPDATE ON metadata_refresh_commands WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT,'owned fixture settlement failure'); END;").await.unwrap();
     state.version.store(2, Ordering::SeqCst);
-    let retry = enqueue(&base, &targets[0], "normal").await;
+    // Keep unrelated startup checks behind the intentionally failing claim.
+    let retry = enqueue(&base, &targets[0], "high").await;
+    assert!(driver.step().await.is_err());
     let retrying = until(&base, &retry["id"], "retry_wait").await;
+    assert_eq!(retrying["attempts"], 1);
     assert_eq!(retrying["error_code"], "storage_error");
     assert_eq!(title(&db, "tv").await, "Series 1");
     c.execute_batch("DROP TRIGGER fixture_settlement_failure")
+        .await
+        .unwrap();
+    drop(driver);
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
         .await
         .unwrap();
     assert_eq!(until(&base, &retry["id"], "succeeded").await["attempts"], 2);
@@ -1257,4 +1270,171 @@ async fn native_country_and_calendar_preferences_drive_certifications_and_surviv
     runtime.shutdown().await;
     stop(server).await;
     stop(peer).await;
+}
+
+#[tokio::test]
+async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
+    const SCHEDULES: &str = "/api/v1/metadata-refresh/schedules";
+    async fn schedule(base: &str, media: &str) -> Value {
+        let (code, rows) = request(base, "GET", SCHEDULES, Value::Null).await;
+        assert_eq!(code, 200, "{rows}");
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        rows.iter()
+            .find(|row| row["media_type"] == media)
+            .unwrap()
+            .clone()
+    }
+    async fn isolate(db: &Database) {
+        db.connect().await.unwrap().execute_batch(
+            "UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
+             UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
+             UPDATE health_checks SET due_at=unixepoch()+86400 WHERE due_at IS NOT NULL;"
+        ).await.unwrap();
+    }
+
+    let scratch = Scratch::new();
+    let path = scratch.0.join("db");
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh, client.clone())
+        .await
+        .unwrap();
+    isolate(&db).await;
+    let before = schedule(&base, "tv").await;
+    let manual = enqueue(&base, &targets[0], "high").await;
+    assert_eq!(schedule(&base, "tv").await, before);
+    state.version.store(1, Ordering::SeqCst);
+    state.calls.lock().unwrap().clear();
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO series(id,title,path) VALUES(2,'Legacy','/tv/legacy');
+         UPDATE library_refresh_schedules SET next_run_at=0;",
+        )
+        .await
+        .unwrap();
+    assert!(driver.step().await.unwrap());
+    // A due pass joins the high-priority manual request without resetting it or duplicating it.
+    assert_eq!(
+        until(&base, &manual["id"], "succeeded").await["attempts"],
+        1
+    );
+    let active = schedule(&base, "movies").await;
+    assert!(active["run_id"].is_string());
+    assert!(active["next_run_at"].is_null());
+    assert_eq!(schedule(&base, "tv").await["refreshed"], 1);
+    drop(driver);
+    stop(server).await;
+    drop(db);
+
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    isolate(&db).await;
+    assert_eq!(schedule(&base, "movies").await, active);
+    // The next TV row has no TVDB identity. A later addition waits for the next pass.
+    let c = db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(3,303,'New','/tv/new')",
+        (),
+    )
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        driver.step().await.unwrap();
+    }
+    assert_eq!(state.calls.lock().unwrap().len(), 2);
+    assert_eq!(title(&db, "tv").await, "Series 1");
+    assert_eq!(title(&db, "movies").await, "Movie 1");
+    for (media, interval, skipped) in [("tv", 43200, 1), ("movies", 86400, 0)] {
+        let last = schedule(&base, media).await;
+        assert_eq!(last["last_result"], "succeeded", "{last}");
+        assert_eq!(last["refreshed"], 1);
+        assert_eq!(last["skipped"], skipped);
+        assert_eq!(
+            last["next_run_at"].as_i64().unwrap() - last["completed_at"].as_i64().unwrap(),
+            interval
+        );
+        let table = if media == "tv" { "series" } else { "movies" };
+        assert_eq!(
+            c.query(&format!("SELECT monitored FROM {table} WHERE id=1"), ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<i64>(0)
+                .unwrap(),
+            0
+        );
+    }
+
+    // Cancellation targets a single run, even after a lost reply and a later tick.
+    state.mode.store(1, Ordering::SeqCst);
+    for reuse in [false, true] {
+        c.execute(
+            "UPDATE library_refresh_schedules SET next_run_at=0 WHERE media_type='movies'",
+            (),
+        )
+        .await
+        .unwrap();
+        driver.step().await.unwrap();
+        let run = schedule(&base, "movies").await;
+        let id = run["run_id"].as_str().unwrap();
+        let cancel = format!("{SCHEDULES}/{id}/cancel");
+        let stale = format!("{SCHEDULES}/{}/cancel", active["run_id"].as_str().unwrap());
+        assert_eq!(request(&base, "POST", &stale, Value::Null).await.0, 404);
+        let child = c
+            .query(
+                "SELECT command_id FROM library_refresh_schedules WHERE media_type='movies'",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        if reuse {
+            assert_eq!(enqueue(&base, &targets[1], "normal").await["id"], child);
+        }
+        assert_eq!(
+            request(&base, "POST", &cancel, Value::Null).await,
+            (200, json!(id))
+        );
+        assert_eq!(schedule(&base, "movies").await["last_result"], "cancelled");
+        let detail = request(
+            &base,
+            "GET",
+            &format!("/api/v1/metadata-refresh/commands/{child}"),
+            Value::Null,
+        )
+        .await
+        .1;
+        assert_eq!(
+            detail["status"],
+            if reuse { "retry_wait" } else { "cancelled" }
+        );
+    }
+    drop(driver);
+    stop(server).await;
+    stop(upstream).await;
 }

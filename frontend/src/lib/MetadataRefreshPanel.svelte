@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { ApiPage, MetadataCommand, MetadataRefreshTarget } from './api.generated';
-  import { listMetadataCommands, getMetadataCommand, createMetadataCommand, cancelMetadataCommand, deleteMetadataCommand } from './api';
+  import type { ApiPage, MetadataCommand, MetadataRefreshSchedule, MetadataRefreshTarget } from './api.generated';
+  import { listMetadataSchedules, cancelMetadataPass, listMetadataCommands, getMetadataCommand, createMetadataCommand, cancelMetadataCommand, deleteMetadataCommand } from './api';
   let {target, onreload}: {target:MetadataRefreshTarget; onreload:()=>void} = $props();
   let page: ApiPage<MetadataCommand> | null = $state(null), selected: MetadataCommand | null = $state(null);
+  let schedule = $state<MetadataRefreshSchedule | null>(null);
+  let scheduleError = $state(''), confirmPass = $state<string | null>(null);
   let offset = $state(0), busy = $state(false), ready = $state(false), uncertain = $state(false), confirming = $state(false), error = $state(''), notice = $state('');
   let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
   const terminal = (command:MetadataCommand) => ['succeeded','failed','cancelled'].includes(command.status);
@@ -17,8 +19,11 @@
     if (!alive || busy || document.hidden) return;
     busy = true; clearTimeout(timer);
     const query = target.media_type === 'tv' ? {media_type:target.media_type,series_id:target.series_id,limit:25,offset} : {media_type:target.media_type,movie_id:target.movie_id,limit:25,offset};
-    const result = await listMetadataCommands(query);
+    const [result, schedules] = await Promise.all([listMetadataCommands(query), listMetadataSchedules()]);
     if (!alive) return;
+    schedule = schedules.ok ? schedules.data.find(item => item.media_type === target.media_type) ?? null : null;
+    scheduleError = schedule ? '' : 'Could not read the library refresh schedule.';
+    if (confirmPass !== schedule?.run_id) confirmPass = null;
     let success = result.ok;
     if (result.ok && result.data.items.every(matches)) {
       page = result.data;
@@ -56,6 +61,16 @@
     }
     busy = false; await read();
   }
+  async function cancelLibraryRefresh() {
+    if (busy || !confirmPass || confirmPass !== schedule?.run_id) return;
+    busy = true; clearTimeout(timer); notice = ''; error = '';
+    const result = await cancelMetadataPass(confirmPass);
+    if (!alive) return;
+    if (result.ok && result.data === confirmPass) notice = 'Library refresh cancelled. Shared requests will continue.';
+    else error = !result.ok && result.status ? result.error : 'Cancellation outcome unknown. Check the library refresh status.';
+    confirmPass = null;
+    busy = false; await read();
+  }
   onMount(() => {
     alive = true; void read();
     const visibility = () => {clearTimeout(timer); if (!document.hidden) void read();};
@@ -65,6 +80,24 @@
 </script>
 <section class="metadata-refresh" aria-label="Metadata refresh">
   <h2>Metadata refresh</h2>
+  {#if scheduleError}<p role="alert">{scheduleError}</p>{/if}
+  {#if schedule}
+    <details>
+      <summary>{target.media_type === 'tv' ? 'TV' : 'Movie'} library refresh every {schedule.interval_seconds / 3600} hours</summary>
+      <p>{schedule.run_id ? 'In progress since ' + date(schedule.started_at) : 'Next refresh ' + date(schedule.next_run_at)}</p>
+      {#if schedule.last_result}<p>Last run {schedule.last_result} at {date(schedule.completed_at)}</p>{/if}
+      {#if schedule.started_at !== null}<p>{schedule.refreshed} refreshed, {schedule.failed} failed, {schedule.skipped} skipped.</p>{/if}
+      {#if schedule.run_id}
+        {#if confirmPass}
+          <p>Stop this refresh for the whole {target.media_type === 'tv' ? 'TV' : 'movie'} library? Shared requests will continue.</p>
+          <button disabled={busy} onclick={cancelLibraryRefresh}>Confirm cancellation</button>
+          <button disabled={busy} onclick={() => confirmPass = null}>Keep refreshing</button>
+        {:else}
+          <button disabled={busy} onclick={() => confirmPass = schedule?.run_id ?? null}>Cancel library refresh</button>
+        {/if}
+      {/if}
+    </details>
+  {/if}
   <p>Refresh this {target.media_type === 'tv' ? 'series' : 'movie'} from its catalogue identity. This does not scan media, download artwork or search for releases.</p>
   <div class="actions"><button disabled={!ready || busy || uncertain} onclick={() => mutate('refresh')}>Refresh metadata</button><button disabled={busy} onclick={() => read(true)}>Check metadata status</button></div>
   {#if busy}<p role="status">Checking metadata refresh…</p>{/if}{#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}

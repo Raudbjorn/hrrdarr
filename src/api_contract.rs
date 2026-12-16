@@ -192,6 +192,7 @@ pub fn render() -> String {
         crate::api::ApiPage<crate::blocklist::BlocklistEntry>,
         crate::history::HistoryQuery,
         crate::api::ApiPage<crate::history::HistoryEvent>,
+        crate::commands::metadata::MetadataRefreshSchedule,
         crate::commands::metadata::MetadataCommandInput,
         crate::commands::metadata::MetadataCommandQuery,
         crate::api::ApiPage<crate::commands::metadata::MetadataCommand>,
