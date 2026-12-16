@@ -1465,6 +1465,12 @@ export type TvFileResource = { series_id: number, season_number: number | null, 
 
 export type TvIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, anime_categories: Array<number>, anime_standard_format_search?: boolean, };
 
+export type TvMetadataLanguage = { code: string, name: string, };
+
+export type TvMetadataSource = { source: string, series_id: number | null, revision: number, default_language: string, override_language: string | null, effective_language: string, languages: Array<TvMetadataLanguage>, };
+
+export type TvMetadataUpdate = { revision: number, language: string, };
+
 export type TvNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_style: number | null, };
 
 export type TvNamingExamples = { standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_examples: Array<MultiEpisodeNamingExample>, };
@@ -1495,7 +1501,7 @@ export type TvSearchMode = "default" | "ids" | "titles" | "both";
 
 export type TvWantedItem = { target: MediaTarget, series_id: number, series_title: string, series_monitored: boolean, series_type: SeriesType | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, scene_season_number: number | null, scene_episode_number: number | null, scene_absolute_episode_number: number | null, title: string, monitored: boolean, effective_monitored: boolean, air_date: string | null, air_date_utc: string | null, aired_end_at: number | null, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null, };
 
-export type UiSettings = { revision: number, library: LibraryPreferences, };
+export type UiSettings = { certification_country?: string, color_impaired_domains?: Array<MediaDomain>, revision: number, library: LibraryPreferences, };
 
 export type UnmappedFolder = { name: string, path: string, relative_path: string, };
 

@@ -552,12 +552,50 @@ impl LibraryPreferences {
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct UiSettings {
+    // Older library editors can omit both fields without resetting either preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    certification_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    color_impaired_domains: Option<Vec<Domain>>,
     revision: i64,
     library: LibraryPreferences,
+}
+async fn color_impaired_domains(c: &Connection) -> Result<Option<Vec<Domain>>> {
+    let mut rows=c.query("SELECT media_type FROM ui_accessibility_settings WHERE color_impaired=1 ORDER BY media_type",()).await?;
+    let mut active = Vec::new();
+    while let Some(row) = rows.next().await? {
+        active.push(match row.get::<String>(0)?.as_str() {
+            "tv" => Domain::Tv,
+            "movies" => Domain::Movies,
+            _ => return Err(bad("Invalid stored UI media domain")),
+        });
+    }
+    Ok((!active.is_empty()).then_some(active))
 }
 async fn ui_settings(query: RawQuery, State(ctx): State<Context>) -> Result<Json<UiSettings>> {
     no_query(query)?;
     let c = ctx.db.connect().await?;
+    let tx = c.transaction().await?;
+    let settings = read_ui_settings(&tx).await?;
+    tx.commit().await?;
+    Ok(Json(settings))
+}
+
+// Read the revision and all three preference tables from the same snapshot.
+async fn read_ui_settings(c: &Connection) -> Result<UiSettings> {
+    let country = c
+        .query(
+            "SELECT country FROM movie_certification_settings WHERE id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get::<String>(0)?;
+    let color_impaired_domains = color_impaired_domains(c).await?;
     let Some(row) = c
         .query(
             "SELECT revision,settings FROM library_preferences WHERE id=1",
@@ -567,14 +605,16 @@ async fn ui_settings(query: RawQuery, State(ctx): State<Context>) -> Result<Json
         .next()
         .await?
     else {
-        return Ok(Json(UiSettings {
+        return Ok(UiSettings {
+            certification_country: Some(country),
+            color_impaired_domains,
             revision: 0,
             library: LibraryPreferences {
                 default_domain: Domain::Tv,
                 tv: LibraryView::default(),
                 movies: LibraryView::default(),
             },
-        }));
+        });
     };
     let invalid = || {
         Error(
@@ -586,10 +626,12 @@ async fn ui_settings(query: RawQuery, State(ctx): State<Context>) -> Result<Json
     let library: LibraryPreferences =
         serde_json::from_str(&row.get::<String>(1)?).map_err(|_| invalid())?;
     library.validate().map_err(|_| invalid())?;
-    Ok(Json(UiSettings {
+    Ok(UiSettings {
+        certification_country: Some(country),
+        color_impaired_domains,
         revision: row.get(0)?,
         library,
-    }))
+    })
 }
 async fn save_ui_settings(
     query: RawQuery,
@@ -597,18 +639,79 @@ async fn save_ui_settings(
     b: std::result::Result<Json<UiSettings>, JsonRejection>,
 ) -> Result<Json<UiSettings>> {
     no_query(query)?;
-    let mut settings = body(b)?;
+    let settings = body(b)?;
     settings.library.validate()?;
+    if settings
+        .certification_country
+        .as_deref()
+        .is_some_and(|country| {
+            !matches!(
+                country,
+                "au" | "br"
+                    | "ca"
+                    | "fr"
+                    | "de"
+                    | "gb"
+                    | "in"
+                    | "ie"
+                    | "it"
+                    | "nz"
+                    | "ro"
+                    | "es"
+                    | "us"
+            )
+        })
+    {
+        return Err(bad("Unknown movie certification country"));
+    }
+    if settings
+        .color_impaired_domains
+        .as_ref()
+        .is_some_and(|domains| {
+            domains.len() > 2 || (domains.len() == 2 && domains[0] == domains[1])
+        })
+    {
+        return Err(bad("Choose each Calendar domain once"));
+    }
     if !(0..9_007_199_254_740_991).contains(&settings.revision) {
         return Err(bad("Invalid settings revision"));
     }
     let json =
         serde_json::to_string(&settings.library).map_err(|_| bad("Invalid library preferences"))?;
     let c = ctx.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let result = write_ui_settings(&tx, settings, json).await;
+    match result {
+        Ok(updated) => {
+            tx.commit().await?;
+            Ok(Json(updated))
+        }
+        Err(error) => {
+            tx.rollback().await?;
+            Err(error)
+        }
+    }
+}
+
+async fn write_ui_settings(
+    c: &Connection,
+    settings: UiSettings,
+    json: String,
+) -> Result<UiSettings> {
     let changed = if settings.revision == 0 {
-        c.execute("INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?) ON CONFLICT(id) DO NOTHING",[json]).await?
+        c.execute(
+            "INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?)
+             ON CONFLICT(id) DO NOTHING",
+            [json],
+        )
+        .await?
     } else {
-        c.execute("UPDATE library_preferences SET revision=revision+1,settings=? WHERE id=1 AND revision=?",params![json,settings.revision]).await?
+        c.execute(
+            "UPDATE library_preferences SET revision=revision+1,settings=? WHERE id=1 AND revision=?",
+            params![json,settings.revision],
+        ).await?
     };
     if changed != 1 {
         return Err(Error(
@@ -617,9 +720,33 @@ async fn save_ui_settings(
             "Library preferences changed. Reload before saving.",
         ));
     }
-    settings.revision += 1;
-    Ok(Json(settings))
+    if let Some(country) = settings.certification_country
+        && c.execute(
+            "UPDATE movie_certification_settings SET country=? WHERE id=1",
+            [country],
+        )
+        .await?
+            != 1
+    {
+        return Err(missing());
+    }
+    if let Some(domains) = settings.color_impaired_domains
+        && c.execute(
+            "UPDATE ui_accessibility_settings SET color_impaired=
+             CASE media_type WHEN 'tv' THEN ? ELSE ? END",
+            params![
+                domains.contains(&Domain::Tv),
+                domains.contains(&Domain::Movies)
+            ],
+        )
+        .await?
+            != 2
+    {
+        return Err(missing());
+    }
+    read_ui_settings(c).await
 }
+
 fn no_query(query: RawQuery) -> Result<()> {
     if query.0.is_some_and(|q| !q.is_empty()) {
         return Err(bad(
@@ -1930,7 +2057,7 @@ async fn metadata_search(
         .map_err(|_| bad("Expected one bounded metadata lookup term").into_response())?
         .0;
     let result = match ctx.domain {
-        Domain::Tv => ctx.client.lookup_tv(&query.term).await,
+        Domain::Tv => ctx.client.lookup_tv_configured(&ctx.db, &query.term).await,
         Domain::Movies => ctx.client.lookup_movie(&query.term).await,
     };
     result.map(Json).map_err(IntoResponse::into_response)
@@ -1949,13 +2076,13 @@ async fn metadata_detail(
     match ctx.domain {
         Domain::Tv => ctx
             .client
-            .series(id)
+            .series_configured(&ctx.db, id)
             .await
             .map(|detail| Json(detail).into_response())
             .map_err(IntoResponse::into_response),
         Domain::Movies => ctx
             .client
-            .movie(id)
+            .configured_movie(&ctx.db, id)
             .await
             .map(|detail| Json(detail).into_response())
             .map_err(IntoResponse::into_response),
@@ -2167,7 +2294,7 @@ async fn add_inner(
     match domain {
         Domain::Tv => {
             let mut detail = client
-                .series(external_id)
+                .series_configured(db, external_id)
                 .await
                 .map_err(IntoResponse::into_response)?;
             req.title = Some(detail.title.clone());
@@ -2201,7 +2328,7 @@ async fn add_inner(
         }
         Domain::Movies => {
             let detail = client
-                .movie_with_collection(external_id)
+                .configured_movie_with_collection(db, external_id)
                 .await
                 .map_err(IntoResponse::into_response)?;
             collection = detail.collection;

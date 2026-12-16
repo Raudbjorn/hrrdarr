@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { UiSettings, MediaDomain } from './api.generated';
-  import { getUiSettings, saveUiSettings, type Result } from './api';
+  import { certificationCountries, getUiSettings, saveUiSettings, type Result } from './api';
   import { tick, untrack } from 'svelte';
 
   let { initialSettings, onapply }: { initialSettings: Result<UiSettings>; onapply: (value: UiSettings) => void } = $props();
@@ -13,6 +13,14 @@
   let failure = $state<HTMLParagraphElement>();
   let pending = $state({ tv:'', movies:'' });
 
+  function setCalendar(domain: MediaDomain, checked: boolean) {
+    if (!draft) return;
+    const current = new Set(draft.color_impaired_domains);
+    if (checked) current.add(domain);
+    else current.delete(domain);
+    draft.color_impaired_domains = [...current];
+    edit();
+  }
   function edit() { dirty = true; notice = ''; }
   function add(domain: MediaDomain) {
     if (!draft) return;
@@ -77,6 +85,19 @@
           <label>Sort by<select bind:value={view.sort}><option value="title">Title</option><option value="added">Date added</option><option value="year">Year</option></select></label>
           <label><input type="checkbox" bind:checked={view.descending}/>Descending</label>
         </div>
+        <label><input type="checkbox"
+          checked={draft.color_impaired_domains?.includes(domain) ?? false}
+          onchange={event=>setCalendar(domain,event.currentTarget.checked)}/>
+          Show high-contrast Calendar labels for {domain==='tv'?'TV':'movies'}</label>
+        {#if domain==='movies'}
+          <label>Movie certification country
+            <select value={draft.certification_country ?? 'us'}
+              onchange={event=>{if(draft){draft.certification_country=event.currentTarget.value;edit();}}}>
+              {#each Object.entries(certificationCountries) as [code,name]}<option value={code}>{name}</option>{/each}
+            </select>
+          </label>
+          <p>Applies to future metadata lookups and refreshes. Existing ratings stay unchanged until refreshed.</p>
+        {/if}
         <form onsubmit={event=>{event.preventDefault();add(domain);}}>
           <label>Title contains<input maxlength="120" bind:value={pending[domain]} /></label>
           <button disabled={view.filters.length>=32 || !pending[domain].trim()}>Add filter</button>

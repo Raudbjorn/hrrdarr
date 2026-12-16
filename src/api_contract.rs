@@ -298,6 +298,8 @@ pub fn render() -> String {
         crate::metadata::EpisodeDetails,
         crate::library::EpisodeMonitor,
         crate::library::Patch,
+        crate::metadata::tv_source::TvMetadataSource,
+        crate::metadata::tv_source::TvMetadataUpdate,
         crate::diagnostics::EventPage,
         crate::diagnostics::EventQuery,
         crate::diagnostics::LogCatalog,

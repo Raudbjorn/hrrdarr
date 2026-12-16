@@ -2,7 +2,7 @@
 import type { MediaDomain } from './api.generated';
 export type ViewId =
   | 'events' | 'logs' | 'update-logs' | 'updates'
-  | 'discover' | 'statistics' | 'ui' | 'status'
+  | 'discover' | 'metadatasource' | 'statistics' | 'ui' | 'status'
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
   | 'wanted-missing' | 'wanted-cutoff' | 'calendar' | 'collections' | 'autotagging' | 'notifications' | 'metadata' | 'import-lists' | 'backup';
@@ -51,6 +51,7 @@ export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   general: '/settings/general',
   notifications: '/settings/connect',
   metadata: '/settings/metadata',
+  metadatasource: '/settings/metadatasource',
   'import-lists': '/settings/lists',
   'import-existing': '/add/import',
   discover: '/add/discover',
@@ -71,6 +72,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { view: 'tags', label: 'Tags', description: 'Tags shared by library items and settings' },
   { view: 'autotagging', label: 'Auto tagging', description: 'Rules that apply tags from catalog facts' },
   { view: 'metadata', label: 'Metadata', description: 'Preview and write local metadata files' },
+  { view: 'metadatasource', label: 'TV metadata source', description: 'Default language and series overrides' },
   { view: 'notifications', label: 'Connect', description: 'Notifications and media server updates' },
   { view: 'import-lists', label: 'Import lists', description: 'Lists that add series and movies automatically, and exclusions' },
   { view: 'ui', label: 'UI settings', description: 'Library views and saved title filters' },

@@ -88,6 +88,7 @@ impl From<HttpError> for MetadataError {
     }
 }
 pub mod collections;
+pub mod tv_source;
 pub use collections::{
     CollectionAssociation, CollectionDetails, CollectionMember, CollectionSummary,
     MovieWithCollection,
@@ -263,27 +264,93 @@ impl MetadataClient {
         serde_json::from_slice(&response.body).map_err(|_| MetadataError::InvalidResponse)
     }
     pub async fn series(&self, id: i64) -> Result<SeriesDetails> {
+        self.series_in(id, "en").await
+    }
+    pub(crate) async fn series_configured(
+        &self,
+        db: &crate::db::Database,
+        id: i64,
+    ) -> Result<SeriesDetails> {
+        let language = tv_source::configured(db, Some(id)).await?;
+        self.series_in(id, &language).await
+    }
+    pub(crate) async fn series_in(&self, id: i64, language: &str) -> Result<SeriesDetails> {
         input_id(id)?;
-        let wire: Show = self.fetch(true, &format!("shows/en/{id}"), &[]).await?;
+        if !tv_source::allowed(language) {
+            return Err(MetadataError::InvalidInput);
+        }
+        let wire: Show = match self
+            .fetch(true, &format!("shows/{language}/{id}"), &[])
+            .await
+        {
+            // Missing translations are not proof that the TVDB series was removed.
+            Err(MetadataError::NotFound) if language != "en" => {
+                return Err(MetadataError::Unavailable);
+            }
+            result => result?,
+        };
         if wire.tvdb_id != id {
             return Err(MetadataError::InvalidResponse);
         }
         wire.details()
     }
     pub async fn movie(&self, id: i64) -> Result<MovieDetails> {
+        self.movie_for_country(id, "us").await
+    }
+    pub(crate) async fn configured_movie(
+        &self,
+        db: &crate::db::Database,
+        id: i64,
+    ) -> Result<MovieDetails> {
+        let country = {
+            let c = db.connect().await.map_err(|_| MetadataError::Unavailable)?;
+            c.query(
+                "SELECT country FROM movie_certification_settings WHERE id=1",
+                (),
+            )
+            .await
+            .map_err(|_| MetadataError::Unavailable)?
+            .next()
+            .await
+            .map_err(|_| MetadataError::Unavailable)?
+            .ok_or(MetadataError::Unavailable)?
+            .get::<String>(0)
+            .map_err(|_| MetadataError::Unavailable)?
+        };
+        self.movie_for_country(id, &country).await
+    }
+    async fn movie_for_country(&self, id: i64, country: &str) -> Result<MovieDetails> {
         input_id(id)?;
         let wire: Movie = self.fetch(false, &format!("movie/{id}"), &[]).await?;
         if wire.tmdb_id != id {
             return Err(MetadataError::InvalidResponse);
         }
-        wire.details()
+        wire.details_for(country)
     }
     pub async fn lookup_tv(&self, term: &str) -> Result<Vec<LookupResult>> {
+        self.lookup_tv_in(term, "en").await
+    }
+    pub(crate) async fn lookup_tv_configured(
+        &self,
+        db: &crate::db::Database,
+        term: &str,
+    ) -> Result<Vec<LookupResult>> {
+        let id = query(term)?
+            .split_once(':')
+            .and_then(|(name, id)| {
+                matches!(name.to_ascii_lowercase().as_str(), "tvdb" | "tvdbid").then_some(id)
+            })
+            .map(parse_id)
+            .transpose()?;
+        let language = tv_source::configured(db, id).await?;
+        self.lookup_tv_in(term, &language).await
+    }
+    async fn lookup_tv_in(&self, term: &str, language: &str) -> Result<Vec<LookupResult>> {
         let term = query(term)?;
         if let Some((prefix, id)) = term.split_once(':') {
             if matches!(prefix.to_ascii_lowercase().as_str(), "tvdb" | "tvdbid") {
                 let id = parse_id(id)?;
-                return match self.series(id).await {
+                return match self.series_in(id, language).await {
                     Ok(show) => Ok(vec![LookupResult {
                         media_type: crate::api::MediaDomain::Tv,
                         external_id: show.tvdb_id,
@@ -303,7 +370,11 @@ impl MetadataClient {
             }
         }
         let results: Vec<Show> = match self
-            .fetch(true, "search/en", &[("term".into(), term.into())])
+            .fetch(
+                true,
+                &format!("search/{language}"),
+                &[("term".into(), term.into())],
+            )
             .await
         {
             Ok(results) => results,
@@ -663,10 +734,16 @@ impl Show {
     }
 }
 #[derive(Deserialize)]
+struct RegionalCertification {
+    country: String,
+    certification: Option<String>,
+}
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Movie {
     #[serde(default)]
     collection: collections::WireAssociation,
+    certifications: Option<Vec<RegionalCertification>>,
     certification: Option<String>,
     studio: Option<String>,
     genres: Option<Vec<String>>,
@@ -738,6 +815,20 @@ fn original_language(value: Option<String>) -> Result<Option<i64>> {
 }
 impl Movie {
     fn details(self) -> Result<MovieDetails> {
+        self.details_for("us")
+    }
+    fn details_for(self, country: &str) -> Result<MovieDetails> {
+        // Older sources published one US certification. Never relabel that value
+        // as a selected foreign region when the array is absent.
+        let selected = match self.certifications {
+            Some(values) if values.len() > 256 => return Err(MetadataError::InvalidResponse),
+            Some(values) => values
+                .into_iter()
+                .find(|v| v.country.eq_ignore_ascii_case(country))
+                .and_then(|v| v.certification),
+            None if country == "us" => self.certification,
+            None => None,
+        };
         let collection = self.collection.normalize()?;
         identity(self.tmdb_id)?;
         text(&self.title, 1024, false)?;
@@ -829,7 +920,7 @@ impl Movie {
             chrono::Utc::now(),
         )?;
         Ok(MovieDetails {
-            certification: certification(self.certification)?,
+            certification: certification(selected)?,
             studio: canonical_scalar(self.studio)?,
             genres: canonical_set(self.genres)?,
             keywords: canonical_set(self.keywords)?,
@@ -1056,6 +1147,25 @@ impl MovieDetails {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn certification_selection_never_substitutes_a_different_region() {
+        let film = || {
+            serde_json::from_value::<Movie>(serde_json::json!({"tmdbId":9,"title":"Fixture","year":2020,"certification":"old","certifications":[{"country":"US","certification":"PG"},{"country":"GB","certification":"12A"}]})).unwrap()
+        };
+        assert_eq!(
+            film().details().unwrap().certification.as_deref(),
+            Some("PG")
+        );
+        assert_eq!(
+            film().details_for("gb").unwrap().certification.as_deref(),
+            Some("12A")
+        );
+        assert!(film().details_for("ie").unwrap().certification.is_none());
+        let mut legacy = film();
+        legacy.certifications = None;
+        assert!(legacy.details_for("gb").unwrap().certification.is_none());
+    }
+
     use super::*;
     use axum::{
         Router,

@@ -93,7 +93,12 @@ async fn remote(
     // Health probes share the mock origin with metadata reads. An unhandled
     // qBittorrent request must not signal the metadata arrival or block the
     // worker before it claims the queued refresh after a database reopen.
-    let series = uri.path().starts_with("/shows/en/");
+    if uri.path() == "/search/is" {
+        return axum::Json(json!([{"tvdbId":101,"title":"Series 0","firstAired":"2020-01-01"}]))
+            .into_response();
+    }
+    let series = matches!(uri.path(), "/shows/is/101" | "/shows/fr/101")
+        || uri.path().starts_with("/shows/en/");
     if !series && !uri.path().starts_with("/movie/") {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -190,6 +195,7 @@ async fn app(
             .merge(commands::router(db.clone()))
             .merge(health::router(db.clone()))
             .merge(library::router(db.clone()))
+            .merge(hrrdarr::metadata::tv_source::router(db.clone()))
             .merge(library::metadata_router(db, client))
             .layer(axum::middleware::from_fn(
                 move |request: axum::extract::Request, next: axum::middleware::Next| async move {
@@ -1017,4 +1023,238 @@ async fn until_removed_health(base: &str, media: &str, has_issue: bool) -> Value
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+#[tokio::test]
+async fn tv_language_settings_control_search_add_and_worker_refresh() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let global = "/api/v1/tv/metadata-source";
+    let series = "/api/v1/tv/metadata-source/1";
+    let (status, initial) = request(&base, "GET", global, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(initial["effective_language"], "en");
+    assert_eq!(request(&base, "GET", series, Value::Null).await.0, 404);
+    for language in ["inherit", "xx", "../fr"] {
+        assert_eq!(
+            request(
+                &base,
+                "PUT",
+                global,
+                json!({"language":language,"revision":1})
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"is","revision":1}))
+            .await
+            .0,
+        200
+    );
+    let (code, items) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/series/lookup?term=Series",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{items}");
+    assert_eq!(items[0]["external_id"], 101);
+    let targets = seed(&base, &scratch).await;
+    assert!(
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            // The shared HTTP builder can append a bare query delimiter to detail URLs.
+            .any(|path| path.strip_suffix('?').unwrap_or(path) == "/shows/is/101")
+    );
+    assert_eq!(
+        request(&base, "PUT", series, json!({"language":"fr","revision":2}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"en","revision":2}))
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"en","revision":3}))
+            .await
+            .0,
+        200
+    );
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    state.version.store(1, Ordering::SeqCst);
+    let job = enqueue(&base, &targets[0], "normal").await;
+    until(&base, &job["id"], "succeeded").await;
+    assert!(
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            // The shared HTTP builder can append a bare query delimiter to detail URLs.
+            .any(|path| path.strip_suffix('?').unwrap_or(path) == "/shows/fr/101")
+    );
+    assert_eq!(title(&db, "tv").await, "Series 1");
+    // The request already in flight will deliver French text after the override clears.
+    state.mode.store(2, Ordering::SeqCst);
+    state.version.store(2, Ordering::SeqCst);
+    let stale = enqueue(&base, &targets[0], "normal").await;
+    tokio::time::timeout(Duration::from_secs(5), state.started.notified())
+        .await
+        .unwrap();
+    let (code, updated) = request(
+        &base,
+        "PUT",
+        series,
+        json!({"language":"inherit","revision":4}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(updated["effective_language"], "en");
+    assert!(updated["override_language"].is_null());
+    state.release.add_permits(1);
+    assert_eq!(
+        until(&base, &stale["id"], "failed").await["error_code"],
+        "target_changed"
+    );
+    assert_eq!(title(&db, "tv").await, "Series 1");
+
+    // Missing localized metadata must never mark the series deleted.
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"is","revision":5}))
+            .await
+            .0,
+        200
+    );
+    let original = lifecycle(&db).await;
+    state.mode.store(5, Ordering::SeqCst);
+    let missing = enqueue(&base, &targets[0], "normal").await;
+    until(&base, &missing["id"], "retry_wait").await;
+    assert_eq!(lifecycle(&db).await, original);
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[tokio::test]
+async fn native_country_and_calendar_preferences_drive_certifications_and_survive_layout_saves() {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (source,peer)=serve(axum::Router::new().route("/movie/101", axum::routing::get(async || axum::Json(json!({
+        "title":"Beacon","tmdbId":101,"year":2021,
+        "certifications":[{"country":"US","certification":"PG"},{"country":"GB","certification":"12A"}]
+    }))))).await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{source}/"), &format!("{source}/")).unwrap(),
+    );
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let ui = "/api/v1/config/ui";
+    let detail = "/api/v1/movies/lookup/101";
+    let (_, initial) = request(&base, "GET", ui, Value::Null).await;
+    assert_eq!(initial["certification_country"], "us");
+    assert_eq!(
+        request(&base, "GET", detail, Value::Null).await.1["certification"],
+        "PG"
+    );
+    let mut next = initial.clone();
+    next["certification_country"] = json!("gb");
+    next["color_impaired_domains"] = json!(["movies"]);
+    for (field, bad) in [
+        ("certification_country", json!("zz")),
+        ("color_impaired_domains", json!(["movies", "movies"])),
+        ("color_impaired_domains", json!(["movie"])),
+    ] {
+        let mut invalid = next.clone();
+        invalid[field] = bad;
+        assert_eq!(request(&base, "PUT", ui, invalid).await.0, 400);
+    }
+    let (status, saved) = request(&base, "PUT", ui, next).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["certification_country"], "gb");
+    assert_eq!(saved["color_impaired_domains"], json!(["movies"]));
+    // Stale or layout-only writers cannot undo the separate domain settings.
+    assert_eq!(request(&base, "PUT", ui, initial).await.0, 409);
+    let legacy = json!({"revision":saved["revision"],"library":saved["library"]});
+    let (status, mut latest) = request(&base, "PUT", ui, legacy).await;
+    assert_eq!(status, 200);
+    assert_eq!(latest["certification_country"], "gb");
+    assert_eq!(latest["color_impaired_domains"], json!(["movies"]));
+    assert_eq!(request(&base, "GET", ui, Value::Null).await.1, latest);
+    assert_eq!(
+        request(&base, "GET", detail, Value::Null).await.1["certification"],
+        "12A"
+    );
+    let path = scratch.0.join("Beacon");
+    std::fs::create_dir(&path).unwrap();
+    let input = json!({"tmdb_id":101,"path":path,"settings":{"monitored":false,"minimum_availability":"released"}});
+    let (status, added) = request(&base, "POST", "/api/v1/movies/lookup", input).await;
+    assert_eq!(status, 201, "{added}");
+    latest["color_impaired_domains"] = json!(["tv"]);
+    latest["certification_country"] = json!("us");
+    let (_, changed) = request(&base, "PUT", ui, latest).await;
+    assert_eq!(changed["color_impaired_domains"], json!(["tv"]));
+    assert_eq!(
+        request(&base, "GET", detail, Value::Null).await.1["certification"],
+        "PG"
+    );
+    // Changing the preference affects future fetches, never existing catalog rows.
+    let c = db.connect().await.unwrap();
+    let stored = || async {
+        c.query(
+            "SELECT certification FROM movie_metadata WHERE tmdb_id=101",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap()
+    };
+    assert_eq!(stored().await, "12A");
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    let target = json!({"media_type":"movies","movie_id":added["id"]});
+    let job = enqueue(&base, &target, "normal").await;
+    until(&base, &job["id"], "succeeded").await;
+    assert_eq!(stored().await, "PG");
+    // The next worker pass must also use a non-default region.
+    let mut next = changed;
+    next["certification_country"] = json!("gb");
+    next["color_impaired_domains"] = json!([]);
+    let (status, reset) = request(&base, "PUT", ui, next).await;
+    assert_eq!(status, 200);
+    assert!(reset.get("color_impaired_domains").is_none());
+    let job = enqueue(&base, &target, "normal").await;
+    until(&base, &job["id"], "succeeded").await;
+    assert_eq!(stored().await, "12A");
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(peer).await;
 }

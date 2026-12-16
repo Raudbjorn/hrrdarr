@@ -644,7 +644,7 @@ impl Engine {
             }
             MediaDomain::Tv => self
                 .metadata
-                .lookup_tv(&item.title)
+                .lookup_tv_configured(&self.store.db, &item.title)
                 .await
                 .map_err(unavailable)?,
         };

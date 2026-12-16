@@ -1,3 +1,4 @@
+import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome } from './api.generated';
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
@@ -216,12 +217,20 @@ export const previewImport = (body: ImportRequest) =>
 const collection = (domain: MediaDomain) => domain === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies';
 const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
 const invalid = <T>(): Promise<Result<T>> => Promise.resolve({ ok: false, error: 'ID must be a positive safe integer.' });
-export async function getUiSettings(): Promise<Result<UiSettings>> {
-  const result = await request<UiSettings>('/api/v1/config/ui', undefined, undefined, true, 2500);
+export const certificationCountries = {
+  au:'Australia',br:'Brazil',ca:'Canada',fr:'France',de:'Germany',in:'India',
+  ie:'Ireland',it:'Italy',nz:'New Zealand',ro:'Romania',es:'Spain',gb:'United Kingdom',us:'United States'
+} as const;
+function uiSettingsResult(result: Result<UiSettings>): Result<UiSettings> {
   if (!result.ok) return result;
   // Older servers and test fixtures may answer unknown GET routes with a placeholder.
   const library = result.data?.library;
-  if (!library || !Number.isSafeInteger(result.data.revision) || result.data.revision < 0 ||
+  const country = result.data?.certification_country;
+  const domains = result.data?.color_impaired_domains;
+  if (!library ||
+      (country !== undefined && (typeof country !== 'string' || !Object.hasOwn(certificationCountries, country))) ||
+      (domains !== undefined && (!Array.isArray(domains) || domains.length > 2 ||
+        new Set(domains).size !== domains.length || !domains.every(d => d === 'tv' || d === 'movies'))) || !Number.isSafeInteger(result.data.revision) || result.data.revision < 0 ||
       !['tv','movies'].includes(library.default_domain) ||
       ![library.tv,library.movies].every(view => view && [10,25,50,100].includes(view.limit) &&
         ['table','posters'].includes(view.layout) && ['title','year','added'].includes(view.sort) &&
@@ -231,7 +240,10 @@ export async function getUiSettings(): Promise<Result<UiSettings>> {
   }
   return result;
 }
-export const saveUiSettings = (input: UiSettings) => request<UiSettings>('/api/v1/config/ui', input, 'PUT', true);
+export const getUiSettings = () =>
+  request<UiSettings>('/api/v1/config/ui', undefined, undefined, true, 2500).then(uiSettingsResult);
+export const saveUiSettings = (input: UiSettings) =>
+  request<UiSettings>('/api/v1/config/ui', input, 'PUT', true).then(uiSettingsResult);
 export const canManageProcess = () => !!installedSession?.csrf;
 export const restartAvailable = () =>
   request<boolean>('/api/v1/system/restart/available', undefined, undefined, true);
@@ -1028,3 +1040,8 @@ export const logPath=(stream:DiagnosticLog)=>`/api/v1/system/logs/${stream}/${st
 export const readLog=(stream:DiagnosticLog)=>send<string>(logPath(stream),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
 export const clearDiagnostics=(stream:DiagnosticLog|'events',body:LogClear)=>
   request<void>(stream==='events'?'/api/v1/system/events':`/api/v1/system/logs/${stream}`,body,'DELETE',true);
+
+export function tvMetadataSource(id: number | null, update?: TvMetadataUpdate) {
+  const path = '/api/v1/tv/metadata-source' + (id === null ? '' : '/' + id);
+  return request<TvMetadataSource>(path, update, update ? 'PUT' : undefined, true);
+}
