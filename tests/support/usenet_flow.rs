@@ -45,6 +45,7 @@ struct Remote {
     pending_visibility: AtomicBool,
     next_id: AtomicU32,
     fail_original: AtomicBool,
+    mixed_history: AtomicBool,
     recent_release: AtomicBool,
 }
 fn caps() -> &'static str {
@@ -110,6 +111,7 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
             // Replacement fixtures receive a distinct release group and GUID.
             let expected=title(category == "tv");
             if s.fail_original.load(Ordering::SeqCst) && stem.ends_with(".ALT"){
+                let expected = if s.mixed_history.load(Ordering::SeqCst) { expected.replace("Harbor","Beacon") } else { expected.into() };
                 assert_eq!(stem,format!("{expected}.ALT"));
             }else{assert_eq!(stem,expected);}
             // The client "downloads" into its category folder, which the remote path mapping exposes locally.
@@ -139,6 +141,8 @@ async fn remote(
     match uri.path() {
         "/shows/en/101" => axum::Json(json!({"tvdbId":101,"title":"Harbor","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","runtime":45,"airDate":"2020-01-01","airDateUtc":"2020-01-01T00:00:00Z","absoluteEpisodeNumber":1}]})).into_response(),
         "/movie/201" => axum::Json(json!({"tmdbId":201,"title":"Harbor","year":2020,"runtime":100,"digitalRelease":"2020-01-01T00:00:00Z"})).into_response(),
+        "/shows/en/102" => axum::Json(json!({"tvdbId":102,"title":"Beacon","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":502,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","runtime":45,"airDate":"2020-01-01","airDateUtc":"2020-01-01T00:00:00Z","absoluteEpisodeNumber":1}]})).into_response(),
+        "/movie/202" => axum::Json(json!({"tmdbId":202,"title":"Beacon","year":2020,"runtime":100,"digitalRelease":"2020-01-01T00:00:00Z"})).into_response(),
         "/getnzb/1.nzb"|"/getnzb/2.nzb"=>{
             // Both domains must retain the indexer locator on fetch. The multipart
             // assertion below independently guards against forwarding it to DSM.
@@ -170,6 +174,7 @@ async fn remote(
                 let item=feed.split_once("<item>").unwrap().1.split_once("</item>").unwrap().0;
                 // Separate the alternative from WEB-DL so it remains an eligible quality.
                 let alt=item.replace(title,&format!("{title}.ALT")).replace("PRIVATE_RSS_GUID","PRIVATE_RSS_GUID-ALT").replace(".nzb?", "-alt.nzb?");
+                let alt = if s.mixed_history.load(Ordering::SeqCst) { alt.replace("Harbor","Beacon") } else { alt };
                 feed.replace("</channel>",&format!("<item>{alt}</item></channel>")).into_response()
             }else{feed.into_response()}
         }

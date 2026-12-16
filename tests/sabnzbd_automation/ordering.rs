@@ -313,3 +313,102 @@ async fn published_imports_survive_process_death_and_a_later_failed_snapshot() {
     assert_eq!(state.adds.lock().unwrap().len(), 2);
     verify_bytes();
 }
+
+#[tokio::test]
+async fn one_refresh_records_failures_before_admitting_completions_in_both_domains() {
+    let (app, driver) = submitted(true).await;
+    // Advance only the peer. The worker has not observed either history yet.
+    let finish = |media: &str| {
+        let query = HashMap::from([
+            ("mode".into(), "queue".into()),
+            ("apikey".into(), KEY.into()),
+            ("cat".into(), media.into()),
+        ]);
+        assert_eq!(sabnzbd(&app.state, &query).status(), 200);
+    };
+    for media in ["tv", "movies"] {
+        finish(media);
+    }
+    // Each original still owns its target until the worker observes its failure.
+    let tv = app._scratch.0.join("beacon-tv");
+    let movie = app._scratch.0.join("beacon-movie");
+    for (route, input) in [
+        (
+            "/api/v1/tv/series/lookup",
+            json!({"tvdb_id":102,"path":tv,"settings":{"quality_profile_id":1,"series_type":"standard","use_scene_numbering":false,"monitored":true}}),
+        ),
+        (
+            "/api/v1/movies/lookup",
+            json!({"tmdb_id":202,"path":movie,"settings":{"quality_profile_id":2,"minimum_availability":"released","monitored":true}}),
+        ),
+    ] {
+        std::fs::create_dir(input["path"].as_str().unwrap()).unwrap();
+        let (status, body) = request(&app.base, "POST", route, input).await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(body["id"], 2);
+    }
+    app.state.mixed_history.store(true, Ordering::SeqCst);
+    for media in ["tv", "movies"] {
+        let (status, body) = enqueue(&app.base, target(&app.indexer, &app.sab, media)).await;
+        assert_eq!(status, 202, "{body}");
+    }
+    drain_to(
+        &app.db,
+        &driver,
+        "SELECT count(*) FROM rss_candidates WHERE status='observed' AND title LIKE '%.ALT'",
+    )
+    .await;
+    for media in ["tv", "movies"] {
+        finish(media);
+    }
+    {
+        let mut history = app.state.history.lock().unwrap();
+        assert_eq!(history.len(), 4);
+        // Reverse just one category so display order cannot determine processing order.
+        history.swap(1, 3);
+    }
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM download_failures").await,
+        0
+    );
+    // Guard the exact ordering inside the transaction, not only its final state.
+    app.db
+        .connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER require_prior_failure BEFORE INSERT ON download_processing
+         WHEN NOT EXISTS (SELECT 1 FROM download_failures f
+             JOIN rss_candidates missed ON missed.id=f.candidate_id
+             JOIN rss_candidates ready ON ready.id=NEW.candidate_id
+             WHERE missed.media_type=ready.media_type AND missed.client_id=ready.client_id)
+         BEGIN SELECT RAISE(ABORT,'completion preceded failure'); END;",
+        )
+        .await
+        .unwrap();
+    refresh(&app.base, &app.sab, &driver).await;
+    drain_to(
+        &app.db,
+        &driver,
+        "SELECT count(*) FROM download_processing WHERE status='imported'",
+    )
+    .await;
+    refresh(&app.base, &app.sab, &driver).await;
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM download_failures").await,
+        2
+    );
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        2
+    );
+    assert_eq!(app.state.adds.lock().unwrap().len(), 4);
+    for (i, root) in app.roots.iter().enumerate() {
+        let name = title(i == 0);
+        assert!(!root.join(format!("{name}.mkv")).exists());
+        let ready = [&tv, &movie][i].join(format!("{}.ALT.mkv", name.replace("Harbor", "Beacon")));
+        let bytes = std::fs::read(ready).unwrap();
+        assert_eq!(bytes.len(), FILE_BYTES);
+        assert!(bytes.iter().all(|b| *b == i as u8 + 1));
+    }
+}
