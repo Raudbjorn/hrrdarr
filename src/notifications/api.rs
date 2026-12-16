@@ -96,7 +96,7 @@ async fn run_test(d: &Dispatcher, rt: &Runtime) -> TestResult {
     }
 }
 
-async fn test_draft(
+pub(crate) async fn test_draft(
     State(d): State_,
     input: std::result::Result<Json<TestInput>, JsonRejection>,
 ) -> Result<Json<TestResult>> {
@@ -109,6 +109,17 @@ async fn test_draft(
                 .runtime(&c, &id.to_string())
                 .await?
                 .ok_or_else(ApiError::not_found)?;
+            if input
+                .draft
+                .revision
+                .is_some_and(|rev| rev != rt.notification.revision)
+            {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "notification_changed",
+                    "Notification changed",
+                ));
+            }
             if rt.notification.implementation != input.draft.implementation {
                 return Err(ApiError::invalid(
                     "The implementation of a notification cannot change",

@@ -17,11 +17,13 @@ mod catalog;
 mod config;
 mod decision;
 mod diagnostics;
+mod exclusions;
 mod formats;
 mod ids;
 mod library;
 mod mappings;
 mod preferences;
+mod providers;
 mod releases;
 mod system;
 
@@ -85,6 +87,11 @@ async fn boundary(request: Request, next: Next) -> Response {
         && !path.starts_with("/api/v3/log/file/")
         && path != "/api/v3/importlist/movie"
         && path != "/api/v3/config/naming/examples"
+        && !matches!(
+            path,
+            "/api/v3/importlistexclusion/paged" | "/api/v3/exclusions/paged"
+        )
+        && !providers::accepts_query(path)
         && request.uri().query().is_some_and(|q| !q.is_empty())
     {
         return Failure(StatusCode::BAD_REQUEST).into_response();
@@ -182,6 +189,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     }
     routes.extend(library::routes(domain));
     routes.extend(diagnostics::routes());
+    routes.extend(exclusions::routes(domain));
+    routes.extend(providers::routes(domain));
     routes.extend(config::routes(domain));
     routes.extend(activity::routes(domain));
     routes.extend(decision::routes());
@@ -194,6 +203,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
                 !activity::write_only(path)
                     && !library::write_only(path)
                     && !decision::write_only(path)
+                    && !providers::write_only(path)
+                    && !exclusions::write_only(path)
             })
             .map(|(path, _)| ("GET", *path))
             .chain(
@@ -203,6 +214,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             .chain(activity::WRITES)
             .chain(library::writes(domain))
             .chain(decision::WRITES)
+            .chain(providers::WRITES)
+            .chain(exclusions::writes(domain))
             .chain([
                 ("POST", "/api/v3/autotagging"),
                 ("PUT", "/api/v3/autotagging/{id}"),
@@ -227,6 +240,13 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     let mut app = Router::new()
         .route(RESTART, post(crate::lifecycle::restart))
         .route(SHUTDOWN, post(crate::lifecycle::shutdown));
+    // The literal movie endpoint must never bind to Sonarr's importlist/{id}.
+    if domain == MediaDomain::Tv {
+        app = app.route(
+            "/api/v3/importlist/movie",
+            axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+        );
+    }
     for (path, handler) in routes {
         app = app.route(path, handler);
     }

@@ -64,7 +64,7 @@ pub struct ConsumerOutcome {
 }
 
 #[derive(Debug)]
-struct Error(StatusCode, &'static str);
+pub(crate) struct Error(pub(crate) StatusCode, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -93,7 +93,7 @@ fn busy() -> Error {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Consumer {
+pub(crate) enum Consumer {
     Plex,
     MediaBrowser,
     KodiTv,
@@ -179,7 +179,7 @@ async fn catalog(
     tx.commit().await?;
     Ok(Json(ConsumerCatalog { consumers }))
 }
-async fn update(
+pub(crate) async fn update(
     State(db): State<Arc<Database>>,
     Extension(consumer): Extension<Consumer>,
     Path(key): Path<String>,

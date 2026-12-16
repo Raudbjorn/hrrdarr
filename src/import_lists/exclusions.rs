@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub const MAX_PAGE: u16 = 500;
 
-fn from_row(r: &libsql::Row) -> Result<Exclusion> {
+pub(crate) fn from_row(r: &libsql::Row) -> Result<Exclusion> {
     Ok(Exclusion {
         id: r.get(0)?,
         media_type: MediaDomain::parse(&r.get::<String>(1)?).map_err(|_| ApiError::not_found())?,
@@ -163,6 +163,14 @@ pub async fn delete(db: &Arc<Database>, id: i64) -> Result<()> {
 
 /// Removes several exclusions atomically; any unknown id fails the whole request.
 pub async fn delete_many(db: &Arc<Database>, ids: &[i64]) -> Result<usize> {
+    delete_scoped(db, ids, None).await
+}
+
+pub(crate) async fn delete_scoped(
+    db: &Arc<Database>,
+    ids: &[i64],
+    domain: Option<MediaDomain>,
+) -> Result<usize> {
     if ids.is_empty() || ids.len() > MAX_EXCLUSIONS_PER_REQUEST {
         return Err(ApiError::invalid("Provide 1 to 500 exclusion IDs"));
     }
@@ -178,7 +186,10 @@ pub async fn delete_many(db: &Arc<Database>, ids: &[i64]) -> Result<usize> {
         .await?;
     for id in &unique {
         if tx
-            .execute("DELETE FROM import_list_exclusions WHERE id=?", [*id])
+            .execute(
+                "DELETE FROM import_list_exclusions WHERE id=?1 AND (?2 IS NULL OR media_type=?2)",
+                params![*id, domain.map(domain_name)],
+            )
             .await?
             == 0
         {
@@ -187,4 +198,61 @@ pub async fn delete_many(db: &Arc<Database>, ids: &[i64]) -> Result<usize> {
     }
     tx.commit().await?;
     Ok(unique.len())
+}
+
+/// Narrow clients cannot represent every native ID. Check both identity
+/// assertions and generated IDs before committing a single or bulk operation.
+pub(crate) async fn save_scoped(
+    db: &Arc<Database>,
+    domain: MediaDomain,
+    id: Option<i64>,
+    inputs: Vec<ExclusionInput>,
+    max_id: i64,
+) -> Result<Vec<Exclusion>> {
+    if inputs.is_empty()
+        || inputs.len() > MAX_EXCLUSIONS_PER_REQUEST
+        || (id.is_some() && inputs.len() != 1)
+    {
+        return Err(ApiError::invalid("Invalid exclusion count"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for input in &inputs {
+        validate(input)?;
+        if input.media_type != domain
+            || input.external_id > max_id
+            || !seen.insert(input.external_id)
+        {
+            return Err(ApiError::invalid("Invalid or duplicate exclusion identity"));
+        }
+    }
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let mut saved = Vec::new();
+    for input in &inputs {
+        let item = if let Some(id) = id {
+            // A rename must never silently move a block to a different show or movie.
+            if tx.execute("UPDATE import_list_exclusions SET title=?,year=CASE WHEN media_type='tv' THEN year ELSE ? END WHERE id=? AND media_type=? AND external_id=?",params![input.title.clone(),input.year,id,domain_name(domain),input.external_id]).await?!=1 {
+                return Err(not_found());
+            }
+            find(&tx, domain_name(domain), input.external_id)
+                .await?
+                .ok_or_else(not_found)?
+        } else {
+            add_in(&tx, input).await?.0
+        };
+        if item.id > max_id
+            || item.title != input.title
+            || (domain == MediaDomain::Movies && item.year != input.year)
+        {
+            return Err(ApiError::conflict(
+                "exclusion_conflict",
+                "Exclusion conflicts with an existing entry or client limit",
+            ));
+        }
+        saved.push(item);
+    }
+    tx.commit().await?;
+    Ok(saved)
 }

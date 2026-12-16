@@ -259,7 +259,8 @@ async fn run() -> Result<(), ProcessFailure> {
     {
         eprintln!("event=diagnostics_startup_record_failed");
     }
-    let (app, refresh) = router_parts(state.clone());
+    let dispatcher = notification_dispatcher(&state)?;
+    let (app, refresh) = router_parts(state.clone(), dispatcher.clone());
     let listener = tokio::net::TcpListener::bind(host.bind_address())
         .await
         .map_err(|e| ProcessFailure::at("listener_bind", e))?;
@@ -295,7 +296,8 @@ async fn run() -> Result<(), ProcessFailure> {
         .layer(axum::Extension(control))
         .layer(axum::Extension(state.metadata.clone()))
         // Both V3 release mounts share the native provider client and operation limits.
-        .layer(axum::Extension(refresh.clone()));
+        .layer(axum::Extension(refresh.clone()))
+        .layer(axum::Extension(dispatcher));
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;
@@ -468,10 +470,33 @@ fn with_web_ui(
 
 #[cfg(test)]
 fn router(state: Arc<AppState>) -> Router {
-    router_parts(state).0
+    let dispatcher = notification_dispatcher(&state).unwrap_or_else(|_| panic!("test transport"));
+    router_parts(state, dispatcher).0
 }
 
-fn router_parts(state: Arc<AppState>) -> (Router, hrrdarr::providers::RefreshClient) {
+fn notification_dispatcher(
+    state: &AppState,
+) -> Result<Arc<hrrdarr::notifications::dispatcher::Dispatcher>, ProcessFailure> {
+    let transport = hrrdarr::notifications::transport::Transport::new().map_err(|_| {
+        ProcessFailure::at(
+            "notification_transport",
+            std::io::Error::other("HTTP transport initialization failed"),
+        )
+    })?;
+    Ok(Arc::new(
+        hrrdarr::notifications::dispatcher::Dispatcher::new_with_script_allowlist(
+            state.db.clone(),
+            state.provider_key.clone(),
+            transport,
+            state.script_allowlist.clone(),
+        ),
+    ))
+}
+
+fn router_parts(
+    state: Arc<AppState>,
+    dispatcher: Arc<hrrdarr::notifications::dispatcher::Dispatcher>,
+) -> (Router, hrrdarr::providers::RefreshClient) {
     let (providers, refresh) =
         hrrdarr::providers::router_with_refresh(state.db.clone(), state.provider_key.clone());
     let app = Router::new()
@@ -511,11 +536,7 @@ fn router_parts(state: Arc<AppState>) -> (Router, hrrdarr::providers::RefreshCli
         .merge(hrrdarr::remote_paths::router(state.db.clone()))
         .merge(hrrdarr::import::router(state.db.clone()))
         .merge(providers)
-        .merge(hrrdarr::notifications::router(
-            state.db.clone(),
-            state.provider_key.clone(),
-            state.script_allowlist.clone(),
-        ))
+        .merge(hrrdarr::notifications::api::router(dispatcher))
         .merge(hrrdarr::import_lists::router(
             state.db.clone(),
             state.provider_key.clone(),
