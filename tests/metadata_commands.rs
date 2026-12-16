@@ -1275,6 +1275,15 @@ async fn native_country_and_calendar_preferences_drive_certifications_and_surviv
     stop(peer).await;
 }
 
+// Keep a due backup or health sweep from consuming a worker turn under test.
+async fn defer_backup_and_health(db: &Database) {
+    db.connect().await.unwrap().execute_batch(
+        "UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
+         UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
+         UPDATE health_checks SET due_at=unixepoch()+86400 WHERE due_at IS NOT NULL;"
+    ).await.unwrap();
+}
+
 #[tokio::test]
 async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
     const SCHEDULES: &str = "/api/v1/metadata-refresh/schedules";
@@ -1288,14 +1297,6 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
             .unwrap()
             .clone()
     }
-    async fn isolate(db: &Database) {
-        db.connect().await.unwrap().execute_batch(
-            "UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
-             UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
-             UPDATE health_checks SET due_at=unixepoch()+86400 WHERE due_at IS NOT NULL;"
-        ).await.unwrap();
-    }
-
     let scratch = Scratch::new();
     let path = scratch.0.join("db");
     let state = Arc::new(Remote::default());
@@ -1314,7 +1315,7 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
     let driver = commands::start_driven_with_metadata(db.clone(), refresh, client.clone())
         .await
         .unwrap();
-    isolate(&db).await;
+    defer_backup_and_health(&db).await;
     let before = schedule(&base, "tv").await;
     let manual = enqueue(&base, &targets[0], "high").await;
     assert_eq!(schedule(&base, "tv").await, before);
@@ -1348,7 +1349,7 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
     let driver = commands::start_driven_with_metadata(db.clone(), refresh, client)
         .await
         .unwrap();
-    isolate(&db).await;
+    defer_backup_and_health(&db).await;
     assert_eq!(schedule(&base, "movies").await, active);
     // The next TV row has no TVDB identity. A later addition waits for the next pass.
     let c = db.connect().await.unwrap();
@@ -1441,3 +1442,6 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
     stop(server).await;
     stop(upstream).await;
 }
+
+#[path = "metadata_commands/scene.rs"]
+mod scene;

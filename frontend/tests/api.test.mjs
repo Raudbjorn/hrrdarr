@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { getUiSettings, saveUiSettings, selectedSeriesSeasons, saveSelectedSeasons } from '../src/lib/api.ts';
+import { getUiSettings, saveUiSettings, getSceneRefresh, updateSceneRefresh, selectedSeriesSeasons, saveSelectedSeasons } from '../src/lib/api.ts';
 import assert from 'node:assert/strict';
 import { listSearchCommands, getSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, getProcessingPolicy, saveProcessingPolicy, listDownloadProcessing, processDownloads, cancelDownloadProcessing, listQualityProfiles, getReleasePolicy, saveReleasePolicy, searchReleases, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand, loadSeries, loadEpisodes, previewImport, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, previewManualImport, getImport, executeImport, listProviders, getProviderSchema, getProvider, createProvider, updateProvider, deleteProvider, testProvider, listCommands, getCommand, createCommand, cancelCommand, deleteCommand, listRefreshSchedules, saveRefreshSchedule, deleteRefreshSchedule, getQueueSnapshot, listMetadataSchedules, cancelMetadataPass, listMetadataCommands, createMetadataCommand, getMetadataCommand, cancelMetadataCommand, deleteMetadataCommand, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from '../src/lib/api.ts';
 
@@ -657,4 +657,25 @@ test('UI settings accept older responses and reject malformed locale and Calenda
       assert.equal((await saveUiSettings(current)).ok, false);
     });
   }
+});
+
+test('scene refresh is scoped to a series and sends the last schedule revision', async () => {
+  const calls = [];
+  const input = {tvdb_id: 101, enabled: false, revision: '0d3a11d1-4aba-4dd7-913d-d4b50a9065b3'};
+  await withFetch(async (path, options) => {
+    calls.push([path, options.method, options.body && JSON.parse(options.body)]);
+    return json({series_id:7});
+  }, async () => {
+    assert.ok((await getSceneRefresh(7)).ok);
+    assert.ok((await updateSceneRefresh(7, input)).ok);
+    assert.equal((await getSceneRefresh(-1)).ok, false);
+    assert.equal((await updateSceneRefresh(7, {...input, tvdb_id:0})).ok, false);
+    // Disabled schedules also supply a revision, including the first enable.
+    assert.equal((await updateSceneRefresh(7, {...input, enabled:true, revision:null})).ok, false);
+    assert.equal((await updateSceneRefresh(7, {...input, revision:'not-a-uuid'})).ok, false);
+  });
+  assert.deepEqual(calls, [
+    ['/api/v1/tv/scene-refresh/7', undefined, undefined],
+    ['/api/v1/tv/scene-refresh/7', 'PUT', input],
+  ]);
 });

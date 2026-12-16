@@ -1907,6 +1907,44 @@ fn scan_members(
     }
     Ok(result)
 }
+fn scene_season_allows(
+    catalog: &[ScanMember],
+    season: i64,
+    numbering: &parser::DownloadedNumbering,
+    members: &[ScanMember],
+) -> super::Result<bool> {
+    let mut numbers = BTreeSet::new();
+    let mut duplicate = false;
+    let mut unverified = false;
+    for m in catalog.iter().filter(|m| m.scene_season == Some(season)) {
+        let number = m
+            .scene_episode
+            .filter(|n| *n > 0)
+            .ok_or(SearchError("scene_mapping_incomplete"))?;
+        duplicate |= !numbers.insert(number);
+        unverified |= m.unverified_scene;
+    }
+    if numbers.is_empty() {
+        return Err(SearchError("episode_match_missing"));
+    }
+    if duplicate {
+        return Err(SearchError("ambiguous_scene_number"));
+    }
+    if unverified {
+        return Err(SearchError("scene_mapping_unverified"));
+    }
+    // A file's ordinary-number fallback cannot authorize an unknown scene coordinate.
+    if let parser::DownloadedNumbering::Episodes {
+        season: s,
+        episodes,
+    } = numbering
+        && (*s != season || episodes.iter().any(|n| !numbers.contains(n)))
+    {
+        return Ok(false);
+    }
+    Ok(members.iter().all(|m| m.scene_season == Some(season)))
+}
+
 fn scan_runtime(members: &[ScanMember], series_runtime: Option<i64>) -> super::Result<Option<i64>> {
     let mut total = 0i64;
     for m in members {
@@ -2207,7 +2245,14 @@ async fn evaluate_scan_inner(
                 .or_else(|| folder.as_ref().and_then(|f| f.numbering.as_ref()))
                 .ok_or(SearchError("file_numbering_incomplete"))?;
             let members = scan_members(&catalog, numbering, facts.scene, series_type, false)?;
-            if let Some(numbering) = folder.as_ref().and_then(|f| f.numbering.as_ref()) {
+            let folder_numbering = folder.as_ref().and_then(|f| f.numbering.as_ref());
+            if facts.scene
+                && let Some(parser::DownloadedNumbering::Season { season }) = folder_numbering
+            {
+                if !scene_season_allows(&catalog, *season, numbering, &members)? {
+                    return Ok(scan_rejected("folder_target_mismatch"));
+                }
+            } else if let Some(numbering) = folder_numbering {
                 let allowed: BTreeSet<_> =
                     scan_members(&catalog, numbering, facts.scene, series_type, true)?
                         .into_iter()
@@ -3208,6 +3253,55 @@ mod scan_tests {
                 .unwrap()
                 .0,
             "episode_match_missing"
+        );
+    }
+    #[tokio::test]
+    async fn scene_season_folder_requires_complete_unique_verified_numbers() {
+        let (_s, _db, c) = fixture().await;
+        let tv = ScanAuthority::Local {
+            owner: ScanOwner::Tv { series_id: 1 },
+        };
+        c.execute_batch(
+            "UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;
+             UPDATE episodes SET scene_season_number=1,scene_episode_number=number+6;",
+        )
+        .await
+        .unwrap();
+        let file = ScanFileInput {
+            folder_name: Some("Harbor.S01.1080p.WEB-DL"),
+            ..input("Harbor.S01E07.1080p.WEB-DL.mkv")
+        };
+        // Ordinary 1x01 is mapped to scene 1x07. Falling back would claim the same ID.
+        let wrong = ScanFileInput {
+            folder_name: file.folder_name,
+            ..input("Harbor.S01E01.1080p.WEB-DL.mkv")
+        };
+        assert!(matches!(assess(&c, &tv, wrong).await,
+            ScanFileDecision::Rejected { reasons } if reasons == ["folder_target_mismatch"]));
+        eligible(assess(&c, &tv, file).await);
+        for (number, unverified, code) in [
+            (None, 0, "scene_mapping_incomplete"),
+            // Imported catalogs may contain zero. Only a scene season can be zero.
+            (Some(0), 0, "scene_mapping_incomplete"),
+            (Some(8), 0, "ambiguous_scene_number"),
+            (Some(9), 1, "scene_mapping_unverified"),
+        ] {
+            c.execute("UPDATE episodes SET scene_episode_number=?,unverified_scene_numbering=? WHERE id=3",
+                params![number, unverified]).await.unwrap();
+            assert_eq!(warm_scan_file(&c, &tv, file).await.err().unwrap().0, code);
+        }
+        c.execute_batch("UPDATE episodes SET scene_season_number=0,scene_episode_number=number+6,unverified_scene_numbering=0;")
+            .await.unwrap();
+        eligible(
+            assess(
+                &c,
+                &tv,
+                ScanFileInput {
+                    folder_name: Some("Harbor.S00.1080p.WEB-DL"),
+                    ..input("Harbor.S00E07.1080p.WEB-DL.mkv")
+                },
+            )
+            .await,
         );
     }
     #[tokio::test]

@@ -10,6 +10,19 @@ Each pass records the largest existing library ID and advances in ID order, admi
 
 `GET /api/v1/metadata-refresh/schedules` returns both schedules, including the current run ID, timing, last outcome and progress. Each V3 mount lists its own task. Use **Cancel library refresh** on a library detail page or `POST /api/v1/metadata-refresh/schedules/{run_id}/cancel`. A stale run ID returns 404. Cancellation preserves completed changes and any active refresh shared with a separate request.
 
+## TV scene numbers
+
+Under **Library settings** enable and save scene numbering for a series with a TVDB ID. Open **Metadata refresh → Scene mapping refresh** to opt into a separate schedule. Enabling it authorizes sending this series’ TVDB ID to TheXEM. Existing libraries and imported preferences start with the schedule off. Disabling the schedule, removing the preference or changing the TVDB identity stops future reads and clears the previous outcome. Saved scene numbers remain.
+
+The local worker checks each opted-in series independently. It makes a bounded HTTPS GET to `thexem.info/map/all` with `origin=tvdb` and the series ID in `id`. A new schedule is due immediately. Automatic work competes at low priority and the next read is due three hours after completion. A longer Retry-After can extend the delay to one day. Interrupted work is reported on recovery and waits one interval. The Sonarr V3 task list summarizes active schedules under `UpdateSceneMapping` using the earliest waiting time and most recent start and completion times.
+
+- `GET /api/v1/tv/scene-refresh/{series_id}` returns a `SceneRefreshSchedule`. Check `enabled` to see whether the series is scheduled. Every series has a revision UUID, even before the first enable. A disabled or running schedule has no predicted next time. Timestamps are Unix seconds. The last outcome and mapped count refer to the last finished attempt.
+- `PUT` takes a `SceneRefreshUpdate` with `tvdb_id`, `enabled` and the latest `revision`. Changing the schedule, scene numbering preference or TVDB identity replaces the revision. A stale request returns 409 even if the series has returned to its earlier settings. A missing or null revision returns 400. Reload the status before retrying an uncertain response.
+
+A response must contain exactly one TVDB season and episode pair for every local episode, with unique scene pairs and unique supplied scene absolutes. Season zero is allowed. The worker rejects episode zero, a conflicting known TVDB absolute, a missing previously stored scene absolute and unrecognized mapping variants. A source limit of 1 MiB and a library limit of 10,000 episodes apply. Every accepted row writes the scene season, episode, optional absolute and verified flag. No ordinary numbering, file associations, monitoring, titles or movie records change.
+
+The worker rechecks the opted-in identity and revision after the read. Publishing the entire series and recording the result share one transaction. Ambiguous or unresolved coordinates, invalid responses, service outages, throttling, interrupted work and storage failures preserve the last saved numbers. Inspect the result from the same panel or GET endpoint. This schedule covers numeric scene mappings only. Scene aliases, shared scene numbers and partial series mappings still need separate support.
+
 ## API
 
 All routes below start with `/api/v1/metadata-refresh/commands` and use the generated Rust DTOs.

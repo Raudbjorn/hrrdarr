@@ -1585,6 +1585,20 @@ async fn library_ui_fixture() {
     let (metadata_origin, _metadata) = serve(
         Router::new()
             .route("/fixture-metadata-mode", post(metadata_mode))
+            .route(
+                "/map/all",
+                get(|State(mode): State<Arc<AtomicU8>>| async move {
+                    let number = if mode.load(Ordering::SeqCst) == 1 {
+                        1
+                    } else {
+                        2
+                    };
+                    Json(json!({"result":"success","data":[
+                        {"tvdb":{"season":1,"episode":1},"scene":{"season":2,"episode":1}},
+                        {"tvdb":{"season":1,"episode":2},"scene":{"season":2,"episode":number}}
+                    ]}))
+                }),
+            )
             .route("/shows/en/{id}", get(tv_detail))
             .route("/movie/{id}", get(movie_detail))
             .route("/movie/collection/{id}", get(collection_detail))

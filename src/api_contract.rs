@@ -193,6 +193,8 @@ pub fn render() -> String {
         crate::history::HistoryQuery,
         crate::api::ApiPage<crate::history::HistoryEvent>,
         crate::commands::metadata::MetadataRefreshSchedule,
+        crate::commands::scene_refresh::SceneRefreshSchedule,
+        crate::commands::scene_refresh::SceneRefreshUpdate,
         crate::commands::metadata::MetadataCommandInput,
         crate::commands::metadata::MetadataCommandQuery,
         crate::api::ApiPage<crate::commands::metadata::MetadataCommand>,

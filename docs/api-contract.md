@@ -34,6 +34,8 @@ All paths below start with `/api/v1`. `{media}` is `tv` or `movies`; library `{b
 | GET `/commands/{id}` | none | `Command` |
 | POST `/commands/{id}/cancel` | none | `Command` |
 | DELETE `/commands/{id}` | none | empty (204; terminal history only) |
+| GET `/tv/scene-refresh/{series_id}` | none | `SceneRefreshSchedule` |
+| PUT `/tv/scene-refresh/{series_id}` | `SceneRefreshUpdate` | `SceneRefreshSchedule` |
 | POST `/metadata-refresh/commands` | `MetadataCommandInput` | `MetadataCommand` (202; active typed-target deduplication) |
 | GET `/metadata-refresh/commands` | `MetadataCommandQuery` | `ApiPage<MetadataCommand>` |
 | GET `/metadata-refresh/commands/{id}` | none | `MetadataCommand` |

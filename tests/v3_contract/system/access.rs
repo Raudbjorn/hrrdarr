@@ -189,6 +189,40 @@ async fn access(tv: bool) -> Result<(), Error> {
     let tasks = response(&client, &format!("{api}/system/task"), 200).await;
     // Each mount exposes exactly its own automatic library pass alongside the configured tasks.
     assert_eq!(tasks.as_array().unwrap().len(), 3);
+    // Only TV should expose this opt-in job, even when the databases are shared.
+    connection
+        .execute_batch(
+            "INSERT INTO series(id,tvdb_id,title,path) VALUES(771,12345,'Scene fixture','/scene');
+        INSERT INTO library_settings(media_type,series_id,use_scene_numbering) VALUES('tv',771,1);",
+        )
+        .await?;
+    // Disabled revisions remain durable without creating a scheduled task.
+    let disabled = response(&client, &format!("{api}/system/task"), 200).await;
+    assert_eq!(disabled, tasks);
+    connection
+        .execute_batch(
+            "INSERT OR REPLACE INTO scene_refresh_schedules(series_id,tvdb_id,revision,next_run_at)
+        VALUES(771,12345,'4ba34021-51dc-4b0b-88ad-938b28dcd718',10800);",
+        )
+        .await?;
+    let enabled = response(&client, &format!("{api}/system/task"), 200).await;
+    let scene = enabled
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["taskName"] == "UpdateSceneMapping");
+    if tv {
+        let scene = scene.unwrap();
+        assert_eq!(scene["interval"], 180);
+        assert_eq!(scene["nextExecution"], "1970-01-01T03:00:00Z");
+    } else {
+        assert!(scene.is_none());
+    }
+    connection
+        .execute_batch(
+            "DELETE FROM library_settings WHERE series_id=771; DELETE FROM series WHERE id=771;",
+        )
+        .await?;
     let refresh = tasks
         .as_array()
         .unwrap()

@@ -875,7 +875,7 @@ impl Upgrade {
         .unwrap_or_else(|_| panic!("worker did not settle {path}"))
     }
 
-    async fn offer(&self, domain: &str, title: &str, hash: &str, conflict: Option<&str>) -> String {
+    async fn rss_candidate(&self, domain: &str, title: &str, hash: &str) -> (Value, Value) {
         // Each item has its own GUID, including the duplicate-hash case: it must reach
         // submission identity checks, not merely disappear in feed deduplication.
         let guid = Uuid::new_v4();
@@ -908,6 +908,11 @@ impl Upgrade {
             candidate["source"]["client_id"], self.p.client,
             "{candidate}"
         );
+        (done, candidate.clone())
+    }
+
+    async fn offer(&self, domain: &str, title: &str, hash: &str, conflict: Option<&str>) -> String {
+        let (done, candidate) = self.rss_candidate(domain, title, hash).await;
         assert_eq!(
             candidate["target"],
             if domain == "tv" {
@@ -950,6 +955,110 @@ impl Upgrade {
             .await;
         assert_eq!(status, 200, "{stopped}");
         self.drive(&path, false).await
+    }
+}
+
+#[tokio::test]
+async fn scene_season_folders_preserve_receipt_and_shared_file_membership_after_reopen() {
+    let mut f = Upgrade::new().await;
+    let c = f.h.db.connect().await.unwrap();
+    // Both seasons have aired so the second refusal isolates the receipt membership limit.
+    c.execute_batch(
+        "UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;
+         INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(3,1,1,3,'Last',45);
+         UPDATE episodes SET scene_season_number=CASE id WHEN 1 THEN 6 ELSE 7 END,
+                             scene_episode_number=number+6,air_date_utc='2020-01-01 00:00:00';",
+    )
+    .await
+    .unwrap();
+    // The scene season has one member. The other scene season belongs to the same library season.
+    let title = "Harbor.S06.1080p.WEB-DL";
+    let hash = "a".repeat(40);
+    let candidate = f.offer("tv", title, &hash, None).await;
+    // A new member discovered after submission cannot enlarge the receipt.
+    c.execute(
+        "INSERT INTO episodes(id,series_id,season,number,title,runtime,scene_season_number,scene_episode_number)
+         VALUES(4,1,1,4,'New',45,6,10)", (),
+    ).await.unwrap();
+    drop(c);
+    let source = f.h.dir("tracked").join(title);
+    let intended = "Harbor.S06E07.1080p.WEB-DL.flv";
+    let late = "Harbor.S06E10.1080p.WEB-DL.flv";
+    let unrelated = "Harbor.S07E08.1080p.WEB-DL.flv";
+    write(&source.join(intended), &payload(1));
+    write(&source.join(late), &payload(4));
+    write(&source.join(unrelated), &payload(2));
+    let scan = f.scan("tv", &source, &hash, false).await;
+    assert_eq!(scan["receipt_id"], candidate, "{scan}");
+    assert_eq!(
+        scan["coverage"],
+        json!({"state":"complete","expected":1,"covered":1,"missing":0}),
+        "{scan}"
+    );
+    let id = Uuid::parse_str(scan["id"].as_str().unwrap()).unwrap();
+    let children = by_path(&f.h.children("tv", id, "?limit=100").await);
+    assert_eq!(
+        children[late]["reasons"],
+        json!(["release_target_mismatch"])
+    );
+    assert_eq!(
+        children[unrelated]["reasons"],
+        json!(["folder_target_mismatch"])
+    );
+
+    // Neither member can stand in for a multi-episode receipt.
+    let title = "Harbor.S07.1080p.WEB-DL";
+    let (done, rejected) = f.rss_candidate("tv", title, &"b".repeat(40)).await;
+    assert_eq!(done["rejected"], 1, "{done}");
+    assert_eq!(rejected["reasons"], json!(["unsupported_target"]));
+    assert_eq!(rejected["target"], Value::Null);
+    assert!(f.remote.lock().unwrap().adds.is_empty());
+
+    // A separate, untracked scan can import both explicitly named members of one shared file.
+    let source = f.h.dir("local").join(title);
+    let shared = "Harbor.S07E08-E09.1080p.WEB-DL.flv";
+    write(&source.join(shared), &payload(3));
+    let id = Uuid::new_v4();
+    assert_eq!(f.h.admit("tv", id, &source, "copy").await.0, 202);
+    let scan = f
+        .drive(&format!("/api/v1/tv/downloaded-scan-commands/{id}"), false)
+        .await;
+    assert_eq!(scan["counts"]["imported"], 1, "{scan}");
+    assert!(f.remote.lock().unwrap().adds.is_empty());
+    drop(f.driver);
+    f.h._server.0.abort();
+    let _ = (&mut f.h._server.0).await;
+    drop(f.h.db);
+    let db = Database::open_local(f.h.scratch.0.join("db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let mut rows = c.query("SELECT e.id,f.path FROM episodes e LEFT JOIN episode_files f ON e.episode_file_id=f.id ORDER BY e.id", ()).await.unwrap();
+    for (id, name, tag) in [(1, intended, 1), (2, shared, 3), (3, shared, 3)] {
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), id);
+        let path = f.h.scratch.0.join("lib/tv").join(name);
+        assert_eq!(row.get::<String>(1).unwrap(), path.to_str().unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), payload(tag));
+    }
+    let late = rows.next().await.unwrap().unwrap();
+    assert_eq!(late.get::<i64>(0).unwrap(), 4);
+    assert!(late.get::<Option<String>>(1).unwrap().is_none());
+    assert!(rows.next().await.unwrap().is_none());
+    for (table, count) in [
+        ("episode_files", 2),
+        ("movie_files", 0),
+        ("rss_candidate_episodes", 1),
+    ] {
+        let row = c
+            .query(&format!("SELECT count(*) FROM {table}"), ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), count, "{table}");
     }
 }
 
