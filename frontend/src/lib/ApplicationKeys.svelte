@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { listApplicationKeys, revokeApplicationKey, rotateApplicationKey } from './api';
   import type { ApplicationKeyIssued, ApplicationKeyStatus, KeyApplication } from './api.generated';
 
@@ -14,6 +14,25 @@
   let notice = $state('');
   let alive = true;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
+
+  let trigger: HTMLButtonElement | undefined;
+
+  function focusMessage(node: HTMLElement) {
+    void tick().then(() => {
+      // The triggering action disappears or becomes disabled. Respect anyone
+      // who has already moved to another control while awaiting the response.
+      if (!alive || !node.isConnected || (document.activeElement !== document.body && document.activeElement !== trigger)) return;
+      node.focus({ preventScroll: true });
+      node.scrollIntoView({ block: 'center' });
+    });
+  }
+
+  async function dismiss() {
+    pending = null;
+    hide();
+    await tick();
+    if (alive && document.activeElement === document.body) trigger?.focus();
+  }
 
   function hide() {
     clearTimeout(hideTimer);
@@ -50,7 +69,8 @@
     });
   }
 
-  function select(row: ApplicationKeyStatus, action: Change['action']) {
+  function select(button: HTMLButtonElement, row: ApplicationKeyStatus, action: Change['action']) {
+    trigger = button;
     notice = '';
     pending = { row, action };
   }
@@ -92,38 +112,38 @@
 <section aria-label="Application API keys" aria-busy={busy}>
   <h2>Application API keys</h2>
   <p>Send each key in the <code>X-Api-Key</code> header for its own API. Only a signed-in administrator can manage keys.</p>
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error}<p role="alert" tabindex="-1" use:focusMessage>{error}</p>{/if}
   {#if busy}<p role="status">{rows.length ? 'Applying key change…' : 'Loading key status…'}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
+  {#if notice}<p role="status" tabindex="-1" use:focusMessage>{notice}</p>{/if}
   {#each rows as row (row.application)}
     {@const label = labels[row.application]}
     <div class="key-row">
       <div><strong>{label}</strong><small>{row.configured ? 'Active' : 'No active key'} · revision {row.revision}</small></div>
       <div class="actions">
-        <button type="button" disabled={busy || !!pending || !!issued} onclick={() => select(row, row.configured ? 'rotation' : 'generation')}>
+        <button type="button" disabled={busy || !!pending || !!issued} onclick={event => select(event.currentTarget, row, row.configured ? 'rotation' : 'generation')}>
           {row.configured ? 'Rotate' : 'Generate'} {label} key
         </button>
         {#if row.configured}
-          <button type="button" disabled={busy || !!pending || !!issued} onclick={() => select(row, 'revocation')}>Revoke {label} key</button>
+          <button type="button" disabled={busy || !!pending || !!issued} onclick={event => select(event.currentTarget, row, 'revocation')}>Revoke {label} key</button>
         {/if}
       </div>
     </div>
   {/each}
   {#if pending}
     <div class="confirm">
-      <p>Confirm {labels[pending.row.application]} key {pending.action}?</p>
+      <p tabindex="-1" use:focusMessage>Confirm {labels[pending.row.application]} key {pending.action}?</p>
       {#if pending.row.configured}<p>The current key will stop working immediately for all clients using it.</p>{/if}
       {#if pending.action !== 'revocation'}<p>The new key will appear only once. Stay here until you have saved it.</p>{/if}
       <div class="actions">
         <button class="primary" type="button" onclick={confirm}>Confirm {pending.action}</button>
-        <button type="button" onclick={() => pending = null}>Cancel</button>
+        <button type="button" onclick={dismiss}>Cancel</button>
       </div>
     </div>
   {:else if issued}
     <div class="confirm">
-      <p role="status">Save this key now. It disappears in one minute or when you leave this page.</p>
+      <p role="status" tabindex="-1" use:focusMessage>Save this key now. It disappears in one minute or when you leave this page.</p>
       <label>New {labels[issued.application]} key<input readonly autocomplete="off" spellcheck={false} value={issued.key} onfocus={event => event.currentTarget.select()} /></label>
-      <button type="button" onclick={hide}>Hide key</button>
+      <button type="button" onclick={dismiss}>Hide key</button>
     </div>
   {:else}
     <button type="button" disabled={busy} onclick={load}>Reload key status</button>
