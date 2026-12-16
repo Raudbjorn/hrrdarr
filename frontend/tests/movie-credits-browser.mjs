@@ -43,17 +43,25 @@ async function until(read, accept, label) {
 async function ready(button) {await button.waitFor(); await until(() => button.isEnabled(), Boolean, 'Control remained disabled');}
 async function mode(value) {assert.equal((await page.request.post(`${metadata}/fixture-metadata-mode?mode=${value}`, {timeout: 10000})).status(), 204);}
 const credits = id => get(`/api/v1/movies/credits?movie_id=${id}&limit=500`);
-async function add(media, search, title, directory) {
+async function add(media, search, title, directory, availability = 'released') {
   await domain.getByRole('button', {name: media === 'tv' ? 'TV' : 'Movies', exact: true}).click();
   await page.getByRole('button', {name: media === 'tv' ? 'Add series' : 'Add movie', exact: true}).click();
   await page.getByLabel('Search catalogue', {exact: true}).fill(search);
   await page.getByRole('button', {name: 'Search', exact: true}).click();
   await page.getByRole('button', {name: new RegExp(`^${title} `)}).click();
   await page.getByLabel('Existing library directory', {exact: true}).fill(directory);
+  const minimum = page.getByRole('region', {name: 'Add movie', exact: true}).getByLabel('Minimum availability');
+  if (media === 'movies') {
+    // A second add must start from the normal default even after an explicit override.
+    assert.equal(await minimum.inputValue(), 'released');
+    if (availability !== 'released') await minimum.selectOption(availability);
+  } else assert.equal(await page.getByLabel('Minimum availability').count(), 0);
   await page.getByRole('button', {name: 'Add to library', exact: true}).click();
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
   const result = (await get(media === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies')).items.find(item => item.title === title);
-  assert.ok(result); return result;
+  assert.ok(result);
+  if (media === 'movies') assert.equal(result.settings.minimum_availability, availability);
+  return result;
 }
 async function choose(media, title) {
   await domain.getByRole('button', {name: media === 'tv' ? 'TV' : 'Movies', exact: true}).click();
@@ -82,7 +90,7 @@ async function actualRefresh(value, status = 'succeeded') {
 const librarySettings = value => Object.fromEntries(['id','tmdb_id','path','monitored','quality_profile_id','minimum_availability','tags'].map(key => [key, value[key]]));
 try {
   await mode(6); await page.goto(origin);
-  const first = await add('movies', 'Fixture', 'Fixture movie', join(scratch, 'movies'));
+  const first = await add('movies', 'Fixture', 'Fixture movie', join(scratch, 'movies'), 'in_cinemas');
   await titles.getByText('No alternative titles recorded.').waitFor();
   const initial = await credits(first.id); assert.equal(initial.total, 105); assert.equal(initial.items.length, 105);
   assert.equal(initial.items.filter(row => row.type === 'cast').length, 102); assert.equal(initial.items.filter(row => row.type === 'crew').length, 3);
