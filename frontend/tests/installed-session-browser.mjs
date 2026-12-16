@@ -213,7 +213,7 @@ async function check(origin, operation, application) {
     await button((recovering ? 'Generate ' : 'Rotate ') + name + ' key').waitFor();
   }
   if (firstRun) {
-    await checkInstalledRoutes(origin, clientKeys, inspect, (label) => { phase = label; });
+    await checkInstalledRoutes(origin, clientKeys, inspect, (label) => { phase = label; }, page);
   }
   phase = 'check native and prefixed application permissions';
   for (const name of apps) {
