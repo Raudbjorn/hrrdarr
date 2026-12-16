@@ -538,6 +538,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "scene_refresh",
         include_str!("../../migrations/0139_scene_refresh.sql"),
     ),
+    (
+        "retired_tag_ids",
+        include_str!("../../migrations/0140_retired_tag_ids.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
