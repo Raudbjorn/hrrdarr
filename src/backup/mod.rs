@@ -32,6 +32,7 @@ use std::{
 use tokio::sync::Semaphore;
 
 pub use engine::{BackupFailure, BackupLimits, Published, create_backup, publish_update};
+pub(crate) use restore::lock_for_reset;
 pub use restore::{RestoreOutcome, apply_pending_restore};
 
 pub const MANIFEST_FORMAT: u32 = 1;

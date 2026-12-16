@@ -2043,6 +2043,20 @@ async fn tv_numbering_corpus_keeps_scene_identity_pack_policy_and_movie_ownershi
     let ambiguous = decide("Lighthouse.S06E07", None, SearchContext::Rss).await;
     assert_eq!(ambiguous.reasons, ["ambiguous_scene_number"]);
     assert!(ambiguous.target.is_none());
+    // The same collision survives verification and cannot identify the members
+    // of a season pack just because its title omits individual episode numbers.
+    c.execute(
+        "UPDATE episodes SET unverified_scene_numbering=0 WHERE id=21",
+        (),
+    )
+    .await
+    .unwrap();
+    for context in [SearchContext::Rss, SearchContext::UserSearch] {
+        let pack = decide("Lighthouse.S06.Complete", None, context).await;
+        assert_eq!(pack.reasons, ["ambiguous_scene_number"], "{pack:?}");
+        assert_eq!(pack.disposition, Disposition::Reject);
+        assert!(pack.target.is_none());
+    }
     // A rejected coordinate is still a plausible identity. A TVDb ID can
     // distinguish the second series, but its title alone must not do so.
     c.execute_batch(

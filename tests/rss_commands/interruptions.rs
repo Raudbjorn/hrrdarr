@@ -1,0 +1,177 @@
+use super::*;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Stop {
+    #[default]
+    Never,
+    BeforeAdd,
+    AfterAdd,
+}
+
+impl Remote {
+    pub(super) async fn pause(&self, point: Stop) {
+        if *self.stop.lock().unwrap() == point {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn killed_worker_owns_preparation_and_reconciles_both_sides_of_add() {
+    for point in [Stop::AfterAdd, Stop::BeforeAdd] {
+        tokio::join!(interrupt("tv", point), interrupt("movies", point));
+    }
+}
+
+async fn interrupt(media: &str, point: Stop) {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-killed-rss-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let path = scratch.0.join("db");
+    let state = Arc::new(Remote::default());
+    // The first torrent fetch happens during preparation, before any client dispatch.
+    state.mode.store(4, Ordering::SeqCst);
+    state.torrent_barrier_limit.store(1, Ordering::SeqCst);
+    let (endpoint, _peer) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    *state.endpoint.lock().unwrap() = endpoint.clone();
+    let (indexer, client, original) = {
+        let db = Arc::new(Database::open_local(&path).await.unwrap());
+        seed(&db).await;
+        let (base, server, refresh) = app(db.clone()).await;
+        let (indexer, client) = providers(&base, &endpoint).await;
+        // Keep automatic polling out of the controlled submission and replay.
+        db.connect()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+86400",
+                (),
+            )
+            .await
+            .unwrap();
+        let original = enqueue(&base, target(&indexer, &client, media)).await;
+        server.stop().await;
+        drop(refresh);
+        assert_eq!(Arc::strong_count(&db), 1);
+        (indexer, client, original)
+    };
+    let kill = || async {
+        let _permit = SCENARIOS.acquire().await.unwrap();
+        let child = worker_interrupt::start(&path, &endpoint, false);
+        tokio::time::timeout(hang(15), state.started.notified())
+            .await
+            .expect("expected HTTP boundary");
+        worker_interrupt::kill_owner(child, &path).await;
+        state.release.notify_waiters();
+    };
+    kill().await;
+    assert!(state.adds.lock().unwrap().is_empty());
+    let id = {
+        let db = Database::open_local(&path).await.unwrap();
+        let c = db.connect().await.unwrap();
+        let row = c
+            .query(
+                "SELECT id,status,media_type,private_payload IS NOT NULL FROM rss_candidates",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<String>(1).unwrap(), "pending");
+        assert_eq!(row.get::<String>(2).unwrap(), media);
+        assert_eq!(row.get::<i64>(3).unwrap(), 1);
+        row.get::<String>(0).unwrap()
+    };
+    // The second owner must reuse the pending receipt. Kill it with durable dispatch
+    // intent either at the identity check or after the peer accepted the POST.
+    *state.stop.lock().unwrap() = point;
+    kill().await;
+    *state.stop.lock().unwrap() = Stop::Never;
+    let accepted = usize::from(point == Stop::AfterAdd);
+    assert_eq!(state.adds.lock().unwrap().len(), accepted);
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    let c = db.connect().await.unwrap();
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM rss_candidates
+                    WHERE status='submitting' AND submission_identity_json IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    let (base, _server, refresh) = app(db.clone()).await;
+    let driver = commands::start_driven(db.clone(), refresh).await.unwrap();
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM rss_candidates
+                    WHERE status='reconciling' AND private_payload IS NULL"
+        )
+        .await,
+        1
+    );
+    // Leave not_before and attempt counts to the worker. An absent remote
+    // takes two genuine 30-second backoffs before the final read.
+    tokio::time::timeout(hang(32), async {
+        while scalar(
+            &c,
+            "SELECT count(*) FROM rss_candidates WHERE status='needs_attention'",
+        )
+        .await
+            == 0
+        {
+            if !driver.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    })
+    .await
+    .expect("worker did not reconcile the interrupted submission");
+    let receipt = receipt_until(&base, "needs_attention").await;
+    assert_eq!(receipt["id"], id);
+    assert_eq!(receipt["command_id"], original["id"]);
+    assert_eq!(receipt["target"]["media_type"], media);
+    assert_eq!(receipt["source"]["client_id"], client["id"]);
+    assert_eq!(
+        receipt["error_code"],
+        if accepted == 1 {
+            "presence_unconfirmed"
+        } else {
+            "not_observed"
+        }
+    );
+    if accepted == 0 {
+        assert_eq!(receipt["attempts"], 3);
+    }
+    // The stored claim must prevent duplicate submissions even if the peer
+    // no longer lists the download during a later feed refresh.
+    state.items.lock().unwrap().clear();
+    let repeat = enqueue(&base, target(&indexer, &client, media)).await;
+    assert_ne!(repeat["id"], original["id"]);
+    for _ in 0..10 {
+        if !driver.step().await.unwrap() {
+            break;
+        }
+    }
+    let status = until(&base, &repeat["id"]).await;
+    assert_eq!(status["status"], "succeeded", "{status}");
+    assert_eq!(status["fetched"], 1);
+    assert_eq!(status["observed"], 0);
+    assert_eq!(
+        state.adds.lock().unwrap().len(),
+        accepted,
+        "an uncertain send cannot be replayed"
+    );
+    assert_eq!(scalar(&c, "SELECT count(*) FROM rss_hash_claims").await, 1);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM import_history").await, 0);
+}

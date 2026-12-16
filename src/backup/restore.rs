@@ -577,6 +577,20 @@ fn read_marker(path: &Path) -> io::Result<PendingRestore> {
     serde_json::from_slice(&bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "marker"))
 }
 
+/// Hold the same lock as staging and startup until the offline request commits.
+pub(crate) fn lock_for_reset(db_path: &Path) -> io::Result<ExclusiveFileLock> {
+    let paths = Paths::new(db_path)?;
+    let guard = paths.lock()?;
+    match fs::symlink_metadata(paths.pending()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(guard),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "resolve pending restore first",
+        )),
+    }
+}
+
 pub(crate) fn read_pending(db_path: &Path) -> Result<Option<PendingRestore>, Error> {
     let paths = Paths::new(db_path).map_err(|_| io_failure())?;
     let _process_lock = paths.lock().map_err(|_| io_failure())?;
