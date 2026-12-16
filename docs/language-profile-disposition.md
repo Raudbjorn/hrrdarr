@@ -1,6 +1,6 @@
 # Deprecated TV language-profile disposition
 
-The [December scope override](parity-ledger.md#december-scope-override) requires a Sonarr V3 compatibility facade, not an active native configuration entity. Keep plain language fields and lists for native matching. Do not add a persistent LanguageProfile table or native CRUD API.
+The [December scope override](parity-ledger.md#december-scope-override) requires a Sonarr V3 compatibility facade. Keep plain language fields and lists for native matching. Do not add a persistent LanguageProfile table or native CRUD API.
 
 ## Source evidence
 
@@ -17,8 +17,8 @@ These paths refer to the pinned reference tree retained locally under `.do-not-c
 
 Accepted native source at `adc86ba` already represents language as scoped values and evidence: `src/languages.rs`, `src/metadata.rs` (original_language), `src/custom_formats.rs:382` (language schema), and `src/custom_formats/matching.rs:318` (language/except-language/original-language matching). `frontend/src/lib/CustomFormatPanel.svelte` exposes native custom-format conditions, including Except language. Existing file language evidence is read in `src/custom_formats/matching.rs:589–620`. None depends on a LanguageProfile entity.
 
-The two controllers at Sonarr `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` still expose the fixed ID 1, English cutoff and compatibility writes. Test list, detail, schema, accepted create and update echoes, and inert deletion separately under `/sonarr/api/v3/languageprofile` (`api.043`). These do not configure native matching or Radarr quality-profile languages. Parser, custom-format, cutoff, provider, snapshot and lookup behavior remain separate requirements.
+The two controllers at Sonarr `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` still expose the fixed ID 1, English cutoff and compatibility writes. [The V3 adapter](../src/v3/config.rs) implements this contract under `/sonarr/api/v3/languageprofile` (`api.043`, `api.057`). The [loopback tests](../tests/v3_contract/system/access.rs) exercise list, detail and schema, accepted create and update echoes, and deletion followed by a fresh read. They also check that the Radarr mount has no such resource.
 
 ## Not claimed
 
-Source-based disposition, not a runtime test result. No new endpoint, schema, language semantics, dependencies or migration is introduced. No claim of complete language/CF parity, historical pre-migration profile conversion, V3 compatibility or a slice gate.
+These fixtures cover the supported resource shape. They leave third-party client compatibility and historical profile conversion open. No profile data is persisted, and the adapter leaves native matching, custom formats and movie profile languages unchanged.

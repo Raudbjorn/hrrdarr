@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 pub(super) mod alttitle;
 pub(super) mod browse;
+pub(super) mod command;
 pub(super) mod discovery;
 pub(super) mod removal;
 const MAX_SELECTORS: usize = 200;

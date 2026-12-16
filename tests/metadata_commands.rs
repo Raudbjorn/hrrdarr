@@ -90,6 +90,13 @@ async fn remote(
     if uri.path().ends_with("torrents/info") {
         return axum::Json(json!([])).into_response();
     }
+    // Health probes share the mock origin with metadata reads. An unhandled
+    // qBittorrent request must not signal the metadata arrival or block the
+    // worker before it claims the queued refresh after a database reopen.
+    let series = uri.path().starts_with("/shows/en/");
+    if !series && !uri.path().starts_with("/movie/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let mode = s.mode.load(Ordering::SeqCst);
     if mode == 6 {
         let gate = s
@@ -122,13 +129,11 @@ async fn remote(
     }
     let version = s.version.load(Ordering::SeqCst);
     let id = if mode == 3 { 999 } else { 101 };
-    if uri.path().starts_with("/shows/en/") {
+    if series {
         axum::Json(json!({"tvdbId":id,"title":format!("Series {version}"),"firstAired":"2020-01-01","status":"continuing","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":format!("Episode {version}"),"airDate":"2020-01-01"}]})).into_response()
-    } else if uri.path().starts_with("/movie/") {
+    } else {
         axum::Json(json!({"tmdbId":id,"title":format!("Movie {version}"),"year":2021}))
             .into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
     }
 }
 async fn serve(app: axum::Router) -> (String, JoinHandle<()>) {

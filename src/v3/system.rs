@@ -162,3 +162,121 @@ pub(super) async fn root(State(app): State<Application>, Path(raw): Path<String>
         .map_err(Failure)?;
     Ok(Json(root_item(rows.pop().ok_or_else(missing)?)?))
 }
+
+use axum::extract::RawQuery;
+
+// The wire arrays are unpaged. Fail explicitly if the native inventory
+// exceeds the existing per-response identity allocation bound.
+const MAX_SYSTEM_ROWS: usize = 1000;
+fn unavailable() -> Failure {
+    Failure(StatusCode::SERVICE_UNAVAILABLE)
+}
+fn instant(seconds: i64) -> Result<String> {
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .ok_or_else(unavailable)
+}
+
+pub(super) async fn backups(State(app): State<Application>, query: RawQuery) -> Result {
+    config::no_arguments(query)?;
+    let files = crate::backup::list_all(&app.db, MAX_SYSTEM_ROWS)
+        .await
+        .map_err(|_| unavailable())?;
+    // Backups cover the whole database. Never expose the host path, native
+    // handle, manifest or a link to the separate administrative download.
+    let keys = files
+        .iter()
+        .map(|f| ids::digest(&("system/backup", &f.id)))
+        .collect::<Result<Vec<_>>>()?;
+    let mapped = ids::resolve(&app, ids::Resource::Command, &keys).await?;
+    let mut items = vec![];
+    for (f, id) in files.into_iter().zip(mapped) {
+        items.push(json!({"id":id,"name":f.name,"type":f.backup_type.dir(),"size":f.size_bytes,"time":instant(f.created_at)?}));
+    }
+    Ok(Json(Value::Array(items)))
+}
+
+pub(super) async fn tasks(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    query: RawQuery,
+) -> Result {
+    config::no_arguments(query)?;
+    let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
+    let c = app.db.connect().await?;
+    // A scheduler admission timestamp is not a completion timestamp. Report
+    // only known next slots and real completion timestamps. List retries
+    // and in-flight runs do not have a guaranteed next execution time.
+    let schedules = "SELECT 'Backup' AS task,'global' AS identity,interval_days*86400 AS seconds,next_backup_at,
+           (SELECT started_at FROM backup_commands
+            WHERE backup_type='scheduled' AND completed_at IS NOT NULL AND started_at IS NOT NULL
+            ORDER BY completed_at DESC,id DESC LIMIT 1),
+           (SELECT max(completed_at) FROM backup_commands
+            WHERE backup_type='scheduled' AND started_at IS NOT NULL)
+        FROM backup_settings WHERE id=1 AND ?2
+        UNION ALL SELECT 'RssSync',id,interval_seconds,next_run_at,NULL,NULL FROM rss_schedules WHERE media_type=?1 AND enabled=1
+        UNION ALL SELECT 'RefreshMonitoredDownloads',provider_id,interval_seconds,next_run_at,NULL,NULL FROM download_refresh_schedules WHERE media_type=?1 AND enabled=1
+        UNION ALL SELECT 'CleanUpRecycleBin',media_type,?4,next_cleanup_at,NULL,NULL
+            FROM recycle_bin_settings WHERE media_type=?1 AND path IS NOT NULL AND cleanup_days>0 AND ?2
+        UNION ALL SELECT 'ImportListSync',l.id,l.interval_minutes*60,
+            CASE WHEN l.last_error IS NULL AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running'))
+                THEN l.last_sync_at+l.interval_minutes*60 END,NULL,l.last_sync_at
+            FROM import_lists l WHERE l.media_type=?1 AND l.enabled=1 AND coalesce(l.last_error,'')!=?5
+        ORDER BY 1,2 LIMIT ?3";
+    let mut rows = c
+        .query(
+            schedules,
+            libsql::params![
+                app.media(),
+                i64::from(app.db.permits_local_imports()),
+                MAX_SYSTEM_ROWS as i64 + 1,
+                crate::recycle_bin::CLEANUP_INTERVAL_SECONDS,
+                crate::import_lists::sync::INTERRUPTED,
+            ],
+        )
+        .await?;
+    let mut items = vec![];
+    let mut keys = vec![];
+    while let Some(r) = rows.next().await? {
+        if items.len() >= MAX_SYSTEM_ROWS {
+            return Err(unavailable());
+        }
+        let task: String = r.get(0)?;
+        let key: String = r.get(1)?;
+        keys.push(ids::digest(&("system/task", &task, key))?);
+        let label = match task.as_str() {
+            "Backup" => "Backup",
+            "RssSync" => "RSS Sync",
+            "CleanUpRecycleBin" => "Clean Up Recycle Bin",
+            "ImportListSync" => "Import List Sync",
+            "RefreshMonitoredDownloads" => "Refresh Monitored Downloads",
+            _ => return Err(unavailable()),
+        };
+        // V3 exposes integer minutes. Round sub-minute remainders up to
+        // avoid advertising a faster cadence than the native schedule.
+        let mut item =
+            json!({"name":label,"taskName":task,"interval":wire_id((r.get::<i64>(2)?+59)/60)?});
+        for (column, field) in [
+            (3, "nextExecution"),
+            (4, "lastStartTime"),
+            (5, "lastExecution"),
+        ] {
+            if let Some(at) = r.get::<Option<i64>>(column)? {
+                item[field] = json!(instant(at)?);
+            }
+        }
+        items.push(item);
+    }
+    drop(rows);
+    let mapped = ids::resolve(&app, ids::Resource::Command, &keys).await?;
+    for (item, id) in items.iter_mut().zip(mapped) {
+        item["id"] = json!(id);
+        if selected == Some(id) {
+            return Ok(Json(item.clone()));
+        }
+    }
+    if selected.is_some() {
+        return Err(missing());
+    }
+    Ok(Json(Value::Array(items)))
+}

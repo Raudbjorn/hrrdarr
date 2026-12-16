@@ -493,9 +493,20 @@ pub(crate) fn list(
     filter: Option<BackupType>,
     deadline: Instant,
 ) -> io::Result<Vec<BackupFile>> {
+    list_with_limit(folder, filter, deadline, MAX_LISTED)
+}
+
+/// Apply the caller's smaller bound during traversal so a V3 request never
+/// buffers a full native inventory before rejecting an oversized result.
+pub(super) fn list_with_limit(
+    folder: &Path,
+    filter: Option<BackupType>,
+    deadline: Instant,
+    limit: usize,
+) -> io::Result<Vec<BackupFile>> {
     let mut out = Vec::new();
     scan(folder, filter, deadline, |backup| {
-        if out.len() == MAX_LISTED {
+        if out.len() == limit.min(MAX_LISTED) {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 "inventory limit",

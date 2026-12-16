@@ -643,6 +643,16 @@ async fn folder(db: &Database) -> Result<std::path::PathBuf> {
     resolve_folder(&path, stored.folder.as_deref()).map_err(|_| io_error())
 }
 
+/// Unpaged compatibility inventory. Retain the native deadline, worker
+/// permits, configured location and archive eligibility checks.
+pub(crate) async fn list_all(db: &Database, limit: usize) -> Result<Vec<BackupFile>> {
+    bounded(async {
+        let folder = folder(db).await?;
+        inventory(move |deadline| engine::list_with_limit(&folder, None, deadline, limit)).await
+    })
+    .await
+}
+
 async fn list(
     State(state): State<ApiState>,
     q: std::result::Result<Query<BackupQuery>, axum::extract::rejection::QueryRejection>,

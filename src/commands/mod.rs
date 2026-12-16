@@ -386,7 +386,7 @@ async fn read_command(c: &Connection, id: Uuid) -> Result<Command> {
         .ok_or(Error(StatusCode::NOT_FOUND, "command_not_found"))?,
     )
 }
-async fn connection(db: &Database) -> Result<Connection> {
+pub(crate) async fn connection(db: &Database) -> Result<Connection> {
     if !db.permits_local_imports() {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,

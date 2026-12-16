@@ -121,6 +121,28 @@ fn row(r: libsql::Row) -> Result<MetadataCommand> {
         records_updated: r.get::<i64>(15)? as u16,
     })
 }
+pub(crate) async fn scoped_commands(c: &Connection, media: &str) -> Result<Vec<MetadataCommand>> {
+    let mut rows = c
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM metadata_refresh_commands
+                  WHERE media_type=? ORDER BY created_at DESC,id LIMIT ?"
+            ),
+            params![media, MAX_COMMANDS + 1],
+        )
+        .await?;
+    let mut items = vec![];
+    while let Some(r) = rows.next().await? {
+        if items.len() >= MAX_COMMANDS as usize {
+            return Err(Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "command_history_full",
+            ));
+        }
+        items.push(row(r)?);
+    }
+    Ok(items)
+}
 async fn read(c: &Connection, id: Uuid) -> Result<MetadataCommand> {
     row(c
         .query(
@@ -165,7 +187,7 @@ pub(super) fn router(db: Arc<Database>) -> Router {
 }
 /// Admits one metadata refresh of `target`, or returns the active refresh of the same target.
 /// Runs in the caller's transaction; shared with collection search-on-add admission.
-pub(super) async fn enqueue(
+pub(crate) async fn enqueue(
     tx: &Connection,
     target: MetadataRefreshTarget,
     priority: CommandPriority,
@@ -267,11 +289,13 @@ async fn cancel(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome=async {
-        tx.execute("UPDATE metadata_refresh_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','running','retry_wait')",params![now()?,id.to_string()]).await?;
-        bounded(read(&tx,id).await?)
-    }.await;
+    let outcome = cancel_in(&tx, id).await;
     finish(tx, outcome).await
+}
+
+pub(crate) async fn cancel_in(tx: &Connection, id: Uuid) -> Result<Json<MetadataCommand>> {
+    tx.execute("UPDATE metadata_refresh_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','running','retry_wait')",params![now()?,id.to_string()]).await?;
+    bounded(read(tx, id).await?)
 }
 async fn delete(
     State(db): State<Arc<Database>>,
