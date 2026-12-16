@@ -1675,12 +1675,15 @@ async fn preparation_blocks_after_three_storage_failures_without_creating_intent
     }
 }
 
-// The second runtime worker keeps the file-open notification live even when SQLite
-// synchronously waits for the fixture's writer transaction.
+// The test thread can release the writer even while SQLite blocks the runtime's I/O driver.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preparation_blocks_stale_policy_provider_and_mapping_before_link() {
-    use rustix::fs::inotify;
+    use rustix::{
+        event::{PollFd, PollFlags, poll},
+        fs::inotify,
+    };
+    const OPEN_TIMEOUT_MS: i32 = 4_000;
     for (change, expected) in [
         (
             "UPDATE download_processing_policies SET enabled=0,revision=revision+1 WHERE media_type='tv'",
@@ -1718,7 +1721,7 @@ async fn preparation_blocks_stale_policy_provider_and_mapping_before_link() {
         let watch =
             inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC).unwrap();
         inotify::add_watch(&watch, ctx.source.join(name), inotify::WatchFlags::OPEN).unwrap();
-        let watch = tokio::io::unix::AsyncFd::new(watch).unwrap();
+        let mut opened = [PollFd::new(&watch, PollFlags::IN)];
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await
@@ -1726,10 +1729,11 @@ async fn preparation_blocks_stale_policy_provider_and_mapping_before_link() {
         assert_eq!(tx.execute(change, ()).await.unwrap(), 1);
         ctx.state.mode.store(0, Ordering::SeqCst);
         ctx.state.release_details.notify_one();
-        let _opened = tokio::time::timeout(Duration::from_secs(4), watch.readable())
-            .await
-            .expect("worker did not open the mapped source")
-            .unwrap();
+        poll(&mut opened, OPEN_TIMEOUT_MS).unwrap();
+        assert!(
+            opened[0].revents().contains(PollFlags::IN),
+            "worker did not open the mapped source for {change}"
+        );
         tx.commit().await.unwrap();
 
         let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
