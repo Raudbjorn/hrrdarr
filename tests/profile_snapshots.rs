@@ -671,8 +671,22 @@ async fn deleted_custom_format_recreation_reserves_snapshot_identity_in_both_dom
             Application::Radarr
         };
         let media = if version == 233 { "tv" } else { "movies" };
-        let change = r#"ALTER TABLE CustomFormats ADD COLUMN Specifications TEXT;ALTER TABLE CustomFormats ADD COLUMN IncludeCustomFormatWhenRenaming INTEGER;INSERT INTO CustomFormats VALUES(9,'Keep identity','[{"type":"LanguageSpecification","body":{"name":"English","value":1,"exceptLanguage":false,"negate":false,"required":false}}]',0);UPDATE QualityProfiles SET FormatItems='[{"format":9,"score":0}]';"#;
-        let bytes = fixture(&s, version, change, None).await;
+        // Irish is the final concrete language in both catalogs, with different source IDs.
+        let irish = if version == 233 { 53 } else { 58 };
+        let specs = [("English", 1), ("Irish", irish)].map(|(name, value)| {
+            json!({"type":"LanguageSpecification","body":{"name":name,"value":value,"exceptLanguage":false,"negate":false,"required":false}})
+        });
+        let mut change = format!(
+            r#"ALTER TABLE CustomFormats ADD COLUMN Specifications TEXT;
+            ALTER TABLE CustomFormats ADD COLUMN IncludeCustomFormatWhenRenaming INTEGER;
+            INSERT INTO CustomFormats VALUES(9,'Keep identity','{}',0);
+            UPDATE QualityProfiles SET FormatItems='[{{"format":9,"score":0}}]';"#,
+            json!(specs)
+        );
+        if version == 242 {
+            change.push_str("UPDATE QualityProfiles SET Language=58;");
+        }
+        let bytes = fixture(&s, version, &change, None).await;
         let report = snapshots::import(&db, app, bytes.clone(), false)
             .await
             .unwrap();
@@ -690,6 +704,22 @@ async fn deleted_custom_format_recreation_reserves_snapshot_identity_in_both_dom
                 .unwrap(),
         )
         .unwrap();
+        assert_eq!(definition["specifications"][1]["condition"]["value"], irish);
+        if version == 242 {
+            let profile = profile_id(&c, &report.fingerprint).await;
+            let row = c
+                .query(
+                    "SELECT language_id FROM quality_profile_policies WHERE profile_id=?",
+                    [profile],
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), irish);
+        }
         definition.as_object_mut().unwrap().remove("id");
         definition.as_object_mut().unwrap().remove("media_type");
         assert_eq!(

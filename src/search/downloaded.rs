@@ -322,7 +322,7 @@ async fn evaluate_bound(
         &parsed,
         &evidence,
         original,
-        Some(&root),
+        Some((target, &root)),
         context,
         chrono::Utc::now().timestamp(),
         &mut result,
@@ -2726,6 +2726,71 @@ mod scan_tests {
             );
         }
     }
+    async fn filename_scores(c: &Connection, media: &str, profile: i64) {
+        for (id, pattern, score) in [
+            (1, "WEB-DL[.]mkv$", 60),
+            (2, "renamed[.]mkv$", 20),
+            (3, "current[.]mkv$", 50),
+        ] {
+            let specs = serde_json::json!([{"name":"Filename","required":false,"negate":false,"condition":{"kind":"release_title","pattern":pattern}}]);
+            c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES(?,?,?,0,?)",params![id,media,format!("Filename {id}"),specs.to_string()]).await.unwrap();
+            c.execute(
+                "INSERT INTO quality_profile_format_scores VALUES(?,?,?,?)",
+                params![profile, id, media, score],
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn tv_upgrade_checks_renamed_single_and_multi_episode_scores() {
+        let (_s, _db, c) = fixture().await;
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Tv { series_id: 1 },
+        };
+        c.execute_batch(
+            r#"INSERT INTO episode_files(id,series_id,path)VALUES(1,1,'/fictional/tv/current.mkv');
+            UPDATE episodes SET episode_file_id=1 WHERE id=1;
+            INSERT INTO file_metadata(media_type,episode_file_id,quality_id,revision_json)
+            VALUES('tv',1,3,'{"version":1,"real":0,"is_repack":false}');
+            UPDATE quality_profile_items SET allowed=1 WHERE profile_id=1;
+            UPDATE quality_profile_policies SET upgrade_allowed=1,min_format_score=0,min_upgrade_format_score=1 WHERE profile_id=1;
+            UPDATE quality_definitions SET min_size=0,max_size=NULL WHERE media_type='tv' AND quality_id=3;"#,
+        ).await.unwrap();
+        filename_scores(&c, "tv", 1).await;
+        let single = input("Harbor.S01E01.1080p.WEB-DL.mkv");
+        let multi = input("Harbor.S01E01-E03.1080p.WEB-DL.mkv");
+        for file in [single, multi] {
+            let before = eligible(assess(&c, &authority, file).await);
+            assert_eq!(before.quality.score, 60);
+            assert_eq!(before.quality.originals[0].score, 50);
+        }
+        let stale = warm_scan_file(&c, &authority, multi).await.unwrap();
+        c.execute_batch("UPDATE naming_settings SET revision=revision+1,rename_enabled=1,multi_episode_style=0,standard_episode_format='S{season:00}E{episode:00} renamed' WHERE domain='tv'").await.unwrap();
+        c.execute_batch("BEGIN").await.unwrap();
+        assert!(matches!(
+            evaluate_scan_file(&c, &authority, multi, None, &stale).await,
+            Err(SearchError("scan_preflight_changed"))
+        ));
+        c.execute_batch("ROLLBACK").await.unwrap();
+
+        // Sonarr's upgrade fixture distinguishes losing a previously higher score during rename.
+        for file in [single, multi] {
+            let warm = warm_scan_file(&c, &authority, file).await.unwrap();
+            assert_eq!(warm.rejected_quality.unwrap().score, 20);
+            assert!(
+                matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade_after_rename"])
+            );
+        }
+        let receipt =
+            evaluate_fresh_release(&c, &MediaTarget::Episode(1), single.basename, single.size)
+                .await
+                .unwrap();
+        assert!(receipt.accepted.is_none());
+        assert_eq!(receipt.reasons, ["not_custom_format_upgrade_after_rename"]);
+    }
+
     #[tokio::test]
     async fn scan_movie_upgrade_uses_rendered_score_and_explains_rename_loss() {
         let (_s, _db, c) = fixture().await;
@@ -2740,20 +2805,7 @@ mod scan_tests {
         )
         .await
         .unwrap();
-        for (id, pattern, score) in [
-            (1, "WEB-DL[.]mkv$", 60),
-            (2, "renamed[.]mkv$", 20),
-            (3, "current[.]mkv$", 50),
-        ] {
-            let specs = serde_json::json!([{"name":"Filename","required":false,"negate":false,"condition":{"kind":"release_title","pattern":pattern}}]);
-            c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES(?,'movies',?,0,?)",params![id,format!("Filename {id}"),specs.to_string()]).await.unwrap();
-            c.execute(
-                "INSERT INTO quality_profile_format_scores VALUES(2,?,'movies',?)",
-                params![id, score],
-            )
-            .await
-            .unwrap();
-        }
+        filename_scores(&c, "movies", 2).await;
         let before = eligible(assess(&c, &authority, file).await);
         assert_eq!(before.quality.score, 60);
         assert_eq!(before.quality.originals[0].score, 50);
@@ -3550,7 +3602,9 @@ mod scan_tests {
         let specs=serde_json::json!([{"name":"English","negate":false,"required":true,"condition":{"kind":"language","value":1,"except_language":false}}]).to_string();
         // A nonempty unique catalog forces real scoring and prevents another parallel
         // fixture from restoring the first entry into the process-wide cache.
-        c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)VALUES(1,'tv',?,0,?)",params![format!("Capacity {}",uuid::Uuid::new_v4()),specs]).await.unwrap();
+        let format_name = format!("Capacity {}", uuid::Uuid::new_v4());
+        c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)VALUES(1,'tv',?,1,?)",params![format_name.clone(),specs]).await.unwrap();
+        c.execute("UPDATE naming_settings SET revision=revision+1,rename_enabled=1,multi_episode_style=4,standard_episode_format='{episode:00} {Custom Formats}' WHERE domain='tv'",()).await.unwrap();
         c.execute_batch("BEGIN;
           WITH RECURSIVE n(i) AS(VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2049) INSERT INTO episode_files(id,series_id,path)SELECT i,1,'/fictional/tv/old-'||i||'.mkv' FROM n;
           WITH RECURSIVE n(i) AS(VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i<2049) INSERT INTO episodes(id,series_id,season,number,title,runtime,episode_file_id)SELECT i,1,1,i,'Episode '||i,45,i FROM n;
@@ -3587,6 +3641,25 @@ mod scan_tests {
             .0,
             "custom_format_state_changed"
         );
+        let language = original_language(&c, &crate::db::MediaTarget::Episode(1))
+            .await
+            .unwrap();
+        // The episode-set naming score is inserted before those originals, so it is gone too.
+        assert_eq!(
+            crate::custom_formats::score(
+                &formats,
+                MediaDomain::Tv,
+                prepared.evidence.clone(),
+                language,
+                vec![],
+                true
+            )
+            .await
+            .unwrap_err()
+            .0,
+            "custom_format_state_changed"
+        );
+        assert!(prepared.quality.naming_pin.is_some());
         c.execute_batch("BEGIN IMMEDIATE").await.unwrap();
         let current = eligible(
             evaluate_scan_file(&c, &authority, file, Some(&prepared.proof), &warm)
@@ -3595,6 +3668,21 @@ mod scan_tests {
         );
         assert_eq!(current.quality.originals.len(), 2049);
         assert_eq!(current.runtime_minutes, Some(2049 * 45));
+        let ids: Vec<i64> = current.members.iter().map(|m| m.episode_id).collect();
+        let mut naming_pin = current.quality.naming_pin.clone();
+        let destination = crate::naming::destination::resolve_episode_set_destination_pin(
+            &c,
+            &ids,
+            &current.root,
+            file.basename,
+            current.quality.quality_id,
+            &current.revision.effective,
+            &current.evidence,
+            &mut naming_pin,
+        )
+        .await
+        .unwrap();
+        assert!(destination.destination.contains("01-2049"));
         c.execute_batch("ROLLBACK").await.unwrap();
     }
 }

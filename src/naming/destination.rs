@@ -118,6 +118,7 @@ async fn matching_names(
     field: TemplateField,
     template: &str,
     evidence: &crate::custom_formats::Evidence,
+    remembered: &mut Option<crate::custom_formats::PinnedScore>,
 ) -> Result<Vec<String>, DestinationError> {
     let fail = |code: &'static str| {
         transient(code).map_or(
@@ -135,6 +136,7 @@ async fn matching_names(
         })
     })?;
     if !parsed.uses_custom_formats() {
+        *remembered = None;
         return Ok(Vec::new());
     }
     let media = match target {
@@ -147,16 +149,22 @@ async fn matching_names(
     let original = crate::search::downloaded::original_language(c, target)
         .await
         .map_err(|e| fail(e.0))?;
-    let score = crate::custom_formats::score(
+    if formats.is_empty() {
+        *remembered = None;
+        return Ok(Vec::new());
+    }
+    let (score, pin) = crate::custom_formats::score_with_pin(
         &formats,
         media,
         evidence.clone(),
         original,
         Vec::new(),
         !c.is_autocommit(),
+        remembered.as_ref(),
     )
     .await
     .map_err(|e| fail(e.0))?;
+    *remembered = Some(pin);
     let mut names = formats
         .into_iter()
         .filter(|f| f.definition.include_when_renaming && score.format_ids.contains(&f.id))
@@ -178,6 +186,31 @@ pub(crate) async fn resolve_owned_destination(
     edition: Option<&str>,
     evidence: &crate::custom_formats::Evidence,
 ) -> Result<String, DestinationError> {
+    let mut remembered = None;
+    resolve_owned_destination_pin(
+        c,
+        target,
+        root,
+        basename,
+        quality_id,
+        revision,
+        edition,
+        evidence,
+        &mut remembered,
+    )
+    .await
+}
+pub(crate) async fn resolve_owned_destination_pin(
+    c: &Connection,
+    target: &MediaTarget,
+    root: &str,
+    basename: &str,
+    quality_id: i64,
+    revision: &crate::media_files::FileRevision,
+    edition: Option<&str>,
+    evidence: &crate::custom_formats::Evidence,
+    remembered: &mut Option<crate::custom_formats::PinnedScore>,
+) -> Result<String, DestinationError> {
     let domain = match target {
         MediaTarget::Episode(_) => "tv",
         MediaTarget::Movie(_) => "movies",
@@ -192,6 +225,7 @@ pub(crate) async fn resolve_owned_destination(
         .await?
         .ok_or_else(|| internal("naming_settings_missing"))?;
     if settings.get::<i64>(0)? == 0 {
+        *remembered = None;
         return preserved(root, basename);
     }
     let replace_illegal_characters = settings.get::<i64>(1)? == 1;
@@ -230,9 +264,11 @@ pub(crate) async fn resolve_owned_destination(
                 ),
             };
             let Some(template) = template else {
+                *remembered = None;
                 return preserved(root, basename);
             };
-            let custom_formats = matching_names(c, target, field, &template, evidence).await?;
+            let custom_formats =
+                matching_names(c, target, field, &template, evidence, remembered).await?;
             let facts = EpisodeNamingFacts {
                 custom_formats,
                 series_title: row.get(0)?,
@@ -269,6 +305,7 @@ pub(crate) async fn resolve_owned_destination(
         }
         MediaTarget::Movie(id) => {
             let Some(template) = settings.get::<Option<String>>(7)? else {
+                *remembered = None;
                 return preserved(root, basename);
             };
             let row = c
@@ -280,9 +317,15 @@ pub(crate) async fn resolve_owned_destination(
                 .next()
                 .await?
                 .ok_or_else(|| internal("target_missing"))?;
-            let custom_formats =
-                matching_names(c, target, TemplateField::StandardMovie, &template, evidence)
-                    .await?;
+            let custom_formats = matching_names(
+                c,
+                target,
+                TemplateField::StandardMovie,
+                &template,
+                evidence,
+                remembered,
+            )
+            .await?;
             let facts = MovieNamingFacts {
                 custom_formats,
                 movie_title: row.get(0)?,
@@ -314,6 +357,7 @@ pub(crate) struct EpisodeSetDestination {
         reason = "captured for the producer's prepare-time comparison; tests assert it"
     )]
     pub naming_revision: i64,
+    pub naming_pin: Option<crate::custom_formats::PinnedScore>,
 }
 fn scan_failure(field: TemplateField, class: &'static str) -> DestinationError {
     DestinationError::Render(RenderFailure {
@@ -364,11 +408,81 @@ pub(crate) async fn resolve_episode_set_destination(
     revision: &crate::media_files::FileRevision,
     evidence: &crate::custom_formats::Evidence,
 ) -> Result<EpisodeSetDestination, DestinationError> {
-    use render::{EpisodeMemberNamingFacts, EpisodeSetNamingFacts, MultiEpisodeStyle};
-    let fail = |class| scan_failure(TemplateField::StandardEpisode, class);
+    let mut remembered = None;
+    resolve_episode_set_destination_pin(
+        c,
+        episode_ids,
+        root,
+        basename,
+        quality_id,
+        revision,
+        evidence,
+        &mut remembered,
+    )
+    .await
+}
+pub(crate) async fn resolve_episode_set_destination_pin(
+    c: &Connection,
+    episode_ids: &[i64],
+    root: &str,
+    basename: &str,
+    quality_id: i64,
+    revision: &crate::media_files::FileRevision,
+    evidence: &crate::custom_formats::Evidence,
+    remembered: &mut Option<crate::custom_formats::PinnedScore>,
+) -> Result<EpisodeSetDestination, DestinationError> {
     if c.is_autocommit() {
         return Err(internal("episode_set_requires_snapshot"));
     }
+    preview_episode_set_destination_pin(
+        c,
+        episode_ids,
+        root,
+        basename,
+        quality_id,
+        revision,
+        evidence,
+        remembered,
+    )
+    .await
+}
+
+/// Preflight can warm the filename score outside a transaction. Admission always
+/// re-renders the complete set from the transaction snapshot.
+pub(crate) async fn preview_episode_set_destination(
+    c: &Connection,
+    episode_ids: &[i64],
+    root: &str,
+    basename: &str,
+    quality_id: i64,
+    revision: &crate::media_files::FileRevision,
+    evidence: &crate::custom_formats::Evidence,
+) -> Result<EpisodeSetDestination, DestinationError> {
+    let mut remembered = None;
+    preview_episode_set_destination_pin(
+        c,
+        episode_ids,
+        root,
+        basename,
+        quality_id,
+        revision,
+        evidence,
+        &mut remembered,
+    )
+    .await
+}
+pub(crate) async fn preview_episode_set_destination_pin(
+    c: &Connection,
+    episode_ids: &[i64],
+    root: &str,
+    basename: &str,
+    quality_id: i64,
+    revision: &crate::media_files::FileRevision,
+    evidence: &crate::custom_formats::Evidence,
+    remembered: &mut Option<crate::custom_formats::PinnedScore>,
+) -> Result<EpisodeSetDestination, DestinationError> {
+    use render::{EpisodeMemberNamingFacts, EpisodeSetNamingFacts, MultiEpisodeStyle};
+    let fail = |class| scan_failure(TemplateField::StandardEpisode, class);
     validated_basename(root, basename)?;
     if episode_ids.is_empty()
         || episode_ids.len() > render::MAX_EPISODE_MEMBERS
@@ -435,9 +549,11 @@ pub(crate) async fn resolve_episode_set_destination(
     };
     let template: Option<String> = settings.get(column)?;
     if settings.get::<i64>(1)? == 0 || template.is_none() {
+        *remembered = None;
         return Ok(EpisodeSetDestination {
             destination: preserved(root, basename)?,
             naming_revision,
+            naming_pin: None,
         });
     }
     let template = template.unwrap();
@@ -463,6 +579,7 @@ pub(crate) async fn resolve_episode_set_destination(
         field,
         &template,
         evidence,
+        remembered,
     )
     .await?;
     let facts = EpisodeSetNamingFacts {
@@ -485,6 +602,7 @@ pub(crate) async fn resolve_episode_set_destination(
     Ok(EpisodeSetDestination {
         destination: preserved(root, &filename)?,
         naming_revision,
+        naming_pin: remembered.clone(),
     })
 }
 

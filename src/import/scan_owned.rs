@@ -705,12 +705,13 @@ async fn destination_for(
     basename: &str,
 ) -> Result<Option<String>> {
     use crate::naming::destination::{
-        DestinationError, resolve_episode_set_destination, resolve_owned_destination,
+        DestinationError, resolve_episode_set_destination_pin, resolve_owned_destination_pin,
     };
+    let mut naming_pin = e.quality.naming_pin.clone();
     let resolved = match &e.target {
         ReleaseTarget::Tv { .. } => {
             let ids: Vec<i64> = e.members.iter().map(|m| m.episode_id).collect();
-            resolve_episode_set_destination(
+            resolve_episode_set_destination_pin(
                 c,
                 &ids,
                 &e.root,
@@ -718,12 +719,13 @@ async fn destination_for(
                 e.quality.quality_id,
                 &e.revision.effective,
                 &e.evidence,
+                &mut naming_pin,
             )
             .await
             .map(|d| d.destination)
         }
         ReleaseTarget::Movies { movie_id } => {
-            resolve_owned_destination(
+            resolve_owned_destination_pin(
                 c,
                 &MediaTarget::Movie(*movie_id),
                 &e.root,
@@ -732,6 +734,7 @@ async fn destination_for(
                 &e.revision.effective,
                 e.evidence.edition.as_deref(),
                 &e.evidence,
+                &mut naming_pin,
             )
             .await
         }
