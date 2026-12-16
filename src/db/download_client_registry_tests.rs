@@ -151,7 +151,7 @@ async fn registry_upgrade58_preserves_provider_rows_rolls_back_and_enforces_prot
         rows(&c, "SELECT implementation,kind,protocol FROM provider_implementations ORDER BY implementation").await?,
         // Reasoning: the runner continues through 0062 (transmission) and 0068 (torrentrss), which append their rows; the
         // four 0059 rows are unchanged; 0090 additionally registers the nine tracker indexers. 0103 registers Vuze independently of Transmission. 0105 adds DSM NZB tasks as a separate client and 0107 adds RQBit. 0108 registers NZBVortex. 0109 adds Hadouken. 0112 adds the two independent watch-folder protocols.
-        [("aria2", "download_client", "torrent"), ("broadcasthenet", "indexer", "torrent"), ("deluge", "download_client", "torrent"), ("downloadstation", "download_client", "torrent"), ("fanzub", "indexer", "usenet"), ("filelist", "indexer", "torrent"), ("flood", "download_client", "torrent"), ("hadouken", "download_client", "torrent"), ("hdbits", "indexer", "torrent"), ("iptorrents", "indexer", "torrent"), ("newznab", "indexer", "usenet"), ("nyaa", "indexer", "torrent"), ("nzbget", "download_client", "usenet"), ("nzbvortex", "download_client", "usenet"), ("passthepopcorn", "indexer", "torrent"), ("qbittorrent", "download_client", "torrent"), ("rqbit", "download_client", "torrent"), ("rtorrent", "download_client", "torrent"), ("sabnzbd", "download_client", "usenet"), ("torrentblackhole", "download_client", "torrent"), ("torrentleech", "indexer", "torrent"), ("torrentpotato", "indexer", "torrent"), ("torrentrss", "indexer", "torrent"), ("torznab", "indexer", "torrent"), ("transmission", "download_client", "torrent"), ("usenetblackhole", "download_client", "usenet"), ("usenetdownloadstation", "download_client", "usenet"), ("utorrent", "download_client", "torrent"), ("vuze", "download_client", "torrent")]
+        [("aria2", "download_client", "torrent"), ("broadcasthenet", "indexer", "torrent"), ("deluge", "download_client", "torrent"), ("downloadstation", "download_client", "torrent"), ("fanzub", "indexer", "usenet"), ("filelist", "indexer", "torrent"), ("flood", "download_client", "torrent"), ("hadouken", "download_client", "torrent"), ("hdbits", "indexer", "torrent"), ("iptorrents", "indexer", "torrent"), ("newznab", "indexer", "usenet"), ("nyaa", "indexer", "torrent"), ("nzbget", "download_client", "usenet"), ("nzbvortex", "download_client", "usenet"), ("passthepopcorn", "indexer", "torrent"), ("qbittorrent", "download_client", "torrent"), ("rqbit", "download_client", "torrent"), ("rtorrent", "download_client", "torrent"), ("sabnzbd", "download_client", "usenet"), ("torrentblackhole", "download_client", "torrent"), ("torrentleech", "indexer", "torrent"), ("torrentpotato", "indexer", "torrent"), ("torrentrss", "indexer", "torrent"), ("torznab", "indexer", "torrent"), ("transmission", "download_client", "torrent"), ("tribler", "download_client", "torrent"), ("usenetblackhole", "download_client", "usenet"), ("usenetdownloadstation", "download_client", "usenet"), ("utorrent", "download_client", "torrent"), ("vuze", "download_client", "torrent")]
             .map(|(a, b, p)| vec![libsql::Value::Text(a.into()), libsql::Value::Text(b.into()), libsql::Value::Text(p.into())])
             .to_vec()
     );
@@ -173,9 +173,38 @@ async fn registry_upgrade58_preserves_provider_rows_rolls_back_and_enforces_prot
         .await
         .is_err()
     );
-    // Reasoning: 0062 registers transmission, so the unregistered-implementation probe now uses an
+    // Reasoning: 0114 registers Tribler, so the unregistered-implementation probe now uses an
     // implementation no migration registers (with an otherwise valid row).
-    assert!(c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab','tribler','X',1,1,1,1,'http://x/')", ()).await.is_err());
+    assert!(c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab','unregistered','X',1,1,1,1,'http://x/')", ()).await.is_err());
+
+    // 0114 reserves a single TV subdirectory with started, FIFO semantics.
+    let tribler = uuid::Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)
+         VALUES(?,'tribler','TV magnets',1,1,1,1,'http://localhost:20100/')",
+        [tribler.clone()],
+    ).await?;
+    let insert = "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state)
+                  VALUES(?,'tribler',?,'series',0,0,'started')";
+    assert!(
+        c.execute(insert, params![tribler.clone(), "movies"])
+            .await
+            .is_err()
+    );
+    c.execute(insert, params![tribler.clone(), "tv"]).await?;
+    for change in [
+        "category='..'",
+        "recent_priority=1",
+        "older_priority=1",
+        "initial_state='stopped'",
+        "media_type='movies'",
+    ] {
+        let sql = format!("UPDATE provider_scopes SET {change} WHERE provider_id=?");
+        assert!(
+            c.execute(&sql, [tribler.clone()]).await.is_err(),
+            "{change}"
+        );
+    }
 
     // SABnzbd scopes: category required, no qBittorrent-only columns, usenet priority range.
     let sab = sabnzbd(&c).await?;

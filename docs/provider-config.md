@@ -155,3 +155,22 @@ Torznab/Newznab RSS and search requests share durable, separate TV/movie backoff
 Successful searches clear their domain's history. Saved-provider Test bypasses the delay while preserving transport concurrency and request pacing; full success clears both configured domains. A failed scope-specific Test affects only that scope; a shared capability failure affects both. Draft tests and category discovery do not alter saved backoff. Saving a new provider revision resets its observations, and results captured with the old revision cannot restore or poison the new configuration. Backoff and its health deadlines survive restart; expiration allows a retry but preserves history until success or a configuration change. Existing System health UI displays recent and persistent failures separately.
 
 `torrentrss` (a generic RSS 2.0 torrent feed) is documented separately in [torrent-rss.md](torrent-rss.md): it is RSS-only, has no search flags or client binding, and keeps secrets in a sealed `feed` credential.
+
+### Tribler (TV magnets)
+
+Choose Tribler under download clients. Supply the daemon base URL (for example
+`http://localhost:20100`, without `/api`), an API key, and a lowercase TV
+category. Reserve that subfolder under the daemon's absolute POSIX default
+download directory for this library. Test reads settings and downloads without
+adding a torrent. Changing the default directory changes the scope and can make
+previously tracked downloads unavailable.
+
+The client starts magnet downloads with one anonymity hop and safe seeding.
+It verifies the returned v1 info hash and checks the destination again after
+submission. File details and removal require a matching hash in the configured
+subfolder. Removal forwards the explicit delete-data choice. Movie scopes,
+torrent files, URL fetching, alternate directories, queue priority changes,
+paused starts, pause/resume and snapshot mapping are unsupported. This is
+partial coverage from the December Sonarr reference at
+`5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`. The December Radarr reference at
+`6aaf5d3880c5a8bf090c00e437ac3b313c8f2425` has no Tribler client.

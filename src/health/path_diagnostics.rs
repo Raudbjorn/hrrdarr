@@ -659,6 +659,7 @@ pub(super) async fn evaluate(
                 | "downloadstation"
                 | "rqbit"
                 | "hadouken"
+                | "tribler"
                 | "torrentblackhole"
                 | "usenetblackhole"
                 | "usenetdownloadstation"

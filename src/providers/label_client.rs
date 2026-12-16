@@ -435,6 +435,13 @@ pub async fn prepare(
 ) -> Result<PreparedTorrent> {
     let domain = target_domain(&target)?;
     scope(settings, domain)?;
+    // The Tribler REST contract accepts magnets only. Reject unsupported input
+    // before fetching a release URL or journaling a potentially submitted add.
+    if matches!(settings, ProviderSettings::Tribler { .. })
+        && !matches!(&source, AddSource::Magnet(_))
+    {
+        return Err(QbitError::UnsupportedFeature);
+    }
     let (source, identities) = qbittorrent::resolve_source(operation, source).await?;
     let hash = identities
         .iter()
@@ -842,6 +849,14 @@ macro_rules! with_wire {
             }
             ProviderSettings::Hadouken { endpoint, .. } => {
                 let mut $wire = $crate::providers::hadouken::HadoukenWire::new(
+                    $operation,
+                    endpoint,
+                    $credentials,
+                )?;
+                $body
+            }
+            ProviderSettings::Tribler { endpoint, .. } => {
+                let mut $wire = $crate::providers::tribler::TriblerWire::new(
                     $operation,
                     endpoint,
                     $credentials,
