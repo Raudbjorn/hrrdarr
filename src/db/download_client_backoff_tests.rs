@@ -105,6 +105,14 @@ async fn backoff_upgrade50_rollback_reopen_preserves_authority() -> Result<(), E
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
     assert_eq!(version(&c).await?, crate::db::latest_schema_version());
+    // 0134 allocates one move identity per existing series and movie, including an empty cursor.
+    before[6].insert(
+        1,
+        vec![
+            libsql::Value::Text("library_move_incarnations".into()),
+            libsql::Value::Integer(0),
+        ],
+    );
     // 0124 rebuilds the empty V3 ID table. Require exactly its zero cursor in addition to every prior sequence.
     before[6].push(vec![
         libsql::Value::Text("v3_wire_ids".into()),

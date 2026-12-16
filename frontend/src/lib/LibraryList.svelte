@@ -7,8 +7,9 @@
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+  let {domain,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
+    onmove:(ids:number[])=>void;
     savedFilter:LibrarySavedFilter|null;onfilter:(value:LibrarySavedFilter|null)=>void;
     ontags:(ids:number[])=>void;
     onrefresh:(ids:number[])=>Promise<void>;refreshingTitles:boolean;
@@ -90,6 +91,8 @@
     {#if ids.length}
       <div class="actions" role="group" aria-label="Selected titles">
         <strong>{ids.length} selected</strong>
+        <button disabled={locked||loading||ids.length>20} onclick={()=>onmove(ids)}>Move selected folders</button>
+        {#if ids.length>20}<span>Select at most 20 titles for a folder move.</span>{/if}
         <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids);checked=[];preset='';}}>Refresh selected metadata</button>
         <button disabled={locked} onclick={()=>monitor({monitored:true})}>Monitor selected</button>
         <button disabled={locked} onclick={()=>monitor({monitored:false})}>Unmonitor selected</button>

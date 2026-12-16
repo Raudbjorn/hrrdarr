@@ -277,3 +277,15 @@ targets one series or movie. **Stop after current title** leaves already
 requested commands in place. An error stops the batch. Check the affected
 title's **Metadata refresh** panel before retrying, since a lost response
 can hide a successful submission. Confirmation counts submissions only.
+
+
+## Move folders and review receipts
+
+1. Choose **Move folder** in a series or movie detail view, or select up to 20 titles on a library page and choose **Move selected folders**.
+2. Select a writable destination root in the same library. The existing folder name is preserved unless **Use configured folder naming** is checked. To rename in place, choose the current root and enable naming.
+3. Choose **Preview move**. Review every source, destination, file count and size. A blocked folder prevents the entire batch from being queued. Resolve any path collision or conflicting work first.
+4. For cross-device copies, allow space at the destination and keep the displayed recovery path. After publication it holds the original. Check every path, tick the confirmation box and choose **Confirm folder move** within 15 minutes.
+
+**Folder moves and receipts** shows the active batch and recent receipts for the current library. The panel polls queued and moving folders while open. **Cancel queued folders** leaves in-progress and completed transfers alone. After a timeout, refresh the receipt using its existing ID. After reloading the page, select the batch under **Recent move receipts** and choose **Open receipt**.
+
+When a folder needs attention, compare the source, destination and recovery locations. Preserve all copies and staging data. Resolve the conflict or storage issue before choosing **Retry folders needing attention**. Each folder finishes independently. Completed folders refresh the corresponding library records and file lists. See the [native API](library-api.md#move-series-and-movie-folders) for storage requirements and limits.

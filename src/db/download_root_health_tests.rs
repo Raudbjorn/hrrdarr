@@ -178,6 +178,14 @@ async fn download_root_health_schema43_preserves_pending_observations_and_replay
     }
     drop(c);
     drop(raw);
+    // 0134 allocates one move identity per existing series and movie, including an empty cursor.
+    before[5].insert(
+        1,
+        vec![
+            libsql::Value::Text("library_move_incarnations".into()),
+            libsql::Value::Integer(2),
+        ],
+    );
     // 0124 rebuilds the empty V3 ID table. Require exactly its zero cursor in addition to every prior sequence.
     before[5].push(vec![
         libsql::Value::Text("v3_wire_ids".into()),

@@ -775,7 +775,11 @@ pub(crate) async fn folder_destination_in_use(
     Ok(c.query("SELECT 1 FROM (SELECT rtrim(path,'/') AS path FROM series WHERE id IS NOT ?2 UNION ALL SELECT rtrim(path,'/') AS path FROM movies WHERE id IS NOT ?3) WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1", libsql::params![path.trim_end_matches('/'), series_id, movie_id]).await?.next().await?.is_some())
 }
 
-async fn render_folder(c: &Connection, domain: MediaDomain, ids: &[i64]) -> Result<FolderComputed> {
+pub(crate) async fn render_folder(
+    c: &Connection,
+    domain: MediaDomain,
+    ids: &[i64],
+) -> Result<FolderComputed> {
     let (revision, format, replace, colon_text, custom) = {
         let d = if domain == MediaDomain::Tv {
             "tv"

@@ -895,6 +895,14 @@ export type Mode = "copy" | "move" | "hardlink";
 
 export type MonitorNewItems = "all" | "none";
 
+export type MoveBatch = { id: string, media_type: MediaDomain, items: Array<MoveItem>, };
+
+export type MoveConfirmation = { preview_id: string, confirm: boolean, };
+
+export type MoveItem = { owner_id: number, source: string, destination: string, recovery: string | null, file_count: number, bytes: number, phase: string, error_code: string | null, };
+
+export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, };
+
 export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
 export type MovieCollection = { id: number, tmdb_id: number | null, title: string, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, movie_count: number, library_movie_count: number, missing_movie_count: number,

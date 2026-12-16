@@ -1878,6 +1878,42 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "library_moves" => "DROP TRIGGER library_move_active_retained;
+                 DROP TRIGGER library_move_transition;
+                 DROP TRIGGER library_move_entries_immutable;
+                 DROP TRIGGER library_move_stage_immutable;
+                 DROP TRIGGER library_move_manual_import;
+                 DROP TRIGGER library_move_catalog_identity;
+                 DROP TRIGGER library_move_movie_identity;
+                 DROP TRIGGER library_move_series_identity;
+                 DROP TRIGGER library_move_root_update;
+                 DROP TRIGGER library_move_root_insert;
+                 DROP TRIGGER move_movie_removed;
+                 DROP TRIGGER move_movie_added;
+                 DROP TRIGGER move_series_removed;
+                 DROP TRIGGER move_series_added;
+                 DROP TRIGGER library_move_movie_files_delete;
+                 DROP TRIGGER library_move_movie_files_update;
+                 DROP TRIGGER library_move_movie_files_insert;
+                 DROP TRIGGER library_move_movies_delete;
+                 DROP TRIGGER library_move_movies_update;
+                 DROP TRIGGER library_move_movies_insert;
+                 DROP TRIGGER library_move_episode_files_delete;
+                 DROP TRIGGER library_move_episode_files_update;
+                 DROP TRIGGER library_move_episode_files_insert;
+                 DROP TRIGGER library_move_series_delete;
+                 DROP TRIGGER library_move_series_update;
+                 DROP TRIGGER library_move_series_insert;
+                 DROP TRIGGER library_move_rename;
+                 DROP TRIGGER library_move_rescan;
+                 DROP TRIGGER library_move_delete;
+                 DROP TRIGGER library_move_import;
+                 DROP TRIGGER library_move_root;
+                 DROP TRIGGER library_moves_immutable;
+                 DROP VIEW moving_paths;
+                 DROP VIEW moving_owners;
+                 DROP TABLE library_move_incarnations;
+                 DROP TABLE library_moves;",
             "administrator" => "DROP TABLE administrator;",
             "application_credentials" => "DROP TABLE application_credentials;",
             "v3_wire_ids" => "DROP TABLE v3_wire_ids;",
