@@ -361,6 +361,17 @@ pub(super) fn freebox_version(path: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+pub(super) fn client_path(key: &str) -> Option<(&'static str, &'static str)> {
+    match key {
+        "transmission" | "vuze" => Some(("urlBase", "/transmission")),
+        "rtorrent" => Some(("urlBase", "/RPC2")),
+        "utorrent" => Some(("urlBase", "/gui")),
+        // The native aria2 adapter speaks JSON-RPC.
+        "aria2" => Some(("rpcPath", "/jsonrpc")),
+        _ => None,
+    }
+}
+
 pub(super) fn fields(
     tv: bool,
     key: &str,
@@ -460,7 +471,8 @@ pub(super) fn fields(
                 "checkbox",
                 &settings["save_magnet_files"],
             );
-            f.push("readOnly", "Read only", "checkbox", &settings["read_only"]);
+            // Native read_only describes the folder probe, not a configurable client option.
+            f.push("readOnly", "Read only", "checkbox", &json!(false));
         }
     } else {
         f.push(
@@ -481,6 +493,22 @@ pub(super) fn fields(
                 "Use SSL",
                 "checkbox",
                 &json!(location.as_ref().map(|url| url.scheme() == "https")),
+            );
+        }
+        if let Some((name, default)) = client_path(key) {
+            // Project only public defaults. An omitted value preserves a private proxy path on edit.
+            let public = location
+                .as_ref()
+                .is_none_or(|url| url.path().trim_end_matches('/') == default);
+            f.push(
+                name,
+                if name == "rpcPath" {
+                    "RPC path"
+                } else {
+                    "URL base"
+                },
+                "textbox",
+                &json!(public.then_some(default)),
             );
         }
         if key == "freebox" {
@@ -717,6 +745,19 @@ async fn schema(app: &Application, kind: Kind) -> Result {
     Ok(Json(Value::Array(result)))
 }
 
+pub(super) async fn indexer_tags(
+    c: &libsql::Connection,
+    id: &str,
+    media: &str,
+) -> Result<Vec<i64>> {
+    let mut rows = c.query("SELECT tag_id FROM provider_scope_tags WHERE provider_id=? AND media_type=? ORDER BY tag_id LIMIT 65",params![id,media]).await?;
+    let mut tags = vec![];
+    while let Some(row) = rows.next().await? {
+        tags.push(row.get::<i64>(0)?);
+    }
+    Ok(tags)
+}
+
 pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<String>>) -> Result {
     let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
     let c = app.db.connect().await?;
@@ -787,12 +828,7 @@ pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<Str
                 binding = Some(keys.len());
                 keys.push(ids::digest(&client)?);
             }
-            let mut tags = vec![];
-            let mut assignments=tx.query("SELECT tag_id FROM provider_scope_tags WHERE provider_id=? AND media_type=? ORDER BY tag_id LIMIT 65",params![native_id,app.media()]).await?;
-            while let Some(tag) = assignments.next().await? {
-                tags.push(tag.get::<i64>(0)?);
-            }
-            tags
+            indexer_tags(&tx, &native_id, app.media()).await?
         } else {
             row["enable"] = json!(p.enabled);
             serde_json::from_value::<Vec<i64>>(scope["tags"].clone()).map_err(|_| unavailable())?

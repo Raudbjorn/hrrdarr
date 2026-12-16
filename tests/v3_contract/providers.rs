@@ -340,6 +340,124 @@ async fn check(tv: bool) -> Result<(), Error> {
     let probe_api = format!("{}{}", base, prefix.trim_end_matches('/'));
     reject_foreign_queries(&client, &probe_api, tv, &expected).await;
     probe_transports(&client, &base, &probe_api, tv).await;
+    let source_url = format!("{probe_api}/indexer");
+    let created = write(client.post(&source_url),json!({"implementation":"Newznab","name":"Tagged fixture","enableRss":true,"fields":[
+        {"name":"baseUrl","value":format!("{base}/owned-indexer")},{"name":"categories","value":[if tv{5000}else{2000}]},{"name":"apiKey","value":"fixture-value"}]}),201).await;
+    // Snapshot imports can supply tags that this adapter does not edit.
+    let tag = if tv { 11i64 } else { 12 };
+    conn.execute("INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) SELECT id,?,? FROM providers WHERE name='Tagged fixture'",libsql::params![if tv{"tv"}else{"movies"},tag]).await?;
+    let detail = format!("{source_url}/{}", created["id"]);
+    let mut source = response(&client, &detail, 200).await;
+    assert_eq!(source["tags"], json!([tag]));
+    test_success(&client, &source_url, tv, &source).await;
+    source["name"] = json!("Tagged rename");
+    assert_eq!(
+        write(client.put(&detail), source.clone(), 202).await,
+        source
+    );
+    source["tags"] = json!([]);
+    write(client.put(&detail), source, 409).await;
+    assert_eq!(response(&client, &detail, 200).await["tags"], json!([tag]));
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
+
+    let clients_url = format!("{probe_api}/downloadclient");
+    let templates = response(&client, &format!("{clients_url}/schema"), 200).await;
+    let template = |name: &str| {
+        templates
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["implementation"] == name)
+            .unwrap()
+    };
+    let incoming = sandbox.0.join("in");
+    let outgoing = sandbox.0.join("out");
+    // The native probe opens a private category directory under each configured parent.
+    use std::os::unix::fs::DirBuilderExt;
+    for root in [&incoming, &outgoing] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root.join("owned"))?;
+    }
+    assert_eq!(field(template("TorrentBlackhole"), "readOnly"), false);
+    let hole=write(client.post(&clients_url),json!({"implementation":"TorrentBlackhole","name":"Watched","enable":false,
+        "fields":[{"name":"torrentFolder","value":incoming},{"name":"watchFolder","value":outgoing},{"name":"saveMagnetFiles","value":false},{"name":"category","value":"owned"}]}),201).await;
+    assert_eq!(field(&hole, "readOnly"), false);
+    test_success(&client, &clients_url, tv, &hole).await;
+    let detail = format!("{clients_url}/{}", hole["id"]);
+    assert_eq!(write(client.put(&detail), hole.clone(), 202).await, hole);
+    let mut unsupported = hole.clone();
+    unsupported["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "readOnly")
+        .unwrap()["value"] = json!(true);
+    write(client.put(&detail), unsupported, 400).await;
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
+    let port = reqwest::Url::parse(&base)?.port().unwrap();
+    for (implementation, field_name, default) in [
+        ("Transmission", "urlBase", "/transmission"),
+        ("Vuze", "urlBase", "/transmission"),
+        ("Aria2", "rpcPath", "/jsonrpc"),
+        ("RTorrent", "urlBase", "/RPC2"),
+        ("UTorrent", "urlBase", "/gui"),
+    ] {
+        assert_eq!(field(template(implementation), field_name), default);
+        let category = if implementation == "Aria2" {
+            "category"
+        } else if tv {
+            "tvCategory"
+        } else {
+            "movieCategory"
+        };
+        for path in [None, Some("/custom-sentinel/rpc")] {
+            let mut draft = json!({"implementation":implementation,"name":"Path fixture","enable":false,
+                "fields":[{"name":"host","value":"127.0.0.1"},{"name":"port","value":port},{"name":category,"value":"owned"}]});
+            if let Some(path) = path {
+                draft["fields"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"name":field_name,"value":path}));
+            }
+            if implementation == "Transmission" && path.is_none() {
+                for invalid in ["/a/../b", "/bad?query", "//other/path"] {
+                    let mut rejected = draft.clone();
+                    rejected["fields"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":field_name,"value":invalid}));
+                    write(client.post(&clients_url), rejected, 400).await;
+                }
+            }
+            let saved = write(client.post(&clients_url), draft, 201).await;
+            assert!(!saved.to_string().contains("custom-sentinel"));
+            let detail = format!("{clients_url}/{}", saved["id"]);
+            assert_eq!(write(client.put(&detail), saved.clone(), 202).await, saved);
+            let mut redirected = saved;
+            redirected["fields"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["name"] == field_name)
+                .unwrap()["value"] = json!("/other");
+            write(client.put(&detail), redirected, 409).await;
+            let endpoint = conn
+                .query(
+                    "SELECT endpoint FROM providers WHERE name='Path fixture'",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .unwrap()
+                .get::<String>(0)?;
+            assert_eq!(endpoint, format!("{base}{}", path.unwrap_or(default)));
+            assert_eq!(client.delete(&detail).send().await?.status(), 200);
+        }
+    }
+
     assert_eq!(
         write(
             client.post(format!("{probe_api}/notification/testall")),
