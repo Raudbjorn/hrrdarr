@@ -178,6 +178,11 @@ async fn download_root_health_schema43_preserves_pending_observations_and_replay
     }
     drop(c);
     drop(raw);
+    // 0124 rebuilds the empty V3 ID table. Require exactly its zero cursor in addition to every prior sequence.
+    before[5].push(vec![
+        libsql::Value::Text("v3_wire_ids".into()),
+        libsql::Value::Integer(0),
+    ]);
     for _ in 0..2 {
         let db = Database::open_local(&path).await?;
         let c = db.connect().await?;

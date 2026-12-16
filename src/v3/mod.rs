@@ -14,6 +14,7 @@ use std::{sync::Arc, time::Duration};
 
 mod catalog;
 mod ids;
+mod library;
 mod preferences;
 mod system;
 
@@ -67,10 +68,11 @@ fn missing() -> Failure {
     Failure(StatusCode::NOT_FOUND)
 }
 
-// This route set has no query parameters. A client-supplied media selector
-// must never change the domain chosen by the authenticated mount.
+// Only the Radarr alias collection parses selectors. Each mount fixes the domain.
 async fn boundary(request: Request, next: Next) -> Response {
-    if request.uri().query().is_some_and(|q| !q.is_empty()) {
+    if request.uri().path() != "/api/v3/alttitle"
+        && request.uri().query().is_some_and(|q| !q.is_empty())
+    {
         return Failure(StatusCode::BAD_REQUEST).into_response();
     }
     match tokio::time::timeout(Duration::from_secs(8), next.run(request)).await {
@@ -80,7 +82,7 @@ async fn boundary(request: Request, next: Next) -> Response {
 }
 
 pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
-    let routes = [
+    let mut routes = vec![
         (
             "/api/v3/customfilter",
             get(preferences::filters).post(preferences::save_filter),
@@ -108,6 +110,10 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         ("/api/v3/qualitydefinition/{id}", get(catalog::quality)),
         ("/api/v3/qualitydefinition/limits", get(catalog::limits)),
     ];
+    if matches!(domain, MediaDomain::Movies) {
+        routes.push(("/api/v3/alttitle", get(library::alttitle::read)));
+        routes.push(("/api/v3/alttitle/{id}", get(library::alttitle::read)));
+    }
     let paths = Arc::new(
         routes
             .iter()
