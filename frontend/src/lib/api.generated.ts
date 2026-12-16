@@ -835,6 +835,8 @@ export type MediaInfoSubtitleStream = { language: string | null, format: string 
 
 export type MediaTarget = { "media_type": "episode", "id": number } | { "media_type": "movie", "id": number };
 
+export type MembershipRemoval = { delete_files: boolean, ids?: Array<number>, };
+
 export type MetadataCommand = { id: string, name: MetadataCommandName, target: MetadataRefreshTarget, external_id: number, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, records_updated: number, };
 
 export type MetadataCommandInput = { target: MetadataRefreshTarget, priority: CommandPriority, };

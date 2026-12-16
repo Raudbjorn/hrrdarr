@@ -175,10 +175,26 @@ Not claimed: full metadata refresh/search-on-add, bulk disk/library discovery,
 provider-derived rich catalog data/translations/alternative titles/tags, folder
 naming/rename previews, root-policy services, physical move/delete/list exclusions,
 availability/scoring policy, realtime events, browser flows or live services.
-Remaining lookup breadth/import/folder/editor deletion and movie alternatives/rename remain
+Remaining lookup breadth/import/folder operations and movie alternatives/rename remain
 required work, whether tracked in these rows or separately. This manual foundation
 does not complete either full controller or the combined slice 0/1 gates.
 
+
+## Remove library membership and keep files
+
+Send `DELETE` to `/api/v1/tv/series/{id}` or `/api/v1/movies/{id}` with
+`{"delete_files":false}`. The corresponding `/bulk` routes require
+`{"delete_files":false,"ids":[7,8]}` with 1 to 200 distinct positive IDs.
+A successful request returns 204. Missing or true deletion decisions are invalid.
+A missing membership returns 404. Active work, retained history, protected
+mappings or other dependent records can return 409 `library_in_use`.
+The entire batch rolls back when any membership cannot be removed.
+
+This operation removes membership, local settings, tag associations, episode and
+file records. Media files and movie catalog metadata remain intact. Normal
+membership notifications still apply. Removing a file association does not emit
+a physical file deletion event. No import exclusion is added, so a later list
+sync may add the same title again.
 
 ## Metadata lookup and selected add
 

@@ -1890,6 +1890,22 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "INSERT INTO v3_wire_ids SELECT id,media_type,resource,identity_hash
                  FROM expanded_wire_ids WHERE resource!='alttitle'; DROP TABLE expanded_wire_ids;"
             ),
+            "membership_removal" => {
+                // The previous schema used unguarded file-deletion notifications from 0083.
+                let source = include_str!("../migrations/0083_pr31_main_alignment.sql");
+                let start = source
+                    .find("CREATE TRIGGER notification_event_episode_file_delete")
+                    .unwrap();
+                let end = source
+                    .find("DROP TRIGGER IF EXISTS notification_event_upgrade_file_delete_rss")
+                    .unwrap();
+                previous_ownership = format!(
+                    "DROP TRIGGER notification_event_episode_file_delete;
+                     DROP TABLE membership_removal_guard; {}",
+                    &source[start..end]
+                );
+                &previous_ownership
+            }
             "custom_filters" => "DROP TABLE custom_filters;",
             // 0122 replaces the allowlist and seeds six rows. Restore the exact 0121 schema and policies.
             "metadata_consumer_formats" => concat!(

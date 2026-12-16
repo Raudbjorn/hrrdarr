@@ -4,6 +4,7 @@ mod filters;
 pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
 mod folder;
 pub mod refresh;
+mod removal;
 use crate::db::Database;
 use axum::{
     Json, Router,
@@ -16,6 +17,8 @@ use axum::{
     routing::{get, put},
 };
 use libsql::{Connection, Value, params};
+pub use removal::MembershipRemoval;
+pub(crate) use removal::remove_memberships;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,7 +28,7 @@ const MAX_IDS: usize = 200;
 const MAX_SEASONS: usize = 1000;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 #[derive(Debug)]
-struct Error(StatusCode, &'static str, &'static str);
+pub(crate) struct Error(pub(crate) StatusCode, &'static str, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -441,9 +444,12 @@ pub fn router(db: Arc<Database>) -> Router {
         )
         .route("/api/v1/tv/statistics", get(statistics))
         .route("/api/v1/tv/series", get(list).post(create))
-        .route("/api/v1/tv/series/bulk", put(bulk))
+        .route("/api/v1/tv/series/bulk", put(bulk).delete(removal::handle))
         .route("/api/v1/tv/series/editor", put(editor))
-        .route("/api/v1/tv/series/{id}", get(detail).put(update))
+        .route(
+            "/api/v1/tv/series/{id}",
+            get(detail).put(update).delete(removal::handle),
+        )
         .route(
             "/api/v1/tv/series/{id}/artwork/{filename}",
             get(covers::read),
@@ -464,13 +470,16 @@ pub fn router(db: Arc<Database>) -> Router {
         )
         .route("/api/v1/movies/statistics", get(statistics))
         .route("/api/v1/movies", get(list).post(create))
-        .route("/api/v1/movies/bulk", put(bulk))
+        .route("/api/v1/movies/bulk", put(bulk).delete(removal::handle))
         .route("/api/v1/movies/editor", put(editor))
         .route(
             "/api/v1/movies/{id}/alternative-titles",
             get(alternative_titles),
         )
-        .route("/api/v1/movies/{id}", get(detail).put(update))
+        .route(
+            "/api/v1/movies/{id}",
+            get(detail).put(update).delete(removal::handle),
+        )
         .route("/api/v1/movies/{id}/artwork/{filename}", get(covers::read))
         .with_state(Context {
             db,
