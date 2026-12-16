@@ -55,7 +55,7 @@ async fn definitions(app: &Application) -> Result<Vec<Definition>> {
         .await
         .map_err(|e| Failure(e.0))
 }
-fn definition(d: Definition) -> Result<Value> {
+pub(super) fn definition(d: Definition) -> Result<Value> {
     Ok(
         json!({"id":wire_id(d.id)?,"quality":d.quality,"title":d.title,"weight":d.weight,
         "minSize":d.min_size,"maxSize":d.max_size,"preferredSize":d.preferred_size}),
@@ -161,6 +161,228 @@ pub(super) async fn delete_tag(
     positive(&raw)?;
     let domain = axum::Extension(app.media().to_owned());
     crate::tags::delete(State(app.db), domain, Path(raw))
+        .await
+        .map_err(|e| Failure(e.0))?;
+    Ok(StatusCode::OK)
+}
+
+use crate::quality_profiles as profiles;
+use axum::extract::RawQuery;
+
+pub(super) fn no_parameters(RawQuery(raw): RawQuery) -> Result<()> {
+    if raw.is_some_and(|query| !query.is_empty()) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) async fn profile_schema(State(app): State<Application>, raw: RawQuery) -> Result {
+    no_parameters(raw)?;
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let projected = library::profile::project_profiles(&tx, &app, None, true).await?;
+    tx.commit().await?;
+    Ok(projected)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ProfileInput {
+    id: Option<i32>,
+    name: String,
+    items: Vec<Node>,
+    upgrade_allowed: bool,
+    cutoff: i32,
+    min_format_score: i32,
+    cutoff_format_score: i32,
+    min_upgrade_format_score: i32,
+    format_items: Vec<Score>,
+    language: Option<Identity>,
+}
+
+// Quality and language descriptions are display data. The native catalog
+// determines their meaning within the application selected by the mount.
+#[derive(serde::Deserialize)]
+struct Identity {
+    id: i32,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Node {
+    id: Option<i32>,
+    name: Option<String>,
+    allowed: bool,
+    quality: Option<Identity>,
+    #[serde(default)]
+    items: Vec<Node>,
+    min_size: Option<f64>,
+    max_size: Option<f64>,
+    preferred_size: Option<f64>,
+}
+impl Node {
+    fn leaf(self, tv: bool) -> Result<profiles::Leaf> {
+        if !self.items.is_empty()
+            || self.id.unwrap_or_default() != 0
+            || self.name.is_some()
+            || (!tv
+                && (self.min_size.is_some()
+                    || self.max_size.is_some()
+                    || self.preferred_size.is_some()))
+        {
+            return Err(invalid());
+        }
+        Ok(profiles::Leaf {
+            quality_id: i64::from(self.quality.ok_or_else(invalid)?.id),
+            allowed: self.allowed,
+            min_size: self.min_size,
+            max_size: self.max_size,
+            preferred_size: self.preferred_size,
+        })
+    }
+}
+#[derive(serde::Deserialize)]
+struct Score {
+    format: i32,
+    score: i32,
+}
+
+impl ProfileInput {
+    fn native(self, tv: bool) -> Result<profiles::ProfileInput> {
+        let mut items = Vec::new();
+        let mut groups = std::collections::BTreeMap::new();
+        let mut qualities = std::collections::BTreeSet::new();
+        for node in self.items {
+            if node.quality.is_some() {
+                let leaf = node.leaf(tv)?;
+                qualities.insert(leaf.quality_id);
+                items.push(profiles::Item::Quality(leaf));
+            } else {
+                let id = node.id.ok_or_else(invalid)?;
+                if id <= 0
+                    || groups.insert(id, items.len()).is_some()
+                    || node.min_size.is_some()
+                    || node.max_size.is_some()
+                    || node.preferred_size.is_some()
+                {
+                    return Err(invalid());
+                }
+                let children = node
+                    .items
+                    .into_iter()
+                    .map(|child| child.leaf(tv))
+                    .collect::<Result<Vec<_>>>()?;
+                qualities.extend(children.iter().map(|child| child.quality_id));
+                items.push(profiles::Item::Group {
+                    name: node.name.ok_or_else(invalid)?,
+                    allowed: node.allowed,
+                    items: children,
+                });
+            }
+        }
+        if groups.keys().any(|id| qualities.contains(&i64::from(*id))) {
+            return Err(invalid());
+        }
+        let cutoff = match groups.get(&self.cutoff) {
+            Some(&position) => profiles::Cutoff::Group { position },
+            None => profiles::Cutoff::Quality {
+                quality_id: self.cutoff.into(),
+            },
+        };
+        let policy = profiles::Policy {
+            cutoff,
+            upgrade_allowed: self.upgrade_allowed,
+            min_format_score: self.min_format_score,
+            cutoff_format_score: self.cutoff_format_score,
+            min_upgrade_format_score: self.min_upgrade_format_score,
+            language_id: self.language.map(|language| language.id),
+            format_items: self
+                .format_items
+                .into_iter()
+                .map(|item| crate::db::custom_formats::FormatScore {
+                    format_id: item.format.into(),
+                    score: item.score,
+                })
+                .collect(),
+        };
+        Ok(profiles::ProfileInput {
+            name: self.name,
+            items,
+            policy: Some(policy),
+        })
+    }
+}
+
+pub(super) async fn save_profile(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    raw: RawQuery,
+    body: Input<ProfileInput>,
+) -> Result<(StatusCode, Json<Value>)> {
+    no_parameters(raw)?;
+    let id = path.map(|Path(raw)| positive(&raw)).transpose()?;
+    let request = input(body)?;
+    if request.id.is_some_and(|value| value != id.unwrap_or(0)) {
+        return Err(invalid());
+    }
+    let c = app.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    // Resolve ownership before applying domain-specific size and language rules.
+    let old = match id {
+        Some(key) => Some(
+            profiles::fetch(&tx, app.media(), key.into())
+                .await
+                .map_err(|e| Failure(e.0))?,
+        ),
+        None => None,
+    };
+    let profile = request.native(app.is_tv())?;
+    if let Some(old) = old {
+        // The movie wire model cannot round-trip native per-profile size limits.
+        // A V3 replacement must not silently erase such a profile's hidden data.
+        if !app.is_tv() && tx.query("SELECT 1 FROM quality_profile_items WHERE profile_id=? AND (min_size IS NOT NULL OR max_size IS NOT NULL OR preferred_size IS NOT NULL) LIMIT 1",[old.id]).await?.next().await?.is_some(){
+            return Err(Failure(StatusCode::CONFLICT))
+        }
+        // Require the complete format list, so a stale client cannot silently
+        // reset a score added since its read.
+        if let Some(policy) = old.policy {
+            let supplied = profile.policy.as_ref().ok_or_else(invalid)?;
+            if policy.format_items.iter().any(|item| {
+                !supplied
+                    .format_items
+                    .iter()
+                    .any(|score| score.format_id == item.format_id)
+            }) {
+                return Err(Failure(StatusCode::CONFLICT));
+            }
+        }
+    }
+    let stored = profiles::persist_on_connection(&tx, app.media(), id.map(i64::from), profile)
+        .await
+        .map_err(|e| Failure(e.0))?;
+    let response =
+        library::profile::project_profiles(&tx, &app, Some(wire_id(stored.id)?), false).await?;
+    tx.commit().await?;
+    Ok((
+        if id.is_some() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::CREATED
+        },
+        response,
+    ))
+}
+
+pub(super) async fn delete_profile(
+    State(app): State<Application>,
+    Path(raw): Path<String>,
+    query: RawQuery,
+) -> Result<StatusCode> {
+    no_parameters(query)?;
+    positive(&raw)?;
+    let domain = axum::Extension(app.media().to_owned());
+    profiles::delete(State(app.db), domain, Path(raw))
         .await
         .map_err(|e| Failure(e.0))?;
     Ok(StatusCode::OK)

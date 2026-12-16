@@ -1,4 +1,5 @@
 //! Both applications deliberately share numeric source and media IDs.
+mod edits;
 mod receipts;
 use axum::Router;
 use hrrdarr::{

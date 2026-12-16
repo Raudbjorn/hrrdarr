@@ -117,9 +117,9 @@ impl CandidateOrigin {
 }
 
 #[derive(Clone)]
-struct Context {
-    db: Arc<Database>,
-    client: RefreshClient,
+pub(crate) struct Context {
+    pub(crate) db: Arc<Database>,
+    pub(crate) client: RefreshClient,
 }
 const COLUMNS: &str = "c.id,c.mode,c.media_type,c.requested_episode_id,c.requested_movie_id,c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,c.priority,c.status,c.attempts,c.next_attempt_at,c.created_at,c.started_at,c.completed_at,c.error_code,c.fetched,c.fetch_complete,(SELECT selected_candidate_id FROM search_results WHERE command_id=c.id AND selected_candidate_id IS NOT NULL),(SELECT r.status FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.error_code FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.decision_reasons_json FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),c.selection_kind,(SELECT r.client_id FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),coalesce((SELECT json_group_array(json_object('ordinal',a.ordinal,'selection_round',a.selection_round,'client_id',a.client_id,'client_revision',a.client_revision,'state',a.state,'error_code',a.error_code,'created_at',a.created_at,'updated_at',a.updated_at)) FROM (SELECT a.* FROM rss_client_attempts a JOIN search_results s ON s.selected_candidate_id=a.candidate_id WHERE s.command_id=c.id ORDER BY a.ordinal) a),'[]'),c.dispatch_completed_at";
 fn parse_mode(s: &str) -> Result<SearchMode> {
@@ -193,7 +193,7 @@ async fn read(c: &Connection, id: Uuid) -> Result<SearchCommand> {
         .ok_or(Error(StatusCode::NOT_FOUND, "search_command_not_found"))?,
     )
 }
-pub(super) async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
+pub(crate) async fn identity(c: &Connection, target: &MediaTarget) -> Result<String> {
     let value = match target {
         MediaTarget::Episode(id) => {
             let r=c.query("SELECT s.id,s.tvdb_id,s.title,e.season,e.number,l.series_type,l.use_scene_numbering FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(Error(StatusCode::CONFLICT,"target_changed"))?;
@@ -447,6 +447,14 @@ async fn create(
 ) -> Result<(StatusCode, Json<SearchCommand>)> {
     q.map_err(|_| bad())?;
     let input = input.map_err(|_| bad())?.0;
+    admit(s, input, None).await
+}
+
+pub(crate) async fn admit(
+    s: Context,
+    input: SearchCommandInput,
+    expected_identity: Option<&str>,
+) -> Result<(StatusCode, Json<SearchCommand>)> {
     let (media, episode, movie) = target_parts(&input.target);
     let id = episode.or(movie).ok_or_else(bad)?;
     if !(1..=MAX_REVISION).contains(&id) || !(1..=MAX_REVISION).contains(&input.indexer_revision) {
@@ -475,6 +483,9 @@ async fn create(
                 {
                     return Err(conflict());
                 }
+                if expected_identity.is_some() {
+                    check_identity(&tx, &existing).await?;
+                }
                 return bounded(existing);
             }
             Err(Error(StatusCode::NOT_FOUND, "search_command_not_found")) => (),
@@ -482,6 +493,10 @@ async fn create(
         }
         preflight(&tx, &s.client, source, input.mode).await?;
         let captured = identity(&tx, &input.target).await?;
+        // A refresh can land between computing the reuse key and acquiring the writer.
+        if expected_identity.is_some_and(|expected| expected != captured) {
+            return Err(Error(StatusCode::CONFLICT, "target_changed"));
+        }
         let timestamp = now()?;
         if command_capacity(&tx).await? >= MAX_COMMANDS {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
@@ -1366,7 +1381,7 @@ fn result_row(r: libsql::Row) -> Result<SearchResult> {
         selected_candidate_id: r.get::<Option<String>>(5)?.map(uuid).transpose()?,
     })
 }
-async fn results(
+pub(crate) async fn results(
     State(s): State<Context>,
     Path(id): Path<String>,
     q: std::result::Result<Query<CommandQuery>, QueryRejection>,
@@ -1388,7 +1403,7 @@ async fn results(
     let outcome=async{read(&tx,id).await?;let total=tx.query("SELECT count(*) FROM search_results WHERE command_id=?",[id.to_string()]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?;let mut rows=tx.query("SELECT id,command_id,metadata_json,decision_json,expires_at,selected_candidate_id FROM search_results WHERE command_id=? ORDER BY ordinal,id LIMIT ? OFFSET ?",params![id.to_string(),i64::from(q.limit),i64::from(q.offset)]).await?;let mut items=Vec::new();while let Some(r)=rows.next().await?{items.push(result_row(r)?)}bounded(ApiPage{items,total,limit:q.limit,offset:q.offset})}.await;
     finish(tx, outcome).await
 }
-async fn grab(
+pub(crate) async fn grab(
     State(s): State<Context>,
     Path(id): Path<String>,
     q: std::result::Result<Query<Empty>, QueryRejection>,

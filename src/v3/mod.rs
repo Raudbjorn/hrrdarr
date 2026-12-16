@@ -15,11 +15,14 @@ use std::{sync::Arc, time::Duration};
 mod activity;
 mod catalog;
 mod config;
+mod decision;
 mod diagnostics;
+mod formats;
 mod ids;
 mod library;
 mod mappings;
 mod preferences;
+mod releases;
 mod system;
 
 #[derive(Clone)]
@@ -77,6 +80,7 @@ async fn boundary(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if !library::accepts_query(path)
         && !activity::accepts_query(path)
+        && !decision::accepts_query(path)
         && path != "/api/v3/log"
         && !path.starts_with("/api/v3/log/file/")
         && path != "/api/v3/importlist/movie"
@@ -169,9 +173,6 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
                 .put(catalog::update_tag)
                 .delete(catalog::delete_tag),
         ),
-        ("/api/v3/qualitydefinition", get(catalog::qualities)),
-        ("/api/v3/qualitydefinition/{id}", get(catalog::quality)),
-        ("/api/v3/qualitydefinition/limits", get(catalog::limits)),
     ];
     if matches!(domain, MediaDomain::Movies) {
         routes.push((
@@ -183,12 +184,17 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     routes.extend(diagnostics::routes());
     routes.extend(config::routes(domain));
     routes.extend(activity::routes(domain));
+    routes.extend(decision::routes());
     const RESTART: &str = "/api/v3/system/restart";
     const SHUTDOWN: &str = "/api/v3/system/shutdown";
     let paths = Arc::new(
         routes
             .iter()
-            .filter(|(path, _)| !activity::write_only(path) && !library::write_only(path))
+            .filter(|(path, _)| {
+                !activity::write_only(path)
+                    && !library::write_only(path)
+                    && !decision::write_only(path)
+            })
             .map(|(path, _)| ("GET", *path))
             .chain(
                 matches!(domain, MediaDomain::Movies)
@@ -196,6 +202,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             )
             .chain(activity::WRITES)
             .chain(library::writes(domain))
+            .chain(decision::WRITES)
             .chain([
                 ("POST", "/api/v3/autotagging"),
                 ("PUT", "/api/v3/autotagging/{id}"),

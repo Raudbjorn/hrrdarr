@@ -155,7 +155,13 @@ pub(crate) async fn validate(media: MediaDomain, input: &Input) -> Result<String
     })?;
     Ok(json)
 }
-async fn save(db: &Database, media: MediaDomain, id: Option<i64>, input: Input) -> Result<Format> {
+pub(crate) async fn save_bounded(
+    db: &Database,
+    media: MediaDomain,
+    id: Option<i64>,
+    input: Input,
+    maximum_id: i64,
+) -> Result<Format> {
     let json = validate(media, &input).await?;
     let c = db.connect().await?;
     let tx = c
@@ -163,6 +169,14 @@ async fn save(db: &Database, media: MediaDomain, id: Option<i64>, input: Input) 
         .await?;
     let outcome = persist_validated(&tx, media, id, input, json).await;
     match outcome {
+        Ok(v) if v.id > maximum_id => {
+            tx.rollback().await?;
+            Err(Error(
+                StatusCode::CONFLICT,
+                "custom_format_id_exhausted",
+                "Custom format identity exceeds the client range",
+            ))
+        }
         Ok(v) => {
             tx.commit().await?;
             Ok(v)
@@ -239,7 +253,7 @@ async fn create(
     let Json(input) = input.map_err(|_| invalid("Invalid custom format input"))?;
     Ok((
         StatusCode::CREATED,
-        Json(save(&db, domain(&media)?, None, input).await?),
+        Json(save_bounded(&db, domain(&media)?, None, input, i64::MAX).await?),
     ))
 }
 async fn replace(
@@ -250,10 +264,10 @@ async fn replace(
 ) -> Result<Json<Format>> {
     let Json(input) = input.map_err(|_| invalid("Invalid custom format input"))?;
     Ok(Json(
-        save(&db, domain(&media)?, Some(id(&raw)?), input).await?,
+        save_bounded(&db, domain(&media)?, Some(id(&raw)?), input, i64::MAX).await?,
     ))
 }
-async fn mutate(
+pub(crate) async fn mutate(
     db: &Database,
     media: MediaDomain,
     input: Bulk,
@@ -431,7 +445,7 @@ fn flag_choices(movies: bool) -> Vec<Choice> {
     choices_from_pairs(flags)
 }
 
-async fn schema(
+pub(crate) async fn schema(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<String>,
 ) -> Result<Json<Schema>> {
@@ -567,7 +581,7 @@ async fn schema(
     Ok(Json(Schema{version:1,media_type:domain,conditions,presets,choices,max_formats:MAX_FORMATS,max_specifications:64,regex:"fancy-regex 0.19.2; case insensitive; bounded AST/backtracking; unsupported syntax rejected".into()}))
 }
 
-fn condition_kind(condition: &crate::db::custom_formats::Condition) -> &'static str {
+pub(crate) fn condition_kind(condition: &crate::db::custom_formats::Condition) -> &'static str {
     use crate::db::custom_formats::Condition as C;
     match condition {
         C::ReleaseTitle { .. } => "release_title",

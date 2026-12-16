@@ -1,0 +1,339 @@
+//! Custom-format wire fields are metadata plus one typed value per condition
+//! parameter. Native validation, bounded regex preparation and writes stay shared.
+use super::*;
+use crate::{
+    custom_formats as native,
+    db::custom_formats::{Condition as C, Specification},
+};
+use axum::{
+    Extension,
+    extract::{Path, State, rejection::JsonRejection},
+};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+fn invalid() -> Failure {
+    Failure(StatusCode::BAD_REQUEST)
+}
+type Body<T> = std::result::Result<Json<T>, JsonRejection>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Format {
+    id: Option<i32>,
+    name: String,
+    include_custom_format_when_renaming: bool,
+    specifications: Vec<Spec>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Spec {
+    name: String,
+    implementation: String,
+    negate: bool,
+    required: bool,
+    fields: Vec<Field>,
+    // These are display metadata supplied by the schema, never evaluator inputs.
+    #[serde(rename = "implementationName")]
+    _implementation_name: Option<String>,
+    #[serde(rename = "infoLink")]
+    _info_link: Option<String>,
+    #[serde(rename = "id")]
+    _id: Option<i32>,
+    #[serde(rename = "presets")]
+    _presets: Option<Vec<Value>>,
+}
+#[derive(Deserialize)]
+struct Field {
+    name: String,
+    value: Value,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Batch {
+    ids: Vec<i32>,
+    include_custom_format_when_renaming: Option<bool>,
+}
+fn take<T: serde::de::DeserializeOwned>(
+    fields: &mut BTreeMap<String, Value>,
+    key: &str,
+) -> Result<T> {
+    serde_json::from_value(fields.remove(key).ok_or_else(invalid)?).map_err(|_| invalid())
+}
+impl Spec {
+    fn convert(self) -> Result<Specification> {
+        let mut fields = BTreeMap::new();
+        for field in self.fields {
+            if fields.insert(field.name, field.value).is_some() {
+                return Err(invalid());
+            }
+        }
+        let condition = match self.implementation.as_str() {
+            "ReleaseTitleSpecification" => C::ReleaseTitle {
+                pattern: take(&mut fields, "value")?,
+            },
+            "ReleaseGroupSpecification" => C::ReleaseGroup {
+                pattern: take(&mut fields, "value")?,
+            },
+            "EditionSpecification" => C::Edition {
+                pattern: take(&mut fields, "value")?,
+            },
+            "LanguageSpecification" => C::Language {
+                value: take(&mut fields, "value")?,
+                except_language: take(&mut fields, "exceptLanguage")?,
+            },
+            "SizeSpecification" => C::Size {
+                min_gib: take(&mut fields, "min")?,
+                max_gib: take(&mut fields, "max")?,
+            },
+            "YearSpecification" => C::Year {
+                min: take(&mut fields, "min")?,
+                max: take(&mut fields, "max")?,
+            },
+            "SourceSpecification" => C::Source {
+                value: take(&mut fields, "value")?,
+            },
+            "ResolutionSpecification" => C::Resolution {
+                value: take(&mut fields, "value")?,
+            },
+            "QualityModifierSpecification" => C::QualityModifier {
+                value: take(&mut fields, "value")?,
+            },
+            "IndexerFlagSpecification" => C::IndexerFlag {
+                value: take(&mut fields, "value")?,
+            },
+            "ReleaseTypeSpecification" => C::ReleaseType {
+                value: take(&mut fields, "value")?,
+            },
+            _ => return Err(invalid()),
+        };
+        if !fields.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Specification {
+            name: self.name,
+            negate: self.negate,
+            required: self.required,
+            condition,
+        })
+    }
+}
+
+fn field(name: &str, value: Value, kind: &str, order: usize) -> Value {
+    json!({"name":name,"label":name,"value":value,"type":kind,"order":order,"advanced":false})
+}
+fn specification(spec: &Specification, choices: Option<&[native::Choice]>) -> Value {
+    let single = |v: i32| vec![field("value", json!(v), "select", 1)];
+    let pattern = |v: &str| vec![field("value", json!(v), "textbox", 1)];
+    let (label, mut fields) = match &spec.condition {
+        C::ReleaseTitle { pattern: v } => ("ReleaseTitle", pattern(v)),
+        C::ReleaseGroup { pattern: v } => ("ReleaseGroup", pattern(v)),
+        C::Edition { pattern: v } => ("Edition", pattern(v)),
+        C::Language {
+            value,
+            except_language,
+        } => (
+            "Language",
+            vec![
+                field("value", json!(value), "select", 1),
+                field("exceptLanguage", json!(except_language), "checkbox", 2),
+            ],
+        ),
+        C::Size { min_gib, max_gib } => (
+            "Size",
+            vec![
+                field("min", json!(min_gib), "number", 0),
+                field("max", json!(max_gib), "number", 1),
+            ],
+        ),
+        C::Year { min, max } => (
+            "Year",
+            vec![
+                field("min", json!(min), "number", 1),
+                field("max", json!(max), "number", 2),
+            ],
+        ),
+        C::Source { value } => ("Source", single(*value)),
+        C::Resolution { value } => ("Resolution", single(*value)),
+        C::QualityModifier { value } => ("QualityModifier", single(*value)),
+        C::IndexerFlag { value } => ("IndexerFlag", single(*value)),
+        C::ReleaseType { value } => ("ReleaseType", single(*value)),
+    };
+    if let Some(values) = choices {
+        fields[0]["selectOptions"] = Value::Array(
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| json!({"order":i,"name":v.label,"value":v.value}))
+                .collect(),
+        );
+    }
+    if label == "Size" {
+        for f in &mut fields {
+            f["isFloat"] = json!(true);
+            f["unit"] = json!("GB");
+        }
+    }
+    json!({"implementation":format!("{label}Specification"),"implementationName":label,
+        "name":spec.name,"required":spec.required,"negate":spec.negate,"fields":fields})
+}
+fn output(format: native::Format) -> Result<Value> {
+    let def = format.definition;
+    let specs = def
+        .specifications
+        .iter()
+        .map(|spec| specification(spec, None))
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"id":wire_id(format.id)?,"name":def.name,"includeCustomFormatWhenRenaming":def.include_when_renaming,"specifications":specs}),
+    )
+}
+
+pub(super) async fn schema(State(app): State<Application>) -> Result {
+    let media = app.media().to_owned();
+    let Json(schema) = native::schema(State(app.db), Extension(media))
+        .await
+        .map_err(|e| Failure(e.0))?;
+    let mut result = Vec::new();
+    for condition in schema.conditions {
+        let key = native::condition_kind(&condition);
+        let mut item = specification(
+            &Specification {
+                name: key.replace('_', " "),
+                negate: false,
+                required: false,
+                condition,
+            },
+            schema.choices.get(key).map(Vec::as_slice),
+        );
+        let presets = schema
+            .presets
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                let mut preset = specification(&p.specification, None);
+                preset["name"] = json!(p.label);
+                preset
+            })
+            .collect();
+        item["presets"] = Value::Array(presets);
+        result.push(item);
+    }
+    Ok(Json(Value::Array(result)))
+}
+fn id(raw: &str) -> Result<i64> {
+    let id = parse_id(raw)?;
+    if id <= 0 {
+        return Err(invalid());
+    }
+    Ok(i64::from(id))
+}
+pub(super) async fn read(State(app): State<Application>, path: Option<Path<String>>) -> Result {
+    let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
+    let all = native::catalog(&app.db.connect().await?, app.domain)
+        .await
+        .map_err(|e| Failure(e.0))?;
+    if let Some(id) = selected {
+        return Ok(Json(output(
+            all.into_iter().find(|v| v.id == id).ok_or_else(missing)?,
+        )?));
+    }
+    Ok(Json(Value::Array(
+        all.into_iter().map(output).collect::<Result<Vec<_>>>()?,
+    )))
+}
+pub(super) async fn save(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    body: Body<Format>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let Json(input) = body.map_err(|_| invalid())?;
+    let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
+    if input
+        .id
+        .is_some_and(|v| i64::from(v) != selected.unwrap_or(0))
+    {
+        return Err(invalid());
+    }
+    let definition = native::Input {
+        name: input.name,
+        include_when_renaming: input.include_custom_format_when_renaming,
+        specifications: input
+            .specifications
+            .into_iter()
+            .map(Spec::convert)
+            .collect::<Result<Vec<_>>>()?,
+    };
+    let saved = native::save_bounded(
+        &app.db,
+        app.domain,
+        selected,
+        definition,
+        i64::from(i32::MAX),
+    )
+    .await
+    .map_err(|e| Failure(e.0))?;
+    Ok((
+        if selected.is_some() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::CREATED
+        },
+        Json(output(saved)?),
+    ))
+}
+async fn change(app: &Application, body: Batch, delete: bool) -> Result<Vec<native::Format>> {
+    let input = native::Bulk {
+        ids: body.ids.into_iter().map(i64::from).collect(),
+        include_when_renaming: body.include_custom_format_when_renaming,
+    };
+    native::mutate(&app.db, app.domain, input, delete)
+        .await
+        .map_err(|e| Failure(e.0))
+}
+pub(super) async fn update_many(
+    State(app): State<Application>,
+    body: Body<Batch>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let Json(input) = body.map_err(|_| invalid())?;
+    if input.include_custom_format_when_renaming.is_none() {
+        return Err(invalid());
+    }
+    let changed = change(&app, input, false).await?;
+    Ok((
+        if app.is_tv() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::OK
+        },
+        Json(Value::Array(
+            changed
+                .into_iter()
+                .map(output)
+                .collect::<Result<Vec<_>>>()?,
+        )),
+    ))
+}
+pub(super) async fn remove_many(State(app): State<Application>, body: Body<Batch>) -> Result {
+    let Json(input) = body.map_err(|_| invalid())?;
+    change(&app, input, true).await?;
+    Ok(Json(json!({})))
+}
+pub(super) async fn remove(
+    State(app): State<Application>,
+    Path(raw): Path<String>,
+) -> Result<StatusCode> {
+    native::mutate(
+        &app.db,
+        app.domain,
+        native::Bulk {
+            ids: vec![id(&raw)?],
+            include_when_renaming: None,
+        },
+        true,
+    )
+    .await
+    .map_err(|e| Failure(e.0))?;
+    Ok(StatusCode::OK)
+}

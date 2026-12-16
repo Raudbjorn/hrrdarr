@@ -3,6 +3,33 @@ use super::*;
 use crate::qualities;
 use crate::search::parser::{Numbering, ParsedRelease};
 
+pub(in crate::v3) async fn read(State(app): State<Application>, raw: RawQuery) -> Result {
+    let mut query = Selectors::new(raw)?;
+    let title = match (query.single("title")?, query.single("path")?) {
+        (Some(title), None) => title,
+        (None, Some(path)) if app.is_tv() && !path.chars().any(char::is_control) => {
+            let leaf = path.rsplit(['/', '\\']).next().ok_or_else(invalid)?;
+            match leaf.rsplit_once('.') {
+                Some((stem, ext))
+                    if matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "mkv" | "mp4" | "avi" | "m4v" | "mov" | "ts" | "webm"
+                    ) =>
+                {
+                    stem.to_owned()
+                }
+                _ => leaf.to_owned(),
+            }
+        }
+        _ => return Err(invalid()),
+    };
+    query.finish()?;
+    if title.trim().is_empty() || title.len() > 1024 || title.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(Json(diagnostic(&app, title).await?))
+}
+
 pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value> {
     let mut result = json!({"title":title});
     if app.is_tv() {

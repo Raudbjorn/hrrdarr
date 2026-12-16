@@ -699,7 +699,7 @@ fn input_leaf(leaf: ProfileLeaf) -> Leaf {
 }
 
 /// Unsaved editor schema. Its empty name and disabled cutoff deliberately fail save validation.
-async fn draft(conn: &Connection, media: &str) -> Result<ProfileInput> {
+pub(crate) async fn draft(conn: &Connection, media: &str) -> Result<ProfileInput> {
     let tv = media == "tv";
     // Immutable weights give the root order. TV WEB groups use Rip/DL; movies use DL/Rip.
     let mut rows=conn.query("SELECT quality_id,weight,group_name,default_min,default_max,default_preferred FROM quality_definitions WHERE media_type=? ORDER BY weight,CASE WHEN media_type='tv' AND source='webRip' THEN 0 WHEN media_type='movies' AND source='webdl' THEN 0 ELSE 1 END,quality_id LIMIT 65",[media]).await?;
@@ -852,7 +852,7 @@ pub async fn initialize_defaults(db: &Database) -> std::result::Result<(), crate
     }
 }
 
-async fn delete(
+pub(crate) async fn delete(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<String>,
     Path(raw): Path<String>,

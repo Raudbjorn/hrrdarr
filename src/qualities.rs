@@ -272,7 +272,11 @@ fn validate(update: &Update, limit: f64) -> Result<()> {
     )
 }
 
-async fn edit(db: &Database, media: &str, updates: Vec<Update>) -> Result<Vec<Definition>> {
+pub(crate) async fn edit(
+    db: &Database,
+    media: &str,
+    updates: Vec<Update>,
+) -> Result<Vec<Definition>> {
     let limit = domain(media)?;
     if updates.is_empty() || updates.len() > MAX_BATCH {
         return Err(invalid("A batch must contain between 1 and 64 definitions"));

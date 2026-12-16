@@ -583,11 +583,12 @@ async fn one(
     })
     .await
 }
-async fn save(
+pub(crate) async fn save_bounded(
     db: Arc<Database>,
     m: MediaDomain,
     id: Option<i64>,
     v: Write,
+    maximum_id: i64,
 ) -> Result<Json<Catalog>> {
     if let Some(id) = id {
         valid_id(id)?
@@ -602,7 +603,9 @@ async fn save(
             if before.revision != v.revision {
                 return Err(conflict());
             }
-            store(&tx, m, id, &v.profile, None).await?;
+            if store(&tx, m, id, &v.profile, None).await? > maximum_id {
+                return Err(conflict());
+            }
             bump(&tx, m, v.revision, true, true).await?;
             catalog(&tx, m).await
         }
@@ -627,7 +630,10 @@ async fn create(
     v: std::result::Result<Json<Write>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Catalog>)> {
     no_query(&q)?;
-    Ok((StatusCode::CREATED, save(db, m, None, body(v)?).await?))
+    Ok((
+        StatusCode::CREATED,
+        save_bounded(db, m, None, body(v)?, MAX_ID).await?,
+    ))
 }
 async fn update(
     State(db): State<Arc<Database>>,
@@ -637,7 +643,7 @@ async fn update(
     v: std::result::Result<Json<Write>, JsonRejection>,
 ) -> Result<Json<Catalog>> {
     no_query(&q)?;
-    save(db, m, Some(id), body(v)?).await
+    save_bounded(db, m, Some(id), body(v)?, MAX_ID).await
 }
 async fn reorder(
     State(db): State<Arc<Database>>,
@@ -672,6 +678,33 @@ async fn reorder(
             }
         }
     })
+    .await
+}
+pub(crate) async fn delete_revision(
+    db: Arc<Database>,
+    m: MediaDomain,
+    id: i64,
+    revision: i64,
+) -> Result<Json<Catalog>> {
+    delete(
+        State(db),
+        Extension(m),
+        Path(id),
+        Query(RevisionQuery { revision }),
+    )
+    .await
+}
+pub(crate) async fn reorder_revision(
+    db: Arc<Database>,
+    m: MediaDomain,
+    input: Reorder,
+) -> Result<Json<Catalog>> {
+    reorder(
+        State(db),
+        Extension(m),
+        Query(BTreeMap::new()),
+        Ok(Json(input)),
+    )
     .await
 }
 async fn delete(
