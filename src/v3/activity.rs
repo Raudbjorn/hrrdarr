@@ -594,7 +594,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         items.push((key, record, item.eta_seconds));
     }
     drop(rows);
-    for pending in pending::load(&tx, &app, false).await? {
+    for pending in pending::load(&tx, &app, None).await? {
         if counts.known + counts.unknown >= 1000 {
             return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
         }
