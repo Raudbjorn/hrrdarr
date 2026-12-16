@@ -132,6 +132,8 @@ pub fn render() -> String {
         crate::custom_formats::Bulk,
         crate::custom_formats::Schema,
         crate::commands::search::SearchCommandInput,
+        crate::commands::search::groups::Input,
+        crate::commands::search::groups::Group,
         crate::commands::search::SearchCommandQuery,
         crate::api::ApiPage<crate::commands::search::SearchCommand>,
         crate::api::ApiPage<crate::commands::search::SearchResult>,

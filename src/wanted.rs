@@ -1151,6 +1151,7 @@ async fn scoped_targets(
     indexer: Uuid,
     now: i64,
     member: Option<i64>,
+    grouped: bool,
 ) -> Result<Vec<i64>> {
     let filter = Filter {
         media: MediaDomain::Tv,
@@ -1162,10 +1163,21 @@ async fn scoped_targets(
     let from = from(filter.media);
     let membership = membership_sql(&filter, now);
     let order = oldest_first_sql(filter.media);
+    // Only a whole-series command may fall back to individually monitored missing
+    // episodes when no season is monitored. Wanted filters keep their original rules.
+    let monitoring = match (grouped, scope.season, scope.kind) {
+        (true, None, WantedKind::Missing) => {
+            "(se.monitored=1 OR NOT EXISTS(SELECT 1 FROM seasons z WHERE z.series_id=s.id AND z.monitored=1))"
+        }
+        (true, _, WantedKind::Cutoff) => {
+            "se.monitored=1 AND EXISTS(SELECT 1 FROM quality_profile_policies policy WHERE policy.profile_id=l.quality_profile_id AND policy.media_type='tv' AND policy.upgrade_allowed=1)"
+        }
+        _ => "se.monitored=1",
+    };
     // During dispatch a newly prepared candidate may be this very command's.
     // The submission path independently checks all conflicting owners under its writer.
     let sql=format!("{ranks} SELECT e.id {from}
-        WHERE s.id=?1 AND (?2 IS NULL OR e.season=?2) AND s.monitored=1 AND se.monitored=1 AND e.monitored=1
+        WHERE s.id=?1 AND (?2 IS NULL OR e.season=?2) AND s.monitored=1 AND {monitoring} AND e.monitored=1
           AND {TV_AIRED_END}<={now} AND {membership}
           AND (NOT EXISTS(SELECT 1 FROM provider_scope_tags pt WHERE pt.provider_id=?3 AND pt.media_type='tv')
             OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
@@ -1196,6 +1208,17 @@ async fn scoped_targets(
     Ok(ids)
 }
 
+pub(crate) async fn group_targets(
+    c: &Connection,
+    scope: TvScope,
+    indexer: Uuid,
+    now: i64,
+) -> std::result::Result<Vec<i64>, commands::Error> {
+    scoped_targets(c, scope, indexer, now, None, true)
+        .await
+        .map_err(|e| commands::Error(e.0, e.1))
+}
+
 pub(crate) async fn scope_still_eligible(
     c: &Connection,
     command: Uuid,
@@ -1203,7 +1226,8 @@ pub(crate) async fn scope_still_eligible(
 ) -> std::result::Result<bool, commands::Error> {
     let Some(row) = c
         .query(
-            "SELECT w.series_id,w.season,w.kind,c.indexer_id,c.requested_episode_id
+            "SELECT w.series_id,w.season,w.kind,c.indexer_id,c.requested_episode_id,
+        EXISTS(SELECT 1 FROM tv_search_members m WHERE m.command_id=c.id)
         FROM wanted_tv_scopes w JOIN search_commands c ON c.id=w.command_id WHERE w.command_id=?",
             [command.to_string()],
         )
@@ -1226,10 +1250,12 @@ pub(crate) async fn scope_still_eligible(
     let indexer = Uuid::parse_str(&row.get::<String>(3)?)
         .map_err(|_| command_error("invalid_command_request"))?;
     let id = row.get::<i64>(4)?;
-    Ok(!scoped_targets(c, scope, indexer, now, Some(id))
-        .await
-        .map_err(|e| commands::Error(e.0, e.1))?
-        .is_empty())
+    Ok(
+        !scoped_targets(c, scope, indexer, now, Some(id), row.get::<i64>(5)? != 0)
+            .await
+            .map_err(|e| commands::Error(e.0, e.1))?
+            .is_empty(),
+    )
 }
 
 /// Explicit selections are admitted oldest-searched-first too. Unknown IDs order as never
@@ -1380,7 +1406,7 @@ async fn search(
         skip_active,
         scope,
         async move |c: &Connection, now: i64| match (scope, filter) {
-            (Some(scope), _) => scoped_targets(c, scope, input.indexer_id, now, None)
+            (Some(scope), _) => scoped_targets(c, scope, input.indexer_id, now, None, false)
                 .await
                 .map_err(|e| commands::Error(e.0, e.1)),
             (_, None) => order_explicit(c, media, &explicit)

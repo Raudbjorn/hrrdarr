@@ -1505,6 +1505,12 @@ export type TvRenamePreview = { naming_revision: number, rename_enabled: boolean
 
 export type TvRenamePreviewItem = { series_id: number, episode_file_id: number, season_number: number | null, episode_ids: Array<number>, episode_numbers: Array<number>, existing_path: string | null, new_path: string | null, status: RenameStatus, reasons: Array<RenameReason>, };
 
+export type TvSearchGroup = { id: string, request_id: string | null, series_id: number, season: number | null, indexer_id: string, indexer_revision: number, created_at: number, status: CommandStatus, total: number, completed: number, failed: number, cancelled: number, commands: Array<TvSearchGroupMember>, };
+
+export type TvSearchGroupInput = { request_id: string, series_id: number, season?: number, };
+
+export type TvSearchGroupMember = { command_id: string, episode_id: number, status: CommandStatus, error_code: string | null, };
+
 export type TvSearchMode = "default" | "ids" | "titles" | "both";
 
 export type TvWantedItem = { target: MediaTarget, series_id: number, series_title: string, series_monitored: boolean, series_type: SeriesType | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, scene_season_number: number | null, scene_episode_number: number | null, scene_absolute_episode_number: number | null, title: string, monitored: boolean, effective_monitored: boolean, air_date: string | null, air_date_utc: string | null, aired_end_at: number | null, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null, };

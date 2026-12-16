@@ -1,3 +1,4 @@
+import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome } from './api.generated';
@@ -529,6 +530,14 @@ export const listSearchCommands = (target:MediaTarget,offset=0) => validId(targe
 export const listAllSearchCommands = (query:string) => query.length <= 256 ? request<ApiPage<SearchCommand>>(`/api/v1/search/commands?${query}`,undefined,undefined,true) : Promise.resolve<Result<ApiPage<SearchCommand>>>({ok:false,error:'Invalid search command query.'});
 export const getSearchCommand = (id:string) => validOperation(id) ? request<SearchCommand>(`/api/v1/search/commands/${id}`,undefined,undefined,true) : invalidProvider<SearchCommand>();
 export const createSearchCommand = (input:SearchCommandInput) => validOperation(input.request_id)&&validId(input.target.id)&&validOperation(input.indexer_id)&&validId(input.indexer_revision)&&validClientSelection(input) ? request<SearchCommand>('/api/v1/search/commands',input,'POST',true) : invalidProvider<SearchCommand>();
+const tvGroups = '/api/v1/tv/search/groups';
+export const listTvSearchGroups = (seriesId:number) => validId(seriesId)
+  ? request<TvSearchGroup[]>(`${tvGroups}?series_id=${seriesId}`,undefined,undefined,true) : invalid<TvSearchGroup[]>();
+export const startTvSearchGroup = (input:TvSearchGroupInput) => validOperation(input.request_id) && validId(input.series_id)
+  && (input.season === undefined || Number.isInteger(input.season) && input.season >= 0 && input.season <= 65535)
+  ? request<TvSearchGroup>(tvGroups,input,'POST',true) : invalid<TvSearchGroup>();
+export const cancelTvSearchGroup = (id:string) => validOperation(id)
+  ? request<TvSearchGroup>(`${tvGroups}/${id}/cancel`,{},'POST',true) : invalid<TvSearchGroup>();
 export const cancelSearchCommand = (id:string) => validOperation(id) ? request<SearchCommand>(`/api/v1/search/commands/${id}/cancel`,{},'POST',true) : invalidProvider<SearchCommand>();
 export const listSearchResults = (id:string,offset=0) => validOperation(id) ? request<ApiPage<SearchResult>>(`/api/v1/search/commands/${id}/results?limit=25&offset=${offset}`,undefined,undefined,true) : invalidProvider<ApiPage<SearchResult>>();
 export const grabSearchResult = (id:string) => validOperation(id) ? request<RssCandidate>(`/api/v1/search/results/${id}/grab`,{},'POST',true) : invalidProvider<RssCandidate>();

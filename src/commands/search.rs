@@ -1,5 +1,6 @@
 //! Durable targeted searches retain private offers separately from authorized submissions.
 use super::*;
+pub(crate) mod groups;
 use crate::{
     db::MediaTarget,
     providers::{RefreshClient, indexer},
@@ -418,6 +419,12 @@ fn envelope(id: Uuid, command: &SearchCommand) -> String {
 }
 pub(crate) fn router(db: Arc<Database>, client: RefreshClient) -> Router {
     Router::new()
+        .route(
+            "/api/v1/tv/search/groups",
+            get(groups::list).post(groups::create),
+        )
+        .route("/api/v1/tv/search/groups/{id}", get(groups::detail))
+        .route("/api/v1/tv/search/groups/{id}/cancel", post(groups::cancel))
         .route("/api/v1/search/commands", get(list).post(create))
         .route("/api/v1/search/commands/{id}", get(detail).delete(delete))
         .route("/api/v1/search/commands/{id}/cancel", post(cancel))
