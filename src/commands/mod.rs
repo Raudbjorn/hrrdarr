@@ -44,6 +44,7 @@ pub use worker::{
 };
 
 pub(crate) const MAX_COMMANDS: i64 = 1024;
+const MIN_DOWNLOAD_REFRESH_SECONDS: u32 = 60;
 const MAX_SNAPSHOTS: i64 = 64;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_REVISION: i64 = 9007199254740991;
@@ -649,7 +650,7 @@ async fn reset_schedule(
             revision: input.revision,
             provider_revision: input.provider_revision,
             enabled: false,
-            interval_seconds: 60,
+            interval_seconds: MIN_DOWNLOAD_REFRESH_SECONDS,
         },
         true,
     )
@@ -660,7 +661,7 @@ async fn write_schedule(
     input: RefreshScheduleInput,
     inherited: bool,
 ) -> Result<Json<RefreshSchedule>> {
-    if !(60..=86400).contains(&input.interval_seconds)
+    if !(MIN_DOWNLOAD_REFRESH_SECONDS..=86400).contains(&input.interval_seconds)
         || !(1..=MAX_REVISION).contains(&input.provider_revision)
         || input
             .revision
