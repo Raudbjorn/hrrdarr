@@ -7,6 +7,7 @@ pub mod db;
 pub mod diagnostics;
 pub mod episodes;
 pub mod library;
+pub mod lifecycle;
 pub mod media_files;
 pub mod qualities;
 pub mod quality_profiles;

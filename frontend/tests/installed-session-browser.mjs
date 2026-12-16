@@ -1,7 +1,7 @@
 // Exercise the installed process and its own adjacent assets. Never connect to
 // an operator-provided URL, inherit deployment settings or record form values.
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { withInstalledServer } from './installed-loopback.mjs';
 import { launchChromium } from './playwright.mjs';
 
 process.umask(0o077);
@@ -37,53 +37,9 @@ function inspect(text) {
   if ([key, password, replacement, token, recoveryToken, ...clientKeys.values()].some(value => value && text.includes(value))) leaked = true;
 }
 
-async function withServer(run, basic = false) {
+function withServer(run, basic = false) {
   phase = 'start installed loopback listener';
-  const child = spawn(executable, [], {
-    cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      HOME: root, TMPDIR: root, PATH: process.env.PATH,
-      ...(basic ? { HRRDARR_BASIC_LOGIN: 'true' } : {}),
-      HRRDARR_PROVIDER_KEY: key, HRRDARR_DATABASE_PATH: database, HRRDARR_BIND: '127.0.0.1:0',
-    },
-  });
-  const exited = new Promise(resolve => child.once('close', resolve));
-  await once(child, 'spawn');
-  const lines = createInterface({ input: child.stdout });
-  let output = '';
-  function capture(chunk) {
-    output += chunk;
-    if (output.length > 1024 * 1024) {
-      child.kill('SIGKILL');
-      output = output.slice(-1024);
-      pageError = true;
-    }
-  }
-  child.stdout.on('data', capture);
-  child.stderr.on('data', capture);
-  const timeout = setTimeout(() => child.kill('SIGKILL'), 30_000);
-  try {
-    for await (const line of lines) {
-      const match = /^hrrdarr listening on (http:\/\/127\.0\.0\.1:\d+)$/.exec(line);
-      if (match) {
-        clearTimeout(timeout);
-        await run(match[1]);
-        return;
-      }
-    }
-    throw Error('Listener unavailable');
-  } finally {
-    clearTimeout(timeout);
-    lines.close();
-    child.kill('SIGTERM');
-    const force = setTimeout(() => child.kill('SIGKILL'), 8_000);
-    try {
-      await exited;
-    } finally {
-      clearTimeout(force);
-      inspect(output);
-    }
-  }
+  return withInstalledServer({ root, executable, database, key, inspect, basic }, run);
 }
 
 async function issueRecovery() {
@@ -100,7 +56,7 @@ async function issueRecovery() {
   inspect(stderr);
 }
 
-async function check(origin, operation) {
+async function check(origin, operation, application) {
   const firstRun = operation === 'setup';
   const recovering = operation === 'recover';
   phase = firstRun ? 'open setup' : 'open after restart';
@@ -171,7 +127,7 @@ async function check(origin, operation) {
   // Check the header exchange once after restart and forms again after recovery.
   const basic = field('Use HTTP Basic for sign-in');
   assert.equal(await button('Sign in with OpenID Connect').count(), 0);
-  if (!firstRun && !recovering) {
+  if (operation === 'restart') {
     assert.equal(await basic.isChecked(), false);
     await basic.check();
   } else {
@@ -179,6 +135,39 @@ async function check(origin, operation) {
   }
   await button('Sign in').click();
   await button('Sign out').waitFor();
+  if (operation === 'supervised-restart' || operation === 'supervised-shutdown') {
+    const restarting = operation === 'supervised-restart';
+    if (application) {
+      const path = '/' + application.toLowerCase() + '/api/v3/system/' + (restarting ? 'restart' : 'shutdown');
+      phase = 'require administrator confirmation for ' + path;
+      // One application key alone must never stop the shared process.
+      await control(origin, application, path, 403);
+      const reply = await page.request.post(origin + path, {
+        headers: {
+          Origin: origin,
+          'X-Api-Key': clientKeys.get(application),
+          'X-CSRF-Token': await page.evaluate(() => sessionStorage.getItem('hrrdarr.session-proof')),
+        },
+        timeout: 10000, maxRedirects: 0,
+      });
+      assert.equal(reply.status(), 200);
+      assert.equal(await reply.json(), true);
+      await page.close();
+      return;
+    }
+    phase = 'confirm ' + operation + ' in the installed status page';
+    await page.goto(origin + '/#/system/status');
+    await button(restarting ? 'Restart service' : 'Shut down service').click();
+    const action = restarting ? 'restart' : 'shutdown';
+    const [reply] = await Promise.all([
+      page.waitForResponse(origin + '/api/v1/system/' + action),
+      button('Confirm ' + action).press('Enter'),
+    ]);
+    assert.equal(reply.status(), 200);
+    await page.getByText(restarting ? 'Restart accepted.' : 'Shutdown accepted.', { exact: false }).waitFor();
+    await page.close();
+    return;
+  }
   const library = page.getByLabel('Starting library');
   if (firstRun) {
     phase = 'isolate tab state between two loopback origins';
@@ -236,6 +225,16 @@ async function check(origin, operation) {
       if (response.ok && name !== 'Native') assert.equal(JSON.parse(body).appName, name);
     }
   }
+  if (firstRun) {
+    phase = 'verify supervisor availability and cancel shutdown';
+    await page.goto(origin + '/#/system/status');
+    await page.getByText('Restart requires a local supervisor.', { exact: false }).waitFor();
+    assert.ok(await button('Restart service').isDisabled());
+    await button('Shut down service').press('Enter');
+    await button('Confirm shutdown').waitFor();
+    await button('Cancel').press('Enter');
+    await button('Shut down service').waitFor();
+  }
   inspect(await page.locator('body').innerText());
   if (firstRun) {
     phase = 'export both signed-in calendars without sharing a subscription URL';
@@ -266,6 +265,18 @@ async function check(origin, operation) {
   await page.close();
 }
 
+async function control(origin, owner, path, expected) {
+  phase = 'verify ' + path + ' returns ' + expected;
+  const reply = await fetch(origin + path, {
+    method: 'POST', headers: { 'X-Api-Key': clientKeys.get(owner) },
+    redirect: 'error', signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(reply.status, expected);
+  const body = await reply.text();
+  inspect(body);
+  if (reply.ok) assert.equal(JSON.parse(body), true);
+}
+
 try {
   await cp(binary, executable);
   await cp(new URL('../dist/', import.meta.url), join(root, 'web'), { recursive: true });
@@ -273,13 +284,26 @@ try {
   process.env.TMPDIR = root;
   browser = await launchChromium();
   context = await browser.newContext({ serviceWorkers: 'block' });
-  await withServer(origin => check(origin, 'setup'));
+  await withServer(async origin => {
+    await check(origin, 'setup');
+    await control(origin, 'Native', '/api/v1/system/restart', 503);
+    await control(origin, 'Sonarr', '/radarr/api/v3/system/shutdown', 401);
+  });
+  // Only a replacement listener can serve the second generation. Exercise
+  // native browser confirmation and both actions on each application mount.
+  const supervised = { root, executable, database, key, inspect, supervised: true };
+  await withInstalledServer(supervised, (origin, generation) =>
+    check(origin, generation === 0 ? 'supervised-restart' : 'supervised-shutdown'));
+  for (const owner of ['Sonarr', 'Radarr']) {
+    await withInstalledServer(supervised, (origin, generation) =>
+      check(origin, generation === 0 ? 'supervised-restart' : 'supervised-shutdown', owner));
+  }
   await withServer(origin => check(origin, 'restart'), true);
   await issueRecovery();
   await withServer(origin => check(origin, 'recover'));
   phase = 'check page errors, request origins and credential redaction';
   assert.ok(!leaked && !unexpectedRequest && !pageError);
-  console.log('Installed administrator setup, login, preferences, V3 application isolation, restart, offline recovery and key revocation passed.');
+  console.log('Installed administrator setup, login, preferences, V3 application isolation, supervised restart and shutdown, offline recovery and key revocation passed.');
 } catch {
   console.error('Failed to ' + phase + '.');
   process.exitCode = 1;

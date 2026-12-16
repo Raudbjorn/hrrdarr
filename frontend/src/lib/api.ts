@@ -232,6 +232,11 @@ export async function getUiSettings(): Promise<Result<UiSettings>> {
   return result;
 }
 export const saveUiSettings = (input: UiSettings) => request<UiSettings>('/api/v1/config/ui', input, 'PUT', true);
+export const canManageProcess = () => !!installedSession?.csrf;
+export const restartAvailable = () =>
+  request<boolean>('/api/v1/system/restart/available', undefined, undefined, true);
+export const manageProcess = (action: 'restart'|'shutdown') =>
+  request<boolean>('/api/v1/system/' + action, undefined, 'POST', true);
 export async function getSystemStatus(): Promise<Result<SystemStatus>> {
   const result = await send<SystemStatus>('/api/v1/system/status', { cache: 'no-store' }, undefined, true, REQUEST_TIMEOUT_MS);
   if (!result.ok) return result;

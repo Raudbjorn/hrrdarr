@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getSystemStatus } from './api';
+  import { canManageProcess, getSystemStatus, manageProcess, restartAvailable } from './api';
   import type { SystemRoot, SystemStatus } from './api.generated';
   import { formatBytes } from './backup-view';
 
@@ -9,10 +9,43 @@
   let loading = $state(false);
   let error = $state('');
 
+  let action = $state<'restart'|'shutdown'>();
+  let pending = $state(false);
+  let message = $state('');
+  let canRestart = $state(false);
+  let restartHint = $state('');
+  const supervisorRequired = 'Restart requires a local supervisor. Start hrrdarr with --supervise.';
+  async function confirmAction() {
+    if (!action || pending) return;
+    pending = true;
+    const result = await manageProcess(action);
+    if (result.ok && result.data) {
+      message = action === 'restart'
+        ? 'Restart accepted. Reload after the service returns and sign in again.'
+        : 'Shutdown accepted. Both libraries will go offline.';
+    } else if (!result.ok && result.status) {
+      if (action === 'restart' && result.status === 503) {
+        canRestart = false;
+        restartHint = supervisorRequired;
+      } else {
+        message = result.error;
+      }
+      pending = false;
+    } else {
+      message = 'No acknowledgement received. Check the service before retrying.';
+    }
+    action = undefined;
+  }
+
   async function refresh() {
     if (loading) return;
     loading = true;
-    const result = await getSystemStatus();
+    const [result, available] = await Promise.all([
+      getSystemStatus(), canManageProcess() ? restartAvailable() : null,
+    ]);
+    canRestart = available?.ok === true && available.data === true;
+    restartHint = !available?.ok ? 'Could not check the supervisor. Refresh status to try again.'
+      : canRestart ? '' : supervisorRequired;
     loading = false;
     if (!result.ok) {
       error = result.error;
@@ -50,6 +83,21 @@
       <dd>{Math.floor(status.uptime_seconds / 3600)}h {Math.floor(status.uptime_seconds / 60) % 60}m {status.uptime_seconds % 60}s</dd>
     </dl>
   </section>
+  {#if canManageProcess()}
+    <section aria-label="Service controls">
+      <h2>Service controls</h2>
+      {#if action}
+        <p>This affects both libraries. The service will stop accepting requests and sign you out.</p>
+        <button disabled={pending} onclick={confirmAction}>{action === 'restart' ? 'Confirm restart' : 'Confirm shutdown'}</button>
+        <button disabled={pending} onclick={() => action = undefined}>Cancel</button>
+      {:else}
+        <button disabled={pending || !canRestart} onclick={() => { action = 'restart'; message = ''; }}>Restart service</button>
+        <button disabled={pending} onclick={() => { action = 'shutdown'; message = ''; }}>Shut down service</button>
+      {/if}
+      {#if restartHint}<p>{restartHint}</p>{/if}
+      <p role="status">{pending && action ? 'Waiting for the service…' : message}</p>
+    </section>
+  {/if}
   <section aria-label="Library storage">
     <h2>Library storage</h2>
     <p>Space available to this process is shown once per filesystem. A pooled volume can hide a full branch.</p>

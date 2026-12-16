@@ -139,6 +139,9 @@ async fn run() -> Result<(), ProcessFailure> {
     {
         return convert_command(&args[1..]).await;
     }
+    if args.as_slice() == ["--supervise"] {
+        return hrrdarr::lifecycle::supervise().map_err(|e| ProcessFailure::at("supervisor", e));
+    }
     if args.first().is_some_and(|arg| arg == "issue-admin-reset") {
         let [_, path] = args.as_slice() else {
             return Err(ProcessFailure::at(
@@ -152,6 +155,8 @@ async fn run() -> Result<(), ProcessFailure> {
         println!("event=administrator_reset_issued");
         return Ok(());
     }
+    let (control, stop) = hrrdarr::lifecycle::channel(args.as_slice() == ["--supervised"])
+        .map_err(|e| ProcessFailure::at("supervisor", e))?;
     // Validate host inputs before database migration or worker side effects.
     let mut host = hrrdarr::host::HostConfig::from_env()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
@@ -286,7 +291,8 @@ async fn run() -> Result<(), ProcessFailure> {
     let app = host
         .apply_with_identity(app, bound, state.db.clone())
         .await
-        .map_err(|e| ProcessFailure::at("identity", e))?;
+        .map_err(|e| ProcessFailure::at("identity", e))?
+        .layer(axum::Extension(control));
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;
@@ -328,18 +334,32 @@ async fn run() -> Result<(), ProcessFailure> {
             hrrdarr::import_lists::Deps::production(state.metadata.clone()),
         )
     });
-    let result = axum::serve(
+    let (drain, stopping) = tokio::sync::oneshot::channel();
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await;
-    notifier.shutdown().await;
-    if let Some(list_sync) = list_sync {
-        list_sync.shutdown().await;
-    }
-    if let Some(runtime) = runtime {
-        runtime.shutdown().await;
-    }
+    .with_graceful_shutdown(async move {
+        stop.await;
+        let _ = drain.send(());
+    });
+    let workers = async move {
+        let _ = stopping.await;
+        tokio::join!(
+            notifier.shutdown(),
+            async {
+                if let Some(sync) = list_sync {
+                    sync.shutdown().await;
+                }
+            },
+            async {
+                if let Some(runtime) = runtime {
+                    runtime.drain().await;
+                }
+            }
+        );
+    };
+    let (result, ()) = tokio::join!(server, workers);
     result.map_err(|e| ProcessFailure::at("http_server", e))?;
     Ok(())
 }

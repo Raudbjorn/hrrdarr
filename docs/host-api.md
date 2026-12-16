@@ -110,9 +110,36 @@ Configured lists have these bounds and rules:
   removed and results sorted.
 - Explicit non-Unicode values for any of these variables are errors, not absent values.
 
-The configuration is immutable for the life of the process. Change deployment
-values and restart the process externally to apply them. There is no host-settings
-file, database migration, PUT operation or restart endpoint in this delivery.
+The configuration is immutable for the life of the process. Restart the full
+deployment after changing its environment. A supervised worker inherits the
+running supervisor's environment.
+
+## Installed service controls
+
+Use **System > Status** on an installation with administrator sign-in enabled.
+Both actions affect TV and movies together. The page asks for confirmation.
+A shutdown stops the service. To also allow restart, launch `hrrdarr --supervise`
+instead of the bare executable. This starts a local supervisor and one worker.
+The supervisor waits for the worker to exit successfully before it launches a
+replacement. A plain shutdown or a failed worker ends the supervisor.
+
+| Installed native request | Response |
+| --- | --- |
+| `GET /api/v1/system/restart/available` | Boolean indicating whether a supervisor is available |
+| `POST /api/v1/system/restart` | HTTP 200 and `true` once the supervisor acknowledges a restart, or 503 and `false` if it cannot |
+| `POST /api/v1/system/shutdown` | HTTP 200 and `true` once shutdown is accepted |
+
+These routes require the installed session or a Native key. Browser mutations
+also require the session's CSRF token. The two POST operations are available
+under `/sonarr/api/v3/system/` and `/radarr/api/v3/system/` with the corresponding
+application key **and** a same-origin administrator session with its CSRF token.
+An application key alone receives 403 because both libraries share one process.
+Supply no query parameters. A competing action can receive 409.
+
+Acceptance starts a graceful stop. Open requests and the active command
+iteration can take time to finish. An acknowledgment does not guarantee that
+the next worker will start. Check the process before retrying after a lost
+response. Reload the site and sign in again after a restart.
 
 ## Custom script executable allowlist
 
@@ -345,8 +372,8 @@ If storage is disabled the proof lives in memory until reload.
 
 Installed setup, login, logout and preference persistence are covered by
 `frontend/tests/installed-session-browser.mjs`.
-Persisted editable settings, TLS, URL base, backup/update,
-restart and general log/proxy settings remain unsupported. The General view reports effective host settings.
+Persisted editable settings, TLS, URL base, backup/update
+and general log/proxy settings remain unsupported. The General view reports effective host settings.
 The acceptance criterion remains “All workflows are usable through real
 APIs, with accessible loading/error/empty states”.
 

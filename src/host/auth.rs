@@ -381,18 +381,24 @@ impl Auth {
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone());
         use crate::api::MediaDomain;
-        app.nest(
-            "/sonarr",
-            crate::v3::router(self.0.db.clone(), MediaDomain::Tv),
-        )
-        .nest(
-            "/radarr",
-            crate::v3::router(self.0.db.clone(), MediaDomain::Movies),
-        )
-        .merge(credentials::router(self.clone()))
-        .route_layer(middleware::from_fn_with_state(self.clone(), require))
-        .merge(routes)
-        .layer(middleware::from_fn(no_store))
+        app.route("/api/v1/system/restart", post(crate::lifecycle::restart))
+            .route("/api/v1/system/shutdown", post(crate::lifecycle::shutdown))
+            .route(
+                "/api/v1/system/restart/available",
+                get(crate::lifecycle::restart_available),
+            )
+            .nest(
+                "/sonarr",
+                crate::v3::router(self.0.db.clone(), MediaDomain::Tv),
+            )
+            .nest(
+                "/radarr",
+                crate::v3::router(self.0.db.clone(), MediaDomain::Movies),
+            )
+            .merge(credentials::router(self.clone()))
+            .route_layer(middleware::from_fn_with_state(self.clone(), require))
+            .merge(routes)
+            .layer(middleware::from_fn(no_store))
     }
     fn allows_basic(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
         self.0.basic
@@ -593,6 +599,18 @@ async fn require(
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
             Ok(true) => {
+                // Both applications run in one process. Require the operator as well.
+                if matches!(
+                    path,
+                    "/sonarr/api/v3/system/restart"
+                        | "/sonarr/api/v3/system/shutdown"
+                        | "/radarr/api/v3/system/restart"
+                        | "/radarr/api/v3/system/shutdown"
+                ) && (!request.headers().contains_key(ORIGIN)
+                    || auth.identify(request.headers(), false).await.is_none())
+                {
+                    return forbidden();
+                }
                 request.headers_mut().remove("x-api-key");
                 request.headers_mut().remove(AUTHORIZATION);
                 return next.run(request).await;
