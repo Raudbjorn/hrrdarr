@@ -837,6 +837,8 @@ pub struct ProviderChanges {
     pub enabled: Option<bool>,
     #[ts(optional=nullable)]
     pub priority: Option<u8>,
+    #[ts(optional=nullable)]
+    pub tags: Option<crate::tags::Assignment>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -882,6 +884,71 @@ async fn selected(
     }
     Ok(providers)
 }
+/// The storage trigger bounds indexer scope tags at 64 per provider and domain; a bulk edit
+/// rejects the overflow itself so a client mistake never surfaces as a failed transaction.
+const MAX_SCOPE_TAGS: usize = 64;
+/// Tag modes apply to the selection's own domain and kind: indexers keep `provider_scope_tags`
+/// and download clients keep `download_client_tags`. Both tables forbid updates, so every
+/// accepted mode rewrites the provider's rows for that one domain.
+async fn apply_tags(
+    tx: &Connection,
+    selection: &ProviderSelection,
+    provider: &Provider,
+    assignment: &crate::tags::Assignment,
+) -> Result<()> {
+    let filter = selection.filter();
+    let (media, table) = match filter.kind {
+        ProviderKind::Indexer => (filter.media(), "provider_scope_tags"),
+        ProviderKind::DownloadClient => (filter.media(), "download_client_tags"),
+    };
+    let id = provider.id.to_string();
+    let mut rows = tx
+        .query(
+            &format!(
+                "SELECT tag_id FROM {table} WHERE provider_id=? AND media_type=? ORDER BY tag_id"
+            ),
+            params![id.as_str(), media],
+        )
+        .await?;
+    let mut before = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        before.insert(row.get::<i64>(0)?);
+    }
+    drop(rows);
+    // A requested tag from another domain is refused, never silently ignored.
+    selection::validate_tags(tx, media, &assignment.ids).await?;
+    let mut next = before.clone();
+    match &assignment.mode {
+        crate::tags::Mode::Replace => next = assignment.ids.iter().copied().collect(),
+        crate::tags::Mode::Add => next.extend(assignment.ids.iter().copied()),
+        crate::tags::Mode::Remove => {
+            for tag in &assignment.ids {
+                next.remove(tag);
+            }
+        }
+    }
+    if next == before {
+        return Ok(());
+    }
+    let next = next.into_iter().collect::<Vec<_>>();
+    selection::validate_tags(tx, media, &next).await?;
+    if filter.kind == ProviderKind::Indexer && next.len() > MAX_SCOPE_TAGS {
+        return Err(bad());
+    }
+    tx.execute(
+        &format!("DELETE FROM {table} WHERE provider_id=? AND media_type=?"),
+        params![id.as_str(), media],
+    )
+    .await?;
+    for tag in next {
+        tx.execute(
+            &format!("INSERT INTO {table}(provider_id,media_type,tag_id)VALUES(?,?,?)"),
+            params![id.as_str(), media, tag],
+        )
+        .await?;
+    }
+    Ok(())
+}
 pub(crate) async fn update(
     State(context): State<Context>,
     input: std::result::Result<Json<ProviderBulkUpdate>, JsonRejection>,
@@ -896,13 +963,18 @@ pub(crate) async fn update(
     {
         return Err(bad());
     }
-    if (input.changes.enabled.is_none() && input.changes.priority.is_none())
+    if (input.changes.enabled.is_none()
+        && input.changes.priority.is_none()
+        && input.changes.tags.is_none())
         || input
             .changes
             .priority
             .is_some_and(|p| !(1..=100).contains(&p))
     {
         return Err(bad());
+    }
+    if let Some(assignment) = &input.changes.tags {
+        crate::tags::validate(assignment).map_err(|_| bad())?;
     }
     let conn = context.db.connect().await?;
     let tx = conn
@@ -914,6 +986,9 @@ pub(crate) async fn update(
         for provider in &providers { changes.capture(&tx, &provider.id.to_string(), Some(&provider.settings), None).await?; }
         let mut items=Vec::with_capacity(providers.len());
         for provider in providers {
+            if let Some(assignment) = &input.changes.tags {
+                apply_tags(&tx, &input.selection, &provider, assignment).await?;
+            }
             if tx.execute("UPDATE providers SET enabled=?,priority=?,revision=revision+1 WHERE id=? AND revision=?",params![i64::from(input.changes.enabled.unwrap_or(provider.enabled)),i64::from(input.changes.priority.unwrap_or(provider.priority)),provider.id.to_string(),provider.revision]).await?!=1 {return Err(conflict());}
             backoff::reconcile(&tx,&provider.id.to_string()).await?;
             items.push(read(&tx,&provider.id.to_string()).await?.0);

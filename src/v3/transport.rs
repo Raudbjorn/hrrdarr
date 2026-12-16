@@ -169,6 +169,7 @@ pub(super) async fn bulk(
     let changes = admin::ProviderChanges {
         enabled: body.enable,
         priority: body.priority,
+        tags: None,
     };
     let _ = admin::update(
         state,

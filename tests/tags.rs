@@ -949,3 +949,225 @@ async fn download_client_tag_details_stay_readable_at_127_and_128_and_recover_fr
     assert_eq!(status, 200, "{ok_127}");
     assert_eq!(ok_127["download_client_ids"].as_array().unwrap().len(), 127);
 }
+
+#[tokio::test]
+async fn provider_bulk_edit_applies_add_remove_replace_tag_modes_per_domain_and_kind() {
+    let s = Scratch::new();
+    let db = Arc::new(Database::open_local(s.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    let (base, _server) = server(db).await;
+    let endpoint = format!("{base}/unused");
+    let (status, indexer) = request(
+        &base,
+        "POST",
+        "/api/v1/providers",
+        json!({"name":"Indexer","enabled":true,"priority":1,"settings":{
+            "implementation":"torznab","endpoint":endpoint,
+            "tv":{"categories":[5000],"anime_categories":[]},"movies":{"categories":[2000]}}}),
+    )
+    .await;
+    assert_eq!(status, 201, "{indexer}");
+    let scope = |category| json!({"category":category,"imported_category":null,"recent_priority":0,"older_priority":1});
+    let (status, client) = request(
+        &base,
+        "POST",
+        "/api/v1/providers",
+        json!({"name":"Client","enabled":true,"priority":1,"settings":{
+            "implementation":"qbittorrent","endpoint":endpoint,
+            "tv":scope("tv"),"movies":scope("movies")}}),
+    )
+    .await;
+    assert_eq!(status, 201, "{client}");
+    let mut created = vec![];
+    for media in ["tv", "movies"] {
+        let mut pair = vec![];
+        for label in ["bulk-one", "bulk-two"] {
+            let path = format!("/api/v1/{media}/tags");
+            let (status, tag) = request(&base, "POST", &path, json!({"label":label})).await;
+            assert_eq!(status, 201, "{tag}");
+            pair.push(tag["id"].as_i64().unwrap());
+        }
+        created.push(pair);
+    }
+    let (tv_one, tv_two) = (created[0][0], created[0][1]);
+    let movie_one = created[1][0];
+    let detail = |media: &str, id: i64| format!("/api/v1/{media}/tags/detail/{id}");
+    let bulk = |media: &str, kind: &str, id: &str, revision: i64, tags: Value| json!({"media_type":media,"kind":kind,"items":[{"id":id,"revision":revision}],"changes":{"tags":tags}});
+    let indexer_id = indexer["id"].as_str().unwrap().to_owned();
+    let mut revision = indexer["revision"].as_i64().unwrap();
+
+    let (status, updated) = request(
+        &base,
+        "PUT",
+        "/api/v1/providers/bulk",
+        bulk(
+            "tv",
+            "indexer",
+            &indexer_id,
+            revision,
+            json!({"mode":"add","ids":[tv_one,tv_two]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{updated}");
+    revision += 1;
+    assert_eq!(updated["items"][0]["revision"], revision);
+    assert_eq!(
+        request(&base, "GET", &detail("tv", tv_one), Value::Null)
+            .await
+            .1["provider_ids"],
+        json!([indexer_id])
+    );
+    // The selection's domain is the only one written.
+    assert_eq!(
+        request(&base, "GET", &detail("movies", movie_one), Value::Null)
+            .await
+            .1["provider_ids"],
+        json!([])
+    );
+
+    // A tag from the other domain is refused and leaves both domains untouched.
+    let (status, error) = request(
+        &base,
+        "PUT",
+        "/api/v1/providers/bulk",
+        bulk(
+            "tv",
+            "indexer",
+            &indexer_id,
+            revision,
+            json!({"mode":"add","ids":[movie_one]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(
+        request(&base, "GET", &detail("movies", movie_one), Value::Null)
+            .await
+            .1["in_use"],
+        false
+    );
+    assert_eq!(
+        request(&base, "GET", &detail("tv", tv_one), Value::Null)
+            .await
+            .1["provider_ids"],
+        json!([indexer_id])
+    );
+
+    let (status, updated) = request(
+        &base,
+        "PUT",
+        "/api/v1/providers/bulk",
+        bulk(
+            "tv",
+            "indexer",
+            &indexer_id,
+            revision,
+            json!({"mode":"remove","ids":[tv_one]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{updated}");
+    revision += 1;
+    assert_eq!(
+        request(&base, "GET", &detail("tv", tv_one), Value::Null)
+            .await
+            .1["in_use"],
+        false
+    );
+    assert_eq!(
+        request(
+            &base,
+            "DELETE",
+            &format!("/api/v1/tv/tags/{tv_one}"),
+            Value::Null
+        )
+        .await
+        .0,
+        204
+    );
+
+    // A stale selection revision changes nothing.
+    assert_eq!(
+        request(
+            &base,
+            "PUT",
+            "/api/v1/providers/bulk",
+            bulk(
+                "tv",
+                "indexer",
+                &indexer_id,
+                revision - 1,
+                json!({"mode":"add","ids":[tv_two]}),
+            ),
+        )
+        .await
+        .0,
+        409
+    );
+
+    // A download client keeps its own table, and replace owns the whole set for one domain.
+    let client_id = client["id"].as_str().unwrap().to_owned();
+    let (status, updated) = request(
+        &base,
+        "PUT",
+        "/api/v1/providers/bulk",
+        bulk(
+            "tv",
+            "download_client",
+            &client_id,
+            client["revision"].as_i64().unwrap(),
+            json!({"mode":"replace","ids":[tv_two]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(
+        updated["items"][0]["settings"]["tv"]["tags"],
+        json!([tv_two])
+    );
+    let owned = request(&base, "GET", &detail("tv", tv_two), Value::Null)
+        .await
+        .1;
+    assert_eq!(owned["download_client_ids"], json!([client_id]));
+    assert_eq!(owned["provider_ids"], json!([indexer_id]));
+
+    // A scope overflow is refused before any row of that domain is written.
+    let mut overflow = vec![];
+    for n in 0..65 {
+        let (status, tag) = request(
+            &base,
+            "POST",
+            "/api/v1/movies/tags",
+            json!({"label":format!("bulk-overflow-{n}")}),
+        )
+        .await;
+        assert_eq!(status, 201, "{tag}");
+        overflow.push(tag["id"].as_i64().unwrap());
+    }
+    let (status, error) = request(
+        &base,
+        "PUT",
+        "/api/v1/providers/bulk",
+        bulk(
+            "movies",
+            "indexer",
+            &indexer_id,
+            revision,
+            json!({"mode":"add","ids":overflow}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
+    let mut rows = c
+        .query(
+            "SELECT count(*) FROM provider_scope_tags WHERE provider_id=? AND media_type='movies'",
+            [indexer_id.as_str()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+        0
+    );
+}
