@@ -12,6 +12,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
+mod activity;
 mod catalog;
 mod config;
 mod diagnostics;
@@ -76,6 +77,7 @@ async fn boundary(request: Request, next: Next) -> Response {
     let removal = request.method() == axum::http::Method::DELETE
         && (path.starts_with("/api/v3/series/") || path.starts_with("/api/v3/movie/"));
     if !removal
+        && !activity::accepts_query(path)
         && !matches!(
             path,
             "/api/v3/alttitle" | "/api/v3/log" | "/api/v3/extrafile"
@@ -107,6 +109,17 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
             get(library::command::one).delete(library::command::cancel),
         ),
         (
+            "/api/v3/autotagging",
+            get(preferences::tags).post(preferences::save_tags),
+        ),
+        (
+            "/api/v3/autotagging/{id}",
+            get(preferences::tags)
+                .put(preferences::save_tags)
+                .delete(preferences::delete_tags),
+        ),
+        ("/api/v3/autotagging/schema", get(preferences::schema)),
+        (
             "/api/v3/customfilter",
             get(preferences::filters).post(preferences::save_filter),
         ),
@@ -127,8 +140,13 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         ("/api/v3/rootfolder/{id}", get(system::root)),
         ("/api/v3/language", get(catalog::languages)),
         ("/api/v3/language/{id}", get(catalog::language)),
-        ("/api/v3/tag", get(catalog::tags)),
-        ("/api/v3/tag/{id}", get(catalog::tag)),
+        ("/api/v3/tag", get(catalog::tags).post(catalog::create_tag)),
+        (
+            "/api/v3/tag/{id}",
+            get(catalog::tag)
+                .put(catalog::update_tag)
+                .delete(catalog::delete_tag),
+        ),
         ("/api/v3/qualitydefinition", get(catalog::qualities)),
         ("/api/v3/qualitydefinition/{id}", get(catalog::quality)),
         ("/api/v3/qualitydefinition/limits", get(catalog::limits)),
@@ -144,6 +162,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     }
     routes.extend(diagnostics::routes());
     routes.extend(config::routes(domain));
+    routes.extend(activity::routes(domain));
     let (one, many) = match domain {
         MediaDomain::Tv => ("/api/v3/series/{id}", "/api/v3/series/editor"),
         MediaDomain::Movies => ("/api/v3/movie/{id}", "/api/v3/movie/editor"),
@@ -153,12 +172,20 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     let paths = Arc::new(
         routes
             .iter()
+            .filter(|(path, _)| !activity::write_only(path))
             .map(|(path, _)| ("GET", *path))
             .chain(
                 matches!(domain, MediaDomain::Movies)
                     .then_some(("POST", "/api/v3/importlist/movie")),
             )
+            .chain(activity::WRITES)
             .chain([
+                ("POST", "/api/v3/autotagging"),
+                ("PUT", "/api/v3/autotagging/{id}"),
+                ("DELETE", "/api/v3/autotagging/{id}"),
+                ("POST", "/api/v3/tag"),
+                ("PUT", "/api/v3/tag/{id}"),
+                ("DELETE", "/api/v3/tag/{id}"),
                 ("DELETE", one),
                 ("DELETE", many),
                 ("POST", RESTART),

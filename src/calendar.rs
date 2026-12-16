@@ -910,6 +910,47 @@ async fn read_only<T>(
     tx.rollback().await?;
     outcome
 }
+/// Calendar clients requesting library resources receive each movie once
+/// even when more than one release event falls within their window.
+pub(crate) async fn ordered_targets(
+    db: &Database,
+    media: MediaDomain,
+    raw: &str,
+) -> std::result::Result<Vec<i64>, StatusCode> {
+    let (selector, window) = parse_list_query(Some(raw), media).map_err(|error| error.0)?;
+    read_only(db, async |c: &Connection| {
+        let targets: Vec<_> = match media {
+            MediaDomain::Tv => select_tv(c, &selector, &window, MAX_ENTRIES)
+                .await?
+                .items
+                .into_iter()
+                .map(|event| event.target)
+                .collect(),
+            MediaDomain::Movies => select_movies(c, &selector, &window, MAX_ENTRIES)
+                .await?
+                .items
+                .into_iter()
+                .map(|event| event.target)
+                .collect(),
+        };
+        let mut seen = BTreeSet::new();
+        let mut ids = Vec::new();
+        for target in targets {
+            let id = match (media, target) {
+                (MediaDomain::Tv, MediaTarget::Episode(id))
+                | (MediaDomain::Movies, MediaTarget::Movie(id)) => id,
+                _ => return Err(state_invalid()),
+            };
+            if seen.insert(id) {
+                ids.push(id)
+            }
+        }
+        Ok(ids)
+    })
+    .await
+    .map_err(|error| error.0)
+}
+
 async fn list(
     State(db): State<Arc<Database>>,
     RawQuery(raw): RawQuery,

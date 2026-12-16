@@ -448,6 +448,16 @@ pub fn router(db: Arc<Database>) -> Router {
         .route("/api/v1/history", get(list))
         .with_state(db)
 }
+pub(crate) async fn read_page(
+    db: Arc<Database>,
+    query: HistoryQuery,
+) -> std::result::Result<ApiPage<HistoryEvent>, StatusCode> {
+    list(State(db), Ok(Query(query)))
+        .await
+        .map(|page| page.0)
+        .map_err(|error| error.0)
+}
+
 async fn list(
     State(db): State<Arc<Database>>,
     query: std::result::Result<Query<HistoryQuery>, QueryRejection>,

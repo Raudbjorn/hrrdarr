@@ -900,6 +900,28 @@ async fn candidate_state(
     }
     candidate_state_in_transaction(c, id, status, code, not_before).await
 }
+/// Cancel a single never-submitted RSS decision without cancelling siblings.
+/// The caller resolves the exact typed target under the same writer lock.
+pub(crate) async fn cancel_pending_in_transaction(
+    c: &Connection,
+    id: Uuid,
+    media: MediaDomain,
+) -> Result<()> {
+    if c.is_autocommit() {
+        return Err(conflict());
+    }
+    let candidate = public_candidate(c, id).await?;
+    if candidate.status != "pending"
+        || candidate.source.media_type != media
+        || !matches!(candidate.origin, super::search::CandidateOrigin::Rss)
+        || !singleton(&candidate.target)
+        || !candidate.client_attempts.is_empty()
+        || candidate.attempts != 0
+    {
+        return Err(conflict());
+    }
+    candidate_state_in_transaction(c, id, "cancelled", None, None).await
+}
 async fn candidate_state_in_transaction(
     c: &Connection,
     id: Uuid,

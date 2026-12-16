@@ -1113,7 +1113,7 @@ async fn legacy(query: RawQuery, State(ctx): State<Context>) -> Result<Json<Vec<
     Ok(Json(items))
 }
 
-async fn fetch(
+pub(crate) async fn fetch(
     c: &Connection,
     d: Domain,
     filter: &str,

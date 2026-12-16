@@ -9,6 +9,7 @@ pub(super) mod browse;
 pub(super) mod command;
 pub(super) mod discovery;
 pub(super) mod removal;
+pub(super) mod schedule;
 const MAX_SELECTORS: usize = 200;
 
 const MAX_ITEMS: i64 = 64;
@@ -75,12 +76,15 @@ struct Output {
     bytes: usize,
 }
 impl Output {
-    fn push(&mut self, mut v: Value) -> Result<()> {
+    fn push(&mut self, v: Value) -> Result<()> {
+        self.push_bounded(v, MAX_ITEMS as usize)
+    }
+    fn push_bounded(&mut self, mut v: Value, max_items: usize) -> Result<()> {
         if let Some(map) = v.as_object_mut() {
             map.retain(|_, value| !value.is_null());
         }
         self.bytes += serde_json::to_vec(&v).map_err(|_| unavailable())?.len() + 1;
-        if self.bytes + 2 > MAX_BYTES || self.items.len() >= MAX_ITEMS as usize {
+        if self.bytes + 2 > MAX_BYTES || self.items.len() >= max_items {
             return Err(unavailable());
         }
         self.items.push(v);

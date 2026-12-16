@@ -319,7 +319,7 @@ async fn create(
         }),
     ))
 }
-async fn rename(
+pub(crate) async fn rename(
     State(db): State<Arc<Database>>,
     Extension(m): Extension<String>,
     Path(raw): Path<String>,
@@ -576,7 +576,7 @@ async fn owners(
         offset,
     }))
 }
-async fn delete(
+pub(crate) async fn delete(
     State(db): State<Arc<Database>>,
     Extension(m): Extension<String>,
     Path(raw): Path<String>,

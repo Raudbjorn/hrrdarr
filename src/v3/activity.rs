@@ -1,0 +1,649 @@
+//! Native history, blocklist and download observations, scoped by the mount.
+//! Unsupported filters fail closed. Array reads never silently truncate.
+use super::*;
+mod pending;
+mod receipts;
+mod removals;
+mod schedule;
+
+pub(super) const WRITES: [(&str, &str); 5] = [
+    ("DELETE", "/api/v3/blocklist/{id}"),
+    ("DELETE", "/api/v3/blocklist/bulk"),
+    ("POST", "/api/v3/history/failed/{id}"),
+    ("DELETE", "/api/v3/queue/{id}"),
+    ("DELETE", "/api/v3/queue/bulk"),
+];
+// Each of these handlers parses and rejects unknown query parameters itself.
+pub(super) fn accepts_query(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/v3/calendar"
+            | "/api/v3/history"
+            | "/api/v3/history/since"
+            | "/api/v3/history/series"
+            | "/api/v3/history/movie"
+            | "/api/v3/blocklist"
+            | "/api/v3/blocklist/movie"
+            | "/api/v3/wanted/missing"
+            | "/api/v3/wanted/cutoff"
+            | "/api/v3/queue"
+    ) || path.starts_with("/api/v3/queue/")
+}
+pub(super) fn write_only(path: &str) -> bool {
+    WRITES.iter().any(|(_, key)| *key == path)
+}
+use crate::{
+    blocklist::{self, BlocklistQuery, BlocklistSort, BlocklistSortDirection, BlocklistTarget},
+    db::MediaTarget,
+    history::{self, HistoryEvent, HistoryQuery, SourceHistoryEventType as Event},
+};
+use axum::{
+    extract::{MatchedPath, Query, State},
+    routing::MethodRouter,
+};
+use ids::Resource;
+use std::collections::BTreeMap;
+
+pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<Application>)> {
+    let mut routes = vec![
+        ("/api/v3/calendar", get(schedule::calendar)),
+        ("/api/v3/wanted/missing", get(schedule::wanted)),
+        ("/api/v3/wanted/cutoff", get(schedule::wanted)),
+        ("/api/v3/queue", get(queue)),
+        (WRITES[3].1, axum::routing::delete(pending::one)),
+        (
+            WRITES[4].1,
+            axum::routing::delete(pending::bulk).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        ),
+        ("/api/v3/queue/details", get(queue)),
+        ("/api/v3/queue/status", get(queue)),
+        ("/api/v3/history", get(events)),
+        (WRITES[2].1, axum::routing::post(receipts::fail)),
+        ("/api/v3/history/since", get(events)),
+        ("/api/v3/blocklist", get(blocked)),
+        (WRITES[0].1, axum::routing::delete(removals::one)),
+        (
+            WRITES[1].1,
+            axum::routing::delete(removals::bulk).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        ),
+    ];
+    if domain == MediaDomain::Tv {
+        routes.push(("/api/v3/calendar/{id}", get(schedule::episode)));
+        routes.push(("/api/v3/wanted/missing/{id}", get(schedule::episode)));
+        routes.push(("/api/v3/wanted/cutoff/{id}", get(schedule::episode)));
+        routes.push(("/api/v3/history/series", get(events)));
+    } else {
+        routes.push(("/api/v3/history/movie", get(events)));
+        routes.push(("/api/v3/blocklist/movie", get(blocked)));
+    }
+    routes
+}
+
+fn bad() -> Failure {
+    Failure(StatusCode::BAD_REQUEST)
+}
+// Use the same registry as native routing for both the selected indexer
+// and the eventual download client, including label-based clients.
+fn protocol(implementation: Option<&str>) -> &'static str {
+    use crate::providers::Protocol;
+    match implementation.and_then(Protocol::of_implementation) {
+        Some(Protocol::Torrent) => "torrent",
+        Some(Protocol::Usenet) => "usenet",
+        None => "unknown",
+    }
+}
+fn unavailable() -> Failure {
+    Failure(StatusCode::SERVICE_UNAVAILABLE)
+}
+type Filters =
+    std::result::Result<Query<Vec<(String, String)>>, axum::extract::rejection::QueryRejection>;
+struct Args(BTreeMap<String, String>);
+impl Args {
+    fn new(query: Filters) -> Result<Self> {
+        let mut args = BTreeMap::new();
+        for (k, v) in query.map_err(|_| bad())?.0 {
+            if args.len() >= 20 || k.len() > 64 || v.len() > 1800 || args.insert(k, v).is_some() {
+                return Err(bad());
+            }
+        }
+        Ok(Self(args))
+    }
+    fn take(&mut self, key: &str) -> Option<String> {
+        self.0.remove(key)
+    }
+    fn id(&mut self, key: &str) -> Result<Option<i64>> {
+        self.take(key)
+            .map(|v| {
+                parse_id(&v).and_then(|id| {
+                    if id > 0 {
+                        Ok(i64::from(id))
+                    } else {
+                        Err(bad())
+                    }
+                })
+            })
+            .transpose()
+    }
+    fn required_id(&mut self, key: &str) -> Result<i64> {
+        self.id(key)?.ok_or_else(bad)
+    }
+    fn flags(&mut self, app: &Application) -> Result<()> {
+        for key in if app.is_tv() {
+            &["includeSeries", "includeEpisode"][..]
+        } else {
+            &["includeMovie"][..]
+        } {
+            if self.take(key).is_some_and(|v| v != "false") {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    }
+    fn finish(self) -> Result<()> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(bad())
+        }
+    }
+}
+struct Page {
+    array: bool,
+    number: u32,
+    limit: u16,
+    offset: u32,
+    sort: String,
+    asc: bool,
+}
+impl Page {
+    fn new(q: &mut Args, array: bool, sort: &str) -> Result<Self> {
+        let (number, limit, key, direction) = if array {
+            (1, 100, sort.into(), "descending".into())
+        } else {
+            (
+                q.take("page")
+                    .unwrap_or_else(|| "1".into())
+                    .parse::<u32>()
+                    .map_err(|_| bad())?,
+                q.take("pageSize")
+                    .unwrap_or_else(|| "10".into())
+                    .parse::<u16>()
+                    .map_err(|_| bad())?,
+                q.take("sortKey").unwrap_or_else(|| sort.into()),
+                q.take("sortDirection")
+                    .unwrap_or_else(|| "descending".into()),
+            )
+        };
+        if !(1..=100).contains(&limit) {
+            return Err(bad());
+        }
+        let offset = number
+            .checked_sub(1)
+            .and_then(|v| v.checked_mul(u32::from(limit)))
+            .filter(|v| *v <= 10000)
+            .ok_or_else(bad)?;
+        let asc = match direction.as_str() {
+            "ascending" => true,
+            "descending" => false,
+            _ => return Err(bad()),
+        };
+        Ok(Self {
+            array,
+            number,
+            limit,
+            offset,
+            sort: key,
+            asc,
+        })
+    }
+    async fn render(
+        self,
+        app: &Application,
+        resource: Resource,
+        total: i64,
+        items: Vec<(String, Value)>,
+    ) -> Result {
+        if self.array && total != items.len() as i64 {
+            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let (keys, mut records): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+        for (record, id) in records
+            .iter_mut()
+            .zip(ids::resolve(app, resource, &keys).await?)
+        {
+            record["id"] = json!(id);
+        }
+        if self.array {
+            return Ok(Json(Value::Array(records)));
+        }
+        Ok(Json(
+            json!({"page":self.number,"pageSize":self.limit,"sortKey":self.sort,
+            "sortDirection":if self.asc{"ascending"}else{"descending"},"totalRecords":wire_id(total)?,"records":records}),
+        ))
+    }
+}
+
+async fn series_ids(app: &Application, events: &[HistoryEvent]) -> Result<BTreeMap<i64, i32>> {
+    let mut parents = BTreeMap::new();
+    if !app.is_tv() || events.is_empty() {
+        return Ok(parents);
+    }
+    let episodes: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            let target = match event {
+                HistoryEvent::NativeImport(e) => &e.target,
+                HistoryEvent::NativeDeletion(e) => &e.target,
+                HistoryEvent::SourceSnapshot(e) => &e.target,
+            };
+            if let MediaTarget::Episode(id) = target {
+                Some(*id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let c = app.db.connect().await?;
+    let mut rows = c
+        .query(
+            "SELECT id,series_id FROM episodes WHERE id IN (SELECT value FROM json_each(?))",
+            [json!(episodes).to_string()],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        parents.insert(row.get(0)?, wire_id(row.get(1)?)?);
+    }
+    Ok(parents)
+}
+fn deleted(tv: bool) -> &'static str {
+    if tv {
+        "episodeFileDeleted"
+    } else {
+        "movieFileDeleted"
+    }
+}
+fn label(e: Event, tv: bool) -> &'static str {
+    match e {
+        Event::Grabbed => "grabbed",
+        Event::SeriesFolderImported => "seriesFolderImported",
+        Event::MovieFolderImported => "movieFolderImported",
+        Event::DownloadFolderImported => "downloadFolderImported",
+        Event::DownloadFailed => "downloadFailed",
+        Event::DownloadIgnored => "downloadIgnored",
+        Event::FileDeleted => deleted(tv),
+        Event::FileRenamed if tv => "episodeFileRenamed",
+        Event::FileRenamed => "movieFileRenamed",
+    }
+}
+async fn events(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
+    let mut args = Args::new(query)?;
+    args.flags(&app)?;
+    let action = path.as_str().rsplit('/').next().ok_or_else(bad)?;
+    let page = Page::new(&mut args, action != "history", "date")?;
+    if page.asc || page.sort != "date" {
+        return Err(bad());
+    }
+    if action == "history"
+        && let Some(download) = args.take("downloadId")
+    {
+        args.finish()?;
+        return receipts::by_download(&app, page, download).await;
+    }
+    let mut q = HistoryQuery {
+        media_type: Some(app.domain),
+        episode_id: None,
+        series_id: None,
+        season: None,
+        movie_id: None,
+        from: None,
+        to: None,
+        limit: page.limit,
+        offset: page.offset,
+    };
+    match action {
+        "since" => q.from = Some(args.take("date").ok_or_else(bad)?),
+        "series" => {
+            q.series_id = Some(args.required_id("seriesId")?);
+            q.season = args
+                .take("seasonNumber")
+                .map(|v| parse_id(&v).map(i64::from))
+                .transpose()?;
+        }
+        "movie" => q.movie_id = Some(args.required_id("movieId")?),
+        "history" if app.is_tv() => {
+            q.episode_id = args.id("episodeId")?;
+            q.series_id = args.id("seriesIds")?;
+        }
+        "history" => q.movie_id = args.id("movieIds")?,
+        _ => return Err(bad()),
+    }
+    args.finish()?;
+    let data = history::read_page(app.db.clone(), q)
+        .await
+        .map_err(Failure)?;
+    let mut items = vec![];
+    let parents = series_ids(&app, &data.items).await?;
+    for event in data.items {
+        let (key, media, mut record) = match event {
+            HistoryEvent::NativeImport(e) => (
+                ids::digest(&("import", e.id))?,
+                e.target,
+                json!({"date":e.imported_at,"eventType":"downloadFolderImported","data":{"size":e.size_bytes.to_string()}}),
+            ),
+            HistoryEvent::NativeDeletion(e) => (
+                ids::digest(&("deletion", e.id))?,
+                e.target,
+                json!({"date":e.deleted_at,"eventType":deleted(app.is_tv()),"data":{"reason":e.reason}}),
+            ),
+            HistoryEvent::SourceSnapshot(e) => (
+                ids::digest(&("snapshot", e.id))?,
+                e.target,
+                json!({"date":e.occurred_at,"eventType":label(e.event_type,app.is_tv()),"sourceTitle":e.source_title,"downloadId":e.download_id,"data":{}}),
+            ),
+        };
+        match media {
+            MediaTarget::Movie(id) if !app.is_tv() => record["movieId"] = json!(wire_id(id)?),
+            MediaTarget::Episode(id) if app.is_tv() => {
+                record["episodeId"] = json!(wire_id(id)?);
+                record["seriesId"] = json!(parents.get(&id).ok_or_else(unavailable)?);
+            }
+            _ => return Err(unavailable()),
+        }
+        items.push((key, record));
+    }
+    page.render(&app, Resource::History, data.total, items)
+        .await
+}
+async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
+    let mut args = Args::new(query)?;
+    let page = Page::new(&mut args, path.as_str().ends_with("/movie"), "date")?;
+    let mut q = BlocklistQuery {
+        media_type: Some(app.domain),
+        series_ids: None,
+        movie_ids: None,
+        protocols: None,
+        sort: match page.sort.as_str() {
+            "date" => BlocklistSort::Date,
+            "sourceTitle" => BlocklistSort::SourceTitle,
+            _ => return Err(bad()),
+        },
+        sort_direction: if page.asc {
+            BlocklistSortDirection::Asc
+        } else {
+            BlocklistSortDirection::Desc
+        },
+        limit: page.limit,
+        offset: page.offset,
+    };
+    if page.array {
+        q.movie_ids = Some(args.required_id("movieId")?.to_string())
+    } else {
+        q.protocols = args.take("protocols");
+        if app.is_tv() {
+            q.series_ids = args.take("seriesIds")
+        } else {
+            q.movie_ids = args.take("movieIds")
+        }
+    }
+    args.finish()?;
+    let data = blocklist::read_page(app.db.clone(), q)
+        .await
+        .map_err(Failure)?;
+    let mut items = vec![];
+    for entry in data.items {
+        let mut row = json!({"date":entry.occurred_at,"sourceTitle":entry.source_title,"protocol":entry.protocol.unwrap_or(blocklist::BlocklistProtocol::Unknown)});
+        match entry.target {
+            BlocklistTarget::Tv {
+                series_id,
+                episode_ids,
+            } if app.is_tv() => {
+                row["seriesId"] = json!(wire_id(series_id)?);
+                row["episodeIds"] = json!(
+                    episode_ids
+                        .into_iter()
+                        .map(wire_id)
+                        .collect::<Result<Vec<_>>>()?
+                );
+            }
+            BlocklistTarget::Movies { movie_id } if !app.is_tv() => {
+                row["movieId"] = json!(wire_id(movie_id)?)
+            }
+            _ => return Err(unavailable()),
+        }
+        items.push((ids::digest(&entry.id)?, row));
+    }
+    page.render(&app, Resource::Blocklist, data.total, items)
+        .await
+}
+
+// Resolve only observed, hash-claimed receipts on the same client revision.
+// Keep one row per episode for TV packs and one row per movie for films.
+const QUEUE_SQL:&str="
+ SELECT p.id,p.implementation,p.name,j.value,r.movie_id,e.series_id,e.episode_id,
+        EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
+ FROM download_refresh_snapshots s
+ JOIN providers p ON p.id=s.provider_id AND p.enabled=1 AND p.revision=s.provider_revision
+ JOIN provider_scopes sc ON sc.provider_id=p.id AND sc.media_type=s.media_type
+ CROSS JOIN json_each(s.items_json) j
+ LEFT JOIN rss_candidates r ON r.client_id=s.provider_id AND r.client_revision=s.provider_revision
+     AND r.media_type=s.media_type AND r.status='observed' AND r.observed_hash=json_extract(j.value,'$.hash')
+     AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
+ LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+ WHERE s.media_type=? LIMIT 1001";
+#[derive(Default)]
+struct Counts {
+    known: usize,
+    unknown: usize,
+    errors: bool,
+    warnings: bool,
+    unknown_errors: bool,
+    unknown_warnings: bool,
+}
+impl Counts {
+    fn observe(&mut self, known: bool, status: &str) {
+        if known {
+            self.known += 1;
+            self.errors |= status == "failed";
+            self.warnings |= status == "warning";
+        } else {
+            self.unknown += 1;
+            self.unknown_errors |= status == "failed";
+            self.unknown_warnings |= status == "warning";
+        }
+    }
+    fn status(self) -> Json<Value> {
+        Json(
+            json!({"id":1,"totalCount":self.known+self.unknown,"count":self.known,"unknownCount":self.unknown,
+            "errors":self.errors,"warnings":self.warnings,"unknownErrors":self.unknown_errors,"unknownWarnings":self.unknown_warnings}),
+        )
+    }
+}
+async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
+    use crate::providers::qbittorrent::{DownloadItem, DownloadStatus as Status};
+    let status_only = path.as_str().ends_with("/status");
+    let details = path.as_str().ends_with("/details");
+    let mut args = Args::new(query)?;
+    let page = Page::new(&mut args, details || status_only, "timeleft")?;
+    if !matches!(
+        page.sort.as_str(),
+        "timeleft" | "title" | "size" | "sizeleft" | "downloadClient" | "protocol" | "status"
+    ) {
+        return Err(bad());
+    }
+    let mut include_unknown = details;
+    let mut parent_id = None;
+    let mut episode_id = None;
+    let mut status_filter = None;
+    let mut protocol_filter = None;
+    if !status_only {
+        args.flags(&app)?;
+        if details {
+            parent_id = args.id(if app.is_tv() { "seriesId" } else { "movieId" })?;
+            if app.is_tv() {
+                episode_id = args.id("episodeIds")?;
+            }
+        } else {
+            parent_id = args.id(if app.is_tv() { "seriesIds" } else { "movieIds" })?;
+            if let Some(raw) = args.take(if app.is_tv() {
+                "includeUnknownSeriesItems"
+            } else {
+                "includeUnknownMovieItems"
+            }) {
+                include_unknown = raw.parse().map_err(|_| bad())?;
+            }
+            status_filter = args.take("status");
+            protocol_filter = args.take("protocol");
+            if status_filter.as_deref().is_some_and(|v| {
+                !matches!(
+                    v,
+                    "queued"
+                        | "delay"
+                        | "downloading"
+                        | "completed"
+                        | "paused"
+                        | "failed"
+                        | "warning"
+                        | "unknown"
+                )
+            }) || protocol_filter
+                .as_deref()
+                .is_some_and(|v| !matches!(v, "torrent" | "usenet" | "unknown"))
+            {
+                return Err(bad());
+            }
+        }
+    }
+    args.finish()?;
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let mut rows = tx.query(QUEUE_SQL, [app.media()]).await?;
+    let mut counts = Counts::default();
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = rows.next().await? {
+        let raw: String = row.get(3)?;
+        bytes += raw.len();
+        if counts.known + counts.unknown >= 1000 || bytes > 4 * 1024 * 1024 {
+            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let item: DownloadItem = serde_json::from_str(&raw).map_err(|_| unavailable())?;
+        if item.domain != app.domain {
+            return Err(unavailable());
+        }
+        let movie: Option<i64> = row.get(4)?;
+        let series: Option<i64> = row.get(5)?;
+        let episode: Option<i64> = row.get(6)?;
+        if movie.is_some() && app.is_tv()
+            || series.is_some() && !app.is_tv()
+            || series.is_some() != episode.is_some()
+        {
+            return Err(unavailable());
+        }
+        let parent = movie.or(series);
+        let status = if row.get::<bool>(7)? {
+            "failed"
+        } else {
+            match item.status {
+                Status::Queued => "queued",
+                Status::Downloading => "downloading",
+                Status::Completed => "completed",
+                Status::Paused => "paused",
+                Status::Failed => "failed",
+                Status::Warning | Status::Stalled => "warning",
+                Status::Unknown => "unknown",
+            }
+        };
+        counts.observe(parent.is_some(), status);
+        if status_only
+            || !include_unknown && parent.is_none()
+            || parent_id.is_some() && parent_id != parent
+            || episode_id.is_some() && episode_id != episode
+            || status_filter.as_deref().is_some_and(|v| v != status)
+        {
+            continue;
+        }
+        let implementation: String = row.get(1)?;
+        let protocol = protocol(Some(&implementation));
+        if protocol_filter.as_deref().is_some_and(|v| v != protocol) {
+            continue;
+        }
+        let key = ids::digest(&(row.get::<String>(0)?, &item.hash, episode))?;
+        let mut record = json!({"title":item.name,"size":item.size_bytes,"sizeleft":item.remaining_bytes,"downloadClient":row.get::<String>(2)?,
+            "status":status,"protocol":protocol,"downloadId":item.hash,"statusMessages":[],
+            "trackedDownloadStatus":match status{"warning"=>"warning","failed"=>"error",_=>"ok"}});
+        if let Some(id) = movie {
+            record["movieId"] = json!(wire_id(id)?);
+        }
+        if let (Some(series), Some(episode)) = (series, episode) {
+            record["seriesId"] = json!(wire_id(series)?);
+            record["episodeId"] = json!(wire_id(episode)?);
+        }
+        if let Some(s) = item.eta_seconds {
+            let days = if s >= 86400 {
+                format!("{}.", s / 86400)
+            } else {
+                String::new()
+            };
+            record["timeleft"] = json!(format!(
+                "{days}{:02}:{:02}:{:02}",
+                s / 3600 % 24,
+                s / 60 % 60,
+                s % 60
+            ));
+        }
+        items.push((key, record, item.eta_seconds));
+    }
+    drop(rows);
+    for pending in pending::load(&tx, &app, false).await? {
+        if counts.known + counts.unknown >= 1000 {
+            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        counts.observe(true, pending.status);
+        if status_only
+            || parent_id.is_some_and(|id| id != pending.owner)
+            || episode_id.is_some_and(|id| Some(id) != pending.episode)
+            || status_filter
+                .as_deref()
+                .is_some_and(|s| s != pending.status)
+            || protocol_filter
+                .as_deref()
+                .is_some_and(|p| p != pending.protocol)
+        {
+            continue;
+        }
+        let mut record = json!({"title":pending.title,"protocol":pending.protocol,"status":pending.status,"statusMessages":[],"trackedDownloadStatus":"ok"});
+        if let Some(id) = pending.episode {
+            record["episodeId"] = json!(wire_id(id)?);
+            record["seriesId"] = json!(wire_id(pending.owner)?);
+        } else {
+            record["movieId"] = json!(wire_id(pending.owner)?);
+        }
+        items.push((pending.key, record, None));
+    }
+    tx.commit().await?;
+    if status_only {
+        return Ok(counts.status());
+    }
+    items.sort_by(|(a, x, t), (b, y, u)| {
+        let k = page.sort.as_str();
+        let cmp = match k {
+            "timeleft" => t.cmp(u),
+            "size" | "sizeleft" => x[k].as_u64().cmp(&y[k].as_u64()),
+            _ => x[k].as_str().cmp(&y[k].as_str()),
+        };
+        (if page.asc { cmp } else { cmp.reverse() }).then_with(|| a.cmp(b))
+    });
+    let total = items.len();
+    let selected = items
+        .into_iter()
+        .skip(page.offset as usize)
+        .take(if details {
+            1000
+        } else {
+            usize::from(page.limit)
+        })
+        .map(|(k, v, _)| (k, v))
+        .collect();
+    page.render(&app, Resource::Queue, total as i64, selected)
+        .await
+}

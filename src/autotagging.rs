@@ -1010,7 +1010,7 @@ async fn name_taken(tx: &Connection, d: MediaDomain, name: &str, except: i64) ->
         .await?
         .is_some())
 }
-async fn create(
+pub(crate) async fn create(
     State(db): State<Arc<Database>>,
     Extension(m): Extension<String>,
     v: std::result::Result<Json<Input>, JsonRejection>,
@@ -1067,7 +1067,7 @@ async fn create(
         }
     }
 }
-async fn replace(
+pub(crate) async fn replace(
     State(db): State<Arc<Database>>,
     Extension(m): Extension<String>,
     Path(raw): Path<String>,
@@ -1122,7 +1122,7 @@ async fn replace(
         }
     }
 }
-async fn remove(
+pub(crate) async fn remove(
     State(db): State<Arc<Database>>,
     Extension(m): Extension<String>,
     Path(raw): Path<String>,

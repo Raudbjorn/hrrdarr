@@ -33,7 +33,7 @@ pub(crate) const METADATA_COLUMNS: &[&str] = &[
     "images_json",
 ];
 #[derive(Debug)]
-struct Error(StatusCode, &'static str, &'static str);
+pub(crate) struct Error(StatusCode, &'static str, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -145,13 +145,13 @@ pub struct Episode {
 pub struct Includes {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
-    include_series: bool,
+    pub(crate) include_series: bool,
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
-    include_episode_file: bool,
+    pub(crate) include_episode_file: bool,
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
-    include_images: bool,
+    pub(crate) include_images: bool,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -219,7 +219,7 @@ pub fn router(db: Arc<Database>) -> Router {
         .with_state(db)
 }
 const SELECT: &str = "SELECT e.id,e.series_id,e.season,e.number,e.title,e.monitored,e.episode_file_id,f.path,e.tvdb_id,e.air_date,e.air_date_utc,e.last_search_time,e.runtime,e.finale_type,e.overview,e.absolute_episode_number,e.scene_absolute_episode_number,e.scene_episode_number,e.scene_season_number,e.unverified_scene_numbering,e.images_json,s.tvdb_id,s.title,s.year,s.path,s.poster,s.monitored,s.runtime FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=e.series_id";
-async fn fetch(
+pub(crate) async fn fetch(
     conn: &Connection,
     filter: &str,
     mut values: Vec<Value>,
