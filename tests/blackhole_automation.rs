@@ -68,6 +68,7 @@ async fn shared(kind: &str) {
         axum::serve(listener, app).await.unwrap()
     }));
     let torrent = kind == "torrentblackhole";
+    let pneumatic = kind == "pneumatic";
     let provider = |settings: Value| json!({"name":"local owned","enabled":true,"priority":1,"settings":settings});
     let mut settings = json!({"implementation":kind,"handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),"tv":{"category":"tv"},"movies":{"category":"movies"}});
     if torrent {
@@ -84,7 +85,8 @@ async fn shared(kind: &str) {
         200,
     )
     .await;
-    assert_eq!(test["result"]["read_only"], true);
+    // Pneumatic publishes both artifacts. Blackhole only observes its second folder.
+    assert_eq!(test["result"]["read_only"], !pneumatic);
     let preview = format!(
         "/api/v1/providers/{}/path-preview",
         download["id"].as_str().unwrap()
@@ -171,8 +173,31 @@ async fn shared(kind: &str) {
             fs::read_to_string(&paths[0]).unwrap(),
             if torrent { magnet.as_str() } else { NZB }
         );
-        // Only the fixture consumer removes its own handoff to simulate pickup.
-        fs::remove_file(&paths[0]).unwrap();
+        if pneumatic {
+            // The Kodi pointer must survive replay and reference this exact NZB.
+            let path = root.0.join("out").join(media).join(format!("{id}.strm"));
+            let pointer = url::Url::parse(&fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(pointer.scheme(), "plugin");
+            assert_eq!(pointer.host_str(), Some("plugin.program.pneumatic"));
+            let query = pointer
+                .query_pairs()
+                .into_owned()
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(query["mode"], "strm");
+            assert_eq!(query["type"], "add_file");
+            assert_eq!(query["nzb"], paths[0].to_str().unwrap());
+            assert_eq!(query["nzbname"], title);
+            // Model a crash after the two no-replace renames but before the
+            // final receipt rename. A read-only refresh can verify the pair.
+            fs::rename(
+                handoff.join(format!(".hrrdarr-{id}.receipt")),
+                handoff.join(format!(".hrrdarr-{id}.claim")),
+            )
+            .unwrap();
+        } else {
+            // Only the fixture consumer removes its own handoff to simulate pickup.
+            fs::remove_file(&paths[0]).unwrap();
+        }
         submitted.push((media, body, id));
     }
     drop(driver);
@@ -182,7 +207,8 @@ async fn shared(kind: &str) {
         assert_eq!(replay["status"], "observed");
         assert_eq!(
             fs::read_dir(root.0.join("in").join(media)).unwrap().count(),
-            1
+            // Pneumatic retains both receipt and NZB for Kodi.
+            if pneumatic { 2 } else { 1 }
         );
         let path = format!(
             "/api/v1/providers/{}/downloads",
@@ -192,8 +218,20 @@ async fn shared(kind: &str) {
         let page = post(&base, &path, q.clone(), 200).await;
         assert_eq!(page["page"]["items"].as_array().unwrap().len(), 1);
         assert_eq!(page["page"]["items"][0]["hash"], id);
-        assert_eq!(page["page"]["items"][0]["completed"], false);
-        let output = root.0.join("out").join(media).join(&id);
+        // A verified STRM is complete, while a consumed watch request awaits output.
+        assert_eq!(page["page"]["items"][0]["completed"], pneumatic);
+        let mut output = root.0.join("out").join(media).join(&id);
+        if pneumatic {
+            assert!(
+                root.0
+                    .join("in")
+                    .join(media)
+                    .join(format!(".hrrdarr-{id}.claim"))
+                    .exists()
+            );
+            output.set_extension("strm");
+            fs::remove_file(&output).unwrap();
+        }
         symlink(root.0.join("in"), &output).unwrap();
         post(&base, &path, q, 502).await;
     }
@@ -206,4 +244,9 @@ async fn torrent_blackhole_mixed_domains_restart_and_replay() {
 #[tokio::test]
 async fn usenet_blackhole_mixed_domains_restart_and_replay() {
     shared("usenetblackhole").await
+}
+
+#[tokio::test]
+async fn pneumatic_mixed_domains_restart_and_replay() {
+    shared("pneumatic").await
 }

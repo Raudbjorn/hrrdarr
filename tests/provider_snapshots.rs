@@ -1188,14 +1188,21 @@ async fn blackhole_snapshot_preserves_exact_scoped_paths_without_activating_them
             "UsenetBlackhole",
             "nzbFolder",
         ),
+        (Application::Sonarr, "tv", "Pneumatic", "nzbFolder"),
+        (Application::Radarr, "movies", "Pneumatic", "nzbFolder"),
     ] {
-        let path = scratch.0.join(format!("{media}.db"));
+        let output_key = if kind == "Pneumatic" {
+            "strmFolder"
+        } else {
+            "watchFolder"
+        };
+        let path = scratch.0.join(format!("{kind}-{media}.db"));
         fixture(&path, app, false).await;
         let sql = format!(
-            r#"UPDATE DownloadClients SET Implementation='{kind}',ConfigContract='{kind}Settings', Settings='{{"{key_name}":"/fictional/requests/{media}","watchFolder":"/fictional/completed/{media}"}}'"#
+            r#"UPDATE DownloadClients SET Implementation='{kind}',ConfigContract='{kind}Settings', Settings='{{"{key_name}":"/fictional/requests/{media}","{output_key}":"/fictional/completed/{media}"}}'"#
         );
         let source = edit(&path, &sql).await;
-        let db = destination(&scratch.0.join(format!("{media}-dest.db"))).await;
+        let db = destination(&scratch.0.join(format!("{kind}-{media}-dest.db"))).await;
         for _ in 0..2 {
             let report =
                 snapshots::import_with_providers(&db, app, source.clone(), false, Some(&key))

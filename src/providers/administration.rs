@@ -35,6 +35,7 @@ impl ProviderKind {
                     | ProviderSettings::UsenetDownloadStation { .. }
                     | ProviderSettings::TorrentBlackhole { .. }
                     | ProviderSettings::UsenetBlackhole { .. }
+                    | ProviderSettings::Pneumatic { .. }
                     | ProviderSettings::NzbVortex { .. }
                     | ProviderSettings::Nzbget { .. }
                     | ProviderSettings::Transmission { .. }
@@ -104,6 +105,7 @@ impl ProviderFilter {
                 | ProviderSettings::UsenetDownloadStation { .. }
                 | ProviderSettings::TorrentBlackhole { .. }
                 | ProviderSettings::UsenetBlackhole { .. }
+                | ProviderSettings::Pneumatic { .. }
                 | ProviderSettings::NzbVortex { .. }
                 | ProviderSettings::Nzbget { .. }
                 | ProviderSettings::Transmission { .. }
@@ -203,6 +205,7 @@ pub enum ProviderImplementation {
     NzbVortex,
     TorrentBlackhole,
     UsenetBlackhole,
+    Pneumatic,
     Torrentrss,
     Nyaa,
     Fanzub,
@@ -336,6 +339,7 @@ fn presets(implementation: &ProviderImplementation, media: MediaDomain) -> Vec<P
         | ProviderImplementation::UsenetDownloadStation
         | ProviderImplementation::TorrentBlackhole
         | ProviderImplementation::UsenetBlackhole
+        | ProviderImplementation::Pneumatic
         | ProviderImplementation::NzbVortex
         | ProviderImplementation::Nzbget
         | ProviderImplementation::Transmission
@@ -756,6 +760,18 @@ pub(super) async fn schema(
                     read_only: true,
                     save_magnet_files: false,
                     grace_seconds: blackhole::GRACE_SECONDS,
+                },
+            },
+            ProviderTemplate {
+                implementation: ProviderImplementation::Pneumatic,
+                presets: vec![],
+                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
+                enabled: false,
+                priority: 1,
+                defaults: ProviderDefaults::WatchFolder {
+                    read_only: false,
+                    save_magnet_files: false,
+                    grace_seconds: 0,
                 },
             },
         ],

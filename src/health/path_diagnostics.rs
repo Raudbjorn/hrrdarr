@@ -662,6 +662,7 @@ pub(super) async fn evaluate(
                 | "tribler"
                 | "torrentblackhole"
                 | "usenetblackhole"
+                | "pneumatic"
                 | "usenetdownloadstation"
                 | "nzbvortex"
         ) {

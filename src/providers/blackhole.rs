@@ -1,5 +1,6 @@
 //! Local, non-destructive torrent/NZB handoff. Only a durable, scoped receipt
 //! can give an output directory authority. Disappearance never proves success.
+mod pneumatic;
 use super::{
     ClientRetryKind, ProviderSettings,
     download::{DownloadDetails, ReleaseSource},
@@ -38,6 +39,7 @@ pub struct FolderTest {
 pub(crate) struct Prepared {
     pub(super) identity: SubmissionIdentity,
     payload: Vec<u8>,
+    title: Option<String>,
     extension: &'static str,
 }
 
@@ -47,6 +49,11 @@ pub(crate) fn overlap(a: &str, b: &str) -> bool {
 pub(super) fn validate(settings: &ProviderSettings) -> Result<()> {
     let (handoff, watch) = match settings {
         ProviderSettings::TorrentBlackhole {
+            handoff_folder,
+            watch_folder,
+            ..
+        }
+        | ProviderSettings::Pneumatic {
             handoff_folder,
             watch_folder,
             ..
@@ -77,6 +84,7 @@ struct Folders {
     handoff: String,
     watch: String,
     magnets: bool,
+    pneumatic: bool,
 }
 fn folder(settings: &ProviderSettings, domain: MediaDomain) -> Result<Folders> {
     settings.validate().map_err(|_| Error::InvalidRequest)?;
@@ -87,6 +95,12 @@ fn folder(settings: &ProviderSettings, domain: MediaDomain) -> Result<Folders> {
             tv,
             movies,
             ..
+        }
+        | ProviderSettings::Pneumatic {
+            handoff_folder,
+            watch_folder,
+            tv,
+            movies,
         }
         | ProviderSettings::UsenetBlackhole {
             handoff_folder,
@@ -105,6 +119,7 @@ fn folder(settings: &ProviderSettings, domain: MediaDomain) -> Result<Folders> {
     Ok(Folders {
         domain,
         category: scope.category.clone(),
+        pneumatic: matches!(settings, ProviderSettings::Pneumatic { .. }),
         handoff: format!("{handoff}/{}", scope.category),
         watch: format!("{watch}/{}", scope.category),
         magnets: matches!(
@@ -165,6 +180,11 @@ impl Folders {
             ))
             .map_err(io)?,
         );
+        let fingerprint = if self.pneumatic {
+            hash(format!("pneumatic:{fingerprint}").as_bytes())
+        } else {
+            fingerprint
+        };
         Ok(OpenFolders {
             paths: self,
             handoff,
@@ -180,6 +200,10 @@ pub async fn test(settings: &ProviderSettings) -> Result<FolderTest> {
             let paths = folder(settings, domain)?;
             blocking(move || {
                 let dirs = paths.open(Uuid::nil())?;
+                if dirs.paths.pneumatic {
+                    fs::accessat(&dirs.watch, ".", fs::Access::WRITE_OK, AtFlags::empty())
+                        .map_err(io)?;
+                }
                 fs::accessat(&dirs.handoff, ".", fs::Access::WRITE_OK, AtFlags::empty())
                     .map_err(io)?;
                 Ok(())
@@ -192,8 +216,12 @@ pub async fn test(settings: &ProviderSettings) -> Result<FolderTest> {
         return Err(Error::InvalidRequest);
     }
     Ok(FolderTest {
-        read_only: true,
-        grace_seconds: GRACE_SECONDS,
+        read_only: !matches!(settings, ProviderSettings::Pneumatic { .. }),
+        grace_seconds: if matches!(settings, ProviderSettings::Pneumatic { .. }) {
+            0
+        } else {
+            GRACE_SECONDS
+        },
         domains,
     })
 }
@@ -243,6 +271,7 @@ pub(super) async fn prepare_source(
     source: ReleaseSource,
 ) -> Result<Prepared> {
     let paths = folder(settings, qb::target_domain(&target)?)?;
+    let mut title = None;
     let (payload, extension) = match (settings, source) {
         (ProviderSettings::TorrentBlackhole { .. }, ReleaseSource::Torrent { source, options }) => {
             if !options.tags.is_empty()
@@ -258,7 +287,14 @@ pub(super) async fn prepare_source(
                 _ => return Err(Error::UnsupportedFeature),
             }
         }
-        (ProviderSettings::UsenetBlackhole { .. }, ReleaseSource::Usenet { url, .. }) => {
+        (
+            ProviderSettings::UsenetBlackhole { .. } | ProviderSettings::Pneumatic { .. },
+            ReleaseSource::Usenet { url, title: name },
+        ) => {
+            if paths.pneumatic {
+                pneumatic::validate_title(&name, paths.domain)?;
+                title = Some(name);
+            }
             let mut address = url::Url::parse(&url).map_err(|_| Error::InvalidRequest)?;
             if !matches!(address.scheme(), "http" | "https")
                 || !address.username().is_empty()
@@ -276,11 +312,12 @@ pub(super) async fn prepare_source(
         _ => return Err(Error::ScopeConflict),
     };
     let dirs = blocking(move || paths.open(provider)).await?;
-    let digest = hash(&payload);
+    let digest = pneumatic::digest(&payload, title.as_deref());
     let token = hash(&serde_json::to_vec(&(&target, &digest, &dirs.fingerprint)).map_err(io)?);
     let identity = SubmissionIdentity::tokenized(target, token, dirs.fingerprint, digest);
     Ok(Prepared {
         identity,
+        title,
         payload,
         extension,
     })
@@ -317,7 +354,13 @@ fn create(dir: &File, name: &str, data: &[u8]) -> Result<File> {
 }
 impl OpenFolders {
     fn receipt(&self, id: &str) -> Result<SubmissionIdentity> {
-        let name = format!(".hrrdarr-{id}.receipt");
+        let mut name = format!(".hrrdarr-{id}.receipt");
+        // Reconciliation is read-only. After both physical files landed, a
+        // crash can leave a claim instead of a finalized receipt. Every
+        // Pneumatic reader must also validate both artifacts against it.
+        if self.paths.pneumatic && !exists(&self.handoff, &name)? {
+            name = format!(".hrrdarr-{id}.claim");
+        }
         let file: File = fs::openat(
             &self.handoff,
             name.as_str(),
@@ -360,12 +403,17 @@ impl OpenFolders {
         let claim = format!(".hrrdarr-{id}.claim");
         let dest = format!("{id}.{}", prepared.extension);
         if prepared.identity.settings_fingerprint() != self.fingerprint
-            || hash(&prepared.payload) != prepared.identity.payload_sha256()
+            || self.paths.pneumatic != prepared.title.is_some()
+            || pneumatic::digest(&prepared.payload, prepared.title.as_deref())
+                != prepared.identity.payload_sha256()
         {
             return Err(Error::ScopeConflict);
         }
         if exists(dir, &receipt)? {
-            self.receipt(id)?;
+            let prior = self.receipt(id)?;
+            if self.paths.pneumatic {
+                self.verify_pair(id, &prior)?;
+            }
             return Ok(AddOutcome::AlreadyPresent {
                 hash: id.to_owned(),
             });
@@ -374,7 +422,11 @@ impl OpenFolders {
         if prepared.extension == "magnet" && !self.paths.magnets {
             return Err(Error::ScopeConflict);
         }
-        if exists(dir, &claim)? || exists(dir, &dest)? || exists(&self.watch, id)? {
+        if (self.paths.pneumatic && exists(&self.watch, &format!("{id}.strm"))?)
+            || exists(dir, &claim)?
+            || exists(dir, &dest)?
+            || exists(&self.watch, id)?
+        {
             return Err(Error::ScopeConflict);
         }
         // The consumer can pick up a payload immediately. Check the receipt
@@ -389,6 +441,11 @@ impl OpenFolders {
         dir.sync_all().map_err(io)?;
         let temporary = format!(".hrrdarr-{}.partial", Uuid::new_v4());
         let staged = create(dir, &temporary, &prepared.payload)?;
+        let pointer = prepared
+            .title
+            .as_deref()
+            .map(|title| self.stage_pointer(id, title))
+            .transpose()?;
         let stat = fs::statat(dir, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
         if stat.st_ino != staged.metadata().map_err(io)?.ino() {
             return Err(Error::ScopeConflict);
@@ -402,6 +459,10 @@ impl OpenFolders {
         )
         .map_err(io)?;
         dir.sync_all().map_err(io)?;
+        if let Some((name, file)) = pointer {
+            self.publish_pointer(id, &name, file)?;
+            self.verify_pair(id, &prepared.identity)?;
+        }
         fs::renameat_with(
             dir,
             claim.as_str(),
@@ -443,7 +504,11 @@ pub(super) async fn reconcile(
     let expected = serde_json::to_vec(identity).map_err(io)?;
     blocking(move || {
         let dirs = paths.open(provider)?;
-        if serde_json::to_vec(&dirs.receipt(&id)?).map_err(io)? != expected {
+        let recorded = dirs.receipt(&id)?;
+        if dirs.paths.pneumatic {
+            dirs.verify_pair(&id, &recorded)?;
+        }
+        if serde_json::to_vec(&recorded).map_err(io)? != expected {
             return Err(Error::ScopeConflict);
         }
         Ok(Reconciliation::Observed { hash: id })
@@ -470,6 +535,9 @@ impl OpenFolders {
     // Only a directory with the exact receipt stem may supply completed data.
     // Unsupported trees and links never turn into partial "complete" listings.
     fn inspect(&self, id: &str, remaining: &mut usize, now: i64) -> Result<DownloadDetails> {
+        if self.paths.pneumatic {
+            return self.pneumatic_details(id);
+        }
         let mut files = Vec::new();
         let mut size = 0u64;
         let mut settled = false;
@@ -605,10 +673,20 @@ pub(super) async fn refresh(
             if Instant::now() >= deadline {
                 return Err(Error::Unstable);
             }
-            let Some(id) = name
-                .strip_prefix(".hrrdarr-")
-                .and_then(|s| s.strip_suffix(".receipt"))
-            else {
+            let Some(stem) = name.strip_prefix(".hrrdarr-") else {
+                continue;
+            };
+            let id = if let Some(id) = stem.strip_suffix(".receipt") {
+                id
+            } else if let Some(id) = stem.strip_suffix(".claim").filter(|_| dirs.paths.pneumatic) {
+                // A partially staged handoff must never be reported complete.
+                if !exists(&dirs.watch, &format!("{id}.strm"))?
+                    || exists(&dirs.handoff, &format!(".hrrdarr-{id}.receipt"))?
+                {
+                    continue;
+                }
+                id
+            } else {
                 continue;
             };
             if items.len() >= MAX_OUTPUTS {

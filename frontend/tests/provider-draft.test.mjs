@@ -330,3 +330,10 @@ test('Tribler is eligible only for TV torrent bindings',()=>{
  assert.equal(clientBinding('tribler',null,providers,'movies','torznab'),null);
  assert.equal(clientBinding('tribler',null,providers,'tv','newznab'),null);
 });
+test('Pneumatic accepts both Usenet domains and rejects torrents',()=>{
+ const providers=[{id:'kodi',revision:1,enabled:true,settings:{implementation:'pneumatic',tv:{category:'series'},movies:{category:'films'}}}];
+ for(const media of ['tv','movies']){
+  assert.equal(clientBinding('kodi',null,providers,media,'newznab'),'kodi');
+  assert.equal(clientBinding('kodi',null,providers,media,'torznab'),null);
+ }
+});
