@@ -41,6 +41,12 @@ async fn post(base: &str, path: &str, input: Value, expected: u16) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+// Independent fixtures share search::restrictions::operation's two process-wide
+// permits. A third evaluation returns release_term_busy, surfaced by the
+// worker as IterationFailed. Limit only the push and its pending candidate
+// dispatch so two fixtures can still submit concurrently.
+static RELEASE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 async fn shared(kind: &str) {
     let root = Scratch(std::env::temp_dir().join(format!("handoff-{}", Uuid::new_v4())));
     for parent in ["in", "out"] {
@@ -147,6 +153,7 @@ async fn shared(kind: &str) {
         };
         let body = json!({"request_id":Uuid::new_v4(),"source":{"media_type":media,"indexer_id":indexer["id"],"indexer_revision":1,"client_selection":{"kind":"explicit","provider_id":download["id"],"provider_revision":1}},"target":target,
             "release":{"title":title,"guid":format!("owned-{media}"),"download_url":locator,"category":category,"size_bytes":1073741824,"published_at":"2024-01-01T12:00:00Z"}});
+        let release_slot = RELEASE_SLOTS.acquire().await.unwrap();
         let receipt = post(&base, "/api/v1/release-push", body.clone(), 202).await;
         assert_eq!(receipt["status"], "pending", "{receipt}");
         for _ in 0..6 {
@@ -159,6 +166,7 @@ async fn shared(kind: &str) {
                 break;
             }
         }
+        drop(release_slot);
         let replay = post(&base, "/api/v1/release-push", body.clone(), 200).await;
         assert_eq!(replay["status"], "observed", "{replay}");
         let handoff = root.0.join("in").join(media);

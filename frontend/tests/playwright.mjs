@@ -68,14 +68,19 @@ export async function lockedPlaywright() {
 /**
  * Launches headless Chromium from PLAYWRIGHT_EXECUTABLE when set, otherwise the
  * Playwright-managed build matching the loaded package. Logs browser provenance to stderr.
+ * A temporary profile path requests a persistent browser context as the return value.
  */
-export async function launchChromium(options = {}) {
+export async function launchChromium(options = {}, profile) {
   const override = process.env.PLAYWRIGHT_MODULE;
   const { chromium } = await loadPlaywright();
   const executablePath = process.env.PLAYWRIGHT_EXECUTABLE || undefined;
   let browser;
   try {
-    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}), ...options });
+    const config = { headless: true, ...(executablePath ? { executablePath } : {}), ...options };
+    // Native zoom is a browser profile setting. Only that fixture needs a persistent context.
+    browser = profile
+      ? await chromium.launchPersistentContext(profile, config)
+      : await chromium.launch(config);
   } catch (error) {
     const from = executablePath ? ` from PLAYWRIGHT_EXECUTABLE (${executablePath})` : '';
     throw new Error(`Failed to launch Chromium${from}. ${SETUP_HINT} Cause: ${error?.message ?? error}`);
@@ -84,6 +89,6 @@ export async function launchChromium(options = {}) {
   const module = override ? `playwright ${await overrideVersion(override)} (PLAYWRIGHT_MODULE ${override}); ` : '';
   const baseline = `locked playwright ${locked?.version ?? 'unknown'} (frontend lockfile) expects Chromium ${locked?.chromium ?? 'unknown'}`;
   const source = executablePath ? `PLAYWRIGHT_EXECUTABLE ${executablePath}` : 'the Playwright-managed install';
-  console.error(`[browser] ${module}${baseline}; Chromium ${browser.version()} from ${source}`);
+  console.error(`[browser] ${module}${baseline}; Chromium ${(profile ? browser.browser() : browser).version()} from ${source}`);
   return browser;
 }

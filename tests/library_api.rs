@@ -1229,3 +1229,149 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn selected_series_guard_independent_season_overrides_and_episode_exceptions()
+-> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("selection.db")).await?);
+    let c = db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES
+        (1,101,'One','/one',1),(2,102,'Two','/two',0);
+        INSERT INTO seasons(series_id,number,monitored) VALUES
+        (1,0,0),(1,1,1),(1,2,0),(2,1,0),(2,2,1);
+        INSERT INTO episodes(id,series_id,season,number,title,monitored) VALUES
+        (1,1,0,1,'Special',0),(2,1,1,1,'First',1),(3,1,2,1,'Exception',1),
+        (4,2,1,1,'Last',0),(5,2,1,2,'Extra',1),(6,2,2,1,'Off',0);
+        INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,101,'One');
+        INSERT INTO movies(id,metadata_id,path,monitored) VALUES(1,1,'/movie',0);",
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = library::router(db.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let preview = "/api/v1/tv/series?ids=2,1&include_seasons=true";
+    let endpoint = "/api/v1/tv/series/bulk";
+    let read = || async {
+        let (code, data) = request(addr, "GET", preview, "").await;
+        assert_eq!(code, 200, "{data}");
+        let owners = &data["items"];
+        assert_eq!(owners[0]["seasons"].as_array().unwrap().len(), 3);
+        assert_eq!(owners[1]["seasons"].as_array().unwrap().len(), 2);
+        let rev = |idx: usize| owners[idx]["season_revision"].as_str().unwrap().to_owned();
+        assert_ne!(rev(0), rev(1));
+        json!({"items":[
+            {"id":1,"expected_season_revision":rev(0),"patch":{"seasons":[{"number":0,"monitored":true},{"number":1,"monitored":false}]}},
+            {"id":2,"expected_season_revision":rev(1),"patch":{"seasons":[{"number":1,"monitored":true}]}}
+        ]})
+    };
+    let save =
+        |data: Value| async move { request(addr, "PUT", endpoint, &data.to_string()).await.0 };
+    let current = read().await;
+    let (_, list) = request(addr, "GET", "/api/v1/tv/series?ids=1", "").await;
+    assert!(list["items"][0].get("seasons").is_none());
+    assert!(list["items"][0].get("season_revision").is_none());
+    for path in [
+        "/api/v1/tv/series?include_seasons=true",
+        "/api/v1/movies?ids=1&include_seasons=true",
+    ] {
+        assert_eq!(request(addr, "GET", path, "").await.0, 400);
+    }
+    let too_many = (1..=26)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        request(
+            addr,
+            "GET",
+            &format!("/api/v1/tv/series?ids={too_many}&include_seasons=true"),
+            ""
+        )
+        .await
+        .0,
+        400
+    );
+    for invalid in [Value::Null, json!("invalid")] {
+        let mut broken = current.clone();
+        broken["items"][1]["expected_season_revision"] = invalid;
+        assert_eq!(save(broken).await, 400);
+    }
+    let mut mixed = current.clone();
+    mixed["items"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_season_revision");
+    assert_eq!(save(mixed).await, 400);
+    assert_eq!(
+        request(addr, "PUT", "/api/v1/movies/bulk", &current.to_string())
+            .await
+            .0,
+        400
+    );
+
+    // A changed exception with the same number of monitored episodes must
+    // invalidate the second owner and prevent any writes to the first.
+    c.execute(
+        "UPDATE episodes SET monitored=1-monitored WHERE id IN (4,5)",
+        (),
+    )
+    .await?;
+    assert_eq!(save(current).await, 409);
+    let next = read().await;
+    c.execute("UPDATE series SET tvdb_id=202 WHERE id=2", ())
+        .await?;
+    assert_eq!(save(next).await, 409);
+    let mut missing = read().await;
+    missing["items"][1]["patch"]["seasons"][0]["number"] = json!(9);
+    assert_eq!(save(missing).await, 404);
+    let flags = |sql: &'static str| async {
+        c.query(sql, ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap()
+    };
+    let season_flags = "SELECT group_concat(monitored,'') FROM (SELECT monitored FROM seasons ORDER BY series_id,number)";
+    let episode_flags =
+        "SELECT group_concat(monitored,'') FROM (SELECT monitored FROM episodes ORDER BY id)";
+    assert_eq!(flags(season_flags).await, "01001");
+    assert_eq!(flags(episode_flags).await, "011100");
+    let updated = read().await;
+    assert_eq!(save(updated.clone()).await, 200);
+    assert_eq!(save(updated).await, 409);
+    assert_eq!(flags(season_flags).await, "10011");
+    // Omitted seasons keep opposite episode choices. Series and colliding movie
+    // switches do not follow the edited seasons.
+    assert_eq!(flags(episode_flags).await, "101110");
+    assert_eq!(
+        flags("SELECT group_concat(monitored,'') FROM (SELECT monitored FROM series ORDER BY id)")
+            .await,
+        "10"
+    );
+    assert_eq!(
+        flags("SELECT CAST(monitored AS TEXT) FROM movies WHERE id=1").await,
+        "0"
+    );
+    // A revision must never cover a truncated prefix. The two owners have
+    // six episodes together, so this puts the combined read one over budget.
+    c.execute_batch(
+        "WITH RECURSIVE extra(n) AS (
+            SELECT 7 UNION ALL SELECT n+1 FROM extra WHERE n<50001
+         ) INSERT INTO episodes(series_id,season,number,title) SELECT 1,2,n,'Extra' FROM extra;",
+    )
+    .await?;
+    let (code, error) = request(addr, "GET", preview, "").await;
+    assert_eq!(code, 409);
+    assert_eq!(error["error"]["code"], "pagination_required");
+    let smaller = "/api/v1/tv/series?ids=1&include_seasons=true";
+    assert_eq!(request(addr, "GET", smaller, "").await.0, 200);
+    server.abort();
+    Ok(())
+}

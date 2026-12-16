@@ -3,12 +3,14 @@
   import type { MediaDomain } from './api.generated';
   import { hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
 
-  let { route, domain }: { route: Route; domain: MediaDomain } = $props();
-  let expanded = $state(true);
+  let { route, domain, importHref }: { route: Route; domain: MediaDomain; importHref: string } = $props();
+  // A keyboard user can activate a link before the queued toggle event.
+  // Keep the native disclosure as the only source of its open state.
+  let disclosure: HTMLDetailsElement;
   let compact = $state(false);
   onMount(() => {
     const breakpoint = matchMedia('(max-width: 800px)');
-    const resize = () => { compact = breakpoint.matches; expanded = !compact; };
+    const resize = () => { compact = breakpoint.matches; disclosure.open = !compact; };
     resize();
     breakpoint.addEventListener('change', resize);
     return () => breakpoint.removeEventListener('change', resize);
@@ -19,6 +21,7 @@
       case 'settings-index': return SETTINGS_INDEX_HASH;
       case 'add': return `#/add/${route.domain}`;
       case 'collection': case 'detail': return libraryHash(route.domain);
+      case 'import-root': return importHref;
       case 'receipt': return hashFor('activity');
       default: return '';
     }
@@ -26,11 +29,11 @@
 </script>
 
 {#snippet link(label: string, href: string)}
-  <a {href} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) expanded = false; }}>{label}</a>
+  <a {href} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) disclosure.open = false; }}>{label}</a>
 {/snippet}
 
 <nav aria-label="Workspace">
-  <details bind:open={expanded}>
+  <details bind:this={disclosure} open>
     <summary>Workspace</summary>
     <div class="links">
       <div class="section">
@@ -38,7 +41,7 @@
         {@render link('TV', libraryHash('tv'))}
         {@render link('Movies', libraryHash('movies'))}
         {@render link('Add', `#/add/${domain}`)}
-        {@render link('Import existing', hashFor('import-existing'))}
+        {@render link('Import existing', importHref)}
         {@render link('Discover movies', hashFor('discover'))}
         {@render link('Collections', hashFor('collections'))}
         {@render link('Statistics', hashFor('statistics'))}

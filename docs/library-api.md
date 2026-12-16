@@ -111,9 +111,26 @@ errors and oversized responses, roll back settings, profiles, seasons and episod
 together. Files, catalog facts and unrelated media remain intact. Bulk responses
 are ID-ordered arrays; a one-target response includes TV season details.
 
-Typed Rust request/response DTOs live in `src/library.rs`. Patch serialization
-preserves native value/null/omission semantics; generated TypeScript remains a
-separate required contract task.
+For a TV season edit, request `GET /api/v1/tv/series?ids=1,2&include_seasons=true`.
+The selection must contain 1–25 distinct series IDs. The result includes
+`seasons` and an opaque `season_revision` for each returned series. Check that
+every selected series is present. The response covers at most 1,000 seasons
+and 50,000 episodes across the returned series. Use a smaller selection when
+the server returns `pagination_required`.
+
+Send only changed series to `PUT /api/v1/tv/series/bulk`. Include each
+`expected_season_revision` alongside that series' `id` and `patch`. Set
+`patch.seasons` to its nonempty array of changes. If any item has a revision,
+all must supply one. The server compares the series identity and monitoring
+flags for the series, seasons and episodes before any update. An intervening
+change to these facts returns HTTP 409 `season_selection_changed` and leaves
+every series untouched. Read the selection again before retrying. The revision
+does not protect unrelated settings such as profiles. Existing bulk calls
+without revisions retain their previous behavior.
+
+Typed Rust request and response models live in `src/library.rs`. Patch
+serialization preserves the distinction between omitted fields and null
+values in the generated TypeScript contract.
 
 ## Resources and statistics
 
@@ -160,7 +177,7 @@ failures leave no partial settings or new mappings. Sources remain untouched.
 Bodies are limited to 256 KiB. Responses use a conservative 8 MiB JSON budget;
 oversized responses fail explicitly. Legacy listing has an additional 10,000-row
 cap, and detail has a 1000-season cap. Errors are static `{error:{code,message}}`:
-400 `invalid_request`, 404 `library_not_found`, 409 `library_conflict` or
+400 `invalid_request`, 404 `library_not_found`, 409 `library_conflict`, `season_selection_changed` or
 `pagination_required`, 413 `body_too_large`, 500 `database_error`. Standard router
 404/405 behavior applies outside documented routes/methods.
 
