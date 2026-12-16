@@ -7,6 +7,7 @@ mod folder;
 pub mod moves;
 pub mod refresh;
 mod removal;
+mod season_revision;
 use crate::db::Database;
 use axum::{
     Json, Router,
@@ -317,6 +318,18 @@ pub struct Bulk {
 pub struct Update {
     id: i64,
     patch: Patch,
+    #[serde(default, deserialize_with = "change")]
+    #[ts(as = "Option<String>", optional)]
+    expected_season_revision: Change<String>,
+}
+impl Update {
+    fn plain(id: i64, patch: Patch) -> Self {
+        Self {
+            id,
+            patch,
+            expected_season_revision: Change::Missing,
+        }
+    }
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -339,6 +352,7 @@ pub struct Page {
     limit: Option<u16>,
     offset: Option<u32>,
     ids: Option<String>,
+    include_seasons: Option<bool>,
     tvdb_id: Option<i64>,
     tmdb_id: Option<i64>,
     q: Option<String>,
@@ -413,6 +427,9 @@ pub struct LibraryItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub seasons: Option<Vec<Season>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub season_revision: Option<String>,
     pub is_available: Option<bool>,
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -1067,6 +1084,10 @@ async fn list(
             "Choose at most one domain-appropriate library selector",
         ));
     }
+    let include_seasons = q.include_seasons.unwrap_or(false);
+    if include_seasons && (ctx.domain != Domain::Tv || q.ids.is_none()) {
+        return Err(bad("Select TV series IDs to include seasons"));
+    }
     let (mut filter, mut values) = if let Some(raw) = q.ids {
         if raw.len() > 4200 || raw.split(',').count() > MAX_IDS {
             return Err(bad("Too many library ids"));
@@ -1075,6 +1096,9 @@ async fn list(
             .split(',')
             .map(|v| v.parse().map_err(|_| bad("Invalid library ids")))
             .collect::<Result<_>>()?)?;
+        if include_seasons && selected.len() > season_revision::MAX_SERIES {
+            return Err(bad("Select up to 25 series to include seasons"));
+        }
         (
             format!("r.id IN ({})", placeholders(selected.len())),
             selected.into_iter().map(Value::Integer).collect(),
@@ -1134,7 +1158,7 @@ async fn list(
         .await?
         .ok_or_else(missing)?
         .get(0)?;
-    let items = fetch(
+    let mut items = fetch(
         &tx,
         ctx.domain,
         &filter,
@@ -1142,9 +1166,16 @@ async fn list(
         &order,
         i64::from(limit),
         i64::from(offset),
-        false,
+        include_seasons,
     )
     .await?;
+    if include_seasons {
+        let selected = items.iter().map(|item| item.id).collect::<Vec<_>>();
+        let mut revisions = season_revision::revisions(&tx, &selected).await?;
+        for item in &mut items {
+            item.season_revision = Some(revisions.remove(&item.id).ok_or_else(missing)?);
+        }
+    }
     tx.commit().await?;
     let result = LibraryPage {
         items,
@@ -1321,6 +1352,7 @@ pub(crate) async fn fetch(
                 added: r.get(17)?,
             },
             statistics: Statistics::empty(d),
+            season_revision: None,
             seasons: if include_seasons && d == Domain::Tv {
                 Some(vec![])
             } else {
@@ -1636,14 +1668,7 @@ async fn update(
 ) -> Result<Json<LibraryItem>> {
     no_query(query)?;
     let id = positive(raw.parse().map_err(|_| bad("Invalid library id"))?)?;
-    let mut result = persist(
-        &ctx,
-        vec![Update {
-            id,
-            patch: body(b)?,
-        }],
-    )
-    .await?;
+    let mut result = persist(&ctx, vec![Update::plain(id, body(b)?)]).await?;
     Ok(Json(result.remove(0)))
 }
 async fn bulk(
@@ -1663,10 +1688,7 @@ async fn editor(
     let req = body(b)?;
     let items = ids(req.ids)?
         .into_iter()
-        .map(|id| Update {
-            id,
-            patch: req.patch.clone(),
-        })
+        .map(|id| Update::plain(id, req.patch.clone()))
         .collect();
     Ok(Json(persist(&ctx, items).await?))
 }
@@ -1678,10 +1700,7 @@ pub(crate) async fn edit_memberships(
 ) -> Result<Vec<LibraryItem>> {
     let updates = ids
         .into_iter()
-        .map(|id| Update {
-            id,
-            patch: patch.clone(),
-        })
+        .map(|id| Update::plain(id, patch.clone()))
         .collect();
     persist(&Context { db, domain }, updates).await
 }
@@ -1696,7 +1715,7 @@ pub(crate) async fn edit_tv_monitoring(
             if patch.seasons.is_none() {
                 patch.episode_monitor = preset;
             }
-            Update { id, patch }
+            Update::plain(id, patch)
         })
         .collect();
     persist_with_season_pass(
@@ -1729,6 +1748,7 @@ async fn persist_with_season_pass(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
+        season_revision::verify(&tx, ctx.domain, &selected, &items).await?;
         for item in items {
             let mut rows = tx
                 .query(

@@ -8,7 +8,7 @@ import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, Ap
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
-import type { FilesystemType, LibraryEditor, LibraryQuery, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
+import type { FilesystemType, LibraryBulk, LibraryEditor, LibraryQuery, LibraryUpdate, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
 import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
@@ -302,6 +302,16 @@ export function libraryTotals(domain:MediaDomain, {q,saved_filter,filter_revisio
 }
 export const editLibrary = (domain:MediaDomain, input: LibraryEditor) =>
   request<LibraryItem[]>(`${collection(domain)}/editor`,input,'PUT',true);
+const validSeasonSelection = (ids: number[]) => ids.length > 0 && ids.length <= 25 &&
+  ids.every(validId) && new Set(ids).size === ids.length;
+export const selectedSeriesSeasons = (ids: number[]) => validSeasonSelection(ids)
+  ? request<LibraryPage>(`/api/v1/tv/series?${new URLSearchParams({ids:ids.join(','),include_seasons:'true'})}`, undefined, undefined, true)
+  : invalid<LibraryPage>();
+export const saveSelectedSeasons = (items: LibraryUpdate[]) =>
+  validSeasonSelection(items.map(item=>item.id)) && items.every(item =>
+    /^[0-9a-f]{64}$/.test(item.expected_season_revision ?? '') && item.patch.seasons?.length)
+    ? request<LibraryItem[]>('/api/v1/tv/series/bulk', {items} satisfies LibraryBulk, 'PUT', true)
+    : invalid<LibraryItem[]>();
 export const libraryDirectoryType = (path:string) =>
   request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();
