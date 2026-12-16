@@ -180,6 +180,25 @@ required work, whether tracked in these rows or separately. This manual foundati
 does not complete either full controller or the combined slice 0/1 gates.
 
 
+## Move series and movie folders
+
+Use `/api/v1/tv/library-moves` or `/api/v1/movies/library-moves`. IDs refer to series or movies within that domain. Each request requires local writable storage. Ordinary library settings updates cannot authorize filesystem changes. Migration 0134 records move plans, state and owner identities. The worker uses the same library ownership rules across restarts.
+
+| Method | Relative path | Input and result |
+| --- | --- | --- |
+| POST | `/preview` | Send `{"owner_ids":[7,9],"destination_root_id":3,"apply_naming":false}`. Receive a batch ID and one item per owner. |
+| POST | Base | Send `{"preview_id":"<batch UUID>","confirm":true}` for a fully eligible preview. HTTP 202 returns the current receipt. |
+| GET | Base | Up to 100 receipt IDs, active or attention items first. Excludes unconfirmed previews. |
+| GET | `/{id}` | Read one batch by its UUID, including after a timeout or restart. |
+| POST | `/{id}/cancel` | No body. Cancel all still-queued owners in this batch. |
+| POST | `/{id}/retry` | No body. Resume owners needing attention after inspection. |
+
+Preview accepts 1 to 20 distinct IDs under a configured source root. Choose an existing root in the same domain. With `apply_naming` disabled the destination keeps the current folder name. Enabling it applies configured folder naming and permits a same-root rename when the rendered name changes. A preview contains source and destination paths, optional recovery path, file count, bytes, phase and error code for each owner. Any blocked item prevents admission of the entire batch. A valid preview expires after 15 minutes. Re-preview after changes or conflicts.
+
+Admission is transactional. Filesystem work proceeds separately per owner. A queued item can become cancelled or moving. A moving item can reach complete or require attention. The worker commits the new library path, file path updates and a folder event together. On a cross-device move it stages a copy and retains the original at the receipt's recovery path. The destination needs enough free space and support for anonymous temporary files (`O_TMPFILE`), with `/proc/self/fd` available. Preserve staging and recovery files when investigating interruptions. A receipt does not authorize deletion of any remaining copy.
+
+The native workflow is separate from the [rename commands](rename.md). See [library controls](library-ui.md#move-folders-and-review-receipts) for preview, confirmation and recovery. `tests/rename_commands.rs` contains the `library_moves_` integration cases. `frontend/tests/library-moves-browser.mjs` intercepts the API for browser coverage. Neither verifies general filesystem compatibility or V3 move commands.
+
 ## Remove library membership and keep files
 
 Send `DELETE` to `/api/v1/tv/series/{id}` or `/api/v1/movies/{id}` with

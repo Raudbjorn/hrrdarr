@@ -51,6 +51,7 @@ impl Api {
         let router = Router::new()
             .merge(p)
             .merge(naming::router(db.clone()))
+            .merge(hrrdarr::library::router(db.clone()))
             .merge(commands::router(db));
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let stop = shutdown.clone().notified_owned();
@@ -2477,5 +2478,378 @@ async fn ordinary_worker_settles_terminal_rename_after_startup_without_an_owner_
         2
     );
     api.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_moves_recheck_bulk_consent_and_recover_publication() -> R {
+    for tv in [true, false] {
+        let (_lock, s, db, c, api) = setup().await?;
+        let (scope, other, owners, files) = if tv {
+            ("tv", "movies", "series", "episode_files")
+        } else {
+            ("movies", "tv", "movies", "movie_files")
+        };
+        let base = format!("/api/v1/{scope}/library-moves");
+        let preview = format!("{base}/preview");
+        std::fs::create_dir(s.s("new"))?;
+        c.execute(
+            "INSERT INTO root_folders(id,media_type,path) VALUES(1,?,?),(2,?,?)",
+            params![scope, s.s("new"), scope, s.s("old")],
+        )
+        .await?;
+        for id in [1, 2] {
+            let old = format!("old/folder{id}");
+            let file = format!("{old}/season/sample.mkv");
+            s.write(&file);
+            s.write(&format!("{old}/poster.jpg"));
+            let title = format!("Owner {id}");
+            if tv {
+                seed_series(&c, id, &title, &s.s(&old), None).await;
+                seed_file(&c, id, id, &s.s(&file)).await;
+                seed_episode(&c, id, id, 1, 1, "Pilot", Some(id)).await;
+            } else {
+                seed_movie(&c, id, &title, &s.s(&old), Some((id, &s.s(&file)))).await;
+            }
+        }
+        naming_tv(&c, true, "ep", None, None).await;
+        naming_movies(&c, true, "film", Some("{Movie Title}")).await;
+        let input = json!({"owner_ids":[1,2],"destination_root_id":1,"apply_naming":true});
+        s.write("new/Owner 2/sentinel");
+        let blocked = api.ok("POST", &preview, Some(input.clone()), 200).await;
+        assert_eq!(blocked["items"][1]["phase"], "blocked", "{blocked}");
+        api.ok(
+            "POST",
+            &base,
+            Some(json!({"confirm":true,"preview_id":blocked["id"]})),
+            404,
+        )
+        .await;
+        std::fs::rename(s.s("new/Owner 2"), s.s("saved"))?;
+        let plan = api.ok("POST", &preview, Some(input.clone()), 200).await;
+        assert_eq!(plan["items"][0]["file_count"], 2, "{plan}");
+        let submit = json!({"confirm":true,"preview_id":plan["id"]});
+        api.ok(
+            "POST",
+            &base,
+            Some(json!({"confirm":false,"preview_id":plan["id"]})),
+            400,
+        )
+        .await;
+        api.ok(
+            "POST",
+            &format!("/api/v1/{other}/library-moves"),
+            Some(submit.clone()),
+            404,
+        )
+        .await;
+        api.ok("POST", &base, Some(submit.clone()), 202).await;
+        let command = format!("{base}/{}", plan["id"].as_str().unwrap());
+        api.ok("POST", &format!("{command}/cancel"), None, 200)
+            .await;
+        // Replay returns terminal receipts without reviving cancelled work.
+        let replay = api.ok("POST", &base, Some(submit), 202).await;
+        assert_eq!(replay["items"][0]["phase"], "cancelled");
+        let plan = api.ok("POST", &preview, Some(input), 200).await;
+        let command = format!("{base}/{}", plan["id"].as_str().unwrap());
+        api.ok(
+            "POST",
+            &base,
+            Some(json!({"confirm":true,"preview_id":plan["id"]})),
+            202,
+        )
+        .await;
+        assert!(
+            c.execute(
+                &format!("UPDATE {files} SET path='/unrelated' WHERE id=1"),
+                ()
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            c.execute("DELETE FROM root_folders WHERE id=1", ())
+                .await
+                .is_err()
+        );
+        // Fail only the final DB transaction. The published directory must
+        // remain recognizable by identity across a fresh worker acquisition.
+        c.execute_batch(&format!("CREATE TRIGGER inject_move_failure BEFORE UPDATE OF path ON {owners} WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT,'fixture'); END;")).await?;
+        let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+        driver.step().await.unwrap();
+        drop(driver);
+        let status = api.ok("GET", &command, None, 200).await;
+        assert_eq!(status["items"][0]["phase"], "attention", "{status}");
+        assert!(s.exists("new/Owner 1/season/sample.mkv"));
+        assert_eq!(path_of(&c, owners, 1).await, s.s("old/folder1"));
+        c.execute_batch("DROP TRIGGER inject_move_failure").await?;
+        api.ok("POST", &format!("{command}/retry"), None, 200).await;
+        let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+        for _ in 0..5 {
+            driver.step().await.unwrap();
+        }
+        let status = api.ok("GET", &command, None, 200).await;
+        for id in [1, 2] {
+            assert_eq!(status["items"][id - 1]["phase"], "complete", "{status}");
+            assert_eq!(
+                path_of(&c, owners, id as i64).await,
+                s.s(&format!("new/Owner {id}"))
+            );
+            assert_eq!(
+                path_of(&c, files, id as i64).await,
+                s.s(&format!("new/Owner {id}/season/sample.mkv"))
+            );
+            assert!(s.exists(&format!("new/Owner {id}/poster.jpg")));
+            assert!(!s.exists(&format!("old/folder{id}")));
+        }
+        assert!(s.exists("saved/sentinel"));
+        assert_eq!(
+            c.query("SELECT count(*) FROM rename_events WHERE kind='folder'", ())
+                .await?
+                .next()
+                .await?
+                .unwrap()
+                .get::<i64>(0)?,
+            2
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_moves_block_links_and_revalidate_the_exact_tree() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    s.write("old/show/sample.mkv");
+    std::fs::create_dir(s.s("new"))?;
+    seed_series(&c, 1, "Show", &s.s("old/show"), None).await;
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(1,'tv',?),(2,'tv',?)",
+        [s.s("new"), s.s("old")],
+    )
+    .await?;
+    let input = json!({"owner_ids":[1],"destination_root_id":1,"apply_naming":false});
+    let preview = "/api/v1/tv/library-moves/preview";
+    let link = s.s("old/show/link");
+    std::os::unix::fs::symlink(s.s("db"), &link)?;
+    let blocked = api.ok("POST", preview, Some(input.clone()), 200).await;
+    assert_eq!(blocked["items"][0]["phase"], "blocked");
+    std::fs::remove_file(link)?;
+    let plan = api.ok("POST", preview, Some(input), 200).await;
+    api.ok(
+        "POST",
+        "/api/v1/tv/library-moves",
+        Some(json!({"confirm":true,"preview_id":plan["id"]})),
+        202,
+    )
+    .await;
+    s.write("old/show/unpreviewed.mkv");
+    let driver = commands::start_driven(db, api.client.clone()).await?;
+    driver.step().await.unwrap();
+    let status = api
+        .ok(
+            "GET",
+            &format!("/api/v1/tv/library-moves/{}", plan["id"].as_str().unwrap()),
+            None,
+            200,
+        )
+        .await;
+    assert_eq!(
+        status["items"][0]["error_code"], "preview_changed",
+        "{status}"
+    );
+    assert!(s.exists("old/show/unpreviewed.mkv"));
+    assert!(!s.exists("new/show"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_moves_cross_device_copy_preserves_recovery_original() -> R {
+    for interrupted in [false, true] {
+        cross_device_fixture(interrupted).await?;
+    }
+    Ok(())
+}
+async fn cross_device_fixture(interrupted: bool) -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    let shm = Path::new("/dev/shm");
+    if !shm.is_dir() || shm.metadata()?.dev() == s.0.metadata()?.dev() {
+        eprintln!("No distinct /dev/shm device, cross-device fixture skipped");
+        return Ok(());
+    }
+    let root = Scratch(shm.join(format!("hrr-move-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0)?;
+    s.write("old/Film/track.srt");
+    std::fs::write(s.s("old/Film/Film.mkv"), vec![0x56; 320_000])?;
+    seed_movie(
+        &c,
+        1,
+        "Film",
+        &s.s("old/Film"),
+        Some((1, &s.s("old/Film/Film.mkv"))),
+    )
+    .await;
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(1,'movies',?),(2,'movies',?)",
+        [root.0.to_string_lossy().into_owned(), s.s("old")],
+    )
+    .await?;
+    let base = "/api/v1/movies/library-moves";
+    let plan = api
+        .ok(
+            "POST",
+            &format!("{base}/preview"),
+            Some(json!({"owner_ids":[1],"destination_root_id":1,"apply_naming":false})),
+            200,
+        )
+        .await;
+    let original = Path::new(plan["items"][0]["recovery"].as_str().unwrap());
+    api.ok(
+        "POST",
+        base,
+        Some(json!({"confirm":true,"preview_id":plan["id"]})),
+        202,
+    )
+    .await;
+    if interrupted {
+        let id = plan["id"].as_str().unwrap();
+        let command = format!("{base}/{id}");
+        let stage_name = c
+            .query(
+                "SELECT json_extract(plan_json,'$.stage') FROM library_moves WHERE batch_id=?",
+                [id],
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<String>(0)?;
+        let stage = root.0.join(&stage_name);
+        // Recreate the persisted pre-copy frontier. An unrecorded directory
+        // at the stage name is never evidence of a successful mkdir.
+        c.execute(
+            "UPDATE library_moves SET phase='moving' WHERE batch_id=?",
+            [id],
+        )
+        .await?;
+        std::fs::create_dir(&stage)?;
+        let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+        driver.step().await.unwrap();
+        drop(driver);
+        let receipt = api.ok("GET", &command, None, 200).await;
+        assert_eq!(receipt["items"][0]["phase"], "attention", "{receipt}");
+        assert!(!root.exists("Film"));
+        assert!(s.exists("old/Film/Film.mkv"));
+        api.ok("POST", &format!("{command}/cancel"), None, 409)
+            .await;
+        api.ok("POST", &format!("{command}/retry"), None, 200).await;
+        // Install the exact witness a worker would have committed after
+        // creating the directory. An existing prefix still belongs to nobody.
+        let directory = std::fs::File::open(&stage)?;
+        let m = directory.metadata()?;
+        let generation = hrrdarr::rename::DirGeneration::read(&directory)?.unwrap();
+        let witness = json!([m.dev(), m.ino(), generation]).to_string();
+        c.execute(
+            "UPDATE library_moves SET stage_json=? WHERE batch_id=?",
+            params![witness, id],
+        )
+        .await?;
+        std::fs::write(stage.join("Film.mkv"), [0x56u8; 16])?;
+        let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+        driver.step().await.unwrap();
+        drop(driver);
+        let receipt = api.ok("GET", &command, None, 200).await;
+        assert_eq!(receipt["items"][0]["phase"], "attention", "{receipt}");
+        assert_eq!(std::fs::read(stage.join("Film.mkv"))?, [0x56u8; 16]);
+        std::fs::rename(stage.join("Film.mkv"), root.0.join("inspect-prefix"))?;
+        // Replacing the recorded stage cannot transfer ownership.
+        std::fs::rename(&stage, root.0.join("original-stage"))?;
+        std::fs::create_dir(&stage)?;
+        api.ok("POST", &format!("{command}/retry"), None, 200).await;
+        let driver = commands::start_driven(db.clone(), api.client.clone()).await?;
+        driver.step().await.unwrap();
+        drop(driver);
+        let receipt = api.ok("GET", &command, None, 200).await;
+        assert_eq!(receipt["items"][0]["phase"], "attention", "{receipt}");
+        assert_eq!(std::fs::read_dir(&stage)?.count(), 0);
+        std::fs::rename(&stage, root.0.join("foreign-stage"))?;
+        std::fs::rename(root.0.join("original-stage"), &stage)?;
+        api.ok("POST", &format!("{command}/retry"), None, 200).await;
+    }
+    let driver = commands::start_driven(db, api.client.clone()).await?;
+    driver.step().await.unwrap();
+    let status = api
+        .ok(
+            "GET",
+            &format!("{base}/{}", plan["id"].as_str().unwrap()),
+            None,
+            200,
+        )
+        .await;
+    assert_eq!(status["items"][0]["phase"], "complete", "{status}");
+    for name in ["Film.mkv", "track.srt"] {
+        assert_eq!(
+            std::fs::read(original.join(name))?,
+            std::fs::read(root.s(&format!("Film/{name}")))?
+        );
+    }
+    assert_eq!(path_of(&c, "movie_files", 1).await, root.s("Film/Film.mkv"));
+    assert!(!s.exists("old/Film"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_moves_reject_reused_ids_and_competing_scans() -> R {
+    let (_lock, s, _db, c, api) = setup().await?;
+    s.write("old/show/sample.mkv");
+    std::fs::create_dir(s.s("new"))?;
+    seed_series(&c, 1, "Show", &s.s("old/show"), None).await;
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(1,'tv',?)",
+        [s.s("new")],
+    )
+    .await?;
+    let input = json!({"owner_ids":[1],"destination_root_id":1,"apply_naming":false});
+    let base = "/api/v1/tv/library-moves";
+    let preview = format!("{base}/preview");
+    // A declared path without a configured source root grants no authority.
+    let blocked = api.ok("POST", &preview, Some(input.clone()), 200).await;
+    assert_eq!(blocked["items"][0]["phase"], "blocked");
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(2,'tv',?)",
+        [s.s("old")],
+    )
+    .await?;
+    let plan = api.ok("POST", &preview, Some(input.clone()), 200).await;
+    c.execute_batch(
+        "DELETE FROM library_settings WHERE series_id=1; DELETE FROM series WHERE id=1;",
+    )
+    .await?;
+    seed_series(&c, 1, "Show", &s.s("old/show"), None).await;
+    api.ok(
+        "POST",
+        base,
+        Some(json!({"confirm":true,"preview_id":plan["id"]})),
+        409,
+    )
+    .await;
+
+    let fresh = api.ok("POST", &preview, Some(input.clone()), 200).await;
+    let scan = "INSERT INTO rescan_commands(id,media_type,series_id,next_attempt_at,created_at)VALUES(?,'tv',1,unixepoch(),unixepoch())";
+    c.execute(scan, [uuid::Uuid::new_v4().to_string()]).await?;
+    let submit = json!({"confirm":true,"preview_id":fresh["id"]});
+    api.ok("POST", base, Some(submit.clone()), 409).await;
+    c.execute(
+        "UPDATE rescan_commands SET status='cancelled',completed_at=unixepoch() WHERE series_id=1",
+        (),
+    )
+    .await?;
+    api.ok("POST", base, Some(submit), 202).await;
+    assert!(
+        c.execute(scan, [uuid::Uuid::new_v4().to_string()])
+            .await
+            .is_err()
+    );
+    assert!(s.exists("old/show/sample.mkv"));
+    assert!(!s.exists("new/show"));
     Ok(())
 }

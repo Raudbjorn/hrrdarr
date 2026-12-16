@@ -1,4 +1,5 @@
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
+import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome } from './api.generated';
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
@@ -1055,3 +1056,13 @@ export function tvMetadataSource(id: number | null, update?: TvMetadataUpdate) {
   const path = '/api/v1/tv/metadata-source' + (id === null ? '' : '/' + id);
   return request<TvMetadataSource>(path, update, update ? 'PUT' : undefined, true);
 }
+
+const movePath=(domain:MediaDomain)=>`/api/v1/${domain}/library-moves`;
+export const listMoves=(domain:MediaDomain)=>request<string[]>(movePath(domain),undefined,undefined,true);
+export const previewMove=(domain:MediaDomain,input:MovePreview)=>
+  request<MoveBatch>(movePath(domain)+'/preview',input,'POST',true,60_000);
+export const submitMove=(domain:MediaDomain,input:MoveConfirmation)=>
+  request<MoveBatch>(movePath(domain),input,'POST',true,60_000);
+export const readMove=(domain:MediaDomain,id:string,action?:'cancel'|'retry')=>
+  validUuid(id) ? request<MoveBatch>(movePath(domain)+'/'+id+(action?'/'+action:''),undefined,action?'POST':undefined,true)
+    : Promise.resolve<Result<MoveBatch>>({ok:false,error:'Invalid move receipt ID.'});

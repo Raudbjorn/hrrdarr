@@ -4,6 +4,7 @@ pub mod discovery;
 mod filters;
 pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
 mod folder;
+pub mod moves;
 pub mod refresh;
 mod removal;
 use crate::db::Database;
@@ -434,6 +435,7 @@ pub struct LegacySeries {
 
 pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
+        .merge(moves::routes(Domain::Tv))
         .route("/api/v1/config/ui", get(ui_settings).put(save_ui_settings))
         .route(
             "/api/v1/tv/custom-filters",
@@ -461,6 +463,7 @@ pub fn router(db: Arc<Database>) -> Router {
             domain: Domain::Tv,
         });
     let movies = Router::new()
+        .merge(moves::routes(Domain::Movies))
         .route(
             "/api/v1/movies/custom-filters",
             get(filters::catalog).post(filters::save),

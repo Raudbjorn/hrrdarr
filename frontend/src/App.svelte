@@ -20,6 +20,7 @@
   import SystemDiagnostics from './lib/SystemDiagnostics.svelte';
   import MovieDiscovery from './lib/MovieDiscovery.svelte';
   import TvMetadataSource from './lib/TvMetadataSource.svelte';
+  import LibraryMoves from './lib/LibraryMoves.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
   import EpisodePreset from './lib/EpisodePreset.svelte';
@@ -230,6 +231,12 @@
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
   let newPreset=$state<EpisodeMonitoringPreset | ''>('');
   let conflictingItem=$state<LibraryItem|null>(null), searchAddedId:number|null=null;
+  let moveEditor = $state<ReturnType<typeof LibraryMoves>>();
+  let moveWriting = $state(false);
+  function moveSelection(ids:number[]){
+    const items=page?.items.filter(item=>ids.includes(item.id))??[];
+    if(items.length===ids.length)moveEditor?.choose(items);
+  }
   let tagEditor = $state<ReturnType<typeof LibraryTagsPanel>>();
   async function editSelectionTags(ids:number[]) {
     const scope=domain;
@@ -258,7 +265,7 @@
   let movieFileVersion = $state({id:0,version:0});
   const fileRelatedWrite=$derived<SettingsWriteState>(manualWrite!=='idle'?manualWrite:scanWrite!=='idle'?scanWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites[domain]);
   const manualRelatedWrite=$derived<SettingsWriteState>(fileWrite!=='idle'?fileWrite:scanWrite!=='idle'?scanWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites.tv!=='idle'?assignmentWrites.tv:assignmentWrites.movies);
-  const libraryLocked=$derived(rootLocked || saving || creationUncertain || assignmentWrites[domain]!=='idle' || fileWrite!=='idle' || manualWrite!=='idle' || scanWrite!=='idle');
+  const libraryLocked=$derived(moveWriting || rootLocked || saving || creationUncertain || assignmentWrites[domain]!=='idle' || fileWrite!=='idle' || manualWrite!=='idle' || scanWrite!=='idle');
   // Scan admission/control waits for other library writes; background scan effects rely on backend guards.
   const scanRelatedWrite=$derived<SettingsWriteState>(manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites[domain]);
   function admitFileOwner(scope:MediaDomain,id:number|null):boolean {
@@ -671,6 +678,11 @@
     {#if creationUncertain}<p role="alert">Add outcome unknown. Check for the created item before retrying.</p><button disabled={saving || manualWrite!=='idle' || fileWrite!=='idle' || assignmentWrites[domain]!=='idle'} onclick={reconcileCreation}>Check creation outcome</button>{/if}
     </section>
   {/if}
+  {#key domain}
+    <LibraryMoves bind:this={moveEditor} {domain} active={view==='library'}
+      locked={libraryLocked || fileDirty || settingsDirty || detailLoading}
+      onwrite={writing=>{moveWriting=writing;if(writing)++importReadEpoch;}} oncomplete={refreshAfterScan} />
+  {/key}
   <details bind:open={tagsOpen}><summary>Edit library tags</summary>
   {#if tagsOpen || assignmentWrites[domain]!=='idle'}
   <LibraryTagsPanel bind:this={tagEditor} {domain} items={page?.items??[]} {selected} catalogVersion={tagVersions[domain]} relatedWrite={manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:tagWrites[domain]!=='idle'?tagWrites[domain]:saving?'busy':creationUncertain?'uncertain':'idle'} onwrite={(scope,state)=>{if(state!=='idle')++importReadEpoch;assignmentWrites={...assignmentWrites,[scope]:state};}} onsaved={tagsSaved} />
@@ -680,6 +692,7 @@
       {#if detailLoading}<p role="status">Loading details…</p>{/if}
       {#if selected && !detailLoading}
         <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated files · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
+        <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
         {#if view === 'library'}{#key `${selected.media_type}:${selected.id}`}<MetadataRefreshPanel target={selected.media_type === 'tv' ? {media_type:'tv',series_id:selected.id} : {media_type:'movies',movie_id:selected.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
         {#if view === 'library' && selected.media_type === 'movies'}{#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}{/if}
@@ -730,14 +743,14 @@
       </div>{/if}
     </article>
     {#key domain}
-      <LibraryList {domain} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+      <LibraryList {domain} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
         {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
         onselect={id=>transition(libraryHash(domain,id))} />
     {/key}
   </div>
   </div>
   <div hidden={view!=='library'}>
-    {#if importRefreshError}<p role="alert">Import completed, but library refresh failed: {importRefreshError}</p><button disabled={libraryLocked || importRefreshing} onclick={()=>importRefreshError=''}>Retry library refresh</button>{/if}
+    {#if importRefreshError}<p role="alert">Library changes were saved, but the refresh failed: {importRefreshError}</p><button disabled={libraryLocked || importRefreshing} onclick={()=>importRefreshError=''}>Retry library refresh</button>{/if}
     <details bind:open={manualOpen}><summary>Manual import</summary>
     <ImportPanel onrestore={()=>manualOpen=true} {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
     </details>

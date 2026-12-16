@@ -811,7 +811,14 @@ impl Default for FollowUp {
 
 impl FollowUp {
     pub(super) async fn step(&mut self, db: &Arc<Database>) -> Result<bool> {
-        if std::mem::take(&mut self.yield_once) || self.retry_at > tokio::time::Instant::now() {
+        if std::mem::take(&mut self.yield_once) {
+            return Ok(false);
+        }
+        if crate::library::moves::step(db).await? {
+            self.yield_once = true;
+            return Ok(true);
+        }
+        if self.retry_at > tokio::time::Instant::now() {
             return Ok(false);
         }
         let c = connection(db).await?;

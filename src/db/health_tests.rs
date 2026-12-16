@@ -694,6 +694,14 @@ async fn health_communication_upgrade_rollback_reopen_and_attempt_identity() -> 
     let mut legacy = migrated[0].clone();
     assert_eq!(legacy.remove(4), libsql::Value::Integer(0));
     assert_eq!(legacy, original[4][0]);
+    // 0134 allocates one move identity per existing series and movie, including an empty cursor.
+    original[5].insert(
+        1,
+        vec![
+            libsql::Value::Text("library_move_incarnations".into()),
+            libsql::Value::Integer(0),
+        ],
+    );
     // 0124 rebuilds the empty V3 ID table. Require exactly its zero cursor in addition to every prior sequence.
     original[5].push(vec![
         libsql::Value::Text("v3_wire_ids".into()),
