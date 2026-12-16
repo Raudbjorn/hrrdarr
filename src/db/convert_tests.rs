@@ -405,6 +405,15 @@ async fn full_history_converts_populated_state_without_touching_the_source() -> 
     );
     assert_eq!(count(&c, "SELECT count(*) FROM movie_collection_tags WHERE collection_id=3 AND tag_id=51 AND media_type='movies'").await?, 1);
     assert_eq!(count(&c, "SELECT count(*) FROM movie_collections WHERE id=1 AND metadata_revision=3 AND sort_title='owned' AND added='2024-01-02T03:04:05Z' AND last_info_sync='2024-02-03T04:05:06Z' AND images_json LIKE '%p.jpg%'").await?, 1);
+    // Neither the owned movie nor catalog-only rows supplied a certification.
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM movie_metadata WHERE certification IS NULL"
+        )
+        .await?,
+        3
+    );
     assert_eq!(count(&c, "SELECT count(*) FROM movie_collection_members m JOIN movie_collections c ON c.id=m.collection_id WHERE m.metadata_revision=c.metadata_revision").await?, 3);
     assert_eq!(
         text(
