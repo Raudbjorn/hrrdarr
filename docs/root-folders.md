@@ -88,6 +88,13 @@ so the request always settles in the domain that sent it. After creation the pan
 that holds the new root (roots are listed by ascending ID) and keeps a direct Select button for it
 if it is not on that page or a follow-up scan temporarily cannot list its folders.
 
+Selecting a root opens `#/add/import/tv/{id}` or `#/add/import/movies/{id}`.
+The link carries the library and positive folder ID. On reload the importer asks
+that library for the current folder list. A missing or unavailable root offers a
+retry and a way back to root selection. Returning through the workspace menu
+keeps the open import in memory. Reloading does not restore draft matches or
+resume monitoring a scan. Opening a link never creates a title or starts a scan.
+
 ## Evidence and remaining scope
 
 `tests/root_folders.rs` covers real HTTP CRUD for both domains, normalization,

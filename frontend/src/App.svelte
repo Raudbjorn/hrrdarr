@@ -34,7 +34,7 @@
   import ReceiptPanel from './lib/ReceiptPanel.svelte';
   import SettingsIndex from './lib/SettingsIndex.svelte';
   import NotFound from './lib/NotFound.svelte';
-  import { parseHash, hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
+  import { parseHash, hashFor, importRootHash, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
   import type { QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
   import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
@@ -79,6 +79,8 @@
   let view = $state<ViewId | 'settings-index' | 'not-found'>('library'), notFoundPath = $state('');
   let route = $state<Route>({kind:'view',view:'library'});
   let acceptedHash = '';
+  let importPanel = $state<ReturnType<typeof ImportExistingLibraryPanel>>();
+  let importHref = $state(hashFor('import-existing'));
   let content: HTMLElement;
   let settingsDirty = $state(false);
   // The detail unmounts while paging through a series. Keep its draft with the owner.
@@ -152,6 +154,10 @@
       adding=next.kind==='add';
       showView('library');
       if (next.kind==='detail' && (changesOwner || (!selected && !detailLoading))) void select(next.id);
+    } else if (next.kind==='import-root' || (next.kind==='view' && next.view==='import-existing')) {
+      if (importPanel && !importPanel.openRoot(next.kind==='import-root' ? next : null)) return false;
+      importHref=next.kind==='import-root' ? importRootHash(next.domain, next.id) : hashFor('import-existing');
+      showView('import-existing');
     } else if (next.kind==='receipt') {
       view='activity';
     } else if (next.kind==='view') {
@@ -618,7 +624,7 @@
   {/if}
 </header>
 <div class="shell">
-<WorkspaceNav {route} {domain} />
+<WorkspaceNav {route} {domain} {importHref} />
 <main id="library" tabindex="-1" bind:this={content}>
   {#if route.kind==='receipt'}
     <h1>Download receipt</h1>
@@ -654,7 +660,7 @@
   {#if historyVisited}<div hidden={view!=='history'}><HistoryPanel /></div>{/if}
   {#if generalVisited}<div hidden={view!=='general'}><GeneralSettingsPanel showKeys={view === 'general' && !!account} /></div>{/if}
   {#if view === 'naming'}<NamingPanel />{/if}
-  {#if importVisited}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel /></div>{/if}
+  {#if importVisited}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel bind:this={importPanel} initial={route.kind==='import-root' ? route : null} onroute={transition} /></div>{/if}
   {#if importListsVisited}<div hidden={view!=='import-lists'}><h1>Import lists</h1><ImportListsPanel /></div>{/if}
   {#if metadataVisited}<div hidden={view!=='metadata'}><MetadataConsumers /></div>{/if}
   {#if notificationsVisited}<div hidden={view!=='notifications'}><h1>Connect</h1><NotificationsPanel {tagVersions} /></div>{/if}

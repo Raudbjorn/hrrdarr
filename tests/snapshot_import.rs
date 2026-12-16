@@ -493,6 +493,9 @@ async fn slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgr
         ("tv-only", vec![0], false),
         ("movie206-only", vec![1], false),
         ("movie242-only", vec![2], false),
+        ("upgraded-tv-only", vec![0], true),
+        ("upgraded-movie206-only", vec![1], true),
+        ("upgraded-movie242-only", vec![2], true),
         ("combined", vec![0, 1, 2], false),
         ("upgraded-combined", vec![0, 1, 2], true),
         // Reverse the application order while preserving the chronology of the movie backups.
@@ -565,6 +568,13 @@ async fn slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgr
         } else {
             None
         };
+        // Upgraded movie-only imports must preserve the prototype episodes.
+        let other_domain = if selected[0] == 0 {
+            "SELECT count(*) FROM movies"
+        } else {
+            "SELECT count(*) FROM episodes"
+        };
+        let original_count = count(&c, other_domain).await;
         for index in &selected {
             let (app, _, bytes) = &sources[*index];
             let before = gate_state(&c).await;
@@ -581,6 +591,23 @@ async fn slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgr
             assert_eq!(gate_state(&c).await, before, "failed import changed {name}");
             c.execute("DROP TRIGGER gate_failure", ()).await?;
             let report = snapshots::import(&db, *app, bytes.clone(), false).await?;
+            assert!(dry.dry_run && !report.dry_run);
+            assert_eq!(dry.mapped, report.mapped, "{name}");
+            assert_eq!(dry.duplicates, report.duplicates, "{name}");
+            assert_eq!(
+                dry.metadata_backfilled, report.metadata_backfilled,
+                "{name}"
+            );
+            assert_eq!(
+                dry.missing_file_records, report.missing_file_records,
+                "{name}"
+            );
+            assert_eq!(dry.unsupported.len(), report.unsupported.len(), "{name}");
+            assert_eq!(
+                dry.provider_conflicts.len(),
+                report.provider_conflicts.len(),
+                "{name}"
+            );
             assert!(report.applied && report.conflicts == 0);
             assert_eq!(report.missing_file_records, if *index == 1 { 0 } else { 1 });
             assert!(!serde_json::to_string(&report)?.contains("SENTINEL_SECRET"));
@@ -607,18 +634,7 @@ async fn slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgr
             }
         }
         if selected.len() == 1 {
-            assert_eq!(
-                count(
-                    &c,
-                    if selected[0] == 0 {
-                        "SELECT count(*) FROM movies"
-                    } else {
-                        "SELECT count(*) FROM episodes"
-                    }
-                )
-                .await,
-                0
-            );
+            assert_eq!(count(&c, other_domain).await, original_count, "{name}");
         } else {
             // Numeric identity1 is simultaneously a movie and episode; no unqualified target is used.
             assert_eq!(

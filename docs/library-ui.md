@@ -128,13 +128,16 @@ npm --prefix frontend run build
 cargo build --locked --bin hrrdarr
 target_dir=$(cargo metadata --format-version 1 --no-deps --locked | jq -r .target_directory)
 export HRRDARR_TEST_BINARY="$target_dir/debug/hrrdarr"
+node frontend/tests/installed-navigation-browser.mjs
 node frontend/tests/installed-automation-browser.mjs
 node frontend/tests/installed-automation-browser.mjs --manual-tv
 ```
 
-Each run creates a private installation with the executable next to `web/`, an empty database, synthetic files and loopback catalogue, Torznab and qBittorrent peers. The first run uses interactive movie selection and TV best-match search. The second swaps the search modes. Both discard acknowledgements at the browser boundary, revisit Queue and History, restart against the same database and compare the linked files with the source bytes. These runs require no Vite process.
+The navigation run creates a private installation with an empty database. Chromium uses a separate temporary profile for each pass. It checks keyboard enrollment or sign-in, both empty libraries, missing titles, unknown hashes, history traversal, reload and every Settings link. The three passes cover a 1280-pixel desktop, a 390-pixel mobile viewport and that desktop at 200% native zoom. The last pass sets the loopback host zoom in Chromium preferences and requires 640 CSS pixels, a device pixel ratio of two and a visual viewport scale of one. The test requests full Chromium with the Playwright `chromium` channel.
 
-The test process sets `HRRDARR_TEST_METADATA_ORIGIN` for its own child only and checks for an explicit startup acknowledgement before opening the browser. Use a canonical `http://127.0.0.1:PORT/` origin with a non-default port. This override requires debug assertions, a loopback listener, an absolute local database path and no Turso configuration. Leave it unset for normal operation.
+Each automation run creates a private installation with the executable next to `web/`, an empty database, synthetic files and loopback catalogue, Torznab and qBittorrent peers. The first run uses interactive movie selection and TV best-match search. The second swaps the search modes. Both discard acknowledgements at the browser boundary, revisit Queue and History, restart against the same database and compare the linked files with the source bytes. These runs require no Vite process.
+
+Each automation test sets `HRRDARR_TEST_METADATA_ORIGIN` for its own child only and checks for an explicit startup acknowledgement before opening the browser. Use a canonical `http://127.0.0.1:PORT/` origin with a non-default port. This override requires debug assertions, a loopback listener, an absolute local database path and no Turso configuration. Leave it unset for normal operation.
 
 ### Mapping a client directory
 
