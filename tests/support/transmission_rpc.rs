@@ -91,6 +91,7 @@ pub enum Client {
     Transmission,
     Vuze,
     Rqbit,
+    Hadouken,
 }
 #[derive(Default)]
 struct Remote {
@@ -255,6 +256,46 @@ async fn remote(
             .into_owned()
             .collect();
     match uri.path() {
+        "/hadouken/api"=>{
+            assert_eq!(method,Method::POST);
+            assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(),format!("Basic {}",b64(format!("{USER}:{PASSWORD}").as_bytes())));
+            let rpc:Value=serde_json::from_slice(&body).unwrap();
+            assert_eq!(rpc["jsonrpc"],"2.0");
+            let args=&rpc["params"];
+            let result=match rpc["method"].as_str().unwrap(){
+                "core.getSystemInfo"=>json!({"versions":{"hadouken":"5.1.0"}}),
+                "webui.getSettings"=>json!({"bittorrent.defaultSavePath":"/remote"}),
+                "webui.list"=>json!({"torrents":*s.torrents.lock().unwrap()}),
+                "webui.getFiles"=>{
+                    let rows=s.torrents.lock().unwrap();
+                    let row=rows.iter().find(|r|r[0]==args[0]).unwrap();
+                    json!({"files":[args[0],[[format!("{}.mkv",row[2].as_str().unwrap()),FILE_BYTES,FILE_BYTES,1]]]})
+                }
+                "webui.addTorrent"=>{
+                    let tv=args[0]=="file";
+                    let hash=if tv{
+                        let (torrent,hash)=tv_torrent();assert_eq!(args[1],b64(&torrent));hash
+                    } else {
+                        assert_eq!(args[0],"url");
+                        assert!(args[1].as_str().unwrap().starts_with(&format!("magnet:?xt=urn:btih:{MOVIE_HASH}")));MOVIE_HASH.to_string()
+                    };
+                    let media=if tv{"tv"}else{"movies"};
+                    let category=if tv{"tv-hrrdarr"}else{"films"};
+                    assert_eq!(args[2],json!({"label":category,"paused":false}));
+                    let local=s.local_roots.lock().unwrap().iter().find(|(m,_)|m==media).unwrap().1.join(category);
+                    std::fs::create_dir_all(&local).unwrap();
+                    let name=title(tv);
+                    std::fs::write(local.join(format!("{name}.mkv")),vec![if tv{1}else{2};FILE_BYTES]).unwrap();
+                    let row=json!([hash,1,name,FILE_BYTES,1000,FILE_BYTES,0,0,0,0,0,category,0,0,0,0,0,0,0,"","","","",0,0,"",format!("/remote/{category}")]);
+                    s.adds.lock().unwrap().push(row.clone());
+                    s.torrents.lock().unwrap().push(row);
+                    if s.lose_add_response.load(Ordering::SeqCst){return StatusCode::BAD_GATEWAY.into_response()}
+                    json!(hash)
+                }
+                other=>panic!("unexpected RPC {other}")
+            };
+            axum::Json(json!({"jsonrpc":"2.0","id":rpc["id"],"result":result})).into_response()
+        }
         path if path.starts_with("/rqbit/")=>{
             assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(),format!("Basic {}",b64(format!("{USER}:{PASSWORD}").as_bytes())));
             if path=="/rqbit/"{return axum::Json(json!({"version":"8.1.1"})).into_response()}
@@ -375,6 +416,11 @@ struct App {
     _servers: (Server, Server),
 }
 fn rpc_settings(origin: &str, client: Client) -> Value {
+    if client == Client::Hadouken {
+        return json!({"implementation":"hadouken","endpoint":format!("{origin}/hadouken"),
+        "tv":{"category":"tv-hrrdarr","recent_priority":"last","older_priority":"last"},
+        "movies":{"category":"films","recent_priority":"last","older_priority":"last"}});
+    }
     if client == Client::Rqbit {
         return json!({"implementation":"rqbit","endpoint":format!("{origin}/rqbit"),"download_root":"/remote",
         "tv":{"category":"tv-hrrdarr","recent_priority":"last","older_priority":"last"},
@@ -563,7 +609,9 @@ pub async fn mixed_import(client_kind: Client) {
     )
     .await;
     assert_eq!(code, 200, "{tested}");
-    if client_kind == Client::Rqbit {
+    if client_kind == Client::Hadouken {
+        assert_eq!(tested["result"]["client_version"], "5.1.0");
+    } else if client_kind == Client::Rqbit {
         assert_eq!(tested["result"]["client_version"], "8.1.1");
     } else {
         assert_eq!(tested["result"]["transmission_version"], "4.0.6 (owned)");
@@ -653,7 +701,7 @@ pub async fn mixed_import(client_kind: Client) {
         (
             "movies",
             MOVIE_HASH,
-            if client_kind == Client::Rqbit {
+            if matches!(client_kind, Client::Rqbit | Client::Hadouken) {
                 "films"
             } else {
                 ""
@@ -984,6 +1032,11 @@ pub async fn cross_protocol(client_kind: Client) {
             adds[0]["output_folder"],
             format!("/remote/tv-hrrdarr/{}", tv_torrent().1)
         ),
+        // The Hadouken list response encodes label and save path in positional fields.
+        Client::Hadouken => {
+            assert_eq!(adds[0][11], "tv-hrrdarr");
+            assert_eq!(adds[0][26], "/remote/tv-hrrdarr");
+        }
         Client::Transmission | Client::Vuze => {
             assert_eq!(adds[0]["download-dir"], "/remote/tv-hrrdarr");
         }

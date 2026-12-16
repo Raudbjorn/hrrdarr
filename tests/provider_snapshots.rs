@@ -1136,3 +1136,35 @@ async fn vortex_snapshot_keeps_per_domain_group_priorities_and_sealed_key() -> R
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn hadouken_snapshot_rebinds_torznab_and_seals_credentials() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"ab".repeat(32)).unwrap();
+    for (app, media, category) in [
+        (Application::Sonarr, "tv", "series"),
+        (Application::Radarr, "movies", "films"),
+    ] {
+        let path = scratch.0.join(format!("{media}.db"));
+        fixture(&path, app, false).await;
+        let sql = format!(
+            r#"ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 0; UPDATE Indexers SET DownloadClientId=1 WHERE Implementation='Torznab'; UPDATE DownloadClients SET Implementation='Hadouken',ConfigContract='HadoukenSettings', Settings='{{"host":"hadouken.example","category":"{category}","username":"tester","password":"PRIVATE_HADOUKEN_PASSWORD"}}'"#
+        );
+        let source = edit(&path, &sql).await;
+        let db = destination(&scratch.0.join(format!("{media}-dest.db"))).await;
+        for _ in 0..2 {
+            let report =
+                snapshots::import_with_providers(&db, app, source.clone(), false, Some(&key))
+                    .await?;
+            assert!(report.applied && report.provider_conflicts.is_empty());
+            assert!(!serde_json::to_string(&report)?.contains("PRIVATE_HADOUKEN_PASSWORD"));
+        }
+        let c = db.connect().await?;
+        // A source preference must be remapped to this domain's imported client.
+        assert_eq!(scalar(&c,"SELECT count(*) FROM provider_scopes s JOIN providers p ON p.id=s.download_client_id WHERE s.implementation='torznab' AND p.implementation='hadouken'").await,1);
+
+        assert_eq!(scalar(&c,&format!("SELECT count(*) FROM providers p JOIN provider_scopes s ON p.id=s.provider_id WHERE p.implementation='hadouken' AND p.enabled=0 AND typeof(p.credentials)='blob' AND s.media_type='{media}' AND s.category='{category}' AND s.recent_priority=0 AND s.older_priority=0")).await,1);
+    }
+    Ok(())
+}

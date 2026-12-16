@@ -426,4 +426,8 @@ const LEGACY_MIGRATIONS: &[(&str, &str)] = &[
         "nzbvortex",
         include_str!("../../migrations/0108_nzbvortex.sql"),
     ),
+    (
+        "hadouken",
+        include_str!("../../migrations/0109_hadouken.sql"),
+    ),
 ];

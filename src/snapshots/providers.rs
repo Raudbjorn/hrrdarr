@@ -162,7 +162,7 @@ pub(super) fn read(
             if !matches!(
                 (table_name, implementation),
                 ("Indexers", "Torznab" | "Newznab")
-                    | ("DownloadClients", "QBittorrent" | "NzbVortex")
+                    | ("DownloadClients", "QBittorrent" | "NzbVortex" | "Hadouken")
             ) {
                 unsupported.push(Unsupported {
                     table: table_name.into(),
@@ -183,6 +183,7 @@ pub(super) fn read(
                 "Torznab" => "TorznabSettings",
                 "Newznab" => "NewznabSettings",
                 "NzbVortex" => "NzbVortexSettings",
+                "Hadouken" => "HadoukenSettings",
                 _ => "QBittorrentSettings",
             };
             if row
@@ -314,7 +315,12 @@ pub(super) fn read(
                 (config, secret)
             } else {
                 let vortex = implementation == "NzbVortex";
-                if vortex {
+                let hadouken = implementation == "Hadouken";
+                if hadouken {
+                    used = vec![
+                        "host", "port", "urlBase", "useSsl", "category", "username", "password",
+                    ];
+                } else if vortex {
                     used.extend(["host", "port", "urlBase", "tvCategory"]);
                 } else {
                     used.extend([
@@ -338,11 +344,20 @@ pub(super) fn read(
                 if host.is_empty() || host.contains(['/', '?', '#', '@', '\\']) {
                     return Err(INVALID);
                 }
-                let port =
-                    u16::try_from(number(settings, "port", if vortex { 4321 } else { 8080 })?)
-                        .ok()
-                        .filter(|p| *p > 0)
-                        .ok_or(INVALID)?;
+                let port = u16::try_from(number(
+                    settings,
+                    "port",
+                    if vortex {
+                        4321
+                    } else if hadouken {
+                        7070
+                    } else {
+                        8080
+                    },
+                )?)
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or(INVALID)?;
                 let host = if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
                     format!("[{ip}]")
                 } else if host.starts_with('[') && host.ends_with(']') {
@@ -366,7 +381,35 @@ pub(super) fn read(
                     }
                 );
                 let url = endpoint(&base, string(settings, "urlBase")?.unwrap_or(""))?;
-                if vortex {
+                if hadouken {
+                    let scope = crate::providers::TorrentLabelScope {
+                        category: string(settings, "category")?
+                            .unwrap_or(if tv { "sonarr-tv" } else { "radarr" })
+                            .into(),
+                        recent_priority: Default::default(),
+                        older_priority: Default::default(),
+                        add_paused: false,
+                        tags: Some(client_tags(row)?),
+                    };
+                    let credentials = match (
+                        nonempty(string(settings, "username")?),
+                        nonempty(string(settings, "password")?),
+                    ) {
+                        (Some(username), Some(password)) => {
+                            Some(Credentials::UsernamePassword { username, password })
+                        }
+                        (None, None) => None,
+                        _ => return Err(INVALID),
+                    };
+                    (
+                        ProviderSettings::Hadouken {
+                            endpoint: url,
+                            tv: tv.then(|| scope.clone()),
+                            movies: (!tv).then_some(scope),
+                        },
+                        credentials,
+                    )
+                } else if vortex {
                     // Both pinned contracts store the group as tvCategory, including Radarr.
                     let (recent, older, default_group) = if tv {
                         ("recentTvPriority", "olderTvPriority", "TV Shows")
@@ -538,7 +581,7 @@ pub(super) async fn write(
     {
         let download_client_id = if let Some(source_id) = record.download_client_source_id {
             let mapped = if reconciled_clients.contains(&source_id) {
-                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
+                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex','hadouken') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
             } else {
                 None
             };
@@ -567,6 +610,9 @@ pub(super) async fn write(
         };
         let tags = match &record.input.settings {
             ProviderSettings::Qbittorrent { tv, movies, .. } => {
+                Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
+            }
+            ProviderSettings::Hadouken { tv, movies, .. } => {
                 Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
             }
             ProviderSettings::NzbVortex { tv, movies, .. } => {
