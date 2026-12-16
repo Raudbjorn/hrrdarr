@@ -133,6 +133,88 @@ async fn edition_phrase_in_movie_title_prefers_the_longest_matching_identity() {
 }
 
 #[tokio::test]
+async fn movie_remakes_require_consistent_ids_and_years_in_both_search_contexts() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-remakes-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("test.db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let provider = fixture_indexer(&c).await;
+    c.execute_batch(
+        "INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,secondary_year,runtime)
+            VALUES(1,201,'tt1000001','Harbor',1980,1981,100),(2,202,'tt1000002','Harbor',2020,NULL,100);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/original'),(2,2,'/remake');
+         INSERT INTO movie_alternative_titles VALUES(1,'Le Port'),(2,'Le Port');
+         INSERT INTO quality_profiles VALUES(1,'movies','Web');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'movies',3,0,1);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)
+            VALUES(1,'movies',1,3,0,0,1,-1);
+         INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)
+            VALUES('movies',1,1,'released'),('movies',2,1,'released');
+         INSERT INTO release_delay_policies VALUES('movies',60,60,0);"
+    ).await.unwrap();
+    for (year, tmdb_id, imdb, owner) in [
+        (1980, None, None, Some(1)),
+        (1981, None, Some("tt1000001"), Some(1)),
+        (2020, None, None, Some(2)),
+        (2020, Some(202), Some("tt1000002"), Some(2)),
+        (2020, Some(202), Some("tt1000001"), None),
+        (1980, Some(202), None, None),
+        (2020, None, Some("tt1000001"), None),
+    ] {
+        let mut item = release(&format!("Le.Port.{year}.1080p.WEB-DL"), false);
+        item.facts.identifiers = indexer::ReleaseIdentifiers::Movie {
+            tmdb_id,
+            imdb_id: imdb.map(str::to_string),
+        };
+        for context in [SearchContext::Rss, SearchContext::UserSearch] {
+            let decision = search::evaluate(
+                &c,
+                MediaDomain::Movies,
+                provider,
+                &item,
+                context,
+                1790253000,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                decision.target,
+                owner.map(|movie_id| ReleaseTarget::Movies { movie_id }),
+                "{year} {tmdb_id:?} {imdb:?} {context:?}"
+            );
+            match owner {
+                None => assert_eq!(decision.reasons, ["no_library_match"]),
+                Some(_) if context == SearchContext::Rss => {
+                    assert!(decision.reasons.iter().any(|r| r == "movie_unavailable"))
+                }
+                Some(_) => assert_eq!(
+                    decision.disposition,
+                    Disposition::Accept,
+                    "{:?}",
+                    decision.reasons
+                ),
+            }
+        }
+    }
+    // User search may skip the date gate but the same movie still requires an allowed quality.
+    let denied = search::evaluate(
+        &c,
+        MediaDomain::Movies,
+        provider,
+        &release("Le.Port.2020.1080p.Bluray", false),
+        SearchContext::UserSearch,
+        1790253000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(denied.reasons, ["quality_not_allowed"]);
+}
+
+#[tokio::test]
 async fn both_domain_decisions_and_real_search_consumer() {
     let _serial = TERM_ADMISSION.lock().await;
     let path = std::env::temp_dir().join(format!("hrrdarr-release-{}", uuid::Uuid::new_v4()));

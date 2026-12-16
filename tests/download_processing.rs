@@ -1954,6 +1954,103 @@ async fn naming_renders_movie_destination_http() {
     ctx.shutdown().await;
 }
 
+#[tokio::test]
+async fn movie_release_facts_survive_scoring_import_and_rename() {
+    // The Torznab peer specifies English. That explicit language must outrank the French filename token.
+    let stem = "Harbor.2020.Directors.Cut.1080p.Bluray.Remux.French";
+    let ctx = naming_ctx(true, "standard", Some(stem)).await;
+    let c = ctx.db.connect().await.unwrap();
+    // Admission and import must pass the same four conditions. A zero score cannot pass.
+    c.execute_batch(r#"
+        INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)
+            VALUES(1,'movies',30,2,1);
+        INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)
+            VALUES(1,'movies','English Cut',1,'[
+                {"name":"Edition","required":true,"negate":false,"condition":{"kind":"edition","pattern":"^Directors Cut$"}},
+                {"name":"Remux","required":true,"negate":false,"condition":{"kind":"quality_modifier","value":5}},
+                {"name":"Language","required":true,"negate":false,"condition":{"kind":"language","value":1,"except_language":false}},
+                {"name":"Year","required":true,"negate":false,"condition":{"kind":"year","min":2020,"max":2020}}
+            ]');
+        INSERT INTO quality_profile_format_scores VALUES(1,1,'movies',10);
+        UPDATE quality_profile_policies SET min_format_score=10,cutoff_format_score=10 WHERE profile_id=1;
+    "#).await.unwrap();
+    // The stored basename deliberately omits the release facts needed by a subsequent rename.
+    put_movie_naming(&ctx.base, 1, true, Some("{Movie Title}")).await;
+    let receipt = naming_grab_and_complete(&ctx).await;
+    let (code, v) = naming_process(&ctx, &receipt).await;
+    assert_eq!(code, 202, "{v}");
+    wait_status(
+        &ctx.base,
+        &format!("/api/v1/download-processing/{}", receipt.as_str().unwrap()),
+        "imported",
+    )
+    .await;
+    let row = c.query(
+        "SELECT m.runtime, f.edition, d.quality_id, d.original_release_title, d.languages_json
+         FROM movie_files f JOIN movies l ON l.id=f.movie_id JOIN movie_metadata m ON m.id=l.metadata_id
+         JOIN file_metadata d ON d.movie_file_id=f.id WHERE f.movie_id=1", ()
+    ).await.unwrap().next().await.unwrap().unwrap();
+    assert_eq!(row.get::<i64>(0).unwrap(), 100);
+    assert_eq!(row.get::<String>(1).unwrap(), "Directors Cut");
+    assert_eq!(row.get::<i64>(2).unwrap(), 30);
+    assert_eq!(row.get::<String>(3).unwrap(), stem);
+    assert_eq!(row.get::<String>(4).unwrap(), "[1]");
+    drop(row);
+    put_movie_naming(
+        &ctx.base,
+        2,
+        true,
+        Some("{Movie Title} ({Release Year}) {Edition Tags} [{Quality Title}] {[Custom Formats]}"),
+    )
+    .await;
+    let (code, preview) = request(
+        &ctx.base,
+        "GET",
+        "/api/v1/movies/rename-preview?movie_ids=1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{preview}");
+    assert_eq!(
+        preview["items"][0]["existing_path"], "Harbor.mkv",
+        "{preview}"
+    );
+    let expected = "Harbor (2020) Directors Cut [Remux-1080p] [English Cut].mkv";
+    assert_eq!(preview["items"][0]["new_path"], expected, "{preview}");
+    let (code, command) = request(&ctx.base,"POST","/api/v1/rename/commands",
+        json!({"name":"rename_movie","target":{"media_type":"movies","movie_ids":[1]},"priority":"normal"})).await;
+    assert_eq!(code, 202, "{command}");
+    let done = wait_status(
+        &ctx.base,
+        &format!(
+            "/api/v1/rename/commands/{}",
+            command["id"].as_str().unwrap()
+        ),
+        "succeeded",
+    )
+    .await;
+    assert_eq!(done["items_renamed"], 1, "{done}");
+    let destination = ctx.root.join(expected);
+    assert!(!ctx.root.join("Harbor.mkv").exists());
+    assert_eq!(
+        c.query("SELECT path FROM movie_files WHERE movie_id=1", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        destination.to_str().unwrap()
+    );
+    let bytes = std::fs::read(destination).unwrap();
+    assert_eq!(bytes.len(), 1048576);
+    assert!(bytes.iter().all(|byte| *byte == 1));
+    assert_eq!(ctx.state.adds.lock().unwrap().len(), 1);
+    ctx.shutdown().await;
+}
+
 // Scenario 3 (series-type selection) is only partially reachable end to end: NOTE below and
 // in the final report explains why the `daily`/`anime` arms of `resolve_owned_destination`
 // cannot be exercised through the real completed-download pipeline as it exists today.
