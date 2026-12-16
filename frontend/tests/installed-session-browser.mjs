@@ -127,7 +127,7 @@ async function check(origin, operation, application) {
   // Check the header exchange once after restart and forms again after recovery.
   const basic = field('Use HTTP Basic for sign-in');
   assert.equal(await button('Sign in with OpenID Connect').count(), 0);
-  if (!firstRun && !recovering) {
+  if (operation === 'restart') {
     assert.equal(await basic.isChecked(), false);
     await basic.check();
   } else {
