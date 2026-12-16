@@ -1115,13 +1115,13 @@ use crate::import_lists::{
 // The native Trakt and TMDb providers combine several wire implementations.
 // Only the selector participates in projection. URLs and account fields may
 // contain credentials, including those stored as ordinary provider settings.
-fn list_item(
+fn list_kind(
     tv: bool,
-    schema: &lists::model::ImplementationSchema,
-    list: Option<&ImportList>,
+    implementation: &str,
+    stored: bool,
     selector: &str,
-) -> Result<Option<Value>> {
-    let (stem, kind) = match schema.implementation {
+) -> Option<(&'static str, &'static str)> {
+    Some(match implementation {
         "custom" if tv => ("Custom", "advanced"),
         "radarr_custom" if !tv => ("RadarrList", "advanced"),
         "rss" if !tv => ("RSS", "advanced"),
@@ -1133,7 +1133,7 @@ fn list_item(
         "plex" => ("Plex", "plex"),
         "simkl" => ("SimklUser", "simkl"),
         "stevenlu" => ("StevenLu", "advanced"),
-        "imdb_hosted" | "imdb" if list.is_some() || schema.implementation == "imdb_hosted" => {
+        "imdb_hosted" | "imdb" if stored || implementation == "imdb_hosted" => {
             ("IMDbList", "other")
         }
         "stevenlu_hosted" => ("StevenLu2", "other"),
@@ -1165,7 +1165,22 @@ fn list_item(
         "tmdb_movie_person" => ("TMDbPerson", "tmdb"),
         // Generic TV RSS and native movie JSON do not implement the
         // application-specific Plex feed or bare-ID movie list contracts.
-        _ => return Ok(None),
+        _ => return None,
+    })
+}
+
+pub(super) fn mounted_list(tv: bool, implementation: &str) -> bool {
+    list_kind(tv, implementation, true, "").is_some()
+}
+
+fn list_item(
+    tv: bool,
+    schema: &lists::model::ImplementationSchema,
+    list: Option<&ImportList>,
+    selector: &str,
+) -> Result<Option<Value>> {
+    let Some((stem, kind)) = list_kind(tv, schema.implementation, list.is_some(), selector) else {
+        return Ok(None);
     };
     let minutes = schema.min_interval_minutes;
     let interval = format!("{:02}:{:02}:00", minutes / 60, minutes % 60);

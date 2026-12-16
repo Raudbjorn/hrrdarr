@@ -26,7 +26,10 @@ pub(super) fn stored_selector(list: &ImportList) -> &str {
 pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<ImportList> {
     let expected = hash(app, id).await?;
     for list in store.list().await.map_err(|e| Failure(e.status))? {
-        if list.media_type == app.domain && ids::digest(&("importlist", list.id))? == expected {
+        if list.media_type == app.domain
+            && mounted_list(app.is_tv(), &list.implementation)
+            && ids::digest(&("importlist", list.id))? == expected
+        {
             return Ok(list);
         }
     }
@@ -464,7 +467,7 @@ pub(super) async fn bulk(
     };
     let mut records = BTreeMap::new();
     for list in store.list().await.map_err(|e| Failure(e.status))? {
-        if list.media_type == app.domain {
+        if list.media_type == app.domain && mounted_list(app.is_tv(), &list.implementation) {
             records.insert(ids::digest(&("importlist", list.id))?, list);
         }
     }

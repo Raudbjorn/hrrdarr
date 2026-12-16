@@ -1056,6 +1056,14 @@ async fn check(tv: bool) -> Result<(), Error> {
         input["minimum_availability"] = json!("in_cinemas");
     }
     let saved = store.create(&serde_json::from_value(input)?).await.unwrap();
+    // Native-only sources can share the tag but have no corresponding V3 detail route.
+    let native_only = json!({"name":"Native list","media_type":domain,"enabled":false,
+        "enable_automatic_add":false,"implementation":if tv { "rss" } else { "custom" },
+        "tag_ids":[tag],"settings":{"url":endpoint}});
+    let native_list = store
+        .create(&serde_json::from_value(native_only)?)
+        .await
+        .unwrap();
     let route = format!("{api}/importlist");
     let all = response(&client, &route, 200).await;
     assert_eq!(all.as_array().unwrap().len(), 1);
@@ -1104,6 +1112,43 @@ async fn check(tv: bool) -> Result<(), Error> {
         response(&client, &format!("{other_api}/{path}"), 404).await;
     }
     assert!(!owners.to_string().contains("sentinel"));
+    // A mapping retained from an older build must not let a client edit a hidden owner.
+    let bytes = serde_json::to_vec(&("importlist", native_list.id))?;
+    let hash = ring::digest::digest(&ring::digest::SHA256, &bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    conn.execute(
+        "INSERT INTO v3_wire_ids(media_type,resource,identity_hash) VALUES(?,'provider',?)",
+        libsql::params![domain, hash],
+    )
+    .await?;
+    let hidden = conn.last_insert_rowid();
+    response(&client, &format!("{route}/{hidden}"), 404).await;
+    assert_eq!(
+        client
+            .delete(format!("{route}/{hidden}"))
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    write(
+        client.put(format!("{route}/bulk")),
+        json!({"ids":[hidden],"tags":[tag],"applyTags":"remove"}),
+        404,
+    )
+    .await;
+    assert!(
+        store
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .any(|l| l.id == native_list.id && l.tag_ids == [tag])
+    );
+
     response(&client, &format!("{other_api}/tag/detail/{tag}"), 404).await;
     let schema = response(&client, &format!("{route}/schema"), 200).await;
     let templates = schema.as_array().unwrap();
