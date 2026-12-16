@@ -573,7 +573,18 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     }
     let predecessor_names = predecessor_names.join(",");
     drop(names);
-    let upgrade_before = upgrade_witness(&c, &predecessor_names).await?;
+    let mut upgrade_before = upgrade_witness(&c, &predecessor_names).await?;
+    // sqlite_sequence is ordered by name. Migration 0124 rebuilds an empty V3 map,
+    // and 0134 allocates one move identity for each of the two seeded owners.
+    let sequences = &mut upgrade_before[17];
+    assert_eq!(
+        sequences.as_slice(),
+        [r#"Text("health_transitions")|Integer(0)"#]
+    );
+    sequences.extend([
+        r#"Text("library_move_incarnations")|Integer(2)"#.into(),
+        r#"Text("v3_wire_ids")|Integer(0)"#.into(),
+    ]);
     drop(c);
     drop(old);
     let db = Database::open_local(scratch.database()).await?;
