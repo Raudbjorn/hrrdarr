@@ -218,6 +218,8 @@ It then issues an offline reset on the stopped test database and verifies recove
 removal of the private reset file and revocation of all three application keys.
 Set `HRRDARR_TEST_BINARY` to an absolute executable path for a different build.
 
+Use the [release verification matrix](docs/release-verification.md) to run the installed TV, movie and client journeys from one committed tree and retain a private report of checks, ignored tests and coverage gaps.
+
 ## Continuous integration
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the commands above on every pull
