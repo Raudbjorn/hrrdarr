@@ -85,10 +85,16 @@
   async function check() {
     stage = 'checking';
     message = '';
+    const oidcFailed = location.search === '?signin=oidc-failed';
+    if (oidcFailed) history.replaceState(history.state, '', location.pathname + location.hash);
     resumeInstalledSession(expire);
     const result = await authStatus();
-    if (result.ok) enter(result.data);
-    else unavailable('Could not check sign-in status. Check your connection and try again.');
+    if (result.ok) {
+      enter(result.data);
+      if (oidcFailed && result.data?.configured && result.data.authenticated === false) {
+        message = 'OpenID Connect sign-in did not finish. Try again or sign in with your local account.';
+      }
+    } else unavailable('Could not check sign-in status. Check your connection and try again.');
   }
 
   const byteLength = (text: string) => new TextEncoder().encode(text).length;
@@ -138,6 +144,8 @@
     busy = true;
     message = password = '';
     const result = await startOidc();
+    // Back may restore this page without mounting it again.
+    busy = false;
     const url = result.ok && typeof result.data?.authorization_url === 'string' &&
       URL.canParse(result.data.authorization_url) ? new URL(result.data.authorization_url) : null;
     if (!result.ok || url?.protocol !== 'https:' || url.username || url.password ||
@@ -147,9 +155,7 @@
       message = 'OpenID Connect requires tab storage. Allow it or sign in with your local account.';
     } else {
       location.assign(url.href);
-      return;
     }
-    busy = false;
   }
 
   async function logout() {

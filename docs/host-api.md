@@ -52,7 +52,10 @@ Connect**. The server starts discovery on demand and uses the authorization code
 Only the configured issuer and subject can sign in through this method. Each attempt
 expires in five minutes. The browser stores a separate proof in this tab's
 `sessionStorage` before navigating away. Return to the same tab to finish signing in.
-If tab storage is blocked, use the local account instead.
+If tab storage is blocked, use the local account instead. Cancelling at the provider or
+returning with an expired attempt brings you back to local sign-in. The page shows a
+generic failure message and discards the status marker. You can also go back in the
+browser and use the local account or recovery form.
 A successful login creates the same local session as password sign-in. Signing out ends the
 local session only. Resetting the administrator cancels pending attempts and leaves the operator's
 configured external subject in place. To revoke that identity, remove the five variables and restart.

@@ -338,6 +338,7 @@ pub(super) async fn start(
 pub(super) struct Callback {
     state: String,
     code: String,
+    error: Option<String>,
     iss: Option<String>,
 }
 
@@ -347,9 +348,30 @@ pub(super) async fn callback(
     headers: HeaderMap,
     query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Response> {
-    let Query(input) = query.map_err(|_| denied())?;
     let provider = auth.0.oidc.as_ref().ok_or_else(forbidden)?;
-    if !provider.accepts(&ctx)
+    if !provider.accepts(&ctx) {
+        return Err(forbidden());
+    }
+    // This is a browser navigation. Never reflect callback parameters or provider errors.
+    let mut redirect = complete(&auth, provider, &ctx, &headers, query)
+        .await
+        .unwrap_or_else(|_| Redirect::to("/?signin=oidc-failed").into_response());
+    redirect.headers_mut().insert(
+        "referrer-policy",
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
+    Ok(redirect)
+}
+
+async fn complete(
+    auth: &Auth,
+    provider: &Provider,
+    ctx: &EffectiveRequestContext,
+    headers: &HeaderMap,
+    query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Response> {
+    let Query(input) = query.map_err(|_| denied())?;
+    if input.error.is_some()
         || input
             .iss
             .as_ref()
@@ -360,7 +382,7 @@ pub(super) async fn callback(
         return Err(forbidden());
     }
     let flow = provider
-        .take(&headers, &input.state)
+        .take(headers, &input.state)
         .await
         .ok_or_else(denied)?;
     let _permit = auth
@@ -378,9 +400,7 @@ pub(super) async fn callback(
     if *generation != issued_for {
         return Err(denied());
     }
-    let mut session = auth
-        .issue_with_proof(owner(&auth).await?, &ctx, proof)
-        .await;
+    let mut session = auth.issue_with_proof(owner(auth).await?, ctx, proof).await;
     let mut redirect = Redirect::to("/").into_response();
     redirect.headers_mut().insert(
         SET_COOKIE,
@@ -394,10 +414,6 @@ pub(super) async fn callback(
         axum::http::HeaderValue::from_static(
             "__Host-hrrdarr_oidc=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
         ),
-    );
-    redirect.headers_mut().insert(
-        "referrer-policy",
-        axum::http::HeaderValue::from_static("no-referrer"),
     );
     Ok(redirect)
 }

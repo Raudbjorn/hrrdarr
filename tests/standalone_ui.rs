@@ -531,6 +531,7 @@ async fn configured_oidc_requires_local_enrollment_and_only_advertises_on_its_or
     let install = Installation::new();
     let client = Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(8))
         .build()
         .unwrap();
@@ -568,6 +569,25 @@ async fn configured_oidc_requires_local_enrollment_and_only_advertises_on_its_or
             assert_eq!(status["basic"], false);
             assert_eq!(status["configured"], false);
             assert_eq!(status["authenticated"], false);
+        }
+        // Browser navigations must return to the app without echoing callback data.
+        for query in [
+            "error=access_denied&state=abandoned&error_description=private",
+            "code=expired&state=unknown",
+            "code=invalid",
+        ] {
+            let response = client
+                .get(format!("{origin}/api/v1/auth/oidc/callback?{query}"))
+                .header("x-forwarded-host", "library.test")
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-for", "192.0.2.12")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()["location"], "/?signin=oidc-failed");
+            assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+            assert!(!response.headers().contains_key("set-cookie"));
         }
         assert!(!install.log().contains(&secret));
     }

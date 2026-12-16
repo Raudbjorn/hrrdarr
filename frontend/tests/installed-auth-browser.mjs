@@ -175,6 +175,7 @@ async function checkOidc() {
       return route.fulfill({json:{authorization_url:authorize, csrf_token:proof}});
     }
     if (path === '/api/v1/auth/oidc/callback') {
+      if (starts === 3) return route.fulfill({status:303,headers:{location:library + '/?signin=oidc-failed'}});
       completed = true;
       return route.fulfill({status:303,headers:{location:library + '/'}});
     }
@@ -190,8 +191,22 @@ async function checkOidc() {
   await page.getByRole('alert').waitFor();
   assert.equal(await page.getByRole('button',{name:'Sign in',exact:true}).isEnabled(),true);
   await signIn.click();
+  await page.waitForURL(authorize);
+  await page.goBack();
+  const local = page.getByRole('button', {name:'Sign in', exact:true});
+  await local.waitFor();
+  assert.ok(await local.isEnabled(), 'returning from the provider leaves local sign-in usable');
+  await signIn.click();
+  await page.getByRole('link',{name:'Return to library'}).click();
+  await page.getByRole('alert').waitFor();
+  assert.match(await page.getByRole('alert').textContent(), /local account/);
+  assert.equal(page.url(), library + '/');
+  assert.ok(await local.isEnabled());
+  assert.ok(await page.getByLabel('Password').isEnabled());
+  assert.ok(await page.getByRole('button',{name:'Use a recovery token'}).isEnabled());
+  await signIn.click();
   await page.getByRole('link',{name:'Return to library'}).click();
   await page.getByRole('button',{name:'Sign out'}).waitFor();
-  assert.ok(resumed && !leaked && starts === 2);
+  assert.ok(resumed && !leaked && starts === 4);
   await page.close();
 }
