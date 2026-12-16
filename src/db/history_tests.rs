@@ -198,7 +198,10 @@ async fn mixed_history_page_uses_covering_candidate_indices() -> Result<(), Erro
     ] {
         let mut rows = conn
             .query(
-                &format!("EXPLAIN QUERY PLAN {}", crate::history::page_sql(predicate)),
+                &format!(
+                    "EXPLAIN QUERY PLAN {}",
+                    crate::history::page_sql(predicate, false)
+                ),
                 params![100, 100, 100, 0],
             )
             .await?;

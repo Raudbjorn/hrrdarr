@@ -12,6 +12,8 @@ Composite identity deduplicates an exact backup reupload, including one-time act
 
 The native event timestamp marks association commit. It does not prove move-source retirement or other cleanup completed; no cleanup status is inferred from this immutable event. Paths describe the committed event and do not grant filesystem authority or assert present file existence.
 
+The mounted V3 activity feeds (`/sonarr/api/v3/history`, `/radarr/api/v3/history` and their `since`, `series` and `movie` variants) additionally expose retained native download receipts as `native_grab` and `native_failure` origins. Each carries the receipt UUID, client UUID and revision, typed target, download hash, release title, nullable refresh-command UUID and failure-policy revision, and the UTC observation instant; the failure origin adds the UTC failure instant. Only observed, hash-claimed receipts qualify, with one event per episode for TV packs. The unfiltered and `downloadId`-filtered V3 reads issue the same public integer ID for one receipt. The native `/api/v1/history` contract keeps the three provenance origins above; receipt origins never appear there.
+
 ## Query contract
 
 The response is `ApiPage<HistoryEvent>` with `items`, matching `total`, `limit` and `offset`. Count and items share a read transaction. Results sort by canonical UTC event time descending. Equal times place native imports first, ordered by operation UUID descending; source events then order by application ascending, fingerprint ascending and source ID descending. This makes ties deterministic; offset pagination across separate requests is not a frozen snapshot when new imports arrive.

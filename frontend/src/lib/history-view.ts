@@ -167,7 +167,10 @@ export function sourceCodeNote(code: number, target: MediaTarget): string | null
     : 'Source code 6 is a file deletion for movies, not a rename.';
 }
 
-export function describeEvent(event: HistoryEvent): HistoryEventView {
+/** The native feed serves only these origins; V3 download-receipt origins never reach this view. */
+export type NativeFeedHistoryEvent = Extract<HistoryEvent, { origin: 'native_import' | 'source_snapshot' | 'native_deletion' }>;
+
+export function describeEvent(event: NativeFeedHistoryEvent): HistoryEventView {
   const { domain, label } = describeTarget(event.target);
   if (event.origin === 'native_import') {
     const warnings: string[] = [];
@@ -233,7 +236,7 @@ export function pageNavigation(total: number, limit: number, offset: number) {
   return { prevOffset, nextOffset: hasNext && next <= HISTORY_MAX_OFFSET ? next : null, beyondOffsetCap: hasNext && next > HISTORY_MAX_OFFSET };
 }
 
-const isEvent = (value: unknown): value is HistoryEvent => {
+const isEvent = (value: unknown): value is NativeFeedHistoryEvent => {
   if (!value || typeof value !== 'object') return false;
   const e = value as Record<string, any>;
   const target = e.target;
@@ -251,7 +254,7 @@ export function describeHistoryPage(raw: unknown): HistoryPageState {
   if (!Array.isArray(page.items) || ![page.total, page.limit, page.offset].every(n => Number.isSafeInteger(n) && (n as number) >= 0)) return bad;
   if (!page.items.every(isEvent)) return bad;
   const { total, limit, offset } = page as { total: number; limit: number; offset: number };
-  const events = (page.items as HistoryEvent[]).map(describeEvent);
+  const events = (page.items as NativeFeedHistoryEvent[]).map(describeEvent);
   const rangeLabel = total === 0 ? 'No events' : `Showing ${offset + 1}–${offset + events.length} of ${total}`;
   return { kind: 'ready', view: { events, total, limit, offset, rangeLabel, ...pageNavigation(total, limit, offset) } };
 }

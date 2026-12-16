@@ -487,7 +487,7 @@ export type HealthTransitions = { oldest_retained_sequence: number | null, lates
 
 export type HistoricalFile = { media_type: MediaDomain, id: number, };
 
-export type HistoryEvent = { "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent;
+export type HistoryEvent = { "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent | { "origin": "native_grab" } & NativeReceiptEvent | { "origin": "native_failure" } & NativeReceiptEvent;
 
 export type HistoryEventType = "file_imported";
 
@@ -973,6 +973,8 @@ export type NamingErrorEnvelope = { error: NamingErrorDetail, };
 export type NativeDeletionEvent = { id: string, deletion_id: string, event_type: DeletionEventType, reason: DeletionReason, target: MediaTarget, file: HistoricalFile, path: string, recycle_path: string | null, deleted_at: string, };
 
 export type NativeHistoryEvent = { id: string, event_type: HistoryEventType, target: MediaTarget, file: HistoricalFile, source: string, destination: string, size_bytes: number, sha256: string, imported_at: string, };
+
+export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null, };
 
 export type Notification = { id: string, name: string, implementation: string, enabled: boolean, revision: number, settings: { [key in string]: NotificationSettingValue },
 /**
