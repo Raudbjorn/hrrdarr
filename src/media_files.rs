@@ -64,14 +64,14 @@ fn missing() -> Error {
     )
 }
 #[derive(Clone, Copy)]
-struct Domain {
+pub(crate) struct Domain {
     name: &'static str,
     table: &'static str,
     owner: &'static str,
     target: &'static str,
     root: &'static str,
 }
-fn domain(s: &str) -> Result<Domain> {
+pub(crate) fn domain(s: &str) -> Result<Domain> {
     match s {
         "tv" => Ok(Domain {
             name: "tv",
@@ -307,7 +307,7 @@ fn parse_id(id: &str) -> Result<i64> {
         .filter(|v| *v > 0)
         .ok_or_else(|| bad("File id must be positive"))
 }
-async fn fetch(
+pub(crate) async fn fetch(
     c: &Connection,
     d: Domain,
     filter: &str,

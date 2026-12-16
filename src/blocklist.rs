@@ -349,6 +349,16 @@ pub(crate) fn page_sql(
         "WITH selected AS (SELECT application,fingerprint,source_id,{column} FROM blocklist_entries {predicate} ORDER BY {column} {direction},application,fingerprint,source_id DESC LIMIT ? OFFSET ?) SELECT {columns} FROM selected s JOIN blocklist_entries e USING(application,fingerprint,source_id) ORDER BY s.{column} {direction},s.application,s.fingerprint,s.source_id DESC"
     )
 }
+pub(crate) async fn read_page(
+    db: Arc<Database>,
+    query: BlocklistQuery,
+) -> std::result::Result<ApiPage<BlocklistEntry>, StatusCode> {
+    list(State(db), Ok(Query(query)))
+        .await
+        .map(|page| page.0)
+        .map_err(|error| error.0)
+}
+
 async fn list(
     State(db): State<Arc<Database>>,
     query: std::result::Result<Query<BlocklistQuery>, QueryRejection>,
@@ -443,6 +453,13 @@ async fn remove_bulk(
     q.map_err(|_| bad())?;
     remove(&db, input.map_err(|_| bad())?.0.ids).await
 }
+pub(crate) async fn remove_scoped(
+    db: &Database,
+    ids: Vec<BlocklistIdentity>,
+) -> std::result::Result<(), StatusCode> {
+    remove(db, ids).await.map(|_| ()).map_err(|error| error.0)
+}
+
 async fn remove(db: &Database, ids: Vec<BlocklistIdentity>) -> Result<StatusCode> {
     if ids.is_empty() || ids.len() > 100 {
         return Err(bad());

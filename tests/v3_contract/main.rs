@@ -1,4 +1,6 @@
 //! Pinned operation inventories and application-specific HTTP contract tests.
+mod activity;
+mod catalog;
 mod system;
 use std::collections::BTreeSet;
 

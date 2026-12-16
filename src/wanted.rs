@@ -1018,6 +1018,57 @@ async fn read_page(c: &Connection, query: &ListQuery, now: i64) -> Result<Respon
     )
         .into_response())
 }
+/// Reuse the native membership, monitoring and rank predicates when the
+/// consumer needs library resources in Wanted order rather than diagnostics.
+pub(crate) async fn ordered_targets(
+    db: &Database,
+    media: MediaDomain,
+    kind: WantedKind,
+    raw: &str,
+) -> std::result::Result<(i64, Vec<i64>), StatusCode> {
+    async fn select(
+        db: &Database,
+        media: MediaDomain,
+        kind: WantedKind,
+        raw: &str,
+    ) -> Result<(i64, Vec<i64>)> {
+        let query = parse_query(Some(raw), media, kind)?;
+        let now = clock()?;
+        let c = db.connect().await?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::ReadOnly)
+            .await?;
+        let cte = ranks_cte(&tx, media, kind).await?;
+        let id = if media == MediaDomain::Tv {
+            "e.id"
+        } else {
+            "m.id"
+        };
+        let predicate = format!(
+            "{} WHERE {} AND {}",
+            from(media),
+            monitored_sql(&query.filter),
+            membership_sql(&query.filter, now)
+        );
+        let total = single(&tx, &format!("{cte} SELECT count(*){predicate}")).await?[0];
+        let order = order_sql(media, query.sort, query.direction);
+        let mut rows = tx
+            .query(
+                &format!("{cte} SELECT {id}{predicate}{order} LIMIT ? OFFSET ?"),
+                libsql::params![i64::from(query.limit), i64::from(query.offset)],
+            )
+            .await?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().await? {
+            ids.push(row.get(0)?);
+        }
+        drop(rows);
+        tx.rollback().await?;
+        Ok((total, ids))
+    }
+    select(db, media, kind, raw).await.map_err(|error| error.0)
+}
+
 async fn list(
     State(ctx): State<Context>,
     RawQuery(raw): RawQuery,

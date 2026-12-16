@@ -678,22 +678,22 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 | api.115 | Movie | R `Profiles/Quality/QualityProfileController.cs`, `Profiles/Quality/QualityProfileSchemaController.cs` | decision | api.023 | 6 | Missing | `GET,POST qualityprofile`; `DELETE,GET,PUT qualityprofile/{id}`; `GET qualityprofile/schema` |
 | api.116 | Movie | R `Indexers/ReleaseController.cs`, `Indexers/ReleasePushController.cs` | decision | api.042 | 6 | Missing | `GET,POST release`; `POST release/push` |
 | api.117 | Movie | R `Profiles/Release/ReleaseProfileController.cs` | decision | api.047 | 6 | Missing | `GET,POST releaseprofile`; `DELETE,GET,PUT releaseprofile/{id}` |
-| api.118 | TV | S `AutoTagging/AutoTaggingController.cs` | activity | api.002 | 6 | Missing | `GET,POST autotagging`; `DELETE,GET,PUT autotagging/{id}`; `GET autotagging/schema` |
-| api.119 | TV | S `Blocklist/BlocklistController.cs` | activity | api.003 | 6 | Missing | `GET blocklist`; `DELETE blocklist/{id}`; `DELETE blocklist/bulk` |
-| api.120 | TV | S `Calendar/CalendarController.cs`, `Calendar/CalendarFeedController.cs` | activity | api.004 | 6 | Missing | `GET calendar`; `GET calendar/{id}` |
+| api.118 | TV | S `AutoTagging/AutoTaggingController.cs` | activity | api.002 | 6 | Partial | `GET,POST autotagging`; `DELETE,GET,PUT autotagging/{id}`; `GET autotagging/schema` |
+| api.119 | TV | S `Blocklist/BlocklistController.cs` | activity | api.003 | 6 | Partial | `GET blocklist`; `DELETE blocklist/{id}`; `DELETE blocklist/bulk` |
+| api.120 | TV | S `Calendar/CalendarController.cs`, `Calendar/CalendarFeedController.cs` | activity | api.004 | 6 | Partial | `GET calendar`; `GET calendar/{id}` |
 | api.121 | TV | S `CustomFilters/CustomFilterController.cs` | activity | api.007 | 6 | Partial | `GET,POST customfilter`; `DELETE,GET,PUT customfilter/{id}` |
-| api.122 | TV | S `History/HistoryController.cs` | activity | api.013 | 6 | Missing | `GET history`; `POST history/failed/{id}`; `GET history/series`; `GET history/since` |
-| api.123 | TV | S `Queue/QueueActionController.cs`, `Queue/QueueController.cs`, `Queue/QueueDetailsController.cs`, `Queue/QueueStatusController.cs` | activity | api.025 | 6 | Missing | `GET queue`; `DELETE queue/{id}`; `DELETE queue/bulk`; `GET queue/details`; `POST queue/grab/{id}`; `POST queue/grab/bulk`; `GET queue/status` |
+| api.122 | TV | S `History/HistoryController.cs` | activity | api.013 | 6 | Partial | `GET history`; `POST history/failed/{id}`; `GET history/series`; `GET history/since` |
+| api.123 | TV | S `Queue/QueueActionController.cs`, `Queue/QueueController.cs`, `Queue/QueueDetailsController.cs`, `Queue/QueueStatusController.cs` | activity | api.025 | 6 | Partial | `GET queue`; `DELETE queue/{id}`; `DELETE queue/bulk`; `GET queue/details`; `POST queue/grab/{id}`; `POST queue/grab/bulk`; `GET queue/status` |
 | api.124 | TV | S `Tags/TagController.cs`, `Tags/TagDetailsController.cs` | activity | api.029 | 6 | Partial | `GET,POST tag`; `DELETE,GET,PUT tag/{id}`; `GET tag/detail`; `GET tag/detail/{id}` |
-| api.125 | TV | S `Wanted/CutoffController.cs`, `Wanted/MissingController.cs` | activity | api.031 | 6 | Missing | `GET wanted/cutoff`; `GET wanted/cutoff/{id}`; `GET wanted/missing`; `GET wanted/missing/{id}` |
-| api.126 | Movie | R `AutoTagging/AutoTaggingController.cs` | activity | api.002 | 6 | Missing | `GET,POST autotagging`; `DELETE,GET,PUT autotagging/{id}`; `GET autotagging/schema` |
-| api.127 | Movie | R `Blocklist/BlocklistController.cs` | activity | api.003 | 6 | Missing | `GET blocklist`; `DELETE blocklist/{id}`; `DELETE blocklist/bulk`; `GET blocklist/movie` |
-| api.128 | Movie | R `Calendar/CalendarController.cs`, `Calendar/CalendarFeedController.cs` | activity | api.004 | 6 | Missing | `GET calendar` |
+| api.125 | TV | S `Wanted/CutoffController.cs`, `Wanted/MissingController.cs` | activity | api.031 | 6 | Partial | `GET wanted/cutoff`; `GET wanted/cutoff/{id}`; `GET wanted/missing`; `GET wanted/missing/{id}` |
+| api.126 | Movie | R `AutoTagging/AutoTaggingController.cs` | activity | api.002 | 6 | Partial | `GET,POST autotagging`; `DELETE,GET,PUT autotagging/{id}`; `GET autotagging/schema` |
+| api.127 | Movie | R `Blocklist/BlocklistController.cs` | activity | api.003 | 6 | Partial | `GET blocklist`; `DELETE blocklist/{id}`; `DELETE blocklist/bulk`; `GET blocklist/movie` |
+| api.128 | Movie | R `Calendar/CalendarController.cs`, `Calendar/CalendarFeedController.cs` | activity | api.004 | 6 | Partial | `GET calendar` |
 | api.129 | Movie | R `CustomFilters/CustomFilterController.cs` | activity | api.007 | 6 | Partial | `GET,POST customfilter`; `DELETE,GET,PUT customfilter/{id}` |
-| api.130 | Movie | R `History/HistoryController.cs` | activity | api.013 | 6 | Missing | `GET history`; `POST history/failed/{id}`; `GET history/movie`; `GET history/since` |
-| api.131 | Movie | R `Queue/QueueActionController.cs`, `Queue/QueueController.cs`, `Queue/QueueDetailsController.cs`, `Queue/QueueStatusController.cs` | activity | api.025 | 6 | Missing | `GET queue`; `DELETE queue/{id}`; `DELETE queue/bulk`; `GET queue/details`; `POST queue/grab/{id}`; `POST queue/grab/bulk`; `GET queue/status` |
+| api.130 | Movie | R `History/HistoryController.cs` | activity | api.013 | 6 | Partial | `GET history`; `POST history/failed/{id}`; `GET history/movie`; `GET history/since` |
+| api.131 | Movie | R `Queue/QueueActionController.cs`, `Queue/QueueController.cs`, `Queue/QueueDetailsController.cs`, `Queue/QueueStatusController.cs` | activity | api.025 | 6 | Partial | `GET queue`; `DELETE queue/{id}`; `DELETE queue/bulk`; `GET queue/details`; `POST queue/grab/{id}`; `POST queue/grab/bulk`; `GET queue/status` |
 | api.132 | Movie | R `Tags/TagController.cs`, `Tags/TagDetailsController.cs` | activity | api.029 | 6 | Partial | `GET,POST tag`; `DELETE,GET,PUT tag/{id}`; `GET tag/detail`; `GET tag/detail/{id}` |
-| api.133 | Movie | R `Wanted/CutoffController.cs`, `Wanted/MissingController.cs` | activity | api.031 | 6 | Missing | `GET wanted/cutoff`; `GET wanted/missing` |
+| api.133 | Movie | R `Wanted/CutoffController.cs`, `Wanted/MissingController.cs` | activity | api.031 | 6 | Partial | `GET wanted/cutoff`; `GET wanted/missing` |
 | api.134 | TV | S `DownloadClient/DownloadClientController.cs` | transport | api.010 | 6 | Missing | `GET,POST downloadclient`; `DELETE,GET,PUT downloadclient/{id}`; `POST downloadclient/action/{name}`; `DELETE,PUT downloadclient/bulk`; `GET downloadclient/schema`; `POST downloadclient/test`; `POST downloadclient/testall` |
 | api.135 | TV | S `Indexers/IndexerController.cs` | transport | api.015 | 6 | Missing | `GET,POST indexer`; `DELETE,GET,PUT indexer/{id}`; `POST indexer/action/{name}`; `DELETE,PUT indexer/bulk`; `GET indexer/schema`; `POST indexer/test`; `POST indexer/testall` |
 | api.136 | Movie | R `DownloadClient/DownloadClientController.cs` | transport | api.010 | 6 | Missing | `GET,POST downloadclient`; `DELETE,GET,PUT downloadclient/{id}`; `POST downloadclient/action/{name}`; `DELETE,PUT downloadclient/bulk`; `GET downloadclient/schema`; `POST downloadclient/test`; `POST downloadclient/testall` |
@@ -710,6 +710,18 @@ The [panel contract test](../frontend/tests/extra-files.test.mjs) includes the `
 The [file panel journey](../frontend/tests/file-metadata-browser.mjs) opens and refreshes TV and
 movie listings with colliding file IDs. V3 IDs describe a directory snapshot.
 There is no persistent sidecar catalog, subtitle content analysis or change to rename eligibility.
+
+### Activity under the TV and movie mounts
+
+The [activity routers](../src/v3/activity.rs) scope records to the mounted application before filtering and counting. [HTTP tests](../tests/v3_contract/activity.rs) cover both applications with equal media IDs, source IDs and download hashes. They exercise one-based pages, the distinct series and movie history routes, history since a date, unknown jobs and rejected selectors. A restart case reverses client request order after reopening the database and checks the original IDs and the retained movie blocklist.
+
+- For api.119 and api.127, [blocklist removal](../src/v3/activity/removals.rs) resolves issued IDs against up to 10,000 snapshot identities per application. Native tombstones allow replay. A mixed batch fails before any member is removed.
+- For api.120, api.125, api.128 and api.133, [Calendar and Wanted](../src/v3/activity/schedule.rs) use native monitoring, release dates and quality ranking. [Library projections](../src/v3/library/schedule.rs) restore the selected order and reject missing rows. Calendar defaults to UTC dates, uses numeric tag IDs and caps expansion at 200 resources. Selection and expansion are separate reads.
+- For api.122 and api.130, [download-specific history](../src/v3/activity/receipts.rs) combines matching snapshot events with retained native grabs and failures. Marking a job failed requires a current, unprocessed, completed SABnzbd or NZBGet receipt. The unfiltered feed still lacks native grab and failure rows.
+- For api.123 and api.131, queue details and status include current client observations and [pending singleton RSS decisions](../src/v3/activity/pending.rs). Single and bulk cancellation require explicit `removeFromClient=false` before a client attempt. [Worker tests](../tests/v3_contract/activity/receipts.rs) cover cancellation, replay after 1,024 unrelated cancellations and failure on private providers. Grab overrides, removal from a download client and changes to observed jobs remain open.
+- For api.118, api.124, api.126 and api.132, [tag mutations](../src/v3/catalog.rs) and [automatic tagging](../src/v3/preferences.rs) delegate to the native domain rules. [Paired contracts](../tests/v3_contract/catalog.rs) exercise normalized labels, ownership and conflicts. The [schema checks](../tests/v3_contract/catalog/preferences.rs) distinguish TV networks from movie studios. Tag detail projections remain open. The [saved filter tests](../tests/v3_contract/system.rs) cover api.121 and api.129.
+
+[Issue #137][i137] remains open for unsupported query options and expansions, the missing operations above and independent external client validation.
 
 ## December domain crosswalks
 

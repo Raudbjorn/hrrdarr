@@ -103,15 +103,15 @@ async fn record(
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct MarkFailedInput {
-    receipt_id: Uuid,
-    provider_id: Uuid,
-    provider_revision: i64,
-    media_type: MediaDomain,
-    target: MediaTarget,
-    command_id: Uuid,
+    pub(crate) receipt_id: Uuid,
+    pub(crate) provider_id: Uuid,
+    pub(crate) provider_revision: i64,
+    pub(crate) media_type: MediaDomain,
+    pub(crate) target: MediaTarget,
+    pub(crate) command_id: Uuid,
     #[serde(deserialize_with = "required_nullable")]
-    policy_revision: Option<i64>,
-    confirm: bool,
+    pub(crate) policy_revision: Option<i64>,
+    pub(crate) confirm: bool,
 }
 
 async fn verified_observation(
@@ -167,6 +167,13 @@ pub(super) async fn mark_failed(
     input: std::result::Result<Json<MarkFailedInput>, JsonRejection>,
 ) -> Result<Json<Uuid>> {
     let input = input.map_err(|_| bad())?.0;
+    mark_observed_failed(db, input).await.map(Json)
+}
+
+pub(crate) async fn mark_observed_failed(
+    db: Arc<Database>,
+    input: MarkFailedInput,
+) -> Result<Uuid> {
     if !input.confirm {
         return Err(bad());
     }
@@ -183,7 +190,7 @@ pub(super) async fn mark_failed(
         if record(&tx, scope, input.provider_revision, &hash, now()?, true).await? != 1 {
             return Err(conflict());
         }
-        Ok(Json(input.receipt_id))
+        Ok(input.receipt_id)
     }
     .await;
     finish(tx, result).await
