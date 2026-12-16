@@ -453,6 +453,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "pneumatic",
         include_str!("../../migrations/0117_pneumatic.sql"),
     ),
+    (
+        "application_credentials",
+        include_str!("../../migrations/0118_application_credentials.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

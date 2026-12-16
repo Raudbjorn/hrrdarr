@@ -1,10 +1,10 @@
 //! Installed local administrator. Sessions expire on process restart, including after restore.
-use super::{EffectiveRequestContext, host_error};
+use super::{EffectiveRequestContext, credentials, host_error};
 use crate::db::{Database, sha256_hex};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, OriginalUri, Request, State},
     http::{
         HeaderMap, StatusCode,
         header::{COOKIE, ORIGIN, SET_COOKIE},
@@ -243,7 +243,8 @@ impl Auth {
             .route("/api/v1/auth/logout", post(logout))
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone());
-        app.route_layer(middleware::from_fn_with_state(self.clone(), require))
+        app.merge(credentials::router(self.0.db.clone()))
+            .route_layer(middleware::from_fn_with_state(self.clone(), require))
             .merge(routes)
             .layer(middleware::from_fn(no_store))
     }
@@ -337,8 +338,34 @@ async fn no_store(request: Request, next: Next) -> Response {
     }
     res
 }
-async fn require(State(auth): State<Auth>, request: Request, next: Next) -> Response {
-    let path = request.uri().path();
+async fn require(
+    State(auth): State<Auth>,
+    OriginalUri(uri): OriginalUri,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    // A nested client router sees a stripped path. Authorize using the original
+    // application prefix, never the relative path or a caller-selected domain.
+    let path = uri.path();
+    if uri.query().is_some_and(|q| {
+        url::form_urlencoded::parse(q.as_bytes()).any(|(name, _)| {
+            ["apikey", "api_key", "api-key", "x-api-key"]
+                .iter()
+                .any(|k| name.eq_ignore_ascii_case(k))
+        })
+    }) {
+        return forbidden();
+    }
+    if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
+        match credentials::authorize(&auth.0.db, path, request.headers()).await {
+            Ok(true) => {
+                request.headers_mut().remove("x-api-key");
+                return next.run(request).await;
+            }
+            Ok(false) => return denied(),
+            Err(error) => return error,
+        }
+    }
     if matches!(path, "/" | "/index.html") || path.starts_with("/assets/") {
         return next.run(request).await;
     }

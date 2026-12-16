@@ -1,7 +1,9 @@
 <script lang="ts">
+  import ApplicationKeys from './ApplicationKeys.svelte';
   import {onMount} from 'svelte';
   import {getHostSettings} from './api';
   import {describeHostResult,type GeneralSettingsState,type HostListView} from './general-settings';
+  const { showKeys = false }: { showKeys?: boolean } = $props();
   let model=$state<GeneralSettingsState|null>(null),loading=$state(false);
   let alive=true,epoch=0;
   async function load(){
@@ -23,7 +25,7 @@
 {/snippet}
 <section class="general-settings" aria-label="General settings" aria-busy={loading}>
   <h2>General</h2>
-  <p>Read-only view of the effective host configuration. Nothing here can be edited or saved.</p>
+  <p>The host configuration is read-only. Change deployment settings on the server.</p>
   <button type="button" disabled={loading} onclick={()=>void load()}>{model?'Reload':'Load'} host settings</button>
   {#if loading}<p role="status">Loading host settings…</p>{/if}
   {#if model?.kind==='error'}
@@ -32,6 +34,7 @@
   {:else if model?.kind==='ready'}
     {@const view=model.view}
     <section aria-label="Authentication"><h3>Authentication</h3><p>{view.authentication}</p></section>
+    {#if showKeys && view.supportsKeys}<ApplicationKeys />{/if}
     <section aria-label="Bind address">
       <h3>Bind address</h3>
       <dl>

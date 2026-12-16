@@ -292,3 +292,38 @@ Persisted editable settings, TLS, URL base, backup/update,
 restart and general log/proxy settings remain unsupported. The General view reports effective host settings.
 The acceptance criterion remains “All workflows are usable through real
 APIs, with accessible loading/error/empty states”.
+
+## Application API keys
+
+On installations protected by administrator sign-in, open **Settings > General > Application API keys**.
+Choose the application and confirm generation. Copy the new key to the corresponding client's
+protected settings. The page displays it once and hides it after a minute, when you leave
+General, or when you select **Hide key**. Keep it out of URLs, shell history and request logs.
+
+| Application | Accepted routes |
+| --- | --- |
+| Native | `/api/v1/` excluding the `auth` subtree |
+| Sonarr | `/sonarr/api`, `/sonarr/ping`, `/sonarr/api/v3` and its descendants |
+| Radarr | `/radarr/api`, `/radarr/ping`, `/radarr/api/v3` and its descendants |
+
+Send exactly one `X-Api-Key` header with each client request. Coverage depends on the routes
+implemented by the installation. A browser session cannot replace a Sonarr or Radarr key.
+A native key grants broad access to native operations. Use TLS and restrict network access.
+Key administration requires an authenticated administrator session. Mutations also require
+same-origin JSON and the session CSRF token.
+
+| Method and route | Contract |
+| --- | --- |
+| `GET /api/v1/auth/keys` | Three status entries with application, revision and configured flag |
+| `POST /api/v1/auth/keys/{application}/rotate` | Generate or replace one key, returning its new revision and plaintext once |
+| `POST /api/v1/auth/keys/{application}/revoke` | Invalidate one key and return its new status |
+
+Use lowercase application names and send `expected_revision` from the status entry.
+A stale revision returns 409. Rotation and revocation invalidate the old key for subsequent
+requests without cancelling work already accepted. After a lost response, reload key status.
+If the revision advanced and you lost the new key, explicitly rotate again.
+
+Migration 0118 adds three empty credential slots. Only application-bound SHA-256 digests
+and revisions are persisted. After restoring an older database, rotate restored keys before
+reopening client access because the restored digests can make older credentials valid again.
+Provider credentials are independent of these keys.

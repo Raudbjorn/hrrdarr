@@ -1879,6 +1879,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let undo = match name.as_str() {
             "administrator" => "DROP TABLE administrator;",
+            "application_credentials" => "DROP TABLE application_credentials;",
             "tribler_settings" => "DROP TABLE tribler_settings;",
             "movie_certification" => "ALTER TABLE movie_metadata DROP COLUMN certification;",
             "release_push" => {

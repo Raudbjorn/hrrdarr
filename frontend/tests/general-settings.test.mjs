@@ -58,5 +58,7 @@ test('getHostSettings issues a bare GET and surfaces failures as results',async(
 test('forms authentication is reflected in host settings without contradictory deployment guidance',()=>{
   const view=ready({...base(),authentication:'forms'});
   assert.match(view.authentication,/Sign-in required/);
+  assert.equal(view.supportsKeys,true);
+  assert.ok(!view.unavailable.includes("API key"));
   assert.doesNotMatch(view.limits.join(' '),/no credential authentication/);
 });
