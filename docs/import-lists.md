@@ -503,7 +503,7 @@ are exercised in the browser only through Custom.
   `search_on_add_target_limit`.
 * The remaining work includes the Radarr discovery feed `GET /importlist/movie`
   (`api.050`), per-season monitoring copied from a source Sonarr, "tag existing items", list
-  cleanup levels (unmonitor/delete removed items) and any destructive cleanup, snapshot import of
+  physical cleanup and per-run confirmation of whole-library changes, snapshot import of
   existing lists/exclusions, a health check for failing lists, and a Sonarr-V3-wire-compatible
   route. Folder names do not use the naming templates.
 * **Anime title resolution is exact-title only.** MAL/AniList/Simkl-without-TVDB items that the
@@ -520,7 +520,37 @@ are exercised in the browser only through Custom.
   also ends `interrupted`.
 * **Metadata outages** during processing mark the affected items `failed` (retried after an hour)
   rather than failing the run; the metadata client's own cool-downs are not re-tested here.
-* **Exclusion cleanup interplay:** there is no library delete API yet, so "add to exclusions on
-  delete" is not wired; exclusions are managed explicitly.
+* **Exclusions.** Removing a membership while keeping files does not add an exclusion.
+  Manage exclusions explicitly to prevent a later sync from adding the title again.
 * Verification observed once: the passing counts quoted in the delivering change are single runs
   on one host; the full-suite run is recorded with the change, not here.
+
+## Authenticated cleanup
+
+Cleanup defaults to off. Only an authenticated administrator session can access
+`/api/v1/{media}/import-lists/{id}/cleanup`, with `tv` or `movies` as the scope.
+Session mutations require the host origin and CSRF token.
+
+1. GET the current policy, domain generation and latest reason.
+2. POST to the same path plus `/preview` with a request such as
+   `{"mode":"unmonitor","scope":"attributed","tag_id":null}`.
+3. PUT the original request as `policy` alongside the returned `preview_token`.
+   The token expires in ten minutes. A changed list, membership or owner invalidates it.
+4. PUT `{"policy":{"mode":"off"}}` to revoke consent without previewing.
+
+Both domains allow `log` and `unmonitor`. TV also allows `tag` with a TV tag ID.
+Movies allow `remove_keep_files`. A `remove_delete_files` preview shows the
+configured bin or permanent effect, but cannot issue consent until physical owner
+retirement and recovery can be guaranteed. Only an explicit movie `whole_library`
+scope includes manually added titles. Conflicting policies and whole-library
+changes require intervention and perform no unattended mutation.
+
+Only successful, nonempty, full custom JSON lists with direct domain identifiers
+can currently establish a complete union. Other providers, missing identifiers,
+failed or interrupted runs and stale observations veto action. The independent
+generation journal retains two unions. Each must include all enabled lists.
+Excluded and record-only entries still count as present. Changing participants
+or grants invalidates pending observations. Effects require the same absent
+owner in two consecutive fresh generations after consent. The transaction
+rechecks membership, identity, paths and policy before applying the change.
+Inventories over 500 owners, over 500 files per owner or over 2 MiB are refused.

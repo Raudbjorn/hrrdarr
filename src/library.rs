@@ -18,7 +18,7 @@ use axum::{
 };
 use libsql::{Connection, Value, params};
 pub use removal::MembershipRemoval;
-pub(crate) use removal::remove_memberships;
+pub(crate) use removal::{remove_memberships, retire_list_movie};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},

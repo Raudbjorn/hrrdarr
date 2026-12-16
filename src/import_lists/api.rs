@@ -24,13 +24,21 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_RUNS: i64 = 32;
 const MAX_PAGE: u16 = 500;
 
-fn body<T>(v: std::result::Result<Json<T>, JsonRejection>) -> Result<T> {
+pub(super) fn body<T>(v: std::result::Result<Json<T>, JsonRejection>) -> Result<T> {
     v.map(|j| j.0)
         .map_err(|_| ApiError::invalid("Expected a valid import list JSON object"))
 }
 
 pub fn router(engine: Arc<Engine>) -> Router {
     Router::new()
+        .route(
+            "/api/v1/{media}/import-lists/{id}/cleanup",
+            get(super::cleanup::status).put(super::cleanup::set),
+        )
+        .route(
+            "/api/v1/{media}/import-lists/{id}/cleanup/preview",
+            post(super::cleanup::preview),
+        )
         .route("/api/v1/importlist", get(list).post(create))
         .route("/api/v1/importlist/tmdb/request", post(tmdb_request))
         .route("/api/v1/importlist/tmdb/complete", post(tmdb_complete))

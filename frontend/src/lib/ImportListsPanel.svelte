@@ -1,6 +1,8 @@
 <script lang="ts">
   import {startTmdbGrant,createTmdbList} from './api';
   import {onMount} from 'svelte';
+  import ListCleanup from './ListCleanup.svelte';
+  let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,type SettingsWriteState,type Result} from './api';
   import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
@@ -528,9 +530,15 @@
             <button type="button" disabled={writeLocked} onclick={()=>testSaved(l)} aria-label={`Test ${l.name}`}>Test</button>
             <button type="button" aria-expanded={historyFor===l.id} onclick={()=>toggleHistory(l)} aria-label={`Recent syncs ${l.name}`}>Recent syncs</button>
             <button type="button" aria-expanded={itemsFor?.id===l.id} onclick={()=>openItems(l)} aria-label={`Items ${l.name}`}>Items</button>
+            <button type="button" aria-label={`Cleanup ${l.name}`} aria-expanded={cleanupFor===l.id} onclick={()=>cleanupFor=cleanupFor===l.id?null:l.id}>Cleanup</button>
             {#if authSupported(l)}<button type="button" aria-expanded={authFor===l.id} onclick={()=>toggleAuth(l)} aria-label={`Authorization ${l.name}`}>Authorization</button>{/if}
             <button type="button" disabled={writeLocked} onclick={()=>remove(l)} aria-label={`Delete ${l.name}`}>Delete</button>
           </div>
+          {#if cleanupFor===l.id}
+            {#key l.revision}
+              <ListCleanup list={l} tags={tagSections.tv.items} locked={writeLocked||isRunActive(run)} />
+            {/key}
+          {/if}
           {#if authFor===l.id}
             <div role="group" aria-label={`Authorization for ${l.name}`} class="sub" aria-busy={authBusy}>
               {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}

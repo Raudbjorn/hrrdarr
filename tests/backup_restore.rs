@@ -1890,6 +1890,35 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "INSERT INTO v3_wire_ids SELECT id,media_type,resource,identity_hash
                  FROM expanded_wire_ids WHERE resource!='alttitle'; DROP TABLE expanded_wire_ids;"
             ),
+            // Undo only 0126, including its triggers on older library and configuration tables.
+            "list_cleanup" => {
+                "DROP TRIGGER list_cleanup_bin;
+                DROP TRIGGER list_cleanup_root;
+                DROP TRIGGER list_cleanup_signout;
+                DROP TRIGGER list_cleanup_reset;
+                DROP TRIGGER list_cleanup_import_list_tags_update;
+                DROP TRIGGER list_cleanup_import_list_tags_delete;
+                DROP TRIGGER list_cleanup_import_list_tags_insert;
+                DROP TRIGGER list_cleanup_import_list_oauth_connections_update;
+                DROP TRIGGER list_cleanup_import_list_oauth_connections_delete;
+                DROP TRIGGER list_cleanup_import_list_oauth_connections_insert;
+                DROP TRIGGER list_cleanup_movie_incarnation;
+                DROP TRIGGER list_cleanup_tv_incarnation;
+                DROP TRIGGER list_cleanup_revoked;
+                DROP TRIGGER list_cleanup_granted;
+                DROP TRIGGER list_cleanup_change;
+                DROP TRIGGER list_cleanup_delete;
+                DROP TRIGGER list_cleanup_insert;
+                DROP TRIGGER list_cleanup_epoch;
+                DROP TRIGGER list_cleanup_failed;
+                DROP TRIGGER list_cleanup_start;
+                DROP TABLE list_cleanup_effects;
+                DROP TABLE list_cleanup_candidates;
+                DROP TABLE list_cleanup_runs;
+                DROP TABLE list_cleanup_previews;
+                DROP TABLE list_cleanup_policies;
+                DROP TABLE list_cleanup_domains;"
+            }
             "membership_removal" => {
                 // The previous schema used unguarded file-deletion notifications from 0083.
                 let source = include_str!("../migrations/0083_pr31_main_alignment.sql");
