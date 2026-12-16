@@ -105,6 +105,11 @@ async fn backoff_upgrade50_rollback_reopen_preserves_authority() -> Result<(), E
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
     assert_eq!(version(&c).await?, crate::db::latest_schema_version());
+    // 0124 rebuilds the empty V3 ID table. Require exactly its zero cursor in addition to every prior sequence.
+    before[6].push(vec![
+        libsql::Value::Text("v3_wire_ids".into()),
+        libsql::Value::Integer(0),
+    ]);
     for i in [0, 4, 5, 6] {
         assert_eq!(rows(&c, queries[i]).await?, before[i]);
     }

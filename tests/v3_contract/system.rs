@@ -116,6 +116,54 @@ async fn check(tv: bool) -> Result<(), Error> {
         json!({})
     );
 
+    if tv {
+        // The TV router has no alias route and returns the framework's empty 404.
+        assert_eq!(
+            client
+                .get(format!("{api}/alttitle?movieId=7"))
+                .send()
+                .await?
+                .status(),
+            404
+        );
+    } else {
+        assert!(routes.contains("GET /radarr/api/v3/alttitle"));
+        let url = |path: &str| format!("{api}/{path}");
+        let conn = &connection;
+        conn.execute_batch("INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(81,777,'Film',2024),(82,888,'Catalog only',2025);
+            INSERT INTO movies(id,metadata_id,path) VALUES(7,81,'/films/Film');").await?;
+        conn.execute_batch("INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(81,'Other Film'),(82,'Catalog Alias');").await?;
+        let aliases = response(&client, &url("alttitle?movieId=7"), 200).await;
+        assert_eq!(aliases[0]["movieMetadataId"], 81);
+        assert_eq!(aliases[0]["cleanTitle"], "otherfilm");
+        let alias = url(&format!("alttitle/{}", aliases[0]["id"]));
+        assert_eq!(response(&client, &alias, 200).await, aliases[0]);
+        assert_eq!(
+            response(&client, &url("alttitle?movieMetadataId=82"), 200).await[0]["title"],
+            "Catalog Alias"
+        );
+        response(&client, &url("alttitle?movieId=7&movieMetadataId=82"), 400).await;
+        // Refresh replaces rows. A retired ID must never resolve to a different title.
+        conn.execute_batch("DELETE FROM movie_alternative_titles WHERE metadata_id=81; INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(81,'New Film');").await?;
+        response(&client, &alias, 404).await;
+        conn.execute_batch(
+            "INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(81,'Other Film');",
+        )
+        .await?;
+        assert_eq!(response(&client, &alias, 200).await, aliases[0]);
+        response(&client, &url("alttitle?movieId=7&movieId=7"), 400).await;
+        response(&client, &url("alttitle?movieId=7&scope=tv"), 400).await;
+        // The limit also applies to detail lookup, even when nonmatching titles are skipped.
+        conn.execute_batch("WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<62) INSERT INTO movie_alternative_titles(metadata_id,title) SELECT 81,'Alias '||n FROM numbers;").await?;
+        let full = response(&client, &url("alttitle?movieId=7"), 200).await;
+        assert_eq!(full.as_array().unwrap().len(), 64);
+        assert_eq!(response(&client, &alias, 200).await, aliases[0]);
+        // Migration 0024 normally rejects row 65. Simulate a damaged copy to test read bounds.
+        conn.execute_batch("DROP TRIGGER movie_alternative_title_limit; INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(81,'Overflow');").await?;
+        response(&client, &url("alttitle?movieId=7"), 503).await;
+        response(&client, &alias, 503).await;
+    }
+
     let issues = response(&client, &format!("{api}/health"), 200).await;
     assert_eq!(issues.as_array().unwrap().len(), 1);
     assert_eq!(issues[0]["message"], domain);

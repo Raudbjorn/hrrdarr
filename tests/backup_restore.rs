@@ -1882,6 +1882,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "application_credentials" => "DROP TABLE application_credentials;",
             "v3_wire_ids" => "DROP TABLE v3_wire_ids;",
             "administrator_reset" => "DROP TABLE administrator_reset;",
+            // Reconstruct 0119 with its immutable triggers and all pre-existing wire IDs.
+            "v3_alternate_title_ids" => concat!(
+                "DROP TRIGGER v3_wire_ids_no_edit; DROP TRIGGER v3_wire_ids_no_remove;
+                 ALTER TABLE v3_wire_ids RENAME TO expanded_wire_ids;",
+                include_str!("../migrations/0119_v3_wire_ids.sql"),
+                "INSERT INTO v3_wire_ids SELECT id,media_type,resource,identity_hash
+                 FROM expanded_wire_ids WHERE resource!='alttitle'; DROP TABLE expanded_wire_ids;"
+            ),
             "custom_filters" => "DROP TABLE custom_filters;",
             // 0122 replaces the allowlist and seeds six rows. Restore the exact 0121 schema and policies.
             "metadata_consumer_formats" => concat!(

@@ -5,18 +5,22 @@ use libsql::{Connection, params};
 
 #[derive(Clone, Copy)]
 pub(super) enum Resource {
+    AltTitle(i64),
     History,
     Queue,
     Blocklist,
     Provider,
+    Command,
 }
 impl Resource {
     fn name(self) -> &'static str {
         match self {
+            Self::AltTitle(_) => "alttitle",
             Self::History => "history",
             Self::Queue => "queue",
             Self::Blocklist => "blocklist",
             Self::Provider => "provider",
+            Self::Command => "command",
         }
     }
 }
@@ -60,16 +64,37 @@ pub(super) async fn resolve(
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    tx.execute("INSERT INTO v3_wire_ids(media_type,resource,identity_hash)
-        SELECT DISTINCT ?1,?2,j.value FROM json_each(?3) j
-        WHERE NOT EXISTS (SELECT 1 FROM v3_wire_ids WHERE media_type=?1 AND resource=?2 AND identity_hash=j.value)",
-        params![app.media(),resource.name(),keys.clone()]).await?;
-    let ids = lookup(&tx, app.media(), resource, &keys).await?;
-    if ids.len() != hashes.len() {
-        tx.rollback().await?;
+    let ids = resolve_in(&tx, app, resource, hashes).await?;
+    tx.commit().await?;
+    Ok(ids)
+}
+
+/// Callers admitting a command must hold the same immediate transaction
+/// through the native insert and creation of its public identifier.
+pub(super) async fn resolve_in(
+    c: &Connection,
+    app: &Application,
+    resource: Resource,
+    hashes: &[String],
+) -> Result<Vec<i32>> {
+    if hashes.len() > 1000 || hashes.iter().any(|key| key.len() != 64) {
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE));
     }
-    tx.commit().await?;
+    let keys =
+        serde_json::to_string(hashes).map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let metadata = match resource {
+        Resource::AltTitle(id) => Some(id),
+        _ => None,
+    };
+    c.execute("INSERT INTO v3_wire_ids(media_type,resource,identity_hash,metadata_id)
+        SELECT DISTINCT ?1,?2,j.value,?4 FROM json_each(?3) j
+        WHERE NOT EXISTS (SELECT 1 FROM v3_wire_ids WHERE media_type=?1 AND resource=?2 AND identity_hash=j.value)",
+        params![app.media(),resource.name(),keys.clone(),metadata]).await?;
+    let ids = lookup(c, app.media(), resource, &keys).await?;
+    if ids.len() != hashes.len() {
+        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE));
+    }
+
     Ok(ids)
 }
 
@@ -121,5 +146,49 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn movie_provider_identity_survives_alternative_title_upgrade() {
+        let root = Scratch(std::env::temp_dir().join(format!("v3-title-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir(&root.0).unwrap();
+        let file = root.0.join("library.db");
+        let history = crate::db::test_migration_histories()[0];
+        let count = history
+            .iter()
+            .position(|(name, _)| *name == "v3_alternate_title_ids")
+            .unwrap();
+        let (raw, c) = crate::db::published_prefix_tests::seed_lineage(&file, history, count)
+            .await
+            .unwrap();
+        let provider = digest(&"movie-provider").unwrap();
+        c.execute("INSERT INTO v3_wire_ids(id,media_type,resource,identity_hash) VALUES(77,'movies','provider',?)",[provider.clone()]).await.unwrap();
+        drop(c);
+        drop(raw);
+        let app = Application {
+            db: Arc::new(Database::open_local(&file).await.unwrap()),
+            domain: MediaDomain::Movies,
+            paths: Arc::new(vec![]),
+            started: chrono::Utc::now(),
+        };
+        let title = digest(&(81, "Also known as")).unwrap();
+        let ids = resolve(&app, Resource::AltTitle(81), std::slice::from_ref(&title))
+            .await
+            .unwrap();
+        assert!(ids[0] > 77);
+        assert_eq!(
+            resolve(&app, Resource::AltTitle(81), &[title])
+                .await
+                .unwrap(),
+            ids
+        );
+        assert_eq!(
+            resolve(&app, Resource::Provider, &[provider])
+                .await
+                .unwrap(),
+            vec![77]
+        );
+        let c = app.db.connect().await.unwrap();
+        assert!(c.execute("INSERT INTO v3_wire_ids(media_type,resource,identity_hash,metadata_id) VALUES('tv','alttitle',?,81)",[digest(&"wrong-scope").unwrap()]).await.is_err());
     }
 }
