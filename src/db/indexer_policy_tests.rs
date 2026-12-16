@@ -123,9 +123,9 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
     for (table, expected) in tables.iter().zip(&before) {
         if !matches!(*table, "health_checks" | "schema_migrations") {
             let mut expected = expected.clone();
-            // 0055 adds a NULL series runtime and 0079 a NULL episode/movie
-            // native_last_search_at only; retain all preceding column values.
-            if matches!(*table, "series" | "episodes" | "movies") {
+            // 0055 adds series runtime, 0079 adds last search times and 0113 adds movie certification.
+            // All default to NULL and retain every predecessor value.
+            if matches!(*table, "series" | "episodes" | "movies" | "movie_metadata") {
                 for row in &mut expected {
                     row.push(libsql::Value::Null);
                 }
