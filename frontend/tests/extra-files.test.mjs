@@ -18,7 +18,12 @@ test('companion files use scoped library IDs and reject foreign or malformed res
   assert.deepEqual(await listExtraFiles('tv', 1, 7), { ok:true, data });
   assert.equal((await listExtraFiles('movies', 1, 7)).ok, false);
   assert.deepEqual(paths, ['/api/v1/tv/files/7/extras','/api/v1/movies/files/7/extras']);
-  for (const change of [{file_id:8},{owner_id:2},{items:null},{items:[item,item]},{items:[{...item,relative_path:'../Pilot.en.srt'}]},
+  // iso_language_id accepts the zhtw alias, including a two-letter region.
+  for (const tag of ['zhtw', 'zhtw-tw', 'pt-br']) {
+    payload = {...data,items:[item,{...item,relative_path:`Pilot.${tag}.srt`,language_tags:[tag]}]};
+    assert.deepEqual(await listExtraFiles('tv', 1, 7), {ok:true,data:payload});
+  }
+  for (const change of [{items:[{...item,language_tags:['abcd']}]},{items:[{...item,language_tags:['zhtw-abc']}]},{file_id:8},{owner_id:2},{items:null},{items:[item,item]},{items:[{...item,relative_path:'../Pilot.en.srt'}]},
       {items:[{...item,language_tags:[null]}]},{items:[{...item,kind:'video'}]},{items:[{...item,size:-1}]}]) {
     payload = {...data,...change};
     assert.equal((await listExtraFiles('tv', 1, 7)).ok,false);

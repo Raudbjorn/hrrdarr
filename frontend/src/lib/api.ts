@@ -720,7 +720,7 @@ export async function listExtraFiles(domain: MediaDomain, ownerId: number, fileI
         && typeof item.relative_path === 'string' && item.relative_path.split('/').every(part => part && part !== '.' && part !== '..')
         && typeof item.extension === 'string' && /^\.[a-z0-9]+$/i.test(item.extension) && item.relative_path.endsWith(item.extension)
         && (item.size === null || (Number.isSafeInteger(item.size) && item.size >= 0))
-        && Array.isArray(item.language_tags) && item.language_tags.every(tag => typeof tag === 'string' && /^[a-z]{2,3}(-[a-z]{2})?$/.test(tag))) ||
+        && Array.isArray(item.language_tags) && item.language_tags.every(tag => typeof tag === 'string' && /^(?:[a-z]{2,3}|zhtw)(?:-[a-z]{2})?$/.test(tag))) ||
       new Set(list.items.map(item => item.relative_path)).size !== list.items.length) {
     return invalidFiles('The extra files did not match this library item. Reload file metadata.');
   }

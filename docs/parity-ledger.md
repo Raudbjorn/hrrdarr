@@ -697,6 +697,7 @@ and [V3](../tests/v3_contract/system/extras.rs) fixtures cover same-stem subtitl
 thumbnail metadata, checksums, excluded symlinks and names belonging to other files.
 Both December `Extras/Subtitles/SubtitleFileExtensions.cs` inventories include text files.
 The scanner infers language tags from filenames and limits the other category to SFV, MD5 and CUE.
+The [panel contract test](../frontend/tests/extra-files.test.mjs) includes the `zhtw` alias and regional tags.
 The [file panel journey](../frontend/tests/file-metadata-browser.mjs) opens and refreshes TV and
 movie listings with colliding file IDs. V3 IDs describe a directory snapshot.
 There is no persistent sidecar catalog, subtitle content analysis or change to rename eligibility.
