@@ -12,6 +12,7 @@ use axum::{
     routing::get,
 };
 pub mod auth;
+pub(crate) mod credentials;
 mod forwarding;
 pub use forwarding::EffectiveRequestContext;
 use forwarding::{TrustedNetworks, format_authority};

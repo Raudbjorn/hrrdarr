@@ -1,0 +1,363 @@
+//! Real installed-identity middleware against a private loopback listener.
+//! The nested probes exercise key selection independent of V3 payload behavior.
+use axum::{Router, routing::get};
+use hrrdarr::{db::Database, host::HostConfig};
+use reqwest::{
+    Client, RequestBuilder, Response, StatusCode,
+    header::{CACHE_CONTROL, COOKIE, ORIGIN, SET_COOKIE},
+};
+use serde_json::{Value, json};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+struct Fixture {
+    task: tokio::task::JoinHandle<()>,
+    db: Arc<Database>,
+    origin: String,
+    client: Client,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+struct Admin {
+    cookie: String,
+    csrf: String,
+}
+async fn value(response: Response) -> Value {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+}
+impl Fixture {
+    async fn shutdown(self) {
+        // Aborting the accept loop does not release the connection tasks' database handles.
+        let owner = Arc::downgrade(&self.db);
+        drop(self);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while owner.strong_count() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("previous listener retained the database");
+    }
+    async fn start(path: &Path) -> Self {
+        let db = Arc::new(Database::open_local(path).await.unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bound = listener.local_addr().unwrap();
+        let probe = || Router::new().route("/api/v3/test-credential", get(|| async { "ok" }));
+        let app = Router::new()
+            .nest("/sonarr", probe())
+            .nest("/radarr", probe());
+        let protected = HostConfig::from_values(None, None)
+            .unwrap()
+            .for_installed_ui()
+            .apply_with_identity(app, bound, db.clone())
+            .await
+            .unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                protected.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        Self {
+            task,
+            db,
+            origin: format!("http://{bound}"),
+            client,
+        }
+    }
+    fn get(&self, path: &str) -> RequestBuilder {
+        self.client.get(format!("{}{path}", self.origin))
+    }
+    fn post(&self, path: &str, body: Value) -> RequestBuilder {
+        self.client
+            .post(format!("{}{path}", self.origin))
+            .header(ORIGIN, &self.origin)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+    }
+    async fn admin(&self, setup: Option<&Path>) -> Admin {
+        let mut payload = json!({"username":"owner","password":"test only password"});
+        let action = if let Some(path) = setup {
+            payload["setup_token"] = json!(
+                std::fs::read_to_string(path.with_added_extension("setup"))
+                    .unwrap()
+                    .trim()
+            );
+            "setup"
+        } else {
+            "login"
+        };
+        let response = self
+            .post(&format!("/api/v1/auth/{action}"), payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let csrf = value(response).await["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Admin { cookie, csrf }
+    }
+    fn change(&self, admin: &Admin, app: &str, action: &str, revision: i64) -> RequestBuilder {
+        self.post(
+            &format!("/api/v1/auth/keys/{app}/{action}"),
+            json!({"expected_revision":revision}),
+        )
+        .header(COOKIE, &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+    }
+    async fn issue(&self, admin: &Admin, app: &str, revision: i64) -> String {
+        let response = self
+            .change(admin, app, "rotate", revision)
+            .send()
+            .await
+            .unwrap();
+        let issued = value(response).await;
+        assert_eq!(issued["application"], app);
+        assert_eq!(issued["revision"], revision + 1);
+        let key = issued["key"].as_str().unwrap().to_owned();
+        assert_eq!(key.len(), 32);
+        key
+    }
+}
+
+const LIST: &str = "/api/v1/auth/keys";
+const TARGETS: [(&str, &str); 3] = [
+    ("native", "/api/v1/config/host"),
+    ("sonarr", "/sonarr/api/v3/test-credential"),
+    ("radarr", "/radarr/api/v3/test-credential"),
+];
+
+#[tokio::test]
+async fn rotated_application_keys_remain_separate_across_restart_and_revoke() {
+    let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-keys-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("library.db");
+    let server = Fixture::start(&path).await;
+    assert_eq!(server.get(LIST).send().await.unwrap().status(), 401);
+    let admin = server.admin(Some(&path)).await;
+    let rotation = "/api/v1/auth/keys/native/rotate";
+    // The session is incomplete without the separate tab proof.
+    assert_eq!(
+        server
+            .post(rotation, json!({"expected_revision":0}))
+            .header(COOKIE, &admin.cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let mut keys = Vec::new();
+    for (app, _) in TARGETS {
+        keys.push(server.issue(&admin, app, 0).await);
+    }
+    let listed = value(
+        server
+            .get(LIST)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 3);
+    for item in listed["items"].as_array().unwrap() {
+        assert_eq!(item["configured"], true);
+        assert_eq!(item["revision"], 1);
+        assert!(item.get("key").is_none() && item.get("key_digest").is_none());
+    }
+    {
+        let c = server.db.connect().await.unwrap();
+        for (index, (application, _)) in TARGETS.iter().enumerate() {
+            let row = c
+                .query(
+                    "SELECT key_digest FROM application_credentials WHERE application=?",
+                    [*application],
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            let digest = row.get::<String>(0).unwrap();
+            assert_eq!(digest.len(), 64);
+            assert!(!keys.iter().any(|k| digest.contains(k)));
+            assert!(!listed.to_string().contains(&keys[index]));
+        }
+    }
+    server.shutdown().await;
+    let server = Fixture::start(&path).await;
+    assert_eq!(
+        server
+            .get(LIST)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let admin = server.admin(None).await;
+    for (index, (_, path)) in TARGETS.iter().enumerate() {
+        for (key_index, key) in keys.iter().enumerate() {
+            let status = server
+                .get(path)
+                .header("X-Api-Key", key)
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, if key_index == index { 200 } else { 401 });
+        }
+        if index > 0 {
+            assert_eq!(
+                server
+                    .get(path)
+                    .header(COOKIE, &admin.cookie)
+                    .header("x-csrf-token", &admin.csrf)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+        }
+    }
+    assert_eq!(
+        server
+            .get(LIST)
+            .header("x-api-key", &keys[0])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        server
+            .change(&admin, "native", "rotate", 1)
+            .header("x-api-key", &keys[0])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        server
+            .get(TARGETS[0].1)
+            .header("x-api-key", &keys[0])
+            .header("x-api-key", &keys[0])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        server
+            .get("/api/v1/config/host?apikey=invalid")
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let current = server.issue(&admin, "sonarr", 1).await;
+    assert_eq!(
+        server
+            .change(&admin, "sonarr", "rotate", 1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        server
+            .get(TARGETS[1].1)
+            .header("x-api-key", &keys[1])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        server
+            .get(TARGETS[1].1)
+            .header("x-api-key", &current)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let revoked = value(
+        server
+            .change(&admin, "sonarr", "revoke", 2)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(revoked["configured"], false);
+    assert_eq!(revoked["revision"], 3);
+    assert!(revoked.get("key").is_none());
+    assert_eq!(
+        server
+            .get(TARGETS[1].1)
+            .header("x-api-key", &current)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        server
+            .get(TARGETS[2].1)
+            .header("x-api-key", &keys[2])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+}

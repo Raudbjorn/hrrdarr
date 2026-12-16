@@ -10,6 +10,14 @@ export type ApiErrorEnvelope = { error: ApiErrorDetail, };
 
 export type ApiPage<T> = { items: Array<T>, total: number, limit: number, offset: number, };
 
+export type ApplicationKeyChange = { expected_revision: number, };
+
+export type ApplicationKeyIssued = { application: KeyApplication, revision: number, key: string, };
+
+export type ApplicationKeyList = { items: Array<ApplicationKeyStatus>, };
+
+export type ApplicationKeyStatus = { application: KeyApplication, revision: number, configured: boolean, };
+
 export type AuthLogin = { username: string, password: string, };
 
 export type AuthSetup = { setup_token: string, username: string, password: string, };
@@ -666,6 +674,8 @@ export type IndexerParameter = { name: string, value: string, };
 export type IndexerSearch = { "kind": "rss", media_type: MediaDomain, offset?: number, query_index?: number, limit?: number, } | { "kind": "tv", title: string, aliases?: Array<string>, tvdb_id?: number | null, tvmaze_id?: number | null, rage_id?: number | null, imdb_id?: string | null, tmdb_id?: number | null, numbering: TvNumbering, search_mode?: TvSearchMode, offset?: number, query_index?: number, limit?: number, } | { "kind": "movie", title: string, aliases?: Array<string>, year?: number | null, imdb_id?: string | null, tmdb_id?: number | null, offset?: number, query_index?: number, limit?: number, };
 
 export type IndexerTest = { capabilities: Capabilities, domains: Array<MediaDomain>, };
+
+export type KeyApplication = "native" | "sonarr" | "radarr";
 
 export type LabelClientTest = { client_version: string, domains: Array<MediaDomain>, warnings: Array<LabelTestWarning>, };
 

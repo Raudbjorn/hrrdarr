@@ -8,6 +8,7 @@ export type HostListView = {
 };
 export type GeneralSettingsView = {
   authentication: string;
+  supportsKeys: boolean;
   bind: { configured: string; bound: string; source: string; envVar: string; note: string };
   allowedHosts: HostListView;
   trustedNetworks: HostListView;
@@ -32,7 +33,7 @@ export const LIMITS_WORDING = [
 ] as const;
 
 // Settings that are not implemented by this build regardless of the host contract.
-const NEVER_AVAILABLE = ['API key', 'Changing the authentication method and credentials here', 'Log level', 'Update and branch settings', 'Backup settings'];
+const NEVER_AVAILABLE = ['Changing administrator sign-in settings here', 'Log level', 'Update and branch settings', 'Backup settings'];
 
 const SOURCES: readonly HostSettingSource[] = ['default', 'environment'];
 
@@ -66,6 +67,7 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
     || typeof caps.persisted_edits !== 'boolean' || typeof caps.trusted_forwarding !== 'boolean') return bad;
 
   const unavailable = [...NEVER_AVAILABLE];
+  if (s.authentication === 'none') unavailable.push('API key');
   if (!caps.tls) unavailable.push('SSL / TLS');
   if (!caps.url_base) unavailable.push('URL base');
   if (!caps.persisted_edits) unavailable.push('Saving settings from the UI');
@@ -73,6 +75,7 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
   return {
     kind: 'ready',
     view: {
+      supportsKeys: s.authentication === 'forms',
       authentication: s.authentication === 'forms' ? 'Sign-in required. Access uses an administrator account and a browser session.' : 'None. The process has no credential authentication.',
       bind: {
         configured: s.configured_bind,

@@ -1,5 +1,6 @@
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { AuthLogin, AuthSetup, AuthStatus } from './api.generated';
+import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
 import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
@@ -63,6 +64,12 @@ export const authStatus = () => request<AuthStatus>('/api/v1/auth/status', undef
 export const setupOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/auth/setup', input, 'POST', true);
 export const signIn = (input: AuthLogin) => request<AuthStatus>('/api/v1/auth/login', input, 'POST', true);
 export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
+
+export const listApplicationKeys = () => request<ApplicationKeyList>('/api/v1/auth/keys', undefined, undefined, true);
+export const rotateApplicationKey = (app: KeyApplication, input: ApplicationKeyChange) =>
+  request<ApplicationKeyIssued>(`/api/v1/auth/keys/${app}/rotate`, input, 'POST', true);
+export const revokeApplicationKey = (app: KeyApplication, input: ApplicationKeyChange) =>
+  request<ApplicationKeyStatus>(`/api/v1/auth/keys/${app}/revoke`, input, 'POST', true);
 
 async function fetchApi(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
   const session = installedSession;

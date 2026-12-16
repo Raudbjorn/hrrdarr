@@ -12,6 +12,8 @@ try {
   const page = await browser.newPage({viewport:{width:375,height:790}});
   page.setDefaultTimeout(5000);
   const errors = [], calls = [];
+  let revision = 0, lost = false;
+  const fixtureKey = 'f'.repeat(32);
   page.on('pageerror', error => errors.push(error.message));
   let installed = true, configured = false, authenticated = false, invalidStatus = true, expireRead = false;
   const status = () => ({
@@ -32,6 +34,20 @@ try {
     const json = (data,code=200) => route.fulfill({status:code,json:data});
     if (authenticated && request.headers()['x-csrf-token'] !== 'fixture-csrf') return json({},401);
     if (path === '/api/v1/auth/status') return json(invalidStatus ? {} : status());
+    if (path === '/api/v1/config/host') return json({
+      authentication:'forms',configured_bind:'127.0.0.1:8760',bound_address:'127.0.0.1:8760',bind_source:'default',
+      allowed_hosts:[],allowed_hosts_source:'default',filtering_enabled:false,trusted_networks:[],trusted_networks_source:'default',forwarding_enabled:false,
+      mutability:'deployment',apply_mode:'process_restart',capabilities:{persisted_edits:false,tls:false,url_base:false,trusted_forwarding:true}
+    });
+    if (path === '/api/v1/auth/keys') return json({items:['native','sonarr','radarr'].map(application=>({
+      application, revision:application==='native'?revision:0, configured:application==='native' && revision>0,
+    }))});
+    if (path === '/api/v1/auth/keys/native/rotate') {
+      if (request.headers()['x-csrf-token'] !== 'fixture-csrf' || request.postDataJSON().expected_revision !== revision) return json({},403);
+      ++revision;
+      if (lost) return route.abort();
+      return json({application:'native',revision,key:fixtureKey});
+    }
     if (path.startsWith('/api/v1/auth/')) {
       const headers = request.headers();
       if (request.method() !== 'POST' || headers['content-type'] !== 'application/json' || headers.origin !== origin) return json({},400);
@@ -79,6 +95,23 @@ try {
   await button('Sign out').waitFor();
   assert.equal(calls[2],'/api/v1/auth/setup');
   assert.equal(calls[3],'/api/v1/config/ui');
+  await page.goto(origin + '/#/settings/general');
+  await button('Generate Native key').click();
+  await button('Confirm generation').click();
+  await field('New Native key').waitFor();
+  assert.ok(await field('New Native key').inputValue() === fixtureKey);
+  await page.goto(origin + '/#/library/tv');
+  await field('New Native key').waitFor({state:'detached'});
+  await page.goto(origin + '/#/settings/general');
+  await button('Rotate Native key').click();
+  lost = true;
+  await button('Confirm rotation').click();
+  await page.getByText(/change could not be confirmed/).waitFor();
+  await button('Reload key status').click();
+  await page.getByText(/Active .* revision 2/).waitFor();
+  assert.equal(revision,2);
+  assert.equal(await field('New Native key').count(),0);
+  assert.equal(await page.evaluate(key=>[JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(v=>v.includes(key)),fixtureKey),false);
   await page.reload();
   await button('Sign out').click();
   await heading('Sign in').waitFor();
