@@ -180,8 +180,35 @@ fn connection(settings: &mut Value, kind: Kind, key: &str, fields: &mut Fields) 
         {
             settings["download_root"] = root
         }
-        let mut version = None;
+        let mut client_path = None;
+        if let Some((name, default)) = providers::client_path(key) {
+            if let Some(value) = fields.remove(name).filter(|v| !v.is_null()) {
+                let path = value.as_str().ok_or_else(invalid)?;
+                let path = path.strip_prefix('/').unwrap_or(path);
+                let path = path.strip_suffix('/').unwrap_or(path);
+                if !path.is_empty()
+                    && path.split('/').any(|part| {
+                        matches!(part, "" | "." | "..")
+                            || !part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+                    })
+                {
+                    return Err(invalid());
+                }
+                let path = format!("/{path}");
+                if previous.as_ref().is_some_and(|old| {
+                    old.path().trim_end_matches('/') != path.trim_end_matches('/')
+                }) {
+                    return Err(conflict());
+                }
+                client_path = Some(path);
+            } else {
+                client_path = Some(default.to_owned());
+            }
+        }
         if key == "freebox" {
+            client_path = Some("/api/v1".to_owned());
             if let Some(path) = fields.remove("apiUrl").filter(|v| !v.is_null()) {
                 let path = path
                     .as_str()
@@ -192,7 +219,7 @@ fn connection(settings: &mut Value, kind: Kind, key: &str, fields: &mut Fields) 
                 }) {
                     return Err(conflict());
                 }
-                version = Some(path.trim_end_matches('/').to_owned());
+                client_path = Some(path.trim_end_matches('/').to_owned());
             }
         }
         let host = fields.remove("host");
@@ -229,8 +256,10 @@ fn connection(settings: &mut Value, kind: Kind, key: &str, fields: &mut Fields) 
             return Err(invalid());
         }
         url.set_port(Some(port)).map_err(|_| invalid())?;
-        if key == "freebox" && previous.is_none() {
-            url.set_path(version.as_deref().unwrap_or("/api/v1"));
+        if previous.is_none()
+            && let Some(path) = client_path
+        {
+            url.set_path(&path);
         }
         url
     };
@@ -352,8 +381,20 @@ async fn project(app: &Application, kind: Kind, body: Resource) -> Result<Provid
     connection(&mut settings, kind, key, &mut fields)?;
     let scope = &mut settings[app.media()];
     let enabled = if kind == Kind::Indexer {
-        if body.enable.is_some() || body.tags.is_some_and(|v| !v.is_empty()) {
+        if body.enable.is_some() {
             return Err(invalid());
+        }
+        if let Some(mut tags) = body.tags {
+            if let Some(existing) = &source {
+                tags.sort_unstable();
+                if tags
+                    != providers::indexer_tags(&c, &existing.id.to_string(), app.media()).await?
+                {
+                    return Err(conflict());
+                }
+            } else if !tags.is_empty() {
+                return Err(invalid());
+            }
         }
         let rss = body.enable_rss.ok_or_else(invalid)?;
         let auto = body.enable_automatic_search.unwrap_or(false);

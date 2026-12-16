@@ -65,6 +65,33 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
             json!([candidates[0]])
         );
         assert_eq!(std::fs::read(&path)?, b"unchanged");
+        // A recursive preview can select both a parent and a child file without selecting siblings.
+        let nested = folder.join("sub").join(name);
+        std::fs::create_dir(folder.join("sub"))?;
+        std::fs::write(&nested, b"nested")?;
+        let all = response(&http, listing.as_str(), 200).await;
+        let selected = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["name"] == name)
+            .map(|row| json!({"path":row["path"],"id":row["id"]}))
+            .collect::<Vec<_>>();
+        assert_eq!(selected.len(), 2);
+        let batch = write(http.post(endpoint), json!(selected), 200).await;
+        assert_eq!(batch.as_array().unwrap().len(), 2);
+        for item in &selected {
+            assert!(
+                batch
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["path"] == item["path"] && r["id"] == item["id"])
+            );
+        }
+        write(http.post(endpoint), json!([selected[0], selected[0]]), 400).await;
+        std::fs::remove_file(nested)?;
+        write(http.post(endpoint), json!(selected), 404).await;
         // Reprocessing must observe a disappeared file, even with its old preview ID.
         std::fs::remove_file(&path)?;
         write(http.post(endpoint), recheck, 404).await;

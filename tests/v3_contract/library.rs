@@ -455,6 +455,29 @@ async fn check(tv: bool) -> Result<(), Error> {
             response(&client, &url("episode/8"), 200).await["monitored"],
             true
         );
+        // A preset runs after season edits. A bad season must still reject the whole request.
+        for (mode, season, status, expected) in [
+            ("none", 99, 404, true),
+            ("none", 1, 202, false),
+            ("all", 1, 202, true),
+        ] {
+            write(client.post(&pass), json!({"series":[{"id":7,"monitored":true,"seasons":[{"seasonNumber":season,"monitored":!expected}]}],"monitoringOptions":{"monitor":mode}}), status).await;
+            let series = response(&client, &url("series/7"), 200).await;
+            assert_eq!(series["monitored"], expected);
+            assert_eq!(
+                series["seasons"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["seasonNumber"] == 1)
+                    .unwrap()["monitored"],
+                expected
+            );
+            assert_eq!(
+                response(&client, &url("episode/8"), 200).await["monitored"],
+                expected
+            );
+        }
         let batch = url("episode/monitor");
         write(
             client.put(&batch),

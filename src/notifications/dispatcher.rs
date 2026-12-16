@@ -617,10 +617,12 @@ impl Dispatcher {
             ),
             Err(e) if e.retryable && attempts < MAX_ATTEMPTS => {
                 let delay = backoff_seconds(attempts).max(i64::from(e.retry_after.unwrap_or(0)));
+                let revision = crate::health::transport_failure(e.code).then_some(claim.revision);
                 (
                     c.execute(
-                        &format!("UPDATE notification_deliveries SET attempts=?4,next_attempt_at=?5,lease_until=0,lease_owner=NULL,last_error=?6 {guard}"),
-                        params![claim.id, claim.owner.clone(), t, attempts, t + delay, e.code],
+                        &format!("UPDATE notification_deliveries SET attempts=?4,next_attempt_at=?5,lease_until=0,lease_owner=NULL,last_error=?6,
+                         outage_revision=CASE WHEN attempts=0 OR outage_revision=?7 THEN ?7 END {guard}"),
+                        params![claim.id, claim.owner.clone(), t, attempts, t + delay, e.code, revision],
                     ).await?,
                     "retry",
                     e.code,
@@ -640,14 +642,11 @@ impl Dispatcher {
         } else if changed == 1
             && event == "failed"
             && attempts >= MAX_ATTEMPTS
-            && matches!(
-                error,
-                "rate_limited" | "timeout" | "transport" | "server_error"
-            )
+            && crate::health::transport_failure(error)
         {
             // Health notifications must never cause their own provider outage loop.
             let until = t + backoff_seconds(attempts).max(i64::from(retry_after));
-            c.execute("INSERT INTO notification_outages(notification_id,media_type,disabled_until) SELECT d.notification_id,d.media_type,? FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id JOIN notification_events e ON e.sequence=d.event_sequence JOIN notification_scopes s ON s.notification_id=n.id AND s.media_type=d.media_type WHERE d.id=? AND n.revision=? AND e.kind NOT IN ('health_issue','health_restored') ON CONFLICT(notification_id,media_type) DO UPDATE SET disabled_until=max(disabled_until,excluded.disabled_until)",params![until,claim.id,claim.revision]).await?;
+            c.execute("INSERT INTO notification_outages(notification_id,media_type,disabled_until) SELECT d.notification_id,d.media_type,? FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id JOIN notification_events e ON e.sequence=d.event_sequence JOIN notification_scopes s ON s.notification_id=n.id AND s.media_type=d.media_type WHERE d.id=? AND n.revision=? AND d.outage_revision=n.revision AND e.kind NOT IN ('health_issue','health_restored') ON CONFLICT(notification_id,media_type) DO UPDATE SET disabled_until=max(disabled_until,excluded.disabled_until)",params![until,claim.id,claim.revision]).await?;
         }
         tx.commit().await?;
         if changed == 1 {
@@ -1209,16 +1208,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exhausted_transport_blocks_only_its_scope_until_expiry() {
-        for domain in [MediaDomain::Tv, MediaDomain::Movies] {
-            let fixture = Fixture::new(domain).await;
-            let c = fixture.dispatcher.store.db.connect().await.unwrap();
-            c.execute(
-                "UPDATE notification_deliveries SET attempts=?",
-                [MAX_ATTEMPTS - 1],
-            )
-            .await
-            .unwrap();
+    async fn edited_destination_does_not_inherit_outage_failures() {
+        let fixture = Fixture::new(MediaDomain::Tv).await;
+        let c = fixture.dispatcher.store.db.connect().await.unwrap();
+        for attempt in 1..=MAX_ATTEMPTS {
+            if attempt == MAX_ATTEMPTS {
+                c.execute("UPDATE notifications SET revision=revision+1", ())
+                    .await
+                    .unwrap();
+            }
             let claim = fixture.claim().await;
             assert!(
                 fixture
@@ -1227,10 +1225,47 @@ mod tests {
                     .await
                     .unwrap()
             );
-            assert_eq!(
-                scalar(&c, "SELECT count(*) FROM notification_outages").await,
-                1
-            );
+            c.execute("UPDATE notification_deliveries SET next_attempt_at=0", ())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT attempts FROM notification_deliveries WHERE state='failed'"
+            )
+            .await,
+            MAX_ATTEMPTS
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM notification_outages").await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn exhausted_transport_blocks_only_its_scope_until_expiry() {
+        for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+            let fixture = Fixture::new(domain).await;
+            let c = fixture.dispatcher.store.db.connect().await.unwrap();
+            // Exercise the full retry history. A counter alone gives no revision evidence.
+            for attempt in 1..=MAX_ATTEMPTS {
+                let claim = fixture.claim().await;
+                assert!(
+                    fixture
+                        .dispatcher
+                        .settle(&c, &claim, Err(SendError::Timeout.into()))
+                        .await
+                        .unwrap()
+                );
+                assert_eq!(
+                    scalar(&c, "SELECT count(*) FROM notification_outages").await,
+                    i64::from(attempt == MAX_ATTEMPTS)
+                );
+                c.execute("UPDATE notification_deliveries SET next_attempt_at=0", ())
+                    .await
+                    .unwrap();
+            }
             events::emit(
                 &c,
                 EventKind::Add,

@@ -853,17 +853,6 @@ pub(crate) fn validate(input: &BackupSettingsUpdate) -> Result<Option<String>> {
     normalize(input.folder.as_deref())
 }
 
-pub(crate) async fn save_schedule(db: Arc<Database>, input: BackupSettingsUpdate) -> Result<()> {
-    update_settings(
-        State(ApiState {
-            db,
-            limits: ApiLimits::default(),
-        }),
-        Ok(Json(input)),
-    )
-    .await
-    .map(|_| ())
-}
 async fn update_settings(
     State(state): State<ApiState>,
     body: std::result::Result<Json<BackupSettingsUpdate>, JsonRejection>,
