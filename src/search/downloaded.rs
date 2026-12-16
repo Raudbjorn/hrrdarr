@@ -2726,6 +2726,71 @@ mod scan_tests {
             );
         }
     }
+    async fn filename_scores(c: &Connection, media: &str, profile: i64) {
+        for (id, pattern, score) in [
+            (1, "WEB-DL[.]mkv$", 60),
+            (2, "renamed[.]mkv$", 20),
+            (3, "current[.]mkv$", 50),
+        ] {
+            let specs = serde_json::json!([{"name":"Filename","required":false,"negate":false,"condition":{"kind":"release_title","pattern":pattern}}]);
+            c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES(?,?,?,0,?)",params![id,media,format!("Filename {id}"),specs.to_string()]).await.unwrap();
+            c.execute(
+                "INSERT INTO quality_profile_format_scores VALUES(?,?,?,?)",
+                params![profile, id, media, score],
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn tv_upgrade_checks_renamed_single_and_multi_episode_scores() {
+        let (_s, _db, c) = fixture().await;
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Tv { series_id: 1 },
+        };
+        c.execute_batch(
+            r#"INSERT INTO episode_files(id,series_id,path)VALUES(1,1,'/fictional/tv/current.mkv');
+            UPDATE episodes SET episode_file_id=1 WHERE id=1;
+            INSERT INTO file_metadata(media_type,episode_file_id,quality_id,revision_json)
+            VALUES('tv',1,3,'{"version":1,"real":0,"is_repack":false}');
+            UPDATE quality_profile_items SET allowed=1 WHERE profile_id=1;
+            UPDATE quality_profile_policies SET upgrade_allowed=1,min_format_score=0,min_upgrade_format_score=1 WHERE profile_id=1;
+            UPDATE quality_definitions SET min_size=0,max_size=NULL WHERE media_type='tv' AND quality_id=3;"#,
+        ).await.unwrap();
+        filename_scores(&c, "tv", 1).await;
+        let single = input("Harbor.S01E01.1080p.WEB-DL.mkv");
+        let multi = input("Harbor.S01E01-E03.1080p.WEB-DL.mkv");
+        for file in [single, multi] {
+            let before = eligible(assess(&c, &authority, file).await);
+            assert_eq!(before.quality.score, 60);
+            assert_eq!(before.quality.originals[0].score, 50);
+        }
+        let stale = warm_scan_file(&c, &authority, multi).await.unwrap();
+        c.execute_batch("UPDATE naming_settings SET revision=revision+1,rename_enabled=1,multi_episode_style=0,standard_episode_format='S{season:00}E{episode:00} renamed' WHERE domain='tv'").await.unwrap();
+        c.execute_batch("BEGIN").await.unwrap();
+        assert!(matches!(
+            evaluate_scan_file(&c, &authority, multi, None, &stale).await,
+            Err(SearchError("scan_preflight_changed"))
+        ));
+        c.execute_batch("ROLLBACK").await.unwrap();
+
+        // Sonarr's upgrade fixture distinguishes losing a previously higher score during rename.
+        for file in [single, multi] {
+            let warm = warm_scan_file(&c, &authority, file).await.unwrap();
+            assert_eq!(warm.rejected_quality.unwrap().score, 20);
+            assert!(
+                matches!(assess(&c,&authority,file).await,ScanFileDecision::Rejected{reasons} if reasons==["not_custom_format_upgrade_after_rename"])
+            );
+        }
+        let receipt =
+            evaluate_fresh_release(&c, &MediaTarget::Episode(1), single.basename, single.size)
+                .await
+                .unwrap();
+        assert!(receipt.accepted.is_none());
+        assert_eq!(receipt.reasons, ["not_custom_format_upgrade_after_rename"]);
+    }
+
     #[tokio::test]
     async fn scan_movie_upgrade_uses_rendered_score_and_explains_rename_loss() {
         let (_s, _db, c) = fixture().await;
@@ -2740,20 +2805,7 @@ mod scan_tests {
         )
         .await
         .unwrap();
-        for (id, pattern, score) in [
-            (1, "WEB-DL[.]mkv$", 60),
-            (2, "renamed[.]mkv$", 20),
-            (3, "current[.]mkv$", 50),
-        ] {
-            let specs = serde_json::json!([{"name":"Filename","required":false,"negate":false,"condition":{"kind":"release_title","pattern":pattern}}]);
-            c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES(?,'movies',?,0,?)",params![id,format!("Filename {id}"),specs.to_string()]).await.unwrap();
-            c.execute(
-                "INSERT INTO quality_profile_format_scores VALUES(2,?,'movies',?)",
-                params![id, score],
-            )
-            .await
-            .unwrap();
-        }
+        filename_scores(&c, "movies", 2).await;
         let before = eligible(assess(&c, &authority, file).await);
         assert_eq!(before.quality.score, 60);
         assert_eq!(before.quality.originals[0].score, 50);
