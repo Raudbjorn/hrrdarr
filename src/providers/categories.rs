@@ -105,7 +105,7 @@ async fn prepare(context: &Context, input: &mut CategoryDiscoveryInput) -> Resul
     )
     .await
 }
-async fn execute(
+pub(crate) async fn execute(
     context: Context,
     mut input: CategoryDiscoveryInput,
 ) -> Result<Json<CategoryDiscoveryResult>> {
@@ -194,6 +194,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let context = Context {
+            mounted_domain: None,
             backoff_started: std::time::Instant::now(),
             selection_cursor: Arc::new(std::sync::Mutex::new([None, None])),
             db: db.clone(),

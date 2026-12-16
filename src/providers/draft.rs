@@ -108,7 +108,10 @@ pub(super) async fn test(
     let input = input.map_err(|_| bad())?.0;
     execute(context, input).await
 }
-async fn execute(context: Context, input: ProviderDraftInput) -> Result<Json<ProviderDraftResult>> {
+pub(crate) async fn execute(
+    context: Context,
+    input: ProviderDraftInput,
+) -> Result<Json<ProviderDraftResult>> {
     // Includes preflight and the existing operation deadline; does not extend either nested bound.
     execute_for(context, input, Duration::from_secs(35)).await
 }
@@ -199,6 +202,7 @@ mod tests {
         });
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let context = Context {
+            mounted_domain: None,
             backoff_started: std::time::Instant::now(),
             selection_cursor: Arc::new(std::sync::Mutex::new([None, None])),
             db: db.clone(),

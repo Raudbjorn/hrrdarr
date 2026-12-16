@@ -1,5 +1,6 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
+mod transport;
 use axum::Router;
 use hrrdarr::{
     api::MediaDomain,
@@ -84,9 +85,9 @@ async fn radarr_provider_contract() -> Result<(), Error> {
 type Coverage = std::collections::BTreeSet<String>;
 fn manifest(tv: bool) -> Coverage {
     let ids = if tv {
-        ["api.093", "api.095", "api.096"]
+        ["api.093", "api.095", "api.096", "api.134", "api.135"]
     } else {
-        ["api.098", "api.100", "api.101"]
+        ["api.098", "api.100", "api.101", "api.136", "api.137"]
     };
     let mut expected = Coverage::new();
     for row in include_str!("../../docs/parity-ledger.md")
@@ -104,8 +105,7 @@ fn manifest(tv: bool) -> Coverage {
             }
         }
     }
-    // Discovery owns 11 list and 9 each notification and metadata operations.
-    assert_eq!(expected.len(), 29);
+    assert_eq!(expected.len(), 51);
     expected
 }
 async fn reject_foreign_queries(
@@ -159,6 +159,79 @@ async fn test_success(client: &reqwest::Client, url: &str, tv: bool, draft: &Val
 fn bulk_status(tv: bool) -> u16 {
     if tv { 202 } else { 200 }
 }
+fn fixture_routes() -> Router {
+    use axum::{
+        Json,
+        routing::{get, post},
+    };
+    Router::new()
+        .route("/owned-indexer",get(|axum::extract::Query(q):axum::extract::Query<std::collections::HashMap<String,String>>| async move{
+            let body=if q.get("t").is_some_and(|v|v=="caps"){
+                r#"<caps><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep"/><movie-search available="yes" supportedParams="q,imdbid"/></searching><categories><category id="5000" name="hidden-sentinel"/><category id="2000" name="hidden-sentinel"/></categories></caps>"#
+            }else{r#"<rss><channel/></rss>"#};
+            ([("content-type","application/xml")],body)
+        }))
+        .route("/api/v2/app/webapiVersion", get(||async{"2.8.3"}))
+        .route("/api/v2/auth/login",post(||async{([("set-cookie","SID=fixture123; path=/; HttpOnly")],"Ok.")}))
+        .route("/api/v2/app/version",get(||async{"v4.6.0"}))
+        .route("/api/v2/app/preferences",get(||async{Json(json!({"queueing_enabled":true,"save_path":"/remote","max_ratio_enabled":false,"max_ratio":-1,"max_seeding_time_enabled":false,"max_seeding_time":-1,"max_ratio_act":0}))}))
+        .route("/api/v2/torrents/categories",get(||async{Json(json!({"v3client":{"savePath":"/remote/v3client"}}))}))
+        .route("/api/v2/torrents/info",get(||async{Json(json!([]))}))
+}
+async fn probe_transports(client: &reqwest::Client, base: &str, api: &str, tv: bool) {
+    for route in ["indexer", "downloadclient"] {
+        let url = format!("{api}/{route}");
+        let draft = if route == "indexer" {
+            json!({"name":"Probe source","implementation":"Newznab","enableRss":true,"fields":[
+                {"name":"baseUrl","value":format!("{base}/owned-indexer")},
+                {"name":"categories","value":[if tv{5000}else{2000}]},
+                {"name":"apiKey","value":"private-sentinel"}]})
+        } else {
+            json!({"name":"Probe client","implementation":"QBittorrent","enable":true,"fields":[
+                {"name":"host","value":"127.0.0.1"},{"name":"port","value":base.rsplit_once(':').unwrap().1.parse::<u16>().unwrap()},
+                {"name":"useSsl","value":false},{"name":if tv{"tvCategory"}else{"movieCategory"},"value":"v3client"},
+                {"name":"username","value":"user-sentinel"},{"name":"password","value":"password-sentinel"}]})
+        };
+        test_success(client, &url, tv, &draft).await;
+        assert_eq!(
+            response(client, &url, 200).await,
+            json!([]),
+            "testing must be non-persistent"
+        );
+        if route == "indexer" {
+            let options = write(
+                client.post(format!("{url}/action/newznabCategories")),
+                draft.clone(),
+                200,
+            )
+            .await;
+            assert!(
+                options["options"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["value"] == if tv { 5000 } else { 2000 })
+            );
+            assert!(!options.to_string().contains("sentinel"));
+        }
+        let saved = write(client.post(format!("{url}?forceSave=true")), draft, 201).await;
+        let report = write(client.post(format!("{url}/testall")), json!({}), 200).await;
+        assert_eq!(
+            report,
+            json!([{"id":saved["id"],"isValid":true,"validationFailures":[]}])
+        );
+        assert_eq!(
+            client
+                .delete(format!("{url}/{}", saved["id"]))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+}
+
 async fn check(tv: bool) -> Result<(), Error> {
     use hrrdarr::providers;
     let sandbox =
@@ -198,6 +271,7 @@ async fn check(tv: bool) -> Result<(), Error> {
         "/radarr/api/v3/"
     };
     let router = Router::new()
+        .merge(fixture_routes())
         .route("/v2/devices",axum::routing::get(||async{axum::Json(json!({"devices":[{"iden":"one","nickname":"Tablet","private":"hidden-sentinel"},{"iden":"two","nickname":null}]}))}))
         .route("/owned/api/v3/tag",axum::routing::get(||async{axum::Json(json!([{"id":2,"label":"Zed"},{"id":1,"label":"Alpha","unknown":"hidden-sentinel"}]))}))
         .route("/owned/api/v3/qualityprofile",axum::routing::get(||async{axum::Json(json!([{"id":1,"name":"credential-sentinel"}]))}))
@@ -238,10 +312,26 @@ async fn check(tv: bool) -> Result<(), Error> {
         .timeout(Duration::from_secs(10))
         .no_proxy()
         .build()?;
+    let native = format!("{base}/api/v1/providers");
     // All probe destinations are served by the owned loopback listener.
     // Before any providers exist, test-all returns an empty result without outbound traffic.
+    static BATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let guard = BATCH.lock().await;
+    for route in ["indexer", "downloadclient"] {
+        let app = if tv { "sonarr" } else { "radarr" };
+        assert_eq!(
+            write(
+                client.post(format!("{base}/{app}/api/v3/{route}/testall")),
+                json!({}),
+                200
+            )
+            .await,
+            json!([])
+        );
+    }
     let probe_api = format!("{}{}", base, prefix.trim_end_matches('/'));
     reject_foreign_queries(&client, &probe_api, tv, &expected).await;
+    probe_transports(&client, &base, &probe_api, tv).await;
     assert_eq!(
         write(
             client.post(format!("{probe_api}/notification/testall")),
@@ -251,11 +341,40 @@ async fn check(tv: bool) -> Result<(), Error> {
         .await,
         json!([])
     );
+    drop(guard);
     let endpoint = format!("{base}/private-path-sentinel");
-    let (app, other, tag) = if tv {
-        ("sonarr", "radarr", 11)
+    let download=write(client.post(&native),json!({"name":"Shared client","enabled":true,"priority":3,
+        "settings":{"implementation":"qbittorrent","endpoint":endpoint,
+            "tv":{"category":"tv-only","imported_category":null,"recent_priority":1,"older_priority":0,"tags":[11],"add_tags":true},
+            "movies":{"category":"movie-only","imported_category":"movie-done","recent_priority":0,"older_priority":1,"tags":[12],"sequential_order":true}},
+        "credentials":{"kind":"username_password","username":"provider-user-sentinel","password":"provider-secret-sentinel"}}),201).await;
+    let indexer=write(client.post(&native),json!({"name":"Shared source","enabled":true,"priority":7,
+        "settings":{"implementation":"torznab","endpoint":endpoint,
+           "tv":{"categories":[5030],"anime_categories":[5070],"enable_rss":false,"download_client_id":download["id"]},
+           "movies":{"categories":[2000],"enable_automatic_search":false,"remove_year":true,"download_client_id":download["id"]}},
+        "credentials":{"kind":"api_key","api_key":"provider-secret-sentinel"}}),201).await;
+    let indexer_id = indexer["id"].as_str().unwrap();
+    for (media, tag) in [("tv", 11i64), ("movies", 12)] {
+        conn.execute(
+            "INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) VALUES(?,?,?)",
+            libsql::params![indexer_id, media, tag],
+        )
+        .await?;
+    }
+    // Another provider belongs exclusively to the opposite application.
+    let mut foreign_only = json!({"name":"Foreign only","enabled":false,"priority":5,
+        "settings":{"implementation":"newznab","endpoint":endpoint,"tv":null,"movies":null}});
+    foreign_only["settings"][if tv { "movies" } else { "tv" }] = if tv {
+        json!({"categories":[2000]})
     } else {
-        ("radarr", "sonarr", 12)
+        json!({"categories":[5030],"anime_categories":[]})
+    };
+    write(client.post(&native), foreign_only, 201).await;
+
+    let (app, other, tag, category) = if tv {
+        ("sonarr", "radarr", 11, "tv-only")
+    } else {
+        ("radarr", "sonarr", 12, "movie-only")
     };
     let api = format!("{base}/{app}/api/v3");
     let other_api = format!("{base}/{other}/api/v3");
@@ -286,6 +405,398 @@ async fn check(tv: bool) -> Result<(), Error> {
     )
     .await;
     assert!(!bad.to_string().contains("sentinel"));
+    let options = write(
+        client.post(format!("{api}/indexer/action/newznabCategories")),
+        json!({"implementation":"Torznab","name":"Draft","fields":[]}),
+        200,
+    )
+    .await;
+    assert_eq!(options["options"][0]["value"], if tv { 5000 } else { 2000 });
+    for fields in [
+        json!([{"name":"baseUrl"},{"name":"baseUrl"}]),
+        json!(vec![json!({"name":"category"}); 65]),
+    ] {
+        write(
+            client.post(format!("{api}/indexer/action/newznabCategories")),
+            json!({"implementation":"Torznab","name":"Draft","fields":fields}),
+            400,
+        )
+        .await;
+    }
+    let clients = response(&client, &format!("{api}/downloadclient"), 200).await;
+    let indexers = response(&client, &format!("{api}/indexer"), 200).await;
+    assert_eq!(clients.as_array().unwrap().len(), 1);
+    assert_eq!(indexers.as_array().unwrap().len(), 1);
+    let d = &clients[0];
+    let i = &indexers[0];
+    assert_eq!(d["implementation"], "QBittorrent");
+    assert_eq!(d["configContract"], "QBittorrentSettings");
+    assert_eq!(d["enable"], true);
+    assert_eq!(field(d, "host"), "127.0.0.1");
+    assert_eq!(
+        field(d, if tv { "tvCategory" } else { "movieCategory" }),
+        category
+    );
+    assert_eq!(field(d, "sequentialOrder"), !tv);
+    assert_eq!(i["implementation"], "Torznab");
+    assert_eq!(i["downloadClientId"], d["id"]);
+    assert_ne!(i["id"], d["id"]);
+    assert_eq!(i["enableRss"], !tv);
+    assert_eq!(i["enableAutomaticSearch"], tv);
+    assert_eq!(i["enableInteractiveSearch"], true);
+    assert_eq!(field(i, "baseUrl"), &json!(base));
+    assert_eq!(
+        field(i, "categories"),
+        &if tv { json!([5030]) } else { json!([2000]) }
+    );
+    if tv {
+        assert_eq!(field(i, "animeCategories"), &json!([5070]));
+    } else {
+        assert_eq!(field(i, "removeYear"), true);
+    }
+    for (route, item) in [("indexer", i), ("downloadclient", d)] {
+        let id = item["id"].as_i64().unwrap();
+        assert!(id > 0);
+        assert_eq!(item["protocol"], "torrent");
+        assert_eq!(item["tags"], json!([tag]));
+        let detail = format!("{api}/{route}/{id}");
+        let resource = response(&client, &detail, 200).await;
+        assert_eq!(&resource, item);
+        response(&client, &format!("{other_api}/{route}/{id}"), 404).await;
+        response(&client, &format!("{api}/{route}/2147483648"), 400).await;
+        response(&client, &format!("{api}/{route}?media_type=other"), 400).await;
+        let schema = response(&client, &format!("{api}/{route}/schema"), 200).await;
+        let has = |name: &str| {
+            schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["implementation"] == name)
+        };
+        if route == "indexer" {
+            assert!(has("Torznab") && has("Newznab"));
+            // Preset lists and NZBFinder categories differ between the two pinned catalogs.
+            let presets = |key: &str| {
+                schema
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["implementation"] == key)
+                    .unwrap()["presets"]
+                    .as_array()
+                    .unwrap()
+            };
+            let newznab = presets("Newznab");
+            assert_eq!(newznab.len(), if tv { 9 } else { 10 });
+            assert_eq!(newznab.iter().any(|item| item["name"] == "Nzb.life"), tv);
+            assert_eq!(newznab.iter().any(|item| item["name"] == "Nzb.su"), !tv);
+            assert_eq!(presets("Torznab").len(), usize::from(!tv));
+            for item in newznab {
+                assert_eq!(item["implementation"], "Newznab");
+                assert_eq!(item["enableRss"], false);
+                assert_eq!(item["enableAutomaticSearch"], false);
+                assert_eq!(item["enableInteractiveSearch"], false);
+            }
+            let preset = |name: &str| newznab.iter().find(|item| item["name"] == name).unwrap();
+            assert_eq!(field(preset("Tabula Rasa"), "apiPath"), "/api/v1/api");
+            assert_eq!(
+                field(preset("NZBFinder.ws"), "categories"),
+                &if tv {
+                    json!([5030, 5040, 5045])
+                } else {
+                    json!([2030, 2040, 2045, 2050, 2060, 2070])
+                }
+            );
+
+            // Use the private loopback listener, never the catalog endpoint.
+            let mut draft = preset("Tabula Rasa").clone();
+            draft["fields"][0]["value"] = json!(base);
+            let mut created = write(client.post(format!("{api}/indexer")), draft, 201).await;
+            assert_eq!(field(&created, "apiPath"), "/api/v1/api");
+            let endpoint = conn
+                .query(
+                    "SELECT endpoint FROM providers WHERE name='Tabula Rasa'",
+                    (),
+                )
+                .await?
+                .next()
+                .await?
+                .unwrap();
+            assert_eq!(endpoint.get::<String>(0)?, format!("{base}/api/v1/api"));
+            let url = format!("{api}/indexer/{}", created["id"]);
+            // The saved preset has no credential to retain.
+            created["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name":"apiKey","value":"********"}));
+            write(client.put(&url), created, 400).await;
+            assert_eq!(client.delete(&url).send().await?.status(), 200);
+            assert_eq!(has("Fanzub"), tv);
+            assert_eq!(has("PassThePopcorn"), !tv);
+            assert!(!has("QBittorrent"));
+        } else {
+            assert!(has("QBittorrent") && has("Sabnzbd"));
+            assert_eq!(has("TriblerDownloadClient"), tv);
+            // Freebox exposes one torrent implementation in each domain without app secrets.
+            let freebox = schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["implementation"] == "TorrentFreeboxDownload")
+                .unwrap();
+            assert_eq!(freebox["configContract"], "FreeboxDownloadSettings");
+            let fields = freebox["fields"].as_array().unwrap();
+            assert!(
+                fields
+                    .iter()
+                    .any(|f| f["name"] == "port" && f["value"] == 443)
+            );
+            assert!(
+                fields
+                    .iter()
+                    .any(|f| f["name"] == "useSsl" && f["value"] == true)
+            );
+            assert!(
+                fields
+                    .iter()
+                    .all(|f| f["name"] != "appToken" && f["name"] != "appId")
+            );
+            assert!(!has("Torznab"));
+        }
+        let text = json!([resource, schema]).to_string();
+        for forbidden in [
+            "sentinel",
+            "credentials",
+            "apiKey",
+            "password",
+            "username",
+            "has_credentials",
+            indexer_id,
+            download["id"].as_str().unwrap(),
+            if tv { "movie-only" } else { "tv-only" },
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "unexpected private or foreign field"
+            );
+        }
+        // Creation now exists, but empty requests cannot change settings.
+        assert_eq!(
+            client.post(format!("{api}/{route}")).send().await?.status(),
+            400
+        );
+    }
+    response(&client, &format!("{api}/indexer/{}", d["id"]), 404).await;
+    response(&client, &format!("{api}/downloadclient/{}", i["id"]), 404).await;
+    // Native bulk operations affect every scope. Reject shared rows before changing any.
+    for (route, shared) in [("indexer", i), ("downloadclient", d)] {
+        let url = format!("{api}/{route}");
+        assert_eq!(
+            client
+                .delete(format!("{url}/{}", shared["id"]))
+                .send()
+                .await?
+                .status(),
+            409
+        );
+        let mut input = if route == "indexer" {
+            json!({"implementation":"newznab","endpoint":endpoint,"tv":null,"movies":null})
+        } else {
+            json!({"implementation":"qbittorrent","endpoint":endpoint,"tv":null,"movies":null})
+        };
+        input[if tv { "tv" } else { "movies" }] = if route == "downloadclient" {
+            json!({"category":"single","imported_category":null,"recent_priority":0,"older_priority":0})
+        } else if tv {
+            json!({"categories":[5030],"anime_categories":[]})
+        } else {
+            json!({"categories":[2000]})
+        };
+        let name = format!("Exclusive {route}");
+        write(
+            client.post(&native),
+            json!({"name":name,"enabled":false,"priority":4,"settings":input}),
+            201,
+        )
+        .await;
+        let rows = response(&client, &url, 200).await;
+        let id = &rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap()["id"];
+        let bulk = format!("{url}/bulk");
+        write(
+            client.put(&bulk),
+            json!({"ids":[id,shared["id"]],"priority":9}),
+            409,
+        )
+        .await;
+        assert_eq!(
+            response(&client, &format!("{url}/{id}"), 200).await["priority"],
+            4
+        );
+        write(
+            client.put(&bulk),
+            json!({"ids":[id],"priority":9,"tags":[tag]}),
+            400,
+        )
+        .await;
+        let updated = write(
+            client.put(&bulk),
+            json!({"ids":[id],"priority":9}),
+            bulk_status(tv),
+        )
+        .await;
+        assert_eq!(updated.as_array().unwrap().len(), 1);
+        assert_eq!(updated[0]["id"], *id);
+        assert_eq!(updated[0]["priority"], 9);
+        assert_eq!(
+            client
+                .delete(&bulk)
+                .header("content-type", "application/json")
+                .body(json!({"ids":[id]}).to_string())
+                .send()
+                .await?
+                .status(),
+            200
+        );
+        response(&client, &format!("{url}/{id}"), 404).await;
+    }
+    for (route, implementation) in [("indexer", "Newznab"), ("downloadclient", "QBittorrent")] {
+        let url = format!("{api}/{route}");
+        let mut draft =
+            json!({"implementation":implementation,"name":format!("Wire {route}"),"priority":6});
+        if route == "indexer" {
+            draft["enableRss"] = json!(true);
+            draft["fields"] = json!([{"name":"baseUrl","value":endpoint},{"name":"categories","value":[if tv{5030}else{2000}]},{"name":"apiKey","value":"secret-sentinel"}]);
+        } else {
+            draft["enable"] = json!(false);
+            draft["tags"] = json!([tag]);
+            draft["fields"] = json!([{"name":"host","value":"127.0.0.1"},{"name":"port","value":base.rsplit_once(':').unwrap().1.parse::<u16>()?},{"name":"useSsl","value":false},{"name":if tv{"tvCategory"}else{"movieCategory"},"value":"v3client"},{"name":"username","value":"user-sentinel"},{"name":"password","value":"secret-sentinel"}]);
+        }
+        if route == "downloadclient" {
+            assert_eq!(
+                write(
+                    client.post(format!("{url}/action/unsupported")),
+                    draft.clone(),
+                    200
+                )
+                .await,
+                Value::Null
+            );
+        }
+        let mut invalid = draft.clone();
+        invalid["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"unknown","value":"secret-sentinel"}));
+        let failed = write(client.post(format!("{url}/test")), invalid, 400).await;
+        assert!(!failed.to_string().contains("sentinel"));
+        let secret_name = if route == "indexer" {
+            "apiKey"
+        } else {
+            "password"
+        };
+        // A client echoing a password mask cannot create a new credential.
+        let mut masked_new = draft.clone();
+        for field in masked_new["fields"].as_array_mut().unwrap() {
+            if field["name"] == secret_name {
+                field["value"] = json!("********");
+            }
+        }
+        write(client.post(&url), masked_new, 400).await;
+        let mut saved = write(client.post(format!("{url}?forceSave=true")), draft, 201).await;
+        assert!(!saved.to_string().contains("sentinel"));
+        let detail = format!("{url}/{}", saved["id"]);
+        response(
+            &client,
+            &format!("{other_api}/{route}/{}", saved["id"]),
+            404,
+        )
+        .await;
+        let mut redirected = saved.clone();
+        redirected["fields"][0]["value"] = if route == "indexer" {
+            json!("http://127.0.0.1:1/other")
+        } else {
+            json!("localhost")
+        };
+        write(client.put(&detail), redirected, 409).await;
+        // Only a saved, scoped connection may retain its existing secret by mask.
+        saved["priority"] = json!(8);
+        let mut masked = saved.clone();
+        masked["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":secret_name,"value":"********"}));
+        let edited = write(client.put(format!("{detail}?forceSave=false")), masked, 202).await;
+        assert_eq!(edited, saved);
+        let row = conn
+            .query(
+                "SELECT endpoint,credentials IS NOT NULL FROM providers WHERE name=?",
+                [format!("Wire {route}")],
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        assert_eq!(row.get::<i64>(1)?, 1);
+        if route == "indexer" {
+            assert_eq!(row.get::<String>(0)?, endpoint)
+        }
+        assert_eq!(client.delete(&detail).send().await?.status(), 200);
+        response(&client, &detail, 404).await;
+    }
+    // Both domains must preserve independent placement, app credentials and the API
+    // version when a projected Freebox resource is edited without either secret.
+    let freebox_url = format!("{api}/downloadclient");
+    let placement = if tv {
+        json!({"name":"category","value":"series"})
+    } else {
+        json!({"name":"destinationDirectory","value":"/disk/films"})
+    };
+    let draft = json!({"implementation":"TorrentFreeboxDownload","name":"Freebox fixture",
+        "configContract":"FreeboxDownloadSettings","enable":false,"priority":3,"tags":[tag],
+        "fields":[{"name":"host","value":"freebox.example"},{"name":"port","value":443},
+            {"name":"useSsl","value":true},{"name":"apiUrl","value":"/api/v4/"},
+            {"name":"appId","value":"app-sentinel"},{"name":"appToken","value":"token-sentinel"},
+            placement,{"name":"recentPriority","value":1},{"name":"olderPriority","value":0},
+            {"name":"addPaused","value":true}]});
+    let mut saved = write(client.post(&freebox_url), draft, 201).await;
+    assert!(!saved.to_string().contains("sentinel"));
+    assert_eq!(field(&saved, "apiUrl"), "/api/v4");
+    assert_eq!(field(&saved, "recentPriority"), 1);
+    assert_eq!(field(&saved, "olderPriority"), 0);
+    assert_eq!(field(&saved, "addPaused"), true);
+    if tv {
+        assert_eq!(field(&saved, "category"), "series");
+    } else {
+        assert_eq!(field(&saved, "destinationDirectory"), "/disk/films");
+    }
+    let detail = format!("{freebox_url}/{}", saved["id"]);
+    response(
+        &client,
+        &format!("{other_api}/downloadclient/{}", saved["id"]),
+        404,
+    )
+    .await;
+    saved["priority"] = json!(7);
+    // Individual client updates are Accepted by both pinned controllers.
+    assert_eq!(write(client.put(&detail), saved.clone(), 202).await, saved);
+    let row = conn
+        .query(
+            "SELECT endpoint,credentials IS NOT NULL FROM providers WHERE name='Freebox fixture'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(row.get::<String>(0)?, "https://freebox.example/api/v4");
+    assert_eq!(row.get::<i64>(1)?, 1);
+    // Release the libSQL read snapshot before later writes through this connection.
+    drop(row);
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
     let store = hrrdarr::notifications::store::Store {
         db: db.clone(),
         key: Some(key.clone()),
