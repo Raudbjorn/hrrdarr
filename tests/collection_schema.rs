@@ -117,7 +117,7 @@ async fn seed(c: &Connection) -> Result<(), Error> {
      INSERT INTO seasons(series_id,number) VALUES(1,1);
      INSERT INTO episode_files(id,series_id,path) VALUES(1,1,'/tv/one/file.mkv');
      INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES(1,1,1,1,'Pilot',1);
-     INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,101,'Movie'),(2,102,'Catalog');
+     INSERT INTO movie_metadata(id,tmdb_id,title,original_language,runtime) VALUES(1,101,'Movie',1,90),(2,102,'Catalog',NULL,NULL);
      INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/one');
      INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'/movies/one/file.mkv');
      INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,201,'Collection'),(2,NULL,'Legacy');
@@ -131,7 +131,8 @@ async fn preserved(c: &Connection) -> Vec<Vec<String>> {
         "SELECT * FROM seasons ORDER BY series_id,number",
         "SELECT * FROM episodes ORDER BY id",
         "SELECT * FROM episode_files ORDER BY id",
-        "SELECT * FROM movie_metadata ORDER BY id",
+        // 0101 moves original_language. Compare all 15 predecessor fields by name.
+        "SELECT id,tmdb_id,imdb_id,title,year,status,in_cinemas,digital_release,physical_release,secondary_year,original_language,runtime,studio,genres_json,keywords_json FROM movie_metadata ORDER BY id",
         "SELECT * FROM movies ORDER BY id",
         "SELECT * FROM movie_files ORDER BY id",
         "SELECT id,tmdb_id,title FROM movie_collections ORDER BY id",
@@ -198,6 +199,15 @@ async fn upgrade76_preserves_both_domains_unknowns_and_multiple_memberships() ->
     assert_eq!(number(&c,"SELECT count(*) FROM movie_collection_settings WHERE collection_id=3 AND monitored=0 AND root_folder_id IS NULL AND quality_profile_id=50 AND minimum_availability='released' AND local_edit=1").await,1);
     objects(&c).await;
     assert_eq!(preserved(&c).await, before);
+    // 0113 must not invent certification for existing catalog entries.
+    assert_eq!(
+        number(
+            &c,
+            "SELECT count(*) FROM movie_metadata WHERE certification IS NOT NULL"
+        )
+        .await,
+        0
+    );
     assert_eq!(number(&c,"SELECT count(*) FROM movie_collections WHERE metadata_revision=0 AND graph_complete=0 AND images_json IS NULL AND last_info_sync IS NULL AND added IS NULL").await,3);
     assert_eq!(number(&c,"SELECT count(*) FROM movie_collection_members WHERE origin='legacy' AND metadata_revision=0").await,3);
     assert_eq!(
