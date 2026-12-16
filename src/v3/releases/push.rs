@@ -1,5 +1,5 @@
 //! A push supplies background evidence only. Bind GUID replay to an indexer
-//! and domain, leaving the native receipt digest to reject a changed body.
+//! and domain. The receipt binds the typed request before provider defaults are applied.
 use super::*;
 use crate::{
     commands::rss::{
@@ -10,7 +10,7 @@ use crate::{
     search::ReleaseTarget,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::v3) struct Input {
     guid: String,
@@ -111,9 +111,28 @@ pub(in crate::v3) async fn receive(
             StatusCode::BAD_REQUEST
         })
     })?;
+    // A committed push belongs to its captured source even after a rename or scope edit.
+    let id = request_id(&("v3-release-push", app.media(), body.indexer_id, &body.guid))?;
+    let digest = ids::digest(&("v3-release-push", app.media(), &body))?;
+    let c = app.db.connect().await?;
+    if let Some(candidate) = push::replay(&c, id, &digest).await.map_err(command_error)? {
+        return decision(body.indexer_id, candidate);
+    }
     let target = target(&app, &body).await?;
     let source = source_for_push(&app, body.indexer_id).await?;
-    let c = app.db.connect().await?;
+    // The earlier V3 draft keyed pushes by provider UUID. Never resubmit an old effect.
+    let previous = request_id(&("v3-release-push", app.media(), source.id, &body.guid))?;
+    if c.query(
+        "SELECT 1 FROM release_push_receipts WHERE request_id=?",
+        [previous.to_string()],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
+    {
+        return Err(conflict());
+    }
     // V3 has no trusted category field. A source with several possible
     // categories requires the native push API, which supplies that evidence.
     let mut rows=c.query("SELECT DISTINCT i.protocol, cat.value FROM providers p
@@ -139,7 +158,6 @@ pub(in crate::v3) async fn receive(
         (Some(url), None) | (None, Some(url)) => url,
         _ => return Err(bad()),
     };
-    let id = request_id(&("v3-release-push", app.media(), source.id, &body.guid))?;
     let input = ReleasePushInput {
         request_id: id,
         source: RssTargetInput {
@@ -163,16 +181,16 @@ pub(in crate::v3) async fn receive(
         },
     };
     let State(state) = context(&app, client)?;
-    let (_, Json(candidate)) = push::push(
-        State((state.db, state.client)),
-        Ok(Query(Empty {})),
-        Ok(Json(input)),
-    )
-    .await
-    .map_err(command_error)?;
+    let (_, Json(candidate)) = push::submit(state.db, state.client, input, Some(digest))
+        .await
+        .map_err(command_error)?;
+    decision(body.indexer_id, candidate)
+}
+
+fn decision(indexer_id: i32, candidate: crate::commands::rss::RssCandidate) -> Result {
     // Both controllers return a list of decisions, including a single push.
     Ok(Json(
-        json!([{"indexerId":body.indexer_id, "title":candidate.title,
+        json!([{"indexerId":indexer_id, "title":candidate.title,
         "rejected":candidate.status=="rejected", "rejections":candidate.reasons}]),
     ))
 }
