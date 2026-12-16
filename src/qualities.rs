@@ -159,7 +159,7 @@ pub fn router(db: Arc<Database>) -> Router {
         )
 }
 
-async fn fetch(c: &Connection, media: &str, defaults: bool) -> Result<Vec<Definition>> {
+pub(crate) async fn fetch(c: &Connection, media: &str, defaults: bool) -> Result<Vec<Definition>> {
     let sizes = if defaults {
         "name,default_min,default_max,default_preferred"
     } else {

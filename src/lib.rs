@@ -56,6 +56,7 @@ pub mod health_detectors;
 
 pub mod host;
 
+pub mod v3;
 pub mod wanted;
 
 pub mod calendar;

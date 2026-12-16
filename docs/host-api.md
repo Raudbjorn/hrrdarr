@@ -306,7 +306,11 @@ General, or when you select **Hide key**. Keep it out of URLs, shell history and
 | Sonarr | `/sonarr/api`, `/sonarr/ping`, `/sonarr/api/v3` and its descendants |
 | Radarr | `/radarr/api`, `/radarr/ping`, `/radarr/api/v3` and its descendants |
 
-Send exactly one `X-Api-Key` header with each client request. Coverage depends on the routes
+Prefer a single `X-Api-Key` header. Sonarr and Radarr also accept the `apikey` query
+parameter and raw or Bearer `Authorization`. The first carrier present wins in query,
+API header, authorization order. Repeated credentials in that carrier are rejected.
+Avoid query keys because intermediaries may retain URLs. Native requests reject query keys.
+Coverage depends on the routes
 implemented by the installation. A browser session cannot replace a Sonarr or Radarr key.
 A native key grants broad access to native operations. Use TLS and restrict network access.
 Key administration requires an authenticated administrator session. Mutations also require

@@ -1,6 +1,6 @@
 //! Real installed-identity middleware against a private loopback listener.
-//! The nested probes exercise key selection independent of V3 payload behavior.
-use axum::{Router, routing::get};
+//! Use both real V3 mounts to exercise the same key selection as the installed server.
+use axum::Router;
 use hrrdarr::{db::Database, host::HostConfig};
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode,
@@ -57,10 +57,7 @@ impl Fixture {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
-        let probe = || Router::new().route("/api/v3/test-credential", get(|| async { "ok" }));
-        let app = Router::new()
-            .nest("/sonarr", probe())
-            .nest("/radarr", probe());
+        let app = Router::new();
         let protected = HostConfig::from_values(None, None)
             .unwrap()
             .for_installed_ui()
@@ -154,8 +151,8 @@ impl Fixture {
 const LIST: &str = "/api/v1/auth/keys";
 const TARGETS: [(&str, &str); 3] = [
     ("native", "/api/v1/config/host"),
-    ("sonarr", "/sonarr/api/v3/test-credential"),
-    ("radarr", "/radarr/api/v3/test-credential"),
+    ("sonarr", "/sonarr/api/v3/system/status"),
+    ("radarr", "/radarr/api/v3/system/status"),
 ];
 
 #[tokio::test]
@@ -244,6 +241,44 @@ async fn rotated_application_keys_remain_separate_across_restart_and_revoke() {
             assert_eq!(status, if key_index == index { 200 } else { 401 });
         }
         if index > 0 {
+            let own = &keys[index];
+            let other = &keys[3 - index];
+            // V3 chooses one carrier. A bad higher-priority value cannot fall back.
+            for (request, expected) in [
+                (server.get(path).header("authorization", own), 200),
+                (server.get(path).bearer_auth(own), 200),
+                (server.get(path).bearer_auth(other), 401),
+                (
+                    server.get(path).header("x-api-key", other).bearer_auth(own),
+                    401,
+                ),
+                (
+                    server.get(path).header("x-api-key", own).bearer_auth(other),
+                    200,
+                ),
+                (
+                    server
+                        .get(&format!("{path}?apikey={own}"))
+                        .header("x-api-key", other),
+                    200,
+                ),
+                (
+                    server
+                        .get(&format!("{path}?apikey={other}"))
+                        .header("x-api-key", own),
+                    401,
+                ),
+                (
+                    server.get(&format!("{path}?apikey={own}&apikey={own}")),
+                    401,
+                ),
+            ] {
+                let response = request.send().await.unwrap();
+                assert_eq!(response.status(), expected);
+                assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+                assert!(!response.text().await.unwrap().contains(own));
+            }
+
             assert_eq!(
                 server
                     .get(path)

@@ -1,0 +1,112 @@
+//! Application-specific client reads. Mount inside the authenticated router,
+//! separately under /sonarr and /radarr. The caller fixes the media domain.
+use crate::{api::MediaDomain, db::Database};
+use axum::{
+    Json, Router,
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+
+mod catalog;
+mod ids;
+mod system;
+
+#[derive(Clone)]
+struct Application {
+    db: Arc<Database>,
+    domain: MediaDomain,
+    paths: Arc<Vec<&'static str>>,
+    started: chrono::DateTime<chrono::Utc>,
+}
+impl Application {
+    fn media(&self) -> &'static str {
+        match self.domain {
+            MediaDomain::Tv => "tv",
+            MediaDomain::Movies => "movies",
+        }
+    }
+    fn prefix(&self) -> &'static str {
+        if self.is_tv() { "/sonarr" } else { "/radarr" }
+    }
+    fn is_tv(&self) -> bool {
+        self.domain == MediaDomain::Tv
+    }
+}
+#[derive(Debug)]
+struct Failure(StatusCode);
+type Result<T = Json<Value>> = std::result::Result<T, Failure>;
+impl From<libsql::Error> for Failure {
+    fn from(_: libsql::Error) -> Self {
+        Self(StatusCode::SERVICE_UNAVAILABLE)
+    }
+}
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let message = match self.0 {
+            StatusCode::BAD_REQUEST => "Invalid request",
+            StatusCode::NOT_FOUND => "Resource not found",
+            _ => "Unable to read this resource",
+        };
+        (self.0, Json(json!({"message":message}))).into_response()
+    }
+}
+fn parse_id(raw: &str) -> Result<i32> {
+    raw.parse::<i32>()
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST))
+}
+fn wire_id(value: i64) -> Result<i32> {
+    i32::try_from(value).map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE))
+}
+fn missing() -> Failure {
+    Failure(StatusCode::NOT_FOUND)
+}
+
+// This route set has no query parameters. A client-supplied media selector
+// must never change the domain chosen by the authenticated mount.
+async fn boundary(request: Request, next: Next) -> Response {
+    if request.uri().query().is_some_and(|q| !q.is_empty()) {
+        return Failure(StatusCode::BAD_REQUEST).into_response();
+    }
+    match tokio::time::timeout(Duration::from_secs(8), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => Failure(StatusCode::SERVICE_UNAVAILABLE).into_response(),
+    }
+}
+
+pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
+    let routes = [
+        ("/api", get(system::discovery)),
+        ("/ping", get(system::ping)),
+        ("/api/v3/system/status", get(system::status)),
+        ("/api/v3/system/routes", get(system::routes)),
+        ("/api/v3/system/routes/duplicate", get(system::duplicates)),
+        ("/api/v3/health", get(system::health)),
+        ("/api/v3/diskspace", get(system::disks)),
+        ("/api/v3/rootfolder", get(system::roots)),
+        ("/api/v3/rootfolder/{id}", get(system::root)),
+        ("/api/v3/language", get(catalog::languages)),
+        ("/api/v3/language/{id}", get(catalog::language)),
+        ("/api/v3/tag", get(catalog::tags)),
+        ("/api/v3/tag/{id}", get(catalog::tag)),
+        ("/api/v3/qualitydefinition", get(catalog::qualities)),
+        ("/api/v3/qualitydefinition/{id}", get(catalog::quality)),
+        ("/api/v3/qualitydefinition/limits", get(catalog::limits)),
+    ];
+    let paths = Arc::new(routes.iter().map(|(path, _)| *path).collect());
+    let mut app = Router::new();
+    for (path, handler) in routes {
+        app = app.route(path, handler);
+    }
+    app.layer(middleware::from_fn(boundary))
+        .with_state(Application {
+            db,
+            domain,
+            paths,
+            started: chrono::Utc::now(),
+        })
+}
