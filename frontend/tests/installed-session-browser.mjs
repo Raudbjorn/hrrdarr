@@ -57,7 +57,7 @@ async function issueRecovery() {
   inspect(stderr);
 }
 
-async function check(origin, operation) {
+async function check(origin, operation, application) {
   const firstRun = operation === 'setup';
   const recovering = operation === 'recover';
   phase = firstRun ? 'open setup' : 'open after restart';
@@ -128,7 +128,7 @@ async function check(origin, operation) {
   // Check the header exchange once after restart and forms again after recovery.
   const basic = field('Use HTTP Basic for sign-in');
   assert.equal(await button('Sign in with OpenID Connect').count(), 0);
-  if (!firstRun && !recovering) {
+  if (operation === 'restart') {
     assert.equal(await basic.isChecked(), false);
     await basic.check();
   } else {
@@ -138,6 +138,24 @@ async function check(origin, operation) {
   await button('Sign out').waitFor();
   if (operation === 'supervised-restart' || operation === 'supervised-shutdown') {
     const restarting = operation === 'supervised-restart';
+    if (application) {
+      const path = '/' + application.toLowerCase() + '/api/v3/system/' + (restarting ? 'restart' : 'shutdown');
+      phase = 'require administrator confirmation for ' + path;
+      // One application key alone must never stop the shared process.
+      await control(origin, application, path, 403);
+      const reply = await page.request.post(origin + path, {
+        headers: {
+          Origin: origin,
+          'X-Api-Key': clientKeys.get(application),
+          'X-CSRF-Token': await page.evaluate(() => sessionStorage.getItem('hrrdarr.session-proof')),
+        },
+        timeout: 10000, maxRedirects: 0,
+      });
+      assert.equal(reply.status(), 200);
+      assert.equal(await reply.json(), true);
+      await page.close();
+      return;
+    }
     phase = 'confirm ' + operation + ' in the installed status page';
     await page.goto(origin + '/#/system/status');
     await button(restarting ? 'Restart service' : 'Shut down service').click();
@@ -195,7 +213,7 @@ async function check(origin, operation) {
     await button((recovering ? 'Generate ' : 'Rotate ') + name + ' key').waitFor();
   }
   if (firstRun) {
-    await checkInstalledRoutes(origin, clientKeys, inspect, (label) => { phase = label; });
+    await checkInstalledRoutes(origin, clientKeys, inspect, (label) => { phase = label; }, page);
   }
   phase = 'check native and prefixed application permissions';
   for (const name of apps) {
@@ -252,6 +270,18 @@ async function check(origin, operation) {
   await page.close();
 }
 
+async function control(origin, owner, path, expected) {
+  phase = 'verify ' + path + ' returns ' + expected;
+  const reply = await fetch(origin + path, {
+    method: 'POST', headers: { 'X-Api-Key': clientKeys.get(owner) },
+    redirect: 'error', signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(reply.status, expected);
+  const body = await reply.text();
+  inspect(body);
+  if (reply.ok) assert.equal(JSON.parse(body), true);
+}
+
 try {
   await cp(binary, executable);
   await cp(new URL('../dist/', import.meta.url), join(root, 'web'), { recursive: true });
@@ -259,17 +289,6 @@ try {
   process.env.TMPDIR = root;
   browser = await launchChromium();
   context = await browser.newContext({ serviceWorkers: 'block' });
-  async function control(origin, owner, path, expected) {
-    phase = 'verify ' + path + ' returns ' + expected;
-    const reply = await fetch(origin + path, {
-      method: 'POST', headers: { 'X-Api-Key': clientKeys.get(owner) },
-      redirect: 'error', signal: AbortSignal.timeout(10000),
-    });
-    assert.equal(reply.status, expected);
-    const body = await reply.text();
-    inspect(body);
-    if (reply.ok) assert.equal(JSON.parse(body), true);
-  }
   await withServer(async origin => {
     await check(origin, 'setup');
     await control(origin, 'Native', '/api/v1/system/restart', 503);
@@ -282,8 +301,7 @@ try {
     check(origin, generation === 0 ? 'supervised-restart' : 'supervised-shutdown'));
   for (const owner of ['Sonarr', 'Radarr']) {
     await withInstalledServer(supervised, (origin, generation) =>
-      control(origin, owner, '/' + owner.toLowerCase() + '/api/v3/system/' +
-        (generation === 0 ? 'restart' : 'shutdown'), 200));
+      check(origin, generation === 0 ? 'supervised-restart' : 'supervised-shutdown', owner));
   }
   await withServer(origin => check(origin, 'restart'), true);
   await issueRecovery();

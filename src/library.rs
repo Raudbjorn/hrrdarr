@@ -698,6 +698,20 @@ async fn save_ui_settings(
     }
 }
 
+// V3 writes share the native editor's revision, including before the first layout save.
+pub(crate) async fn advance_ui_revision(c: &Connection) -> Result<()> {
+    let current = read_ui_settings(c).await?;
+    let json =
+        serde_json::to_string(&current.library).map_err(|_| bad("Invalid library preferences"))?;
+    c.execute(
+        "INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?)
+         ON CONFLICT(id) DO UPDATE SET revision=revision+1",
+        [json],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn write_ui_settings(
     c: &Connection,
     settings: UiSettings,
@@ -1671,23 +1685,41 @@ pub(crate) async fn edit_memberships(
         .collect();
     persist(&Context { db, domain }, updates).await
 }
-pub(crate) async fn edit_tv_monitoring(db: Arc<Database>, edits: Vec<(i64, Patch)>) -> Result<()> {
+pub(crate) async fn edit_tv_monitoring(
+    db: Arc<Database>,
+    edits: Vec<(i64, Patch)>,
+    preset: Option<EpisodeMonitor>,
+) -> Result<()> {
     let updates = edits
         .into_iter()
-        .map(|(id, patch)| Update { id, patch })
+        .map(|(id, mut patch)| {
+            if patch.seasons.is_none() {
+                patch.episode_monitor = preset;
+            }
+            Update { id, patch }
+        })
         .collect();
-    persist(
+    persist_with_season_pass(
         &Context {
             db,
             domain: Domain::Tv,
         },
         updates,
+        preset,
     )
     .await
     .map(|_| ())
 }
 
 async fn persist(ctx: &Context, items: Vec<Update>) -> Result<Vec<LibraryItem>> {
+    persist_with_season_pass(ctx, items, None).await
+}
+
+async fn persist_with_season_pass(
+    ctx: &Context,
+    items: Vec<Update>,
+    preset: Option<EpisodeMonitor>,
+) -> Result<Vec<LibraryItem>> {
     let selected = ids(items.iter().map(|i| i.id).collect())?;
     for i in &items {
         patch_fields(ctx.domain, &i.patch)?;
@@ -1709,6 +1741,10 @@ async fn persist(ctx: &Context, items: Vec<Update>) -> Result<Vec<LibraryItem>> 
             }
             drop(rows);
             patch(&tx, ctx.domain, item.id, &item.patch, false).await?;
+            // V3 season passes validate and apply explicit seasons before the episode preset.
+            if let Some(mode) = preset.filter(|_| item.patch.seasons.is_some()) {
+                apply_episode_monitor(&tx, item.id, mode).await?;
+            }
             // An explicit tag assignment in the same request is the user's decision for that request.
             if !changed(&item.patch.tags) {
                 crate::autotagging::apply_item(&tx, ctx.domain, item.id)

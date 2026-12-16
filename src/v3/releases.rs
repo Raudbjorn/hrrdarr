@@ -129,12 +129,19 @@ async fn admit(
     target: i64,
     now: i64,
 ) -> Result<search::SearchCommand> {
+    let c = app.db.connect().await?;
+    let target = if app.is_tv() {
+        MediaTarget::Episode(target)
+    } else {
+        MediaTarget::Movie(target)
+    };
+    let captured = search::identity(&c, &target).await.map_err(command_error)?;
     let epoch = now / REUSE_SECONDS;
     let key = |bucket| {
         request_id(&(
             "v3-interactive",
             app.media(),
-            target,
+            &captured,
             source.id,
             source.revision,
             // A changed rule must take effect on the next listing. A different
@@ -145,16 +152,11 @@ async fn admit(
     };
     // Polling across a window edge still sees the preceding in-flight request.
     let previous = key(epoch - 1)?;
-    let c = app.db.connect().await?;
     let recent=c.query("SELECT 1 FROM search_commands WHERE id=? AND (created_at>? OR status IN ('queued','running','retry_wait'))",params![previous.to_string(),now-REUSE_SECONDS]).await?.next().await?.is_some();
     let input = search::SearchCommandInput {
         request_id: if recent { previous } else { key(epoch)? },
         mode: search::SearchMode::Interactive,
-        target: if app.is_tv() {
-            MediaTarget::Episode(target)
-        } else {
-            MediaTarget::Movie(target)
-        },
+        target,
         indexer_id: source.id,
         indexer_revision: source.revision,
         client_selection: Some(ClientSelection::Default {}),
@@ -162,7 +164,7 @@ async fn admit(
         client_revision: None,
         priority: CommandPriority::High,
     };
-    let (_, Json(command)) = search::create(state, Ok(Query(Empty {})), Ok(Json(input)))
+    let (_, Json(command)) = search::admit(state.0, input, Some(&captured))
         .await
         .map_err(command_error)?;
     Ok(command)

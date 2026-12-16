@@ -14,7 +14,7 @@ pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Resul
     let folder = q.single("folder")?.ok_or_else(invalid)?;
     let filter = q.boolean("filterExistingFiles")?;
     q.finish()?;
-    preview(&app, folder, filter, None).await
+    preview(&app, BTreeSet::from([folder]), filter, None).await
 }
 
 pub(super) async fn reprocess(
@@ -28,7 +28,7 @@ pub(super) async fn reprocess(
         return Err(invalid());
     }
     let mut requested = BTreeMap::new();
-    let mut folder = None;
+    let mut folders = BTreeSet::new();
     for mut row in rows {
         let id = row.remove("id").map(id_field).transpose()?;
         let path = row
@@ -39,19 +39,17 @@ pub(super) async fn reprocess(
             .parent()
             .and_then(|p| p.to_str())
             .ok_or_else(invalid)?;
-        if !row.is_empty()
-            || folder.get_or_insert_with(|| parent.to_owned()).as_str() != parent
-            || requested.insert(path, id).is_some()
-        {
+        folders.insert(parent.to_owned());
+        if !row.is_empty() || requested.insert(path, id).is_some() {
             return Err(invalid());
         }
     }
-    preview(&app, folder.ok_or_else(invalid)?, false, Some(requested)).await
+    preview(&app, folders, false, Some(requested)).await
 }
 
 async fn preview(
     app: &Application,
-    folder: String,
+    folders: BTreeSet<String>,
     filter: bool,
     requested: Option<BTreeMap<String, Option<i64>>>,
 ) -> Result {
@@ -59,17 +57,22 @@ async fn preview(
         return Err(unavailable());
     }
     let job = async {
-        let Json(tree) = fs::media_files(Ok(Query(fs::FilesystemMediaQuery {
-            path: folder,
-            media_type: app.domain,
-        })))
-        .await
-        .map_err(|e| Failure(e.0))?;
-        let candidates = tree
-            .files
-            .into_iter()
-            .filter(|f| requested.as_ref().is_none_or(|r| r.contains_key(&f.path)))
-            .collect::<Vec<_>>();
+        let mut candidates = Vec::new();
+        for folder in folders {
+            let Json(tree) = fs::media_files(Ok(Query(fs::FilesystemMediaQuery {
+                path: folder.clone(),
+                media_type: app.domain,
+            })))
+            .await
+            .map_err(|e| Failure(e.0))?;
+            // Recursive scans overlap when the selection includes a parent and a child.
+            candidates.extend(tree.files.into_iter().filter(|f| {
+                requested.as_ref().is_none_or(|r| {
+                    r.contains_key(&f.path)
+                        && Path::new(&f.path).parent() == Some(Path::new(&folder))
+                })
+            }));
+        }
         if requested
             .as_ref()
             .is_some_and(|r| r.len() != candidates.len())
