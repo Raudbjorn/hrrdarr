@@ -350,13 +350,50 @@ pub(crate) async fn recycle_bin_changed(c: &Connection, media: MediaDomain) -> R
     mark(c, &keys, CONFIG, now()?).await
 }
 
+pub(crate) fn transport_failure(code: &str) -> bool {
+    matches!(
+        code,
+        "rate_limited" | "timeout" | "transport" | "server_error"
+    )
+}
+
 pub(crate) async fn import_list_changed(c: &Connection, media: MediaDomain) -> Result<()> {
     let scope = match media {
         MediaDomain::Tv => HealthScope::Tv,
         MediaDomain::Movies => HealthScope::Movies,
     };
-    let keys = selection(c, scope, "check_key='import_list_root'").await?;
+    let keys = selection(
+        c,
+        scope,
+        "check_key IN ('import_list_root','import_list_status')",
+    )
+    .await?;
     mark(c, &keys, CONFIG, now()?).await
+}
+
+pub(crate) async fn notification_changed(
+    c: &Connection,
+    id: &str,
+    tv: bool,
+    movies: bool,
+) -> Result<()> {
+    // Include removed scopes before the store replaces them.
+    for (scope, selected) in [(HealthScope::Tv, tv), (HealthScope::Movies, movies)] {
+        if selected
+            || c.query(
+                "SELECT 1 FROM notification_scopes WHERE notification_id=? AND media_type=?",
+                [id, scope.text()],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
+        {
+            let keys = selection(c, scope, "check_key='notification_status'").await?;
+            mark(c, &keys, CONFIG, now()?).await?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn movie_slack_changed(c: &Connection) -> Result<()> {

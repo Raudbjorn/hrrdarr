@@ -2958,6 +2958,8 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         let peer = if media == "tv" { "movies" } else { "tv" };
         let other = generation(&c, peer, "import_list_root").await;
         let before = generation(&c, media, "import_list_root").await;
+        let status = generation(&c, media, "import_list_status").await;
+        let peer_status = generation(&c, peer, "import_list_status").await;
         let mut draft: crate::import_lists::model::ImportListInput =
             serde_json::from_value(serde_json::json!({
                 "name":"scoped","implementation":"custom","enabled":false,"media_type":media,
@@ -2973,6 +2975,15 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         lists.delete(&created.id.to_string()).await.unwrap();
         assert_eq!(generation(&c, media, "import_list_root").await, before + 3);
         assert_eq!(generation(&c, peer, "import_list_root").await, other);
+        // A healthy list has no outage row to delete on create, edit or removal.
+        assert_eq!(
+            generation(&c, media, "import_list_status").await,
+            status + 3
+        );
+        assert_eq!(
+            generation(&c, peer, "import_list_status").await,
+            peer_status
+        );
         let check = HealthIdentity {
             scope,
             check_key: "import_list_root".into(),
@@ -2997,6 +3008,8 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
     let store = client.notification_store();
     let mut input:NotificationInput=serde_json::from_value(serde_json::json!({"name":"fixture","implementation":"slack","movies":{"triggers":{"on_grab":true}},"secrets":{"webhook_url":"https://discord.invalid/private-path"}})).unwrap();
     let before = generation(&c, "movies", "slack_url").await;
+    let tv_status = generation(&c, "tv", "notification_status").await;
+    let movie_status = generation(&c, "movies", "notification_status").await;
     let target = store.create(&input).await.unwrap();
     assert_eq!(generation(&c, "movies", "slack_url").await, before + 1);
     let check = HealthIdentity {
@@ -3037,6 +3050,15 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
     let target = store.create(&input).await.unwrap();
     store.delete(&target.id.to_string()).await.unwrap();
     assert_eq!(generation(&c, "movies", "slack_url").await, before + 5);
+    // The edit from movies to TV invalidates both domains, then only TV on deletion.
+    assert_eq!(
+        generation(&c, "movies", "notification_status").await,
+        movie_status + 5
+    );
+    assert_eq!(
+        generation(&c, "tv", "notification_status").await,
+        tv_status + 4
+    );
     assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE check_key IN ('import_list_root','slack_url') AND (pending_reasons & 8)!=0 AND due_at IS NOT NULL").await,3);
 }
 
@@ -3085,15 +3107,18 @@ async fn outage_status_distinguishes_retry_partial_total_and_expiry_per_domain()
             if n == 0 {
                 assert!(discovery::status(&c, &check, 100).await.unwrap().is_none());
             }
-            c.execute(
-                "UPDATE import_list_runs SET status='running',attempts=2 WHERE id=?",
-                [run.as_str()],
-            )
-            .await
-            .unwrap();
-            fail_or_retry(&c, &run, &id, 1, FetchError::Timeout)
+            // Count actual transport failures, including the retry before exhaustion.
+            for _ in 0..2 {
+                c.execute(
+                    "UPDATE import_list_runs SET status='running' WHERE id=?",
+                    [run.as_str()],
+                )
                 .await
                 .unwrap();
+                fail_or_retry(&c, &run, &id, 1, FetchError::Timeout)
+                    .await
+                    .unwrap();
+            }
             c.execute(
                 "INSERT INTO notification_outages VALUES(?,?,200)",
                 params![id.as_str(), media],
@@ -3123,6 +3148,48 @@ async fn outage_status_distinguishes_retry_partial_total_and_expiry_per_domain()
     assert_eq!(
         count(&c, "SELECT count(*) FROM notification_outages").await,
         0
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM import_list_outages").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn edited_list_does_not_inherit_outage_failures() {
+    use crate::import_lists::{providers::FetchError, sync::fail_or_retry};
+    let (_scratch, _db, c) = fixture_all().await;
+    let id = Uuid::new_v4().to_string();
+    let run = Uuid::new_v4().to_string();
+    c.execute("INSERT INTO import_lists(id,media_type,name,implementation,minimum_availability,settings_json,created_at,updated_at) VALUES(?,'movies','changed','fixture','released','{}',1,1)",[id.as_str()]).await.unwrap();
+    c.execute("INSERT INTO import_list_runs(id,list_id,media_type,origin,status,next_attempt_at,created_at) VALUES(?,?,'movies','scheduled','running',1,1)",params![run.as_str(),id.as_str()]).await.unwrap();
+    for _ in 0..2 {
+        fail_or_retry(&c, &run, &id, 1, FetchError::Timeout)
+            .await
+            .unwrap();
+        c.execute(
+            "UPDATE import_list_runs SET status='running' WHERE id=?",
+            [run.as_str()],
+        )
+        .await
+        .unwrap();
+    }
+    c.execute(
+        "UPDATE import_lists SET revision=revision+1 WHERE id=?",
+        [id.as_str()],
+    )
+    .await
+    .unwrap();
+    fail_or_retry(&c, &run, &id, 2, FetchError::Timeout)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM import_list_runs WHERE status='failed' AND attempts=3"
+        )
+        .await,
+        1
     );
     assert_eq!(
         count(&c, "SELECT count(*) FROM import_list_outages").await,
