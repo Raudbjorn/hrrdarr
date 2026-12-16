@@ -1,7 +1,7 @@
 //! Freebox OS API. Each operation obtains its own app session. Queue ownership
 //! requires both a torrent hash and the exact configured directory.
 use super::{
-    Credentials,
+    Credentials, TorrentLabelScope,
     http::{HttpError, HttpOperation, HttpRequestBody as Body},
     label_client::{
         AddReply, AddRequest, MAX_FILES, MAX_LISTED_TORRENTS, RawFile, RawState, RawTorrent, Wire,
@@ -72,7 +72,7 @@ pub(crate) struct FreeboxWire<'o, 'a> {
     session: String,
     directory: Option<String>,
     root: String,
-    ids: BTreeMap<String, u64>,
+    ids: BTreeMap<String, (u64, bool)>,
 }
 impl<'o, 'a> FreeboxWire<'o, 'a> {
     pub(crate) fn new(
@@ -193,7 +193,50 @@ impl<'o, 'a> FreeboxWire<'o, 'a> {
         })
     }
     fn task(&self, hash: &str) -> Result<u64> {
-        self.ids.get(hash).copied().ok_or(QbitError::NotFound)
+        self.ids
+            .get(hash)
+            .map(|&(id, _)| id)
+            .ok_or(QbitError::NotFound)
+    }
+    async fn configure(
+        &mut self,
+        observed: &RawTorrent,
+        directory: &str,
+        paused: bool,
+        first: bool,
+    ) -> Result<()> {
+        if observed.save_path != directory {
+            return Err(QbitError::ScopeConflict);
+        }
+        let &(task, at_front) = self.ids.get(&observed.hash).ok_or(QbitError::NotFound)?;
+        let mut patch = json!({});
+        if paused && observed.state != RawState::Paused {
+            patch["status"] = json!("stopped");
+        }
+        if first && !at_front {
+            patch["queue_pos"] = json!(1);
+        }
+        if patch == json!({}) {
+            return Ok(());
+        }
+        self.request(
+            &format!("downloads/{task}"),
+            Body::JsonPut(patch.to_string().into_bytes()),
+        )
+        .await
+        .map_err(|_| QbitError::MutationUnknown)?;
+        let after = self
+            .get(&observed.hash)
+            .await?
+            .ok_or(QbitError::MutationUnknown)?;
+        if after.save_path != directory
+            || self.task(&after.hash)? != task
+            || paused && after.state != RawState::Paused
+            || first && !self.ids.get(&after.hash).is_some_and(|&(_, first)| first)
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(())
     }
 }
 impl Wire for FreeboxWire<'_, '_> {
@@ -282,7 +325,11 @@ impl Wire for FreeboxWire<'_, '_> {
                 continue;
             }
             let torrent = self.torrent(row)?;
-            if self.ids.insert(torrent.hash.clone(), task).is_some() {
+            if self
+                .ids
+                .insert(torrent.hash.clone(), (task, row["queue_pos"] == 1))
+                .is_some()
+            {
                 return Err(BAD);
             }
             tasks.push(torrent);
@@ -349,24 +396,23 @@ impl Wire for FreeboxWire<'_, '_> {
         if r.paused || r.first {
             // Never apply settings solely on the strength of the add receipt.
             let observed = self.get(r.hash).await?.ok_or(QbitError::MutationUnknown)?;
-            if observed.save_path != directory || self.task(r.hash)? != task {
+            if self.task(r.hash)? != task {
                 return Err(QbitError::MutationUnknown);
             }
-            let mut patch = json!({});
-            if r.paused {
-                patch["status"] = json!("stopped");
-            }
-            if r.first {
-                patch["queue_pos"] = json!(1);
-            }
-            self.request(
-                &format!("downloads/{task}"),
-                Body::JsonPut(patch.to_string().into_bytes()),
-            )
-            .await
-            .map_err(|_| QbitError::MutationUnknown)?;
+            self.configure(&observed, &directory, r.paused, r.first)
+                .await?;
         }
         Ok(AddReply::Added)
+    }
+    async fn recover_add(
+        &mut self,
+        observed: &RawTorrent,
+        scope: &TorrentLabelScope,
+        first: bool,
+    ) -> Result<()> {
+        let directory = self.destination(&scope.category)?;
+        self.configure(observed, &directory, scope.add_paused, first)
+            .await
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
         let task = self.task(hash)?;
