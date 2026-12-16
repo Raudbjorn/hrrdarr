@@ -1,9 +1,12 @@
-//! Movie catalog reads under the Radarr mount.
+//! Library operations for the selected application.
 use super::*;
+use crate::library as native;
 use axum::extract::{Path, RawQuery, State};
 use std::collections::BTreeMap;
 
 pub(super) mod alttitle;
+pub(super) mod removal;
+const MAX_SELECTORS: usize = 200;
 
 const MAX_ITEMS: i64 = 64;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -46,6 +49,14 @@ impl Selectors {
             _ => Err(invalid()),
         }
     }
+    fn boolean(&mut self, key: &str) -> Result<bool> {
+        match self.single(key)?.as_deref() {
+            None => Ok(false),
+            Some(s) if s.eq_ignore_ascii_case("true") => Ok(true),
+            Some(s) if s.eq_ignore_ascii_case("false") => Ok(false),
+            _ => Err(invalid()),
+        }
+    }
     fn finish(self) -> Result<()> {
         if self.0.is_empty() {
             Ok(())
@@ -79,4 +90,29 @@ impl Output {
             Value::Array(self.items)
         }))
     }
+}
+
+type Body = std::result::Result<
+    Json<serde_json::Map<String, Value>>,
+    axum::extract::rejection::JsonRejection,
+>;
+type Fields = serde_json::Map<String, Value>;
+fn body(input: Body) -> Result<Fields> {
+    input
+        .map(|Json(map)| map)
+        .map_err(|error| Failure(error.status()))
+}
+fn id_field(value: Value) -> Result<i64> {
+    let id = value.as_i64().ok_or_else(invalid)?;
+    if !(1..=i64::from(i32::MAX)).contains(&id) {
+        return Err(invalid());
+    }
+    Ok(id)
+}
+fn id_list(value: Value) -> Result<Vec<i64>> {
+    let ids = value.as_array().ok_or_else(invalid)?;
+    if ids.len() > MAX_SELECTORS {
+        return Err(invalid());
+    }
+    ids.iter().cloned().map(id_field).collect()
 }

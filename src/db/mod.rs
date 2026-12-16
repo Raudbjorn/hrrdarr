@@ -481,6 +481,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "v3_alternate_title_ids",
         include_str!("../../migrations/0124_v3_alternate_title_ids.sql"),
     ),
+    (
+        "membership_removal",
+        include_str!("../../migrations/0125_membership_removal.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

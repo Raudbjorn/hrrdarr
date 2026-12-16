@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{delete, get},
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -68,9 +68,13 @@ fn missing() -> Failure {
     Failure(StatusCode::NOT_FOUND)
 }
 
-// Only the Radarr alias collection parses selectors. Each mount fixes the domain.
+// Only handlers validating their own selectors may receive a query string.
 async fn boundary(request: Request, next: Next) -> Response {
-    if request.uri().path() != "/api/v3/alttitle"
+    let path = request.uri().path();
+    let removal = request.method() == axum::http::Method::DELETE
+        && (path.starts_with("/api/v3/series/") || path.starts_with("/api/v3/movie/"));
+    if !removal
+        && path != "/api/v3/alttitle"
         && request.uri().query().is_some_and(|q| !q.is_empty())
     {
         return Failure(StatusCode::BAD_REQUEST).into_response();
@@ -114,18 +118,26 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         routes.push(("/api/v3/alttitle", get(library::alttitle::read)));
         routes.push(("/api/v3/alttitle/{id}", get(library::alttitle::read)));
     }
+    let (one, many) = match domain {
+        MediaDomain::Tv => ("/api/v3/series/{id}", "/api/v3/series/editor"),
+        MediaDomain::Movies => ("/api/v3/movie/{id}", "/api/v3/movie/editor"),
+    };
     let paths = Arc::new(
         routes
             .iter()
             .map(|(path, _)| ("GET", *path))
             .chain([
+                ("DELETE", one),
+                ("DELETE", many),
                 ("POST", "/api/v3/customfilter"),
                 ("PUT", "/api/v3/customfilter/{id}"),
                 ("DELETE", "/api/v3/customfilter/{id}"),
             ])
             .collect(),
     );
-    let mut app = Router::new();
+    let mut app = Router::new()
+        .route(one, delete(library::removal::one))
+        .route(many, delete(library::removal::many));
     for (path, handler) in routes {
         app = app.route(path, handler);
     }
