@@ -63,6 +63,8 @@ def main() -> None:
         sections[current].append(line)
 
     for bucket, body in sections.items():
+        while body and not body[-1]:
+            body.pop()
         text = "\n".join(
             [
                 f"# Parity view: {bucket}",
