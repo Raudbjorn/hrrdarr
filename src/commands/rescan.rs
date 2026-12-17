@@ -873,7 +873,20 @@ async fn delete_movie_file(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome: std::result::Result<(), libsql::Error> = async {
+    let outcome: std::result::Result<bool, Error> = async {
+        current_target_path(&tx, "movies", movie_id, expected).await?;
+        if tx
+            .query(
+                "SELECT 1 FROM movie_files WHERE id=? AND movie_id=? AND path=?",
+                params![file_id, movie_id, path],
+            )
+            .await?
+            .next()
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
         tx.execute("DELETE FROM file_metadata WHERE movie_file_id=?", [file_id])
             .await?;
         tx.execute("DELETE FROM movie_files WHERE id=?", [file_id])
