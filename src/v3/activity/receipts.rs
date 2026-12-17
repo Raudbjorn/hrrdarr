@@ -164,7 +164,12 @@ pub(super) async fn by_download(
     let mut rows = tx
         .query(OBSERVATIONS, params![app.media(), download, MAX_ROWS + 1])
         .await?;
+    let mut scanned = 0usize;
     while let Some(row) = rows.next().await? {
+        scanned += 1;
+        if scanned > MAX_ROWS as usize {
+            return Err(unavailable());
+        }
         let r = receipt(row, app)?;
         let mut record =
             json!({"eventType":"grabbed","sourceTitle":r.title,"downloadId":r.hash,"data":{}});
