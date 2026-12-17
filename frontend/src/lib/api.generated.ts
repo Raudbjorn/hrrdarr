@@ -1511,11 +1511,13 @@ export type TvRenamePreview = { naming_revision: number, rename_enabled: boolean
 
 export type TvRenamePreviewItem = { series_id: number, episode_file_id: number, season_number: number | null, episode_ids: Array<number>, episode_numbers: Array<number>, existing_path: string | null, new_path: string | null, status: RenameStatus, reasons: Array<RenameReason>, };
 
-export type TvSearchGroup = { id: string, request_id: string | null, series_id: number, season: number | null, indexer_id: string, indexer_revision: number, created_at: number, status: CommandStatus, total: number, completed: number, failed: number, cancelled: number, commands: Array<TvSearchGroupMember>, };
+export type TvSearchGroup = { id: string, request_id: string | null, series_id: number, season: number | null, indexer_id: string, indexer_revision: number, created_at: number, status: CommandStatus, total: number, completed: number, failed: number, cancelled: number, commands: Array<TvSearchGroupMember>, skipped_sources: Array<TvSearchGroupSkippedSource>, };
 
 export type TvSearchGroupInput = { request_id: string, series_id: number, season?: number, };
 
 export type TvSearchGroupMember = { command_id: string, episode_id: number, status: CommandStatus, error_code: string | null, };
+
+export type TvSearchGroupSkippedSource = { indexer_id: string, reason: string, };
 
 export type TvSearchMode = "default" | "ids" | "titles" | "both";
 
