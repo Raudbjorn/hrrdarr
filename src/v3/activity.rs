@@ -243,6 +243,8 @@ async fn series_ids(app: &Application, events: &[HistoryEvent]) -> Result<BTreeM
                 HistoryEvent::NativeImport(e) => &e.target,
                 HistoryEvent::NativeDeletion(e) => &e.target,
                 HistoryEvent::SourceSnapshot(e) => &e.target,
+                HistoryEvent::NativeGrab(e) => &e.target,
+                HistoryEvent::NativeFailure(e) => &e.target,
             };
             if let MediaTarget::Episode(id) = target {
                 Some(*id)
@@ -269,6 +271,20 @@ fn deleted(tv: bool) -> &'static str {
     } else {
         "movieFileDeleted"
     }
+}
+// The unfiltered feed issues the same identities as the download-filtered
+// receipt feed, so one record keeps its public ID across both reads.
+fn receipt_key(e: &history::NativeReceiptEvent) -> Result<String> {
+    ids::digest(&(
+        "receipt",
+        e.receipt_id,
+        e.client_id,
+        e.client_revision,
+        &e.target,
+        &e.hash,
+        e.command_id,
+        e.policy_revision,
+    ))
 }
 fn label(e: Event, tv: bool) -> &'static str {
     match e {
@@ -326,7 +342,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         _ => return Err(bad()),
     }
     args.finish()?;
-    let data = history::read_page(app.db.clone(), q)
+    let data = history::read_page_with_receipts(app.db.clone(), q)
         .await
         .map_err(Failure)?;
     let mut items = vec![];
@@ -348,6 +364,22 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
                 e.target,
                 json!({"date":e.occurred_at,"eventType":label(e.event_type,app.is_tv()),"sourceTitle":e.source_title,"downloadId":e.download_id,"data":{}}),
             ),
+            HistoryEvent::NativeGrab(e) => (
+                receipt_key(&e)?,
+                e.target,
+                json!({"date":e.observed_at,"eventType":"grabbed","sourceTitle":e.title,"downloadId":e.hash,"data":{}}),
+            ),
+            HistoryEvent::NativeFailure(e) => {
+                let failed = e.failed_at.as_deref().ok_or_else(unavailable)?;
+                let seconds = chrono::DateTime::parse_from_rfc3339(failed)
+                    .map_err(|_| unavailable())?
+                    .timestamp();
+                (
+                    ids::digest(&("failure", &receipt_key(&e)?, seconds))?,
+                    e.target,
+                    json!({"date":failed,"eventType":"downloadFailed","sourceTitle":e.title,"downloadId":e.hash,"data":{}}),
+                )
+            }
         };
         match media {
             MediaTarget::Movie(id) if !app.is_tv() => record["movieId"] = json!(wire_id(id)?),

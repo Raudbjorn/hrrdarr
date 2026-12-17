@@ -3,9 +3,50 @@
 #![allow(dead_code)]
 include!("../../support/usenet_flow.rs");
 
+// These flows drive a real worker against owned HTTP mocks. Running them
+// concurrently starves the mock responses under load and stalls the grab
+// pipeline (the intermittent-timeout class tracked by issue #60), so the
+// module serializes its flows like the snapshot import tests do.
+static FLOW_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// A timed-out refresh retries after a backoff. Step against a wall-clock deadline
+// with a pause between steps so parallel test load cannot exhaust a fixed step
+// budget before the retry becomes due.
+async fn wait_observed(app: &App, driver: &commands::Driver, expected: i64) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while tokio::time::Instant::now() < deadline {
+        driver.step().await.unwrap();
+        if count(
+            &app.db,
+            "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        )
+        .await
+            == expected
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("worker did not observe {expected} receipts within 60s");
+}
+async fn wait_markable(app: &App, driver: &commands::Driver, client: &str, media: &str) -> Value {
+    let path = format!("/api/v1/queue?provider_id={client}&media_type={media}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while tokio::time::Instant::now() < deadline {
+        driver.step().await.unwrap();
+        let (code, v) = request(&app.base, "GET", &path, Value::Null).await;
+        if code == 200 && v["items"][0]["can_mark_failed"] == true {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("refresh did not expose a markable {media} receipt within 60s");
+}
+
 #[tokio::test]
 async fn failed_history_requires_a_current_owned_receipt() {
     use hrrdarr::{api::MediaDomain, v3};
+    let _flow = FLOW_LOCK.lock().await;
     let app = usenet_app("v3-history", UsenetFixture::Sab).await;
     let client = app.sab["id"].as_str().unwrap();
     let (base, _server) = serve(
@@ -35,31 +76,11 @@ async fn failed_history_requires_a_current_owned_receipt() {
     )
     .await
     .unwrap();
-    for _ in 0..40 {
-        driver.step().await.unwrap();
-        if count(
-            &app.db,
-            "SELECT count(*) FROM rss_candidates WHERE status='observed'",
-        )
-        .await
-            == 2
-        {
-            break;
-        }
-    }
+    wait_observed(&app, &driver, 2).await;
     for (media, mount, other) in [("tv", "sonarr", "radarr"), ("movies", "radarr", "sonarr")] {
         let (code,v)=request(&app.base,"POST","/api/v1/commands",json!({"name":"refresh_downloads","target":{"provider_id":client,"media_type":media},"provider_revision":app.sab["revision"],"priority":"high"})).await;
         assert_eq!(code, 202, "{v}");
-        let path = format!("/api/v1/queue?provider_id={client}&media_type={media}");
-        let mut snapshot = Value::Null;
-        for _ in 0..40 {
-            driver.step().await.unwrap();
-            let (code, v) = request(&app.base, "GET", &path, Value::Null).await;
-            if code == 200 && v["items"][0]["can_mark_failed"] == true {
-                snapshot = v;
-                break;
-            }
-        }
+        let snapshot = wait_markable(&app, &driver, client, media).await;
         let hash = snapshot["items"][0]["download"]["hash"].as_str().unwrap();
         let history = format!("/{mount}/api/v3/history?downloadId={hash}");
         let (code, v) = request(&base, "GET", &history, Value::Null).await;
@@ -87,6 +108,7 @@ async fn failed_history_requires_a_current_owned_receipt() {
 #[tokio::test]
 async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
     use hrrdarr::{api::MediaDomain, v3};
+    let _flow = FLOW_LOCK.lock().await;
     let app = usenet_app("v3-pending", UsenetFixture::Sab).await;
     let (base, _server) = serve(
         axum::Router::new()
@@ -214,6 +236,7 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
 #[tokio::test]
 async fn queue_grab_skips_only_configured_delay_and_reuses_receipt() {
     use hrrdarr::{api::MediaDomain, v3};
+    let _flow = FLOW_LOCK.lock().await;
     for veto in [false, true] {
         let app = usenet_app(
             if veto { "v3-grab-veto" } else { "v3-grab" },
@@ -377,4 +400,244 @@ async fn queue_grab_skips_only_configured_delay_and_reuses_receipt() {
             if veto { 0 } else { 2 }
         );
     }
+}
+
+#[tokio::test]
+async fn unfiltered_history_exposes_native_grabs_and_failures() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let _flow = FLOW_LOCK.lock().await;
+    let app = usenet_app("v3-history-feed", UsenetFixture::Sab).await;
+    let client = app.sab["id"].as_str().unwrap();
+    let (base, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)),
+    )
+    .await;
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    // Retain the receipts: disable automatic failure processing on both domains.
+    for media in ["tv", "movies"] {
+        let path = format!("/api/v1/download-processing/policies/{client}/{media}");
+        let (code, policy) = request(&app.base, "GET", &path, Value::Null).await;
+        assert_eq!(code, 200);
+        let (code, v) = request(&app.base, "PUT", &path, json!({"revision":policy["revision"],"provider_revision":app.sab["revision"],"enabled":false,"mode":"copy"})).await;
+        assert_eq!(code, 200, "{v}");
+        let (code, v) = enqueue(&app.base, target(&app.indexer, &app.sab, media)).await;
+        assert_eq!(code, 202, "{v}");
+    }
+    let driver = commands::start_driven_with_metadata(
+        app.db.clone(),
+        app.client.clone(),
+        app.metadata.clone(),
+    )
+    .await
+    .unwrap();
+    wait_observed(&app, &driver, 2).await;
+    for (media, mount, other) in [("tv", "sonarr", "radarr"), ("movies", "radarr", "sonarr")] {
+        let (code, v) = request(&app.base, "POST", "/api/v1/commands", json!({"name":"refresh_downloads","target":{"provider_id":client,"media_type":media},"provider_revision":app.sab["revision"],"priority":"high"})).await;
+        assert_eq!(code, 202, "{v}");
+        let snapshot = wait_markable(&app, &driver, client, media).await;
+        let hash = snapshot["items"][0]["download"]["hash"].as_str().unwrap();
+        let filtered_path = format!("/{mount}/api/v3/history?downloadId={hash}");
+        let (code, filtered) = request(&base, "GET", &filtered_path, Value::Null).await;
+        assert_eq!(code, 200, "{filtered}");
+        assert_eq!(filtered["totalRecords"], 1);
+        assert_eq!(filtered["records"][0]["eventType"], "grabbed");
+        let grab_id = filtered["records"][0]["id"].as_i64().unwrap();
+        assert_eq!(
+            http.post(format!("{base}/{mount}/api/v3/history/failed/{grab_id}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let (_, filtered) = request(&base, "GET", &filtered_path, Value::Null).await;
+        assert_eq!(filtered["totalRecords"], 2);
+        // The unfiltered feed exposes the same events under the same public IDs.
+        let (code, feed) = request(
+            &base,
+            "GET",
+            &format!("/{mount}/api/v3/history"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{feed}");
+        assert_eq!(feed["totalRecords"], 2);
+        let filtered_by_id: HashMap<i64, Value> = filtered["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["id"].as_i64().unwrap(), r.clone()))
+            .collect();
+        for record in feed["records"].as_array().unwrap() {
+            assert_eq!(record, &filtered_by_id[&record["id"].as_i64().unwrap()]);
+        }
+        assert!(
+            feed["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["eventType"] == "downloadFailed")
+        );
+        // Date, parent and episode selectors reach the receipt events too.
+        let (code, since) = request(
+            &base,
+            "GET",
+            &format!("/{mount}/api/v3/history/since?date=2000-01-01T00:00:00Z"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{since}");
+        assert_eq!(since.as_array().unwrap().len(), 2);
+        let (_, since_none) = request(
+            &base,
+            "GET",
+            &format!("/{mount}/api/v3/history/since?date=2999-01-01T00:00:00Z"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(since_none, json!([]));
+        let scoped = if media == "tv" {
+            format!("/{mount}/api/v3/history/series?seriesId=1")
+        } else {
+            format!("/{mount}/api/v3/history/movie?movieId=1")
+        };
+        let (code, scoped) = request(&base, "GET", &scoped, Value::Null).await;
+        assert_eq!(code, 200, "{scoped}");
+        assert_eq!(scoped.as_array().unwrap().len(), 2);
+        if media == "tv" {
+            let episode_id = feed["records"][0]["episodeId"].as_i64().unwrap();
+            let (code, by_episode) = request(
+                &base,
+                "GET",
+                &format!("/{mount}/api/v3/history?episodeId={episode_id}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(code, 200, "{by_episode}");
+            assert_eq!(by_episode["totalRecords"], 2);
+        }
+        // The sibling mount keeps its own receipts and never exposes these IDs,
+        // even for the coincident native media ID 1 on both applications.
+        let (code, sibling) = request(
+            &base,
+            "GET",
+            &format!("/{other}/api/v3/history"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{sibling}");
+        for record in sibling["records"].as_array().unwrap() {
+            assert!(!filtered_by_id.contains_key(&record["id"].as_i64().unwrap()));
+        }
+        let (code, foreign) = request(
+            &base,
+            "GET",
+            &format!("/{other}/api/v3/history?downloadId={hash}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(foreign["totalRecords"], 0);
+        // The native feed keeps its three-origin contract: receipts are V3-only.
+        let (code, native) = request(
+            &app.base,
+            "GET",
+            &format!("/api/v1/history?media_type={media}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{native}");
+        assert_eq!(native["total"], 0);
+        // One-based paging walks the merged feed without gaps or repeats.
+        let mut paged = Vec::new();
+        for page in 1..=2 {
+            let (code, p) = request(
+                &base,
+                "GET",
+                &format!("/{mount}/api/v3/history?page={page}&pageSize=1"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(code, 200, "{p}");
+            assert_eq!(p["totalRecords"], 2);
+            assert_eq!(p["records"].as_array().unwrap().len(), 1);
+            paged.push(p["records"][0]["id"].as_i64().unwrap());
+        }
+        paged.sort_unstable();
+        let mut expected: Vec<i64> = filtered_by_id.keys().copied().collect();
+        expected.sort_unstable();
+        assert_eq!(paged, expected);
+        let (_, beyond) = request(
+            &base,
+            "GET",
+            &format!("/{mount}/api/v3/history?page=3&pageSize=1"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(beyond["records"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn receipt_ownership_is_a_semijoin_with_multiple_claims() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let _flow = FLOW_LOCK.lock().await;
+    let app = usenet_app("v3-cardinality", UsenetFixture::Sab).await;
+    let (base, _server) =
+        serve(axum::Router::new().nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)))
+            .await;
+    let (code, command) = enqueue(&app.base, target(&app.indexer, &app.sab, "movies")).await;
+    assert_eq!(code, 202, "{command}");
+    let command_id = command["id"].as_str().unwrap();
+    let c = app.db.connect().await.unwrap();
+    let candidate = "00000000-0000-4000-8000-0000000000aa";
+    c.execute(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,
+           client_id,client_revision,fingerprint,title,private_payload,movie_id,status,
+           decision_reasons_json,not_before,created_at,updated_at)
+         SELECT ?1,id,media_type,indexer_id,indexer_revision,client_id,client_revision,
+           printf('%064x',99),'Multi.Hash.2001.1080p.WEB-DL',zeroblob(29),1,'pending',
+           '[]',unixepoch()+86400,unixepoch(),unixepoch()
+         FROM rss_commands WHERE id=?2",
+        libsql::params![candidate, command_id],
+    )
+    .await
+    .unwrap();
+    // A prepared candidate may carry several hashes; claim two of them, then observe.
+    c.execute_batch(&format!(
+        "UPDATE rss_candidates SET status='prepared',not_before=NULL,
+           submission_identity_json=json_object('version',1,
+             'target',json_object('media_type','movie','id',movie_id),
+             'hashes',json_array(printf('%040x',1),printf('%064x',2)),
+             'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
+         WHERE id='{candidate}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
+           SELECT client_id,printf('%040x',1),id FROM rss_candidates WHERE id='{candidate}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
+           SELECT client_id,printf('%064x',2),id FROM rss_candidates WHERE id='{candidate}';
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{candidate}';
+         UPDATE rss_candidates SET status='observed',observed_hash=printf('%040x',1)
+           WHERE id='{candidate}';"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM rss_hash_claims WHERE candidate_id='00000000-0000-4000-8000-0000000000aa'").await,
+        2
+    );
+    let (code, feed) = request(&base, "GET", "/radarr/api/v3/history", Value::Null).await;
+    assert_eq!(code, 200, "{feed}");
+    // Ownership is a semijoin: two claims for one candidate yield one receipt.
+    assert_eq!(
+        feed["totalRecords"], 1,
+        "two claims must not duplicate: {feed}"
+    );
+    assert_eq!(feed["records"][0]["eventType"], "grabbed");
+    assert_eq!(feed["records"][0]["downloadId"], format!("{:040x}", 1));
 }

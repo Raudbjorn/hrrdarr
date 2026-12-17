@@ -113,12 +113,31 @@ pub struct NativeDeletionEvent {
     pub recycle_path: Option<String>,
     pub deleted_at: String,
 }
+/// One retained native download receipt: an observed, hash-claimed grab pinned
+/// to the client revision, refresh command and failure policy that authorized it.
+/// `failed_at` is set only on the `native_failure` origin; the matching
+/// `native_grab` event keeps the original observation instant.
+#[derive(Serialize, ts_rs::TS)]
+pub struct NativeReceiptEvent {
+    pub receipt_id: Uuid,
+    pub client_id: Uuid,
+    pub client_revision: i64,
+    pub target: MediaTarget,
+    pub hash: String,
+    pub title: String,
+    pub command_id: Option<Uuid>,
+    pub policy_revision: Option<i64>,
+    pub observed_at: String,
+    pub failed_at: Option<String>,
+}
 #[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "origin", rename_all = "snake_case")]
 pub enum HistoryEvent {
     NativeImport(NativeHistoryEvent),
     SourceSnapshot(SourceHistoryEvent),
     NativeDeletion(NativeDeletionEvent),
+    NativeGrab(NativeReceiptEvent),
+    NativeFailure(NativeReceiptEvent),
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct SourceHistoryIdentity {
@@ -389,20 +408,123 @@ fn deletion_event(row: libsql::Row, reason: DeletionReason) -> Result<NativeDele
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     })
 }
+fn epoch(seconds: i64) -> Result<String> {
+    let time = DateTime::from_timestamp(seconds, 0).ok_or_else(storage)?;
+    if !(0..=9999).contains(&time.year()) {
+        return Err(storage());
+    }
+    Ok(time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+}
+fn receipt_event(row: libsql::Row, failed: bool) -> Result<NativeReceiptEvent> {
+    let receipt_id = Uuid::parse_str(&row.get::<String>(26)?).map_err(|_| storage())?;
+    let client_id = Uuid::parse_str(&row.get::<String>(27)?).map_err(|_| storage())?;
+    let client_revision = positive(row.get(28)?)?;
+    let target = match row.get::<String>(1)?.as_str() {
+        "episode" => MediaTarget::Episode(positive(row.get(2)?)?),
+        "movie" => MediaTarget::Movie(positive(row.get(3)?)?),
+        _ => return Err(storage()),
+    };
+    let command_id = row
+        .get::<Option<String>>(32)?
+        .map(|raw| Uuid::parse_str(&raw))
+        .transpose()
+        .map_err(|_| storage())?;
+    let policy_revision = row.get::<Option<i64>>(33)?.map(positive).transpose()?;
+    let failed_at = if failed {
+        Some(epoch(row.get::<Option<i64>>(34)?.ok_or_else(storage)?)?)
+    } else {
+        None
+    };
+    Ok(NativeReceiptEvent {
+        receipt_id,
+        client_id,
+        client_revision,
+        target,
+        hash: row.get(29)?,
+        title: row.get(30)?,
+        command_id,
+        policy_revision,
+        observed_at: epoch(row.get(31)?)?,
+        failed_at,
+    })
+}
 fn event(row: libsql::Row) -> Result<HistoryEvent> {
     match row.get::<i64>(11)? {
         0 => native_event(row).map(HistoryEvent::NativeImport),
         1 => source_event(row).map(HistoryEvent::SourceSnapshot),
         2 => deletion_event(row, DeletionReason::Manual).map(HistoryEvent::NativeDeletion),
         3 => deletion_event(row, DeletionReason::Upgrade).map(HistoryEvent::NativeDeletion),
+        4 => receipt_event(row, false).map(HistoryEvent::NativeGrab),
+        5 => receipt_event(row, true).map(HistoryEvent::NativeFailure),
         _ => Err(storage()),
     }
 }
+// Observed, hash-claimed receipts only: the same admission rule as the
+// download-filtered V3 history feed. One row per episode for TV packs.
+const RECEIPT_ROWS: &str = "
+ SELECT r.id AS candidate_id,e.episode_id,r.movie_id,
+        CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END AS media_type,
+        strftime('%Y-%m-%d %H:%M:%S',r.updated_at,'unixepoch') AS grabbed_at,
+        strftime('%Y-%m-%d %H:%M:%S',f.failed_at,'unixepoch') AS failed_at
+ FROM rss_candidates r
+ LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+ LEFT JOIN download_failures f ON f.candidate_id=r.id
+ WHERE r.status='observed' AND EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id)";
 // Bound compact identities before combining origins; fetching paths/metadata before LIMIT
 // made SQLite materialize and sort the entire historical payload in the measured union plan.
-pub(crate) fn page_sql(predicate: &str) -> String {
+pub(crate) fn page_sql(predicate: &str, receipts: bool) -> String {
     let source_predicate = predicate.replace("h.imported_at", "h.occurred_at");
     let deletion_predicate = predicate.replace("h.imported_at", "h.deleted_at");
+    let (
+        receipt_ctes,
+        extra,
+        receipt_union,
+        extra_order,
+        receipt_media,
+        receipt_episode,
+        receipt_movie,
+        receipt_columns,
+        receipt_joins,
+    ) = if receipts {
+        let grab_predicate = predicate.replace("h.imported_at", "h.grabbed_at");
+        let failure_predicate = predicate.replace("h.imported_at", "h.failed_at");
+        let failure_filter = if predicate.is_empty() {
+            "WHERE h.failed_at IS NOT NULL".to_string()
+        } else {
+            format!("{failure_predicate} AND h.failed_at IS NOT NULL")
+        };
+        (
+            format!(
+                ", receipt_rows AS ({RECEIPT_ROWS}), grab_keys AS (
+        SELECT h.candidate_id AS native_id,h.episode_id AS extra_id,h.grabbed_at AS event_at FROM receipt_rows h {grab_predicate}
+        ORDER BY h.grabbed_at DESC,h.candidate_id DESC,h.episode_id DESC LIMIT ?
+    ), failure_keys AS (
+        SELECT h.candidate_id AS native_id,h.episode_id AS extra_id,h.failed_at AS event_at FROM receipt_rows h {failure_filter}
+        ORDER BY h.failed_at DESC,h.candidate_id DESC,h.episode_id DESC LIMIT ?
+    )"
+            ),
+            ",NULL AS extra_id".to_string(),
+            " UNION ALL SELECT 4,native_id,event_at,NULL,NULL,NULL,extra_id FROM grab_keys UNION ALL SELECT 5,native_id,event_at,NULL,NULL,NULL,extra_id FROM failure_keys".to_string(),
+            ",extra_id DESC".to_string(),
+            ",CASE WHEN r.id IS NOT NULL THEN CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END END".to_string(),
+            ",s.extra_id".to_string(),
+            ",r.movie_id".to_string(),
+            ",r.id,r.client_id,r.client_revision,r.observed_hash,r.title,r.updated_at,rs.command_id,rp.revision,rf.failed_at".to_string(),
+            " LEFT JOIN rss_candidates r ON s.origin_rank IN (4,5) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.client_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id".to_string(),
+        )
+    } else {
+        (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+    };
     format!("WITH native_keys AS (
         SELECT h.operation_id AS native_id,h.imported_at AS event_at FROM import_history h {predicate}
         ORDER BY h.imported_at DESC,h.operation_id DESC LIMIT ?
@@ -415,32 +537,45 @@ pub(crate) fn page_sql(predicate: &str) -> String {
     ), source_keys AS (
         SELECT h.application,h.fingerprint,h.source_id,h.occurred_at AS event_at FROM snapshot_history_events h {source_predicate}
         ORDER BY h.occurred_at DESC,h.application ASC,h.fingerprint ASC,h.source_id DESC LIMIT ?
-    ), selected AS (
+    ){receipt_ctes}, selected AS (
         SELECT * FROM (
-            SELECT 0 AS origin_rank,native_id,event_at,NULL AS application,NULL AS fingerprint,NULL AS source_id FROM native_keys
+            SELECT 0 AS origin_rank,native_id,event_at,NULL AS application,NULL AS fingerprint,NULL AS source_id{extra} FROM native_keys
             UNION ALL
-            SELECT 1,NULL,event_at,application,fingerprint,source_id FROM source_keys
+            SELECT 1,NULL,event_at,application,fingerprint,source_id{extra} FROM source_keys
             UNION ALL
-            SELECT 2,native_id,event_at,NULL,NULL,NULL FROM deletion_keys
+            SELECT 2,native_id,event_at,NULL,NULL,NULL{extra} FROM deletion_keys
             UNION ALL
-            SELECT 3,native_id,event_at,NULL,NULL,NULL FROM recycle_keys
-        ) ORDER BY event_at DESC,origin_rank ASC,native_id DESC,application ASC,fingerprint ASC,source_id DESC LIMIT ? OFFSET ?
-    ) SELECT COALESCE(n.operation_id,d.id,u.id),COALESCE(n.media_type,e.media_type,d.media_type,u.media_type),COALESCE(n.episode_id,e.episode_id,d.episode_id,u.episode_id),COALESCE(n.movie_id,e.movie_id,d.movie_id,u.movie_id),
+            SELECT 3,native_id,event_at,NULL,NULL,NULL{extra} FROM recycle_keys{receipt_union}
+        ) ORDER BY event_at DESC,origin_rank ASC,native_id DESC{extra_order},application ASC,fingerprint ASC,source_id DESC LIMIT ? OFFSET ?
+    ) SELECT COALESCE(n.operation_id,d.id,u.id),COALESCE(n.media_type,e.media_type,d.media_type,u.media_type{receipt_media}),COALESCE(n.episode_id,e.episode_id,d.episode_id,u.episode_id{receipt_episode}),COALESCE(n.movie_id,e.movie_id,d.movie_id,u.movie_id{receipt_movie}),
         n.episode_file_id,n.movie_file_id,n.source,n.destination,n.size,n.sha256,s.event_at,s.origin_rank,
         e.application,e.fingerprint,e.source_id,e.event_type,e.source_event_type,e.source_title,e.download_id,e.quality_id,e.quality_revision_json,e.languages_json,
-        COALESCE(d.deletion_id,u.recycle_id),COALESCE(d.file_id,u.file_id),COALESCE(d.path,u.path),COALESCE(d.recycle_path,u.recycle_path)
+        COALESCE(d.deletion_id,u.recycle_id),COALESCE(d.file_id,u.file_id),COALESCE(d.path,u.path),COALESCE(d.recycle_path,u.recycle_path){receipt_columns}
     FROM selected s
     LEFT JOIN import_history n ON s.origin_rank=0 AND n.operation_id=s.native_id
     LEFT JOIN snapshot_history_events e ON s.origin_rank=1 AND e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
     LEFT JOIN file_deletion_history d ON s.origin_rank=2 AND d.id=s.native_id
-    LEFT JOIN upgrade_recycle_history u ON s.origin_rank=3 AND u.id=s.native_id
-    ORDER BY s.event_at DESC,s.origin_rank ASC,s.native_id DESC,s.application ASC,s.fingerprint ASC,s.source_id DESC")
+    LEFT JOIN upgrade_recycle_history u ON s.origin_rank=3 AND u.id=s.native_id{receipt_joins}
+    ORDER BY s.event_at DESC,s.origin_rank ASC,s.native_id DESC{extra_order},s.application ASC,s.fingerprint ASC,s.source_id DESC")
 }
-fn count_sql(predicate: &str) -> String {
+fn count_sql(predicate: &str, receipts: bool) -> String {
     let source_predicate = predicate.replace("h.imported_at", "h.occurred_at");
     let deletion_predicate = predicate.replace("h.imported_at", "h.deleted_at");
-    format!(
+    let base = format!(
         "SELECT (SELECT count(*) FROM import_history h {predicate}) + (SELECT count(*) FROM snapshot_history_events h {source_predicate}) + (SELECT count(*) FROM file_deletion_history h {deletion_predicate}) + (SELECT count(*) FROM upgrade_recycle_history h {deletion_predicate})"
+    );
+    if !receipts {
+        return base;
+    }
+    let grab_predicate = predicate.replace("h.imported_at", "h.grabbed_at");
+    let failure_predicate = predicate.replace("h.imported_at", "h.failed_at");
+    let failure_filter = if predicate.is_empty() {
+        "WHERE h.failed_at IS NOT NULL".to_string()
+    } else {
+        format!("{failure_predicate} AND h.failed_at IS NOT NULL")
+    };
+    format!(
+        "WITH receipt_rows AS ({RECEIPT_ROWS}) {base} + (SELECT count(*) FROM receipt_rows h {grab_predicate}) + (SELECT count(*) FROM receipt_rows h {failure_filter})"
     )
 }
 pub fn router(db: Arc<Database>) -> Router {
@@ -448,11 +583,13 @@ pub fn router(db: Arc<Database>) -> Router {
         .route("/api/v1/history", get(list))
         .with_state(db)
 }
-pub(crate) async fn read_page(
+/// V3 activity feeds additionally expose retained native grab and failure
+/// receipts. The native HTTP contract keeps the three provenance origins.
+pub(crate) async fn read_page_with_receipts(
     db: Arc<Database>,
     query: HistoryQuery,
 ) -> std::result::Result<ApiPage<HistoryEvent>, StatusCode> {
-    list(State(db), Ok(Query(query)))
+    read(db, query, true)
         .await
         .map(|page| page.0)
         .map_err(|error| error.0)
@@ -463,6 +600,14 @@ async fn list(
     query: std::result::Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<ApiPage<HistoryEvent>>> {
     let q = query.map_err(|_| bad())?.0;
+    read(db, q, false).await
+}
+
+async fn read(
+    db: Arc<Database>,
+    q: HistoryQuery,
+    receipts: bool,
+) -> Result<Json<ApiPage<HistoryEvent>>> {
     let (predicate, values) = filter(&q)?;
     tokio::time::timeout(Duration::from_secs(5), async {
         let c = db.connect().await?;
@@ -470,15 +615,18 @@ async fn list(
             .transaction_with_behavior(TransactionBehavior::ReadOnly)
             .await?;
         let result = async {
-            let count_values = values
+            let mut count_values = values
                 .iter()
                 .chain(values.iter())
                 .chain(values.iter())
                 .chain(values.iter())
                 .cloned()
                 .collect::<Vec<_>>();
+            if receipts {
+                count_values.extend(values.iter().chain(values.iter()).cloned());
+            }
             let total = tx
-                .query(&count_sql(&predicate), count_values)
+                .query(&count_sql(&predicate, receipts), count_values)
                 .await?
                 .next()
                 .await?
@@ -488,18 +636,18 @@ async fn list(
                 return Err(storage());
             }
             let candidate_limit = i64::from(q.offset) + i64::from(q.limit);
-            // Parameter order follows the CTEs: native, deletion, upgrade recycle, then source keys.
-            let mut page_values = values.clone();
-            page_values.push(Value::Integer(candidate_limit));
-            page_values.extend(values.clone());
-            page_values.push(Value::Integer(candidate_limit));
-            page_values.extend(values.clone());
-            page_values.push(Value::Integer(candidate_limit));
-            page_values.extend(values);
-            page_values.push(Value::Integer(candidate_limit));
+            // Parameter order follows the CTEs: native, deletion, upgrade recycle, source,
+            // then (when enabled) grab and failure keys.
+            let mut page_values = Vec::new();
+            for _ in 0..if receipts { 6 } else { 4 } {
+                page_values.extend(values.clone());
+                page_values.push(Value::Integer(candidate_limit));
+            }
             page_values.push(Value::Integer(i64::from(q.limit)));
             page_values.push(Value::Integer(i64::from(q.offset)));
-            let mut rows = tx.query(&page_sql(&predicate), page_values).await?;
+            let mut rows = tx
+                .query(&page_sql(&predicate, receipts), page_values)
+                .await?;
             let mut items = Vec::new();
             while let Some(row) = rows.next().await? {
                 items.push(event(row)?)

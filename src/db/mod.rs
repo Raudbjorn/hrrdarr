@@ -550,6 +550,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "tv_search_group_sources",
         include_str!("../../migrations/0142_tv_search_group_sources.sql"),
     ),
+    (
+        "rss_claim_candidate_index",
+        include_str!("../../migrations/0143_rss_claim_candidate_index.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
