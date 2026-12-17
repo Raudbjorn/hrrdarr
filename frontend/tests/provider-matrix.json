@@ -1,0 +1,13 @@
+[
+  {"name":"aria2","script":"aria2-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]},
+  {"name":"deluge","script":"deluge-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]},
+  {"name":"downloadstation","script":"downloadstation-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"flood","script":"flood-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"freebox","script":"freebox-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"nzbget","script":"nzbget-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]},
+  {"name":"rtorrent","script":"rtorrent-provider-browser.mjs","protocol":"xml-rpc","domains":["tv","movies"]},
+  {"name":"sabnzbd","script":"sabnzbd-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"tracker","script":"tracker-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"transmission","script":"transmission-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]},
+  {"name":"utorrent","script":"utorrent-provider-browser.mjs","protocol":"http","domains":["tv","movies"]}
+]

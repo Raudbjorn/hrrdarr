@@ -47,7 +47,7 @@ Expert in HTTP client patterns, XML/JSON parsing, Torznab/Newznab specifications
 - XML via `quick-xml` or `roxmltree`; JSON via `serde_json`
 - Rate limiting: token bucket per indexer
 - Error types: `AuthError`, `RateLimited`, `ParseError`, `NetworkError`
-- Release parsing is complex — consider `parse-torrent-name` crate or port Sonarr logic
+- Release parsing is complex — implement from the protocol, project contracts and observed behavior; do not port Sonarr or Radarr code
 
 ## Success Criteria
 

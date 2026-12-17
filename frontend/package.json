@@ -10,7 +10,10 @@
     "browser:install": "playwright install chromium",
     "browser:installed": "node tests/installed-session-browser.mjs",
     "browser:smoke": "node tests/ux-recovery-browser.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:unit": "node --test tests/*.test.mjs",
+    "test:harness": "node --test tests/playwright-loader.test.mjs tests/screenshots.test.mjs",
+    "test:e2e": "node tests/ux-recovery-browser.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.3.1",
