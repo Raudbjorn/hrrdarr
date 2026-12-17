@@ -178,6 +178,36 @@ async fn check(tv: bool) -> Result<(), Error> {
         read("history?eventType=6&eventType=8").await["totalRecords"],
         1
     );
+    assert_eq!(
+        read(&format!("history?eventType={renamed}&eventType={renamed}")).await["totalRecords"],
+        1
+    );
+    assert_eq!(
+        read(&format!("history?eventType={renamed},{renamed}")).await["totalRecords"],
+        1
+    );
+    let invalid_event_type_paths = if tv {
+        vec![
+            format!(
+                "history/since?date=2026-10-09T00:00:00Z&eventType={renamed}&eventType={renamed}"
+            ),
+            format!("history/series?seriesId=2&eventType={renamed},{renamed}"),
+        ]
+    } else {
+        vec![
+            format!(
+                "history/since?date=2026-10-09T00:00:00Z&eventType={renamed}&eventType={renamed}"
+            ),
+            format!("history/movie?movieId=1&eventType={renamed}&eventType={renamed}"),
+        ]
+    };
+    for path in invalid_event_type_paths {
+        assert_eq!(
+            client.get(format!("{api}/{path}")).send().await?.status(),
+            400,
+            "{path}"
+        );
+    }
     for absent in [1, 3, 4, 5] {
         assert_eq!(
             read(&format!("history?eventType={absent}")).await["totalRecords"],
