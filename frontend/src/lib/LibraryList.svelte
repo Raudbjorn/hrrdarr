@@ -4,7 +4,7 @@
   import {formatBytes} from './backup-view';
   import LibraryBulkEditor from './LibraryBulkEditor.svelte';
   import SelectedSeasons from './SelectedSeasons.svelte';
-  import LibraryFilters from './LibraryFilters.svelte';
+  import LibraryFilters from '../features/library/LibraryFilters.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 

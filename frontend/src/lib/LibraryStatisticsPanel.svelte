@@ -1,5 +1,5 @@
 <script lang="ts">
-  import LibraryFilters from './LibraryFilters.svelte';
+  import LibraryFilters from '../features/library/LibraryFilters.svelte';
   import { libraryTotals, type Result } from './api';
   import type { LibraryTotals, LibrarySavedFilter, MediaDomain } from './api.generated';
   import { formatBytes } from './backup-view';

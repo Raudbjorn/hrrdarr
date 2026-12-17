@@ -261,7 +261,10 @@ are impossible.
 - `migrations/` ordered SQL migrations
 - `frontend/` Svelte UI and its tests
 - `tests/` integration tests; `docs/` per-feature contracts and gate reports
-- `AGENTS.md` development guide; `.claude/` and `.codex/` specialist agent definitions
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) bounded-context map and request lifecycles
+- [`docs/README.md`](docs/README.md) documentation taxonomy and migration policy
+- `AGENTS.md` development guide; generated `.claude/` and `.codex/` specialist agent outputs
+- `tools/agent-specs/` canonical agent definitions and deterministic sync check
 
 ## Branches
 
