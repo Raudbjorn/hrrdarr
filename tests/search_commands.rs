@@ -117,7 +117,11 @@ async fn remote(
         let tv = q.get("cat").is_some_and(|v| v.contains("5030"));
         let better = offset > 0;
         let identity = if tv {
-            "Harbor.S01E01"
+            if s.mode.load(Ordering::SeqCst) == 12 {
+                "Harbor.S01E01E02"
+            } else {
+                "Harbor.S01E01"
+            }
         } else if s.mode.load(Ordering::SeqCst) == 2 {
             "Harbor.2021"
         } else {
@@ -689,6 +693,103 @@ async fn automatic_and_interactive_search_preserve_context_targets_and_replay() 
         server.stop().await;
         remote_server.stop().await;
     }
+}
+
+// A pack covering the requested episode is one durable submission whose links are exactly
+// the episodes it resolves. A sibling command for another member cannot submit it again.
+#[tokio::test]
+async fn pack_release_links_its_episodes_and_is_submitted_once() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-search-pack-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    // Episode 3 shares the season but is not part of the pack's numbering.
+    db.connect().await.unwrap().execute_batch("INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)VALUES(2,1,1,2,'Second',45,'2099-01-01 00:00:00'),(3,1,1,3,'Third',45,'2099-01-01 00:00:00')").await.unwrap();
+    let remote_state = Arc::new(Remote::default());
+    remote_state.mode.store(12, Ordering::SeqCst);
+    let (remote_base, remote_server) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(remote_state.clone()),
+    )
+    .await;
+    let (base, server, client) = app(db.clone()).await;
+    let (indexer, download) = providers(&base, &remote_base).await;
+    let runtime = commands::start(db.clone(), client).await.unwrap();
+    let (code, first) = request(
+        &base,
+        "POST",
+        "/api/v1/search/commands",
+        input(&indexer, &download, true, "interactive"),
+    )
+    .await;
+    assert_eq!(code, 202, "{first}");
+    let done = settled(&base, &first["id"]).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let results = offers(&base, &first["id"]).await;
+    assert_eq!(results.len(), 2, "{results:?}");
+    let pack = results
+        .iter()
+        .find(|r| r["metadata"]["title"].as_str().unwrap().contains("720p"))
+        .unwrap();
+    assert_eq!(pack["decision"]["disposition"], "accept", "{pack}");
+    assert_eq!(
+        pack["decision"]["target"]["episode_ids"],
+        json!([1, 2]),
+        "{pack}"
+    );
+    let (code, receipt) = request(
+        &base,
+        "POST",
+        &format!(
+            "/api/v1/search/results/{}/grab",
+            pack["id"].as_str().unwrap()
+        ),
+        json!({}),
+    )
+    .await;
+    assert!((200..300).contains(&code), "{receipt}");
+    let observed_receipt = observed(&base, receipt["id"].as_str().unwrap()).await;
+    assert_eq!(
+        observed_receipt["target"]["episode_ids"],
+        json!([1, 2]),
+        "{observed_receipt}"
+    );
+    assert_eq!(
+        remote_state.adds.lock().unwrap().as_slice(),
+        [hash(true, false)]
+    );
+
+    // The other member's own command sees the same pack; its receipt must not submit again.
+    let mut second = input(&indexer, &download, true, "interactive");
+    second["target"]["id"] = json!(2);
+    let (code, other) = request(&base, "POST", "/api/v1/search/commands", second).await;
+    assert_eq!(code, 202, "{other}");
+    let done = settled(&base, &other["id"]).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let results = offers(&base, &other["id"]).await;
+    let pack = results
+        .iter()
+        .find(|r| r["metadata"]["title"].as_str().unwrap().contains("720p"))
+        .unwrap();
+    let (code, duplicate) = request(
+        &base,
+        "POST",
+        &format!(
+            "/api/v1/search/results/{}/grab",
+            pack["id"].as_str().unwrap()
+        ),
+        json!({}),
+    )
+    .await;
+    assert!((200..300).contains(&code), "{duplicate}");
+    let rejected = candidate_status(&base, duplicate["id"].as_str().unwrap(), "rejected").await;
+    assert_eq!(rejected["error_code"], "target_conflict", "{rejected}");
+    assert_eq!(remote_state.adds.lock().unwrap().len(), 1);
+    runtime.shutdown().await;
+    server.stop().await;
+    remote_server.stop().await;
 }
 
 #[tokio::test]

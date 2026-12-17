@@ -145,6 +145,86 @@ async fn tv_route_reports_no_match_and_parse_failure_without_erroring() {
 }
 
 #[tokio::test]
+async fn tv_route_resolves_daily_absolute_and_scene_overrides_over_real_http() {
+    let sandbox = Sandbox::new();
+    let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/harbor');
+         INSERT INTO seasons(series_id,number) VALUES(1,1);
+         INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES
+            (1,1,1,1,'One',45),(2,1,1,2,'Two',45);
+         UPDATE episodes SET air_date='2026-09-24' WHERE id=1;
+         UPDATE episodes SET absolute_episode_number=51,scene_absolute_episode_number=99,
+            scene_season_number=6,scene_episode_number=7,unverified_scene_numbering=0 WHERE id=2;
+         INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering)
+            VALUES('tv',1,'anime',1);",
+    )
+    .await
+    .unwrap();
+    let (addr, server) = serve(db).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    // Every coordinate kind the decision engine resolves must show its library episode here.
+    for (title, id, season, number) in [
+        ("Harbor.2026.09.24.720p.HDTV", 1, 1, 1),
+        ("Harbor - 099 1080p WEB-DL", 2, 1, 2),
+        ("Harbor.S06E07.1080p.WEB-DL", 2, 1, 2),
+    ] {
+        let (status, body) = get(&client, addr, "/api/v1/tv/parse", title).await;
+        assert_eq!(status, 200, "{title}: {body}");
+        assert_eq!(body["series"]["id"], 1, "{title}: {body}");
+        assert_eq!(
+            body["episodes"].as_array().unwrap().len(),
+            1,
+            "{title}: {body}"
+        );
+        assert_eq!(body["episodes"][0]["id"], id, "{title}: {body}");
+        assert_eq!(body["episodes"][0]["season"], season, "{title}: {body}");
+        assert_eq!(body["episodes"][0]["number"], number, "{title}: {body}");
+    }
+    // Scene coordinates replace the ordinary ones; a pack keeps every scene member.
+    let (status, body) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor.S01E01.1080p.WEB-DL",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["episodes"].as_array().unwrap().len(), 0, "{body}");
+    let (status, body) = get(&client, addr, "/api/v1/tv/parse", "Harbor.S06.1080p.WEB-DL").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["episodes"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["episodes"][0]["id"], 2, "{body}");
+    // An unverified override resolves nothing, here or in a grab decision.
+    c.execute(
+        "UPDATE episodes SET unverified_scene_numbering=1 WHERE id=2",
+        (),
+    )
+    .await
+    .unwrap();
+    for title in [
+        "Harbor - 099 1080p WEB-DL",
+        "Harbor.S06E07.1080p.WEB-DL",
+        "Harbor.S06.1080p.WEB-DL",
+    ] {
+        let (status, body) = get(&client, addr, "/api/v1/tv/parse", title).await;
+        assert_eq!(status, 200, "{title}: {body}");
+        assert_eq!(
+            body["episodes"].as_array().unwrap().len(),
+            0,
+            "{title}: {body}"
+        );
+    }
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
 async fn movie_route_disambiguates_by_year_over_real_http() {
     let sandbox = Sandbox::new();
     let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());

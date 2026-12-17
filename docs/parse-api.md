@@ -64,20 +64,29 @@ disambiguate with (the parser never produces a TV `year`), so an ambiguous TV ti
 has no fallback here at all; flagged to the lead as a real gap if duplicate series titles
 turn out to matter in practice.
 
-When a series match is found and `parsed.numbering` is `Episodes{season,episodes}` or
-`Season{season}`, matching episode rows are resolved by `series_id`/`season`/`number`
-(bounded scan, `LIMIT 1001` per series/season). `Episodes` numbering returns only the
-requested episode numbers that actually exist; `Season` numbering returns every episode in
-that season. **`Daily` and `Absolute` numbering are never resolved to episodes here
-(`episodes: []`), by explicit brief scope, not because the schema lacks the columns** —
-`search::decision::evaluate` already does resolve both of these for real grab decisions,
-joining on `episodes.air_date` (`Daily`) and `episodes.absolute_episode_number` (`Absolute`),
-gated on `library_settings.series_type`. This endpoint intentionally does not replicate
-that gating/join here; it is a scope limit worth revisiting, not a technical constraint.
-This endpoint also always reads `episodes.season`/`episodes.number` directly and never
-consults `library_settings.use_scene_numbering`/the `scene_*` columns
-`search::decision::evaluate` switches to when scene numbering is active — another
-documented simplification versus the real decision engine.
+When a series match is found, every numbering kind is resolved through the helpers the
+real pipeline already shares (`src/search/downloaded.rs`), so this diagnostic cannot
+disagree with a grab decision about which episodes a title covers:
+
+- `Episodes{season,episodes}`/`Season{season}`: matching episode rows are resolved by
+  `series_id`/`season`/`number` (bounded scan, `LIMIT 1001` per series/season).
+  `Episodes` numbering returns only the requested episode numbers that actually exist;
+  `Season` numbering returns every episode in that season. When the series has
+  `library_settings.use_scene_numbering=1`, the `scene_season_number`/`scene_episode_number`
+  columns replace the ordinary ones, as `search::decision::evaluate` does: a title using
+  ordinary coordinates of a scene-numbered series resolves nothing.
+- `Daily{date}`: resolved by `downloaded::daily_candidates` (air date, specials excluded
+  first) for a series whose `series_type` is not `standard`; a standard or unconfigured
+  series resolves nothing, exactly as a grab decision does.
+- `Absolute{episode}`: resolved by `downloaded::absolute_candidates` (a unique
+  `scene_absolute_episode_number` match first while scene numbering is active, otherwise the
+  plain `absolute_episode_number` column).
+
+Nothing is guessed. A coordinate that resolves to no episode, or only through an
+`unverified_scene_numbering=1` override, returns `episodes: []`. More than one episode
+sharing a resolved coordinate is returned in full rather than picking one; the decision
+engine refuses such a release (`no_library_match`/`ambiguous_*`), this endpoint only shows
+the candidates.
 
 **Movies** (`movies`/`movie_metadata`, joined `d.title,d.year` the same way
 `src/naming/destination.rs`'s destination resolver does): every `movies`/`movie_metadata`
@@ -127,8 +136,10 @@ the route layer beyond whatever the HTTP server already bounds a request URI to.
 
 `src/parse.rs` carries in-module `#[tokio::test]`s directly against the handlers (both
 domains: success-with-match including episode resolution, success-with-no-match, ambiguous
-duplicate-title series/movie resolving to no match, `Daily`/`Absolute` numbering never
-resolving episodes, parse-failure returns title-only, empty-title 400, missing-title-param
+duplicate-title series/movie resolving to no match, `Daily`/`Absolute`/scene coordinates
+resolving only through the shared decision resolvers (standard series, missing facts and
+unverified overrides resolving nothing), parse-failure returns title-only, empty-title 400,
+missing-title-param
 400, movie year disambiguation across three cases — resolved-by-year, wrong-year-stays-null,
 same-title-same-year-stays-ambiguous — and an oversized/control-character hostile title
 parsing cleanly to `parsed: null`). `tests/parse_api.rs` exercises the same core scenarios
@@ -150,8 +161,10 @@ title) over a real `axum::serve` listener via `reqwest`, the same pattern
   already-unique title match, both unlike `search::decision`/`search::downloaded`; a movie
   could be reported as matched here even though the real decision engine would reject it on
   year, or vice versa.
-- `Daily`/`Absolute` TV numbering never resolves to episode rows, unlike the real decision
-  engine; `use_scene_numbering` is never consulted (always reads plain `season`/`number`).
+- TV episode resolution mirrors the decision engine's coordinate choice (ordinary, scene,
+  daily, absolute) but not its whole-release policy: it does not apply monitoring, quality,
+  release-type or completeness vetoes, so a resolved episode set here is not a grab
+  decision. A multi-episode or season-pack release shows every resolved member.
 - Bounded scans (`LIMIT 10001` for series/movies, `LIMIT 1001` for one series/season's
   episodes) return `library_match_limit` past their cap rather than silently truncating;
   this has no test because it requires seeding thousands of rows and is not expected to
