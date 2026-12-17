@@ -9,13 +9,11 @@ CREATE TABLE administrator (
      OR (setup_digest IS NULL AND username IS NOT NULL AND length(CAST(username AS BLOB)) BETWEEN 1 AND 64
          AND password_hash IS NOT NULL AND password_hash LIKE '$argon2id$%'))
 );
-
 CREATE TABLE administrator_reset (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1) REFERENCES administrator(singleton) ON DELETE CASCADE,
     digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
     expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at>0)
 );
-
 CREATE TABLE application_credentials (
  application TEXT PRIMARY KEY CHECK(application IN ('native','sonarr','radarr')),
  revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(revision)='integer' AND revision BETWEEN 0 AND 9007199254740991),
@@ -23,7 +21,6 @@ CREATE TABLE application_credentials (
    revision>0 AND typeof(key_digest)='text' AND length(key_digest)=64
    AND length(CAST(key_digest AS BLOB))=64 AND key_digest NOT GLOB '*[^0-9a-f]*'))
 ) WITHOUT ROWID;
-
 CREATE TABLE autotagging_rule_tags (
  rule_id INTEGER NOT NULL,
  media_type TEXT NOT NULL,
@@ -32,7 +29,6 @@ CREATE TABLE autotagging_rule_tags (
  FOREIGN KEY(rule_id,media_type) REFERENCES autotagging_rules(id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE RESTRICT
 );
-
 CREATE TABLE autotagging_rules (
  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -41,7 +37,6 @@ CREATE TABLE autotagging_rules (
  UNIQUE(media_type,name),
  UNIQUE(id,media_type)
 );
-
 CREATE TABLE autotagging_specifications (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  rule_id INTEGER NOT NULL REFERENCES autotagging_rules(id) ON DELETE CASCADE,
@@ -53,7 +48,6 @@ CREATE TABLE autotagging_specifications (
  condition_json TEXT NOT NULL CHECK(typeof(condition_json)='text' AND json_valid(condition_json) AND json_type(condition_json)='object' AND json_type(condition_json,'$.implementation')='text' AND length(CAST(condition_json AS BLOB))<=16384),
  UNIQUE(rule_id,position)
 );
-
 CREATE TABLE backup_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='backup'),
@@ -76,7 +70,6 @@ CREATE TABLE backup_commands (
  CHECK((status='succeeded')=(backup_id IS NOT NULL AND backup_name IS NOT NULL AND size_bytes IS NOT NULL)),
  CHECK(status='succeeded' OR pruned=0)
 );
-
 CREATE TABLE backup_settings (
  id INTEGER PRIMARY KEY NOT NULL CHECK(id=1),
  -- NULL means the default folder `Backups` beside the local database file.
@@ -86,13 +79,11 @@ CREATE TABLE backup_settings (
  next_backup_at INTEGER CHECK(next_backup_at IS NULL OR (typeof(next_backup_at)='integer' AND next_backup_at BETWEEN 0 AND 9007199254740991)),
  revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991)
 );
-
 CREATE TABLE blackhole_roots (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  watch_folder TEXT NOT NULL CHECK(substr(watch_folder,1,1)='/' AND length(watch_folder) BETWEEN 2 AND 2048),
  save_magnet_files INTEGER NOT NULL CHECK(save_magnet_files IN (0,1))
 );
-
 CREATE TABLE blocklist_clear_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='clear_blocklist'),
@@ -113,7 +104,6 @@ CREATE TABLE blocklist_clear_commands (
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL)),
  CHECK(status='succeeded' OR records_removed=0)
 );
-
 CREATE TABLE blocklist_entries (
  application TEXT NOT NULL,
  fingerprint TEXT NOT NULL,
@@ -135,7 +125,6 @@ CREATE TABLE blocklist_entries (
  FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id),
  CHECK((application='sonarr' AND media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL) OR (application='radarr' AND media_type='movies' AND series_id IS NULL AND movie_id IS NOT NULL))
 );
-
 CREATE TABLE blocklist_episodes (
  application TEXT NOT NULL,
  fingerprint TEXT NOT NULL,
@@ -146,7 +135,6 @@ CREATE TABLE blocklist_episodes (
  FOREIGN KEY(application,fingerprint,source_id,series_id) REFERENCES blocklist_entries(application,fingerprint,source_id,series_id) ON DELETE CASCADE,
  FOREIGN KEY(episode_id,series_id) REFERENCES episodes(id,series_id) ON DELETE RESTRICT
 );
-
 CREATE TABLE collection_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
  name TEXT NOT NULL CHECK(name='refresh_collections'),
@@ -166,12 +154,10 @@ CREATE TABLE collection_refresh_commands (
  searches_pending INTEGER NOT NULL DEFAULT 0 CHECK(searches_pending>=0)
 , unavailable INTEGER NOT NULL DEFAULT 0
  CHECK(typeof(unavailable)='integer' AND unavailable BETWEEN 0 AND collections_failed));
-
 CREATE TABLE collection_search_commands (
  command_id TEXT PRIMARY KEY REFERENCES search_commands(id) ON DELETE CASCADE,
  movie_id INTEGER REFERENCES collection_search_requests(movie_id) ON DELETE SET NULL
 );
-
 CREATE TABLE collection_search_requests (
  movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
  collection_id INTEGER REFERENCES movie_collections(id) ON DELETE SET NULL,
@@ -191,7 +177,6 @@ CREATE TABLE collection_search_requests (
   OR (status='admitted' AND settled_at IS NOT NULL AND error_code IS NULL AND skip_reason IS NULL)
   OR (status='skipped' AND settled_at IS NOT NULL AND error_code IS NULL AND skip_reason IS NOT NULL))
 );
-
 CREATE TABLE commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL DEFAULT 'refresh_downloads' CHECK(name='refresh_downloads'),
@@ -214,7 +199,6 @@ CREATE TABLE commands (
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL)),
  CHECK(status='succeeded' OR items_observed=0)
 );
-
 CREATE TABLE completed_download_handling_settings (
  media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
  enabled INTEGER NOT NULL CHECK(typeof(enabled)='integer' AND enabled IN (0,1)),
@@ -223,7 +207,6 @@ CREATE TABLE completed_download_handling_settings (
  locally_edited INTEGER NOT NULL CHECK(locally_edited IN (0,1)),
  reconciliation_pending INTEGER NOT NULL CHECK(reconciliation_pending IN (0,1))
 );
-
 CREATE TABLE custom_filters (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN 1 AND 2147483647),
     media_type TEXT NOT NULL CHECK (media_type IN ('tv', 'movies')),
@@ -232,7 +215,6 @@ CREATE TABLE custom_filters (
     criteria TEXT NOT NULL CHECK (length(CAST(criteria AS BLOB)) <= 16384 AND json_valid(criteria) AND json_type(criteria) = 'array' AND json_array_length(criteria) BETWEEN 1 AND 64),
     UNIQUE (media_type, view_type, label)
 );
-
 CREATE TABLE custom_formats (
  id INTEGER PRIMARY KEY,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -243,13 +225,11 @@ CREATE TABLE custom_formats (
  UNIQUE(id,media_type),
  UNIQUE(media_type,name)
 );
-
 CREATE TABLE delay_profile_domains (
  media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
  revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  locally_edited INTEGER NOT NULL DEFAULT 0 CHECK(locally_edited IN (0,1))
 );
-
 CREATE TABLE delay_profile_tags (
  profile_id INTEGER NOT NULL,
  media_type TEXT NOT NULL,
@@ -258,7 +238,6 @@ CREATE TABLE delay_profile_tags (
  FOREIGN KEY(profile_id,media_type)REFERENCES delay_profiles(id,media_type)ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type)REFERENCES tags(id,media_type)
 );
-
 CREATE TABLE delay_profiles (
  id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL REFERENCES delay_profile_domains(media_type),
@@ -277,7 +256,6 @@ CREATE TABLE delay_profiles (
  CHECK((is_global=1 AND position=0 AND torrent_delay_minutes IS NULL AND usenet_delay_minutes IS NULL) OR (is_global=0 AND position>0 AND torrent_delay_minutes IS NOT NULL AND usenet_delay_minutes IS NOT NULL AND semantics='profile')),
  CHECK((semantics='legacy_age_only' AND is_global=1 AND enable_torrent IS NULL AND enable_usenet IS NULL AND preferred_protocol IS NULL AND bypass_if_highest_quality IS NULL AND bypass_if_above_custom_format_score IS NULL AND minimum_custom_format_score IS NULL) OR (semantics='profile' AND enable_torrent IS NOT NULL AND enable_usenet IS NOT NULL AND (enable_torrent=1 OR enable_usenet=1) AND preferred_protocol IS NOT NULL AND bypass_if_highest_quality IS NOT NULL AND bypass_if_above_custom_format_score IS NOT NULL AND minimum_custom_format_score IS NOT NULL))
 );
-
 CREATE TABLE download_client_status (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -291,7 +269,6 @@ CREATE TABLE download_client_status (
  CHECK((initial_failure_at IS NULL AND last_failure_at IS NULL AND escalation_level=0) OR (initial_failure_at IS NOT NULL AND last_failure_at IS NOT NULL AND last_failure_at>=initial_failure_at)),
  CHECK(disabled_until IS NULL OR (escalation_level>0 AND initial_failure_at IS NOT NULL))
 );
-
 CREATE TABLE download_client_tags (
  provider_id TEXT NOT NULL,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -300,7 +277,6 @@ CREATE TABLE download_client_tags (
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE RESTRICT
 );
-
 CREATE TABLE download_failure_policies (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -310,7 +286,6 @@ CREATE TABLE download_failure_policies (
  retry INTEGER NOT NULL CHECK(retry IN (0,1)),
  PRIMARY KEY(provider_id,media_type)
 ) STRICT;
-
 CREATE TABLE download_failures (
  candidate_id TEXT PRIMARY KEY REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  failed_at INTEGER NOT NULL CHECK(failed_at BETWEEN 0 AND 9007199254740991),
@@ -327,7 +302,6 @@ CREATE TABLE download_failures (
  CHECK(recovery_action IS NOT 'retry' OR replacement='admitted'),
  CHECK(command_id IS NULL OR replacement='admitted')
 ) STRICT;
-
 CREATE TABLE download_processing (
  candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  policy_revision INTEGER NOT NULL CHECK(typeof(policy_revision)='integer' AND policy_revision BETWEEN 1 AND 9007199254740991),
@@ -348,7 +322,6 @@ CREATE TABLE download_processing (
  CHECK(status!='imported' OR error_code IS NULL),
  CHECK(status!='blocked' OR error_code IS NOT NULL)
 );
-
 CREATE TABLE download_processing_policies (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -358,7 +331,6 @@ CREATE TABLE download_processing_policies (
  mode TEXT NOT NULL CHECK(mode IN ('copy','hardlink')), enabled_override INTEGER CHECK(enabled_override IS NULL OR (typeof(enabled_override)='integer' AND enabled_override IN (0,1))),
  PRIMARY KEY(provider_id,media_type)
 );
-
 CREATE TABLE download_refresh_schedules (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -372,7 +344,6 @@ CREATE TABLE download_refresh_schedules (
  PRIMARY KEY(provider_id,media_type),
  CHECK(enabled=0 OR error_code IS NULL OR error_code IN ('command_history_full','command_conflict'))
 );
-
 CREATE TABLE download_refresh_snapshots (
  provider_id TEXT NOT NULL,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -383,7 +354,6 @@ CREATE TABLE download_refresh_snapshots (
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
-
 CREATE TABLE downloaded_scan_child_episodes (
  child_id TEXT NOT NULL REFERENCES downloaded_scan_children(id) ON DELETE RESTRICT,
  command_id TEXT NOT NULL REFERENCES downloaded_scan_commands(id) ON DELETE RESTRICT,
@@ -393,7 +363,6 @@ CREATE TABLE downloaded_scan_child_episodes (
  PRIMARY KEY(child_id,episode_id),
  UNIQUE(command_id,episode_id)
 );
-
 CREATE TABLE downloaded_scan_children (
  id TEXT NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*') PRIMARY KEY,
  command_id TEXT NOT NULL REFERENCES downloaded_scan_commands(id) ON DELETE RESTRICT,
@@ -433,7 +402,6 @@ CREATE TABLE downloaded_scan_children (
  CHECK(disposition NOT IN ('importing','imported') OR operation_id IS NOT NULL),
  CHECK(resume_requested=0 OR operation_id IS NOT NULL)
 );
-
 CREATE TABLE downloaded_scan_commands (
  id TEXT NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*') PRIMARY KEY,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -489,7 +457,6 @@ CREATE TABLE downloaded_scan_commands (
  CHECK(cleanup_state!='retained' OR coalesce(json_extract(cleanup_json,'$.reason') IN ('unimported_media','unknown_leftovers','archive_leftovers','identity_changed','path_denied','path_invalid','cleanup_io','cancelled'),0)),
  CHECK(cleanup_resume_requested=0 OR cleanup_state='pending')
 );
-
 CREATE TABLE downloaded_scan_coverage (
  command_id TEXT NOT NULL REFERENCES downloaded_scan_commands(id) ON DELETE RESTRICT,
  episode_id INTEGER REFERENCES episodes(id) ON DELETE RESTRICT,
@@ -499,7 +466,6 @@ CREATE TABLE downloaded_scan_coverage (
  CHECK((episode_id IS NULL)!=(movie_id IS NULL)),
  CHECK((credited_operation_id IS NULL)=(credited_file_id IS NULL))
 );
-
 CREATE TABLE downloaded_scan_media_observations (
  child_id TEXT NOT NULL PRIMARY KEY REFERENCES downloaded_scan_children(id) ON DELETE RESTRICT,
  command_id TEXT NOT NULL REFERENCES downloaded_scan_commands(id) ON DELETE RESTRICT,
@@ -507,14 +473,12 @@ CREATE TABLE downloaded_scan_media_observations (
  sha256 TEXT NOT NULL CHECK(typeof(sha256)='text' AND length(CAST(sha256 AS BLOB))=64 AND instr(sha256,char(0))=0 AND sha256 NOT GLOB '*[^0-9a-f]*'),
  observation_bytes INTEGER GENERATED ALWAYS AS (length(CAST(media_info_json AS BLOB))+64+128) STORED
 );
-
 CREATE TABLE episode_files (
     id INTEGER PRIMARY KEY,
     series_id INTEGER NOT NULL REFERENCES series(id),
     path TEXT NOT NULL UNIQUE CHECK (length(trim(path)) > 0),
     UNIQUE (id, series_id)
 );
-
 CREATE TABLE episodes (
     id INTEGER PRIMARY KEY,
     series_id INTEGER NOT NULL,
@@ -527,7 +491,6 @@ CREATE TABLE episodes (
     FOREIGN KEY (series_id, season) REFERENCES seasons(series_id, number),
     FOREIGN KEY (episode_file_id, series_id) REFERENCES episode_files(id, series_id)
 );
-
 CREATE TABLE file_deletion_history (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  deletion_id TEXT NOT NULL REFERENCES file_deletions(id) ON DELETE RESTRICT,
@@ -541,7 +504,6 @@ CREATE TABLE file_deletion_history (
  deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CHECK((media_type='episode' AND episode_id IS NOT NULL AND movie_id IS NULL) OR (media_type='movie' AND movie_id IS NOT NULL AND episode_id IS NULL))
 );
-
 CREATE TABLE file_deletions (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  batch_id TEXT NOT NULL CHECK(typeof(batch_id)='text' AND length(batch_id)=36 AND substr(batch_id,9,1)='-' AND substr(batch_id,14,1)='-' AND substr(batch_id,19,1)='-' AND substr(batch_id,24,1)='-' AND length(replace(batch_id,'-',''))=32 AND replace(batch_id,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -576,7 +538,6 @@ CREATE TABLE file_deletions (
  CHECK(phase!='complete' OR transfer IS NOT NULL),
  CHECK(transfer IS NULL OR (mode='recycle' AND transfer IN ('rename','link','copy')) OR (mode='permanent' AND transfer='unlink') OR (mode='absent' AND transfer='none'))
 );
-
 CREATE TABLE file_metadata (
     id INTEGER PRIMARY KEY,
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
@@ -597,14 +558,12 @@ CREATE TABLE file_metadata (
            (media_type='movies' AND movie_file_id IS NOT NULL AND episode_file_id IS NULL AND season_number IS NULL AND release_type IS NULL)),
     FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id)
 );
-
 CREATE TABLE freebox_settings (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  directory TEXT CHECK(directory IS NULL OR (typeof(directory)='text' AND length(CAST(directory AS BLOB)) BETWEEN 2 AND 1024
  AND instr(directory,char(0))=0 AND substr(directory,1,1)='/' AND substr(directory,-1)!='/' AND instr(directory,'//')=0
  AND instr(directory||'/','/../')=0 AND instr(directory||'/','/./')=0 AND instr(directory,char(92))=0))
 ) WITHOUT ROWID;
-
 CREATE TABLE health_checks (
  scope TEXT NOT NULL CHECK(scope IN ('tv','movies','system')),
  check_key TEXT NOT NULL CHECK(length(CAST(check_key AS BLOB)) BETWEEN 1 AND 64 AND check_key NOT GLOB '*[^a-z0-9_]*' AND substr(check_key,1,1) GLOB '[a-z]'),
@@ -628,7 +587,6 @@ CREATE TABLE health_checks (
  CHECK((severity IS NULL AND observed_generation IS NULL AND observed_epoch IS NULL AND checked_at IS NULL) OR (severity IS NOT NULL AND observed_generation IS NOT NULL AND observed_epoch IS NOT NULL AND checked_at IS NOT NULL)),
  CHECK(((severity IS NULL OR severity=0) AND reason IS NULL AND message IS NULL AND wiki_url IS NULL) OR (severity IS NOT NULL AND severity>0 AND reason IS NOT NULL AND message IS NOT NULL AND wiki_url IS NOT NULL))
 );
-
 CREATE TABLE health_command_checks (
  command_id TEXT NOT NULL REFERENCES health_commands(id) ON DELETE CASCADE,
  scope TEXT NOT NULL,
@@ -642,7 +600,6 @@ CREATE TABLE health_command_checks (
  CHECK((captured_generation IS NULL AND captured_reasons IS NULL AND captured_due_at IS NULL) OR (captured_generation IS NOT NULL AND captured_reasons IS NOT NULL AND captured_due_at IS NOT NULL)),
  CHECK(captured_generation IS NULL OR captured_generation>=admitted_generation)
 );
-
 CREATE TABLE health_commands (
  id TEXT NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  scope TEXT NOT NULL DEFAULT 'all' CHECK(scope='all'),
@@ -663,7 +620,6 @@ CREATE TABLE health_commands (
  CHECK(status!='retry_wait' OR attempts<3),
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL))
 );
-
 CREATE TABLE health_lifecycle (
  id INTEGER PRIMARY KEY CHECK(id=1),
  epoch TEXT NOT NULL CHECK(length(epoch)=36 AND substr(epoch,9,1)='-' AND substr(epoch,14,1)='-' AND substr(epoch,19,1)='-' AND substr(epoch,24,1)='-' AND length(replace(epoch,'-',''))=32 AND replace(epoch,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -676,7 +632,6 @@ CREATE TABLE health_lifecycle (
  CHECK(grace_due_at>=started_at),
  CHECK(grace_phase!='expired' OR (last_batch_completed_at IS NOT NULL AND last_batch_completed_at>=grace_due_at))
 );
-
 CREATE TABLE "health_transitions" (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(typeof(sequence)='integer' AND sequence BETWEEN 1 AND 9007199254740991),
  event_id TEXT NOT NULL CHECK(length(event_id)=36 AND substr(event_id,9,1)='-' AND substr(event_id,14,1)='-' AND substr(event_id,19,1)='-' AND substr(event_id,24,1)='-' AND length(replace(event_id,'-',''))=32 AND replace(event_id,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -697,7 +652,6 @@ CREATE TABLE "health_transitions" (
  UNIQUE(event_id),
  UNIQUE(command_id,command_attempt,scope,check_key,kind,in_grace)
 );
-
 CREATE TABLE import_history (
     operation_id TEXT PRIMARY KEY NOT NULL REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
     media_type TEXT NOT NULL CHECK (media_type IN ('episode','movie')),
@@ -713,14 +667,12 @@ CREATE TABLE import_history (
     CHECK ((media_type='episode' AND episode_id IS NOT NULL AND movie_id IS NULL AND episode_file_id IS NOT NULL AND movie_file_id IS NULL)
         OR (media_type='movie' AND movie_id IS NOT NULL AND episode_id IS NULL AND movie_file_id IS NOT NULL AND episode_file_id IS NULL))
 );
-
 CREATE TABLE import_history_episodes (
  operation_id TEXT NOT NULL REFERENCES import_history(operation_id) ON DELETE RESTRICT,
  episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE RESTRICT,
  episode_file_id INTEGER NOT NULL CHECK(typeof(episode_file_id)='integer' AND episode_file_id BETWEEN 1 AND 9007199254740991),
  PRIMARY KEY(operation_id,episode_id)
 );
-
 CREATE TABLE import_journal (
     operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
     version INTEGER NOT NULL DEFAULT 1 CHECK (version=1),
@@ -781,7 +733,6 @@ CHECK(path_failure_code IS NULL OR
  ))),
     CHECK (phase IN ('preview','staging') OR stage_json IS NOT NULL)
 );
-
 CREATE TABLE import_list_additions (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -795,7 +746,6 @@ CREATE TABLE import_list_additions (
  added_at INTEGER NOT NULL CHECK(typeof(added_at)='integer'),
  CHECK((media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL) OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL))
 );
-
 CREATE TABLE import_list_exclusions (
  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(typeof(id)='integer' AND id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -805,7 +755,6 @@ CREATE TABLE import_list_exclusions (
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
  UNIQUE(media_type,external_id)
 );
-
 CREATE TABLE import_list_items (
  list_id TEXT NOT NULL REFERENCES import_lists(id) ON DELETE CASCADE,
  key TEXT NOT NULL CHECK(length(key) BETWEEN 3 AND 300),
@@ -821,7 +770,6 @@ CREATE TABLE import_list_items (
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer'),
  PRIMARY KEY(list_id,key)
 );
-
 CREATE TABLE import_list_oauth_connections (
  list_id TEXT PRIMARY KEY NOT NULL REFERENCES import_lists(id) ON DELETE CASCADE,
  connection_id TEXT NOT NULL CHECK(typeof(connection_id)='text' AND length(connection_id)=36),
@@ -841,7 +789,6 @@ CREATE TABLE import_list_oauth_connections (
   OR (state='reconnect_required' AND credentials IS NULL AND refresh_claimed_at IS NULL AND reason IS NOT NULL)
  )
 );
-
 CREATE TABLE import_list_oauth_sessions (
  list_id TEXT PRIMARY KEY NOT NULL REFERENCES import_lists(id) ON DELETE CASCADE,
  session_id TEXT NOT NULL CHECK(typeof(session_id)='text' AND length(session_id)=36),
@@ -860,14 +807,12 @@ CREATE TABLE import_list_oauth_sessions (
  CHECK((status='pending')=(device_code IS NOT NULL)),
  CHECK(status='pending' OR poll_claimed_at IS NULL)
 );
-
 CREATE TABLE import_list_outages (
  list_id TEXT PRIMARY KEY NOT NULL,
  media_type TEXT NOT NULL,
  disabled_until INTEGER NOT NULL CHECK(typeof(disabled_until)='integer' AND disabled_until BETWEEN 1 AND 9007199254740991),
  FOREIGN KEY(list_id,media_type) REFERENCES import_lists(id,media_type) ON DELETE CASCADE
 );
-
 CREATE TABLE import_list_runs (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36),
  list_id TEXT NOT NULL REFERENCES import_lists(id) ON DELETE CASCADE,
@@ -892,12 +837,10 @@ CREATE TABLE import_list_runs (
  CHECK(typeof(interruptions)='integer' AND interruptions BETWEEN 0 AND 64), outage_revision INTEGER,
  CHECK((status IN ('succeeded','failed'))=(completed_at IS NOT NULL))
 );
-
 CREATE TABLE import_list_search_commands (
  command_id TEXT PRIMARY KEY REFERENCES search_commands(id) ON DELETE CASCADE,
  addition_id INTEGER REFERENCES import_list_additions(id) ON DELETE SET NULL
 );
-
 CREATE TABLE import_list_search_requests (
  addition_id INTEGER PRIMARY KEY REFERENCES import_list_additions(id) ON DELETE CASCADE,
  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','admitted')),
@@ -913,7 +856,6 @@ CREATE TABLE import_list_search_requests (
  CHECK(typeof(commands_admitted)='integer' AND commands_admitted>=0),
  CHECK((status='pending' AND admitted_at IS NULL) OR (status='admitted' AND admitted_at IS NOT NULL AND error_code IS NULL))
 );
-
 CREATE TABLE import_list_tags (
  list_id TEXT NOT NULL,
  media_type TEXT NOT NULL,
@@ -922,7 +864,6 @@ CREATE TABLE import_list_tags (
  FOREIGN KEY(list_id,media_type) REFERENCES import_lists(id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE CASCADE
 );
-
 CREATE TABLE import_lists (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -953,7 +894,6 @@ CREATE TABLE import_lists (
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
  UNIQUE(id,media_type)
 );
-
 CREATE TABLE import_policies (
  media_type TEXT NOT NULL PRIMARY KEY CHECK(media_type IN ('tv','movies')),
  skip_free_space_check_when_importing INTEGER NOT NULL DEFAULT 0
@@ -967,7 +907,6 @@ CREATE TABLE import_policies (
  locally_edited INTEGER NOT NULL DEFAULT 0
   CHECK(typeof(locally_edited)='integer' AND locally_edited IN (0,1))
 );
-
 CREATE TABLE indexer_status (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -979,14 +918,12 @@ CREATE TABLE indexer_status (
  next_health_at INTEGER CHECK(next_health_at IS NULL OR (typeof(next_health_at)='integer' AND next_health_at BETWEEN last_failure_at AND disabled_until)),
  PRIMARY KEY(provider_id,media_type)
 );
-
 CREATE TABLE library_move_incarnations (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  media_type TEXT NOT NULL,
  owner_id INTEGER NOT NULL,
  UNIQUE(media_type,owner_id)
 ) STRICT;
-
 CREATE TABLE library_moves (
  batch_id TEXT NOT NULL CHECK(length(batch_id)=36),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1004,17 +941,14 @@ CREATE TABLE library_moves (
  error_code TEXT,
  PRIMARY KEY(batch_id,owner_id)
 ) STRICT;
-
 CREATE TABLE library_preferences (
     id INTEGER PRIMARY KEY CHECK(id=1),
     revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
     settings TEXT NOT NULL CHECK(typeof(settings)='text' AND length(CAST(settings AS BLOB))<=65536 AND json_valid(settings) AND json_type(settings)='object')
 );
-
 CREATE TABLE library_refresh_children(
     command_id TEXT PRIMARY KEY REFERENCES metadata_refresh_commands(id) ON DELETE CASCADE
 ) STRICT;
-
 CREATE TABLE library_refresh_schedules(
     media_type TEXT PRIMARY KEY CHECK(media_type IN ('tv','movies')),
     interval_seconds INTEGER NOT NULL CHECK(interval_seconds=CASE media_type WHEN 'tv' THEN 43200 ELSE 86400 END),
@@ -1032,7 +966,6 @@ CREATE TABLE library_refresh_schedules(
     CHECK((run_id IS NULL AND upper_id IS NULL AND cursor_id=0 AND command_id IS NULL)
        OR (run_id IS NOT NULL AND upper_id IS NOT NULL AND cursor_id<=upper_id AND started_at IS NOT NULL))
 ) STRICT;
-
 CREATE TABLE library_settings (
     id INTEGER PRIMARY KEY,
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1049,13 +982,11 @@ CREATE TABLE library_settings (
        OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL AND series_type IS NULL AND season_folder IS NULL AND use_scene_numbering IS NULL AND monitor_new_items IS NULL)),
     FOREIGN KEY(quality_profile_id,media_type) REFERENCES quality_profiles(id,media_type) ON DELETE RESTRICT
 );
-
 CREATE TABLE library_tag_edits (
  series_id INTEGER UNIQUE REFERENCES series(id) ON DELETE CASCADE,
  movie_id INTEGER UNIQUE REFERENCES movies(id) ON DELETE CASCADE,
  CHECK((series_id IS NOT NULL)+(movie_id IS NOT NULL)=1)
 );
-
 CREATE TABLE list_cleanup_candidates (
     media_type TEXT NOT NULL REFERENCES list_cleanup_domains(media_type),
     owner_id INTEGER NOT NULL,
@@ -1065,14 +996,12 @@ CREATE TABLE list_cleanup_candidates (
     generation INTEGER NOT NULL,
     PRIMARY KEY(media_type,owner_id)
 ) STRICT;
-
 CREATE TABLE list_cleanup_domains (
     media_type TEXT PRIMARY KEY CHECK(media_type IN ('tv','movies')),
     epoch INTEGER NOT NULL DEFAULT 1,
     generation INTEGER NOT NULL DEFAULT 0,
     reason TEXT NOT NULL DEFAULT 'awaiting_sync'
 ) STRICT;
-
 CREATE TABLE list_cleanup_effects (
     media_type TEXT NOT NULL REFERENCES list_cleanup_domains(media_type),
     generation INTEGER NOT NULL,
@@ -1084,7 +1013,6 @@ CREATE TABLE list_cleanup_effects (
     provenance_json TEXT CHECK(provenance_json IS NULL OR json_valid(provenance_json)),
     PRIMARY KEY(media_type,generation,owner_id)
 ) STRICT;
-
 CREATE TABLE list_cleanup_policies (
     list_id TEXT PRIMARY KEY,
     media_type TEXT NOT NULL,
@@ -1097,14 +1025,12 @@ CREATE TABLE list_cleanup_policies (
     FOREIGN KEY(list_id,media_type) REFERENCES import_lists(id,media_type) ON DELETE CASCADE,
     FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE CASCADE
 ) STRICT;
-
 CREATE TABLE list_cleanup_previews (
     list_id TEXT PRIMARY KEY REFERENCES import_lists(id) ON DELETE CASCADE,
     token TEXT NOT NULL UNIQUE CHECK(length(token)=36),
     digest TEXT NOT NULL CHECK(length(digest)=64),
     expires_at INTEGER NOT NULL
 ) STRICT;
-
 CREATE TABLE list_cleanup_runs (
     run_id TEXT PRIMARY KEY,
     media_type TEXT NOT NULL REFERENCES list_cleanup_domains(media_type),
@@ -1118,7 +1044,6 @@ CREATE TABLE list_cleanup_runs (
     members TEXT CHECK(members IS NULL OR (json_valid(members) AND json_type(members)='array')),
     ready INTEGER NOT NULL DEFAULT 0 CHECK(ready IN (0,1))
 ) STRICT;
-
 CREATE TABLE manual_import_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  batch_id TEXT NOT NULL CHECK(length(batch_id)=36 AND substr(batch_id,9,1)='-' AND substr(batch_id,14,1)='-' AND substr(batch_id,19,1)='-' AND substr(batch_id,24,1)='-' AND length(replace(batch_id,'-',''))=32 AND replace(batch_id,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -1137,7 +1062,6 @@ CREATE TABLE manual_import_commands (
  CHECK(status!='retry_wait' OR attempts<3),
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL))
 );
-
 CREATE TABLE membership_removal_guard (
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
     owner_id INTEGER NOT NULL CHECK(owner_id>0),
@@ -1146,7 +1070,6 @@ CREATE TABLE membership_removal_guard (
     FOREIGN KEY(media_type,must_clear) REFERENCES membership_removal_guard(media_type,owner_id)
         DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
-
 CREATE TABLE "metadata_consumers" (
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
     implementation TEXT NOT NULL,
@@ -1158,7 +1081,6 @@ CREATE TABLE "metadata_consumers" (
        OR (episode_mappings=0 AND ((media_type='movies' AND implementation='mediabrowser')
            OR implementation IN ('kodi','wdtv','roksbox'))))
 );
-
 CREATE TABLE metadata_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name IN ('refresh_series','refresh_movie')),
@@ -1184,18 +1106,15 @@ CREATE TABLE metadata_refresh_commands (
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL)),
  CHECK(status='succeeded' OR records_updated=0)
 );
-
 CREATE TABLE movie_alternative_titles (
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
  title TEXT NOT NULL CHECK(typeof(title)='text' AND length(CAST(title AS BLOB)) BETWEEN 1 AND 1024 AND instr(title,char(0))=0),
  PRIMARY KEY(metadata_id,title)
 );
-
 CREATE TABLE movie_certification_settings (
  id INTEGER PRIMARY KEY CHECK(id=1),
  country TEXT NOT NULL CHECK(country IN ('au','br','ca','fr','de','gb','in','ie','it','nz','ro','es','us'))
 ) STRICT;
-
 CREATE TABLE movie_collection_intents (
  tmdb_id INTEGER PRIMARY KEY CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 9007199254740991),
  revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
@@ -1205,14 +1124,12 @@ CREATE TABLE movie_collection_intents (
  CHECK((removed=0 AND removal_reason IS NULL) OR (removed=1 AND removal_reason IS NOT NULL)),
  CHECK(removal_reason IS NOT 'user' OR local_edit=1)
 );
-
 CREATE TABLE movie_collection_members (
     collection_id INTEGER NOT NULL REFERENCES movie_collections(id),
     metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id), origin TEXT NOT NULL DEFAULT 'legacy' CHECK(origin IN('legacy','snapshot','discovery','graph')), metadata_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_revision)='integer' AND metadata_revision BETWEEN 0 AND 9007199254740991), release_status TEXT
     CHECK(release_status IN ('announced','in_cinemas','released')),
     PRIMARY KEY (collection_id, metadata_id)
 );
-
 CREATE TABLE movie_collection_settings (
  collection_id INTEGER PRIMARY KEY REFERENCES movie_collections(id) ON DELETE RESTRICT,
  media_type TEXT NOT NULL DEFAULT 'movies' CHECK(media_type='movies'),
@@ -1228,7 +1145,6 @@ CREATE TABLE movie_collection_settings (
  FOREIGN KEY(quality_profile_id,media_type) REFERENCES quality_profiles(id,media_type) ON DELETE RESTRICT,
  CHECK(monitored=0 OR (root_folder_id IS NOT NULL AND quality_profile_id IS NOT NULL AND minimum_availability IS NOT NULL AND search_on_add IS NOT NULL))
 );
-
 CREATE TABLE "movie_collection_tags" (
  collection_id INTEGER NOT NULL REFERENCES movie_collection_settings(collection_id) ON DELETE RESTRICT,
  tag_id INTEGER NOT NULL,
@@ -1236,13 +1152,11 @@ CREATE TABLE "movie_collection_tags" (
  PRIMARY KEY(collection_id,tag_id),
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE RESTRICT
 );
-
 CREATE TABLE movie_collections (
     id INTEGER PRIMARY KEY,
     tmdb_id INTEGER UNIQUE CHECK (tmdb_id > 0),
     title TEXT NOT NULL
 , overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB))<=65536 AND instr(overview,char(0))=0)), monitored INTEGER NOT NULL DEFAULT 0 CHECK(monitored IN (0,1)), search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(search_on_add IN (0,1)), quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR (typeof(quality_profile_id)='integer' AND quality_profile_id>0)), root_folder_id INTEGER REFERENCES root_folders(id) ON DELETE SET NULL, minimum_availability TEXT CHECK(minimum_availability IS NULL OR minimum_availability IN ('tba','announced','in_cinemas','released')), last_info_sync TEXT CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(last_info_sync)=20)), sort_title TEXT CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0)), images_json TEXT CHECK(images_json IS NULL OR (typeof(images_json)='text' AND length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), metadata_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_revision)='integer' AND metadata_revision BETWEEN 0 AND 9007199254740991), graph_complete INTEGER NOT NULL DEFAULT 0 CHECK(graph_complete IN(0,1)), added TEXT CHECK(added IS NULL OR (typeof(added)='text' AND length(CAST(added AS BLOB))=20 AND added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' AND substr(added,1,4) BETWEEN '0001' AND '9999' AND strftime('%Y-%m-%dT%H:%M:%SZ',julianday(added)) IS added)));
-
 CREATE TABLE movie_credits (
  id INTEGER PRIMARY KEY,
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
@@ -1258,14 +1172,12 @@ CREATE TABLE movie_credits (
  images_json TEXT NOT NULL DEFAULT '[]' CHECK(typeof(images_json)='text' AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=8 AND length(CAST(images_json AS BLOB))<=20000),
  UNIQUE(metadata_id,credit_tmdb_id)
 );
-
 CREATE TABLE movie_files (
     id INTEGER PRIMARY KEY,
     movie_id INTEGER NOT NULL UNIQUE REFERENCES movies(id),
     path TEXT NOT NULL UNIQUE CHECK (length(trim(path)) > 0),
     edition TEXT
 );
-
 CREATE TABLE movie_import_exclusions (
  tmdb_id INTEGER PRIMARY KEY CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 9007199254740991),
  title TEXT CHECK(title IS NULL OR (typeof(title)='text' AND length(CAST(title AS BLOB)) BETWEEN 1 AND 1024 AND instr(title,char(0))=0)),
@@ -1275,7 +1187,6 @@ CREATE TABLE movie_import_exclusions (
  revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  CHECK(excluded=1 OR local_edit=1)
 );
-
 CREATE TABLE movie_metadata (
     id INTEGER PRIMARY KEY,
     tmdb_id INTEGER UNIQUE CHECK (tmdb_id > 0),
@@ -1293,21 +1204,18 @@ CREATE TABLE movie_metadata (
  (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 256
  AND length(trim(certification))>0 AND instr(certification,char(0))=0
  AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')));
-
 CREATE TABLE movie_tags (
  movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
  media_type TEXT NOT NULL DEFAULT 'movies' CHECK(media_type='movies'),
  PRIMARY KEY(movie_id,tag_id), FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type)
 );
-
 CREATE TABLE movies (
     id INTEGER PRIMARY KEY,
     metadata_id INTEGER NOT NULL UNIQUE REFERENCES movie_metadata(id),
     path TEXT NOT NULL UNIQUE CHECK (length(trim(path)) > 0),
     monitored INTEGER NOT NULL DEFAULT 1 CHECK (monitored IN (0, 1))
 , native_last_search_at INTEGER CHECK(native_last_search_at IS NULL OR (typeof(native_last_search_at)='integer' AND native_last_search_at BETWEEN 0 AND 9007199254740991)));
-
 CREATE TABLE naming_settings (
     domain TEXT PRIMARY KEY NOT NULL CHECK(domain IN ('tv','movies')),
     rename_enabled INTEGER NOT NULL DEFAULT 0 CHECK(rename_enabled IN (0,1)),
@@ -1328,7 +1236,6 @@ CREATE TABLE naming_settings (
     CHECK((domain='tv' AND standard_movie_format IS NULL AND movie_folder_format IS NULL)
        OR (domain='movies' AND standard_episode_format IS NULL AND daily_episode_format IS NULL AND anime_episode_format IS NULL AND series_folder_format IS NULL AND season_folder_format IS NULL AND specials_folder_format IS NULL AND multi_episode_style IS NULL))
 );
-
 CREATE TABLE notification_deliveries (
  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(typeof(id)='integer' AND id BETWEEN 1 AND 9007199254740991),
  event_sequence INTEGER NOT NULL REFERENCES notification_events(sequence) ON DELETE CASCADE,
@@ -1349,7 +1256,6 @@ CREATE TABLE notification_deliveries (
  UNIQUE(event_sequence,notification_id),
  CHECK((state='pending')=(completed_at IS NULL))
 );
-
 CREATE TABLE notification_events (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(typeof(sequence)='integer' AND sequence BETWEEN 1 AND 9007199254740991),
  kind TEXT NOT NULL CHECK(kind IN ('grab','import','rename','add','delete','file_delete','health_issue','health_restored','application_update','manual_interaction')),
@@ -1364,7 +1270,6 @@ CREATE TABLE notification_events (
  CHECK(scope!='system' OR subject_id IS NULL),
  CHECK(subject_id IS NOT NULL OR kind IN ('health_issue','health_restored','application_update'))
 );
-
 CREATE TABLE notification_outages (
  notification_id TEXT NOT NULL,
  media_type TEXT NOT NULL,
@@ -1372,7 +1277,6 @@ CREATE TABLE notification_outages (
  PRIMARY KEY(notification_id,media_type),
  FOREIGN KEY(notification_id,media_type) REFERENCES notification_scopes(notification_id,media_type) ON DELETE CASCADE
 );
-
 CREATE TABLE notification_scopes (
  notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1392,7 +1296,6 @@ CREATE TABLE notification_scopes (
  on_manual_interaction INTEGER NOT NULL DEFAULT 0 CHECK(on_manual_interaction IN (0,1)),
  PRIMARY KEY(notification_id,media_type)
 );
-
 CREATE TABLE notification_tags (
  notification_id TEXT NOT NULL,
  media_type TEXT NOT NULL,
@@ -1401,7 +1304,6 @@ CREATE TABLE notification_tags (
  FOREIGN KEY(notification_id,media_type) REFERENCES notification_scopes(notification_id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type)
 );
-
 CREATE TABLE notifications (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(typeof(name)='text' AND length(CAST(name AS BLOB)) BETWEEN 1 AND 128 AND name=trim(name)),
@@ -1416,7 +1318,6 @@ CREATE TABLE notifications (
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991)
 );
-
 CREATE TABLE operations (
     id TEXT PRIMARY KEY NOT NULL,
     media_type TEXT NOT NULL CHECK (media_type IN ('episode', 'movie')),
@@ -1430,13 +1331,11 @@ CREATE TABLE operations (
     CHECK ((media_type = 'episode' AND episode_id IS NOT NULL AND movie_id IS NULL)
         OR (media_type = 'movie' AND movie_id IS NOT NULL AND episode_id IS NULL))
 );
-
 CREATE TABLE provider_implementations (
  implementation TEXT PRIMARY KEY NOT NULL CHECK(length(implementation) BETWEEN 1 AND 32 AND implementation NOT GLOB '*[^a-z0-9_]*'),
  kind TEXT NOT NULL CHECK(kind IN ('indexer','download_client')),
  protocol TEXT NOT NULL CHECK(protocol IN ('torrent','usenet'))
 ) WITHOUT ROWID;
-
 CREATE TABLE provider_scope_directories (
     provider_id TEXT NOT NULL,
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
@@ -1446,7 +1345,6 @@ CREATE TABLE provider_scope_directories (
     PRIMARY KEY(provider_id,media_type),
     FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 ) WITHOUT ROWID;
-
 CREATE TABLE provider_scope_tags (
  provider_id TEXT NOT NULL,
  media_type TEXT NOT NULL CHECK(media_type IN('tv','movies')),
@@ -1455,7 +1353,6 @@ CREATE TABLE provider_scope_tags (
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE RESTRICT
 );
-
 CREATE TABLE provider_scopes (
     provider_id TEXT NOT NULL,
     implementation TEXT NOT NULL,
@@ -1485,7 +1382,6 @@ CREATE TABLE provider_scopes (
     PRIMARY KEY(provider_id,media_type),
     FOREIGN KEY(provider_id,implementation) REFERENCES providers(id,implementation) ON DELETE CASCADE
 );
-
 CREATE TABLE provider_selection_cursors (
  media_type TEXT NOT NULL CHECK(media_type IN('tv','movies')),
  protocol TEXT NOT NULL CHECK(protocol IN('torrent','usenet')),
@@ -1494,7 +1390,6 @@ CREATE TABLE provider_selection_cursors (
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  PRIMARY KEY(media_type,protocol)
 );
-
 CREATE TABLE provider_status (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  escalation_level INTEGER NOT NULL CHECK(typeof(escalation_level)='integer' AND escalation_level BETWEEN 0 AND 9),
@@ -1507,7 +1402,6 @@ CREATE TABLE provider_status (
  CHECK(escalation_level=0 OR initial_failure IS NOT NULL),
  CHECK(disabled_until IS NULL OR (initial_failure IS NOT NULL AND escalation_level>0))
 );
-
 CREATE TABLE provider_tests (
     provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
     config_revision INTEGER NOT NULL CHECK (typeof(config_revision)='integer' AND config_revision BETWEEN 1 AND 9007199254740991),
@@ -1517,7 +1411,6 @@ CREATE TABLE provider_tests (
     CHECK ((status='success' AND error_code IS NULL) OR (status='failure' AND error_code IS NOT NULL AND error_code IN
       ('invalid_request','unsupported','authentication','rate_limited','invalid_response','transport_error','timeout','response_too_large','redirect_rejected')))
 );
-
 CREATE TABLE providers (
     id TEXT PRIMARY KEY NOT NULL CHECK (length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
     implementation TEXT NOT NULL REFERENCES provider_implementations(implementation),
@@ -1530,7 +1423,6 @@ CREATE TABLE providers (
     credentials BLOB CHECK (credentials IS NULL OR (typeof(credentials)='blob' AND length(credentials) BETWEEN 29 AND 16384)),
     UNIQUE(id,implementation)
 );
-
 CREATE TABLE quality_definitions (
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
     quality_id INTEGER NOT NULL CHECK (quality_id >= 0),
@@ -1555,7 +1447,6 @@ CREATE TABLE quality_definitions (
     CHECK (min_size IS NULL OR preferred_size IS NULL OR min_size <= preferred_size),
     CHECK (preferred_size IS NULL OR max_size IS NULL OR preferred_size <= max_size)
 );
-
 CREATE TABLE quality_profile_format_scores (
  profile_id INTEGER NOT NULL,
  format_id INTEGER NOT NULL,
@@ -1565,7 +1456,6 @@ CREATE TABLE quality_profile_format_scores (
  FOREIGN KEY(profile_id,media_type) REFERENCES quality_profiles(id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(format_id,media_type) REFERENCES custom_formats(id,media_type) ON DELETE CASCADE
 );
-
 CREATE TABLE quality_profile_groups (
     id INTEGER PRIMARY KEY,
     profile_id INTEGER NOT NULL REFERENCES quality_profiles(id) ON DELETE CASCADE,
@@ -1575,7 +1465,6 @@ CREATE TABLE quality_profile_groups (
     UNIQUE (id, profile_id),
     UNIQUE (profile_id, position)
 );
-
 CREATE TABLE quality_profile_items (
     profile_id INTEGER NOT NULL,
     media_type TEXT NOT NULL,
@@ -1597,7 +1486,6 @@ CREATE TABLE quality_profile_items (
     CHECK (min_size IS NULL OR preferred_size IS NULL OR min_size <= preferred_size),
     CHECK (preferred_size IS NULL OR max_size IS NULL OR preferred_size <= max_size)
 );
-
 CREATE TABLE "quality_profile_policies" (
  profile_id INTEGER PRIMARY KEY,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1614,7 +1502,6 @@ CREATE TABLE "quality_profile_policies" (
  CHECK((cutoff_quality_id IS NOT NULL) != (cutoff_group_id IS NOT NULL)),
  CHECK((media_type='tv' AND language_id IS NULL) OR (media_type='movies' AND typeof(language_id)='integer' AND language_id BETWEEN -2 AND 58))
 );
-
 CREATE TABLE quality_profiles (
     id INTEGER PRIMARY KEY,
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
@@ -1622,7 +1509,6 @@ CREATE TABLE quality_profiles (
     UNIQUE (id, media_type),
     UNIQUE (media_type, name)
 );
-
 CREATE TABLE quality_reset_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1643,7 +1529,6 @@ CREATE TABLE quality_reset_commands (
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL)),
  CHECK((status='succeeded' AND definitions_reset IS NOT NULL) OR (status!='succeeded' AND definitions_reset IS NULL))
 );
-
 CREATE TABLE recycle_bin_cleanup_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='clean_up_recycle_bin'),
@@ -1676,7 +1561,6 @@ CREATE TABLE recycle_bin_cleanup_commands (
  CHECK(status='succeeded' OR (files_removed=0 AND folders_removed=0 AND entries_skipped=0 AND entries_failed=0 AND bounded=0)),
  CHECK(outcome IS NOT 'cleaned' OR (bin_path IS NOT NULL AND cleanup_days>0))
 );
-
 CREATE TABLE recycle_bin_settings (
  media_type TEXT NOT NULL PRIMARY KEY CHECK(media_type IN ('tv','movies')),
  path TEXT CHECK(path IS NULL OR (typeof(path)='text' AND length(CAST(path AS BLOB)) BETWEEN 2 AND 4096 AND substr(path,1,1)='/' AND substr(path,-1)!='/' AND instr(path,'//')=0 AND instr(path,char(0))=0 AND path NOT GLOB ('*['||char(1)||'-'||char(31)||char(127)||']*') AND instr(path,char(92))=0 AND instr(path||'/','/../')=0 AND instr(path||'/','/./')=0)),
@@ -1685,7 +1569,6 @@ CREATE TABLE recycle_bin_settings (
  next_cleanup_at INTEGER CHECK(next_cleanup_at IS NULL OR (typeof(next_cleanup_at)='integer' AND next_cleanup_at BETWEEN 0 AND 9007199254740991)),
  CHECK(path IS NOT NULL OR next_cleanup_at IS NULL)
 );
-
 CREATE TABLE release_delay_policies (
  media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
  torrent_delay_minutes INTEGER NOT NULL CHECK(typeof(torrent_delay_minutes)='integer' AND torrent_delay_minutes BETWEEN 0 AND 10080),
@@ -1693,13 +1576,11 @@ CREATE TABLE release_delay_policies (
  availability_delay_days INTEGER NOT NULL CHECK(typeof(availability_delay_days)='integer' AND availability_delay_days BETWEEN -365 AND 365),
  CHECK(media_type='movies' OR availability_delay_days=0)
 );
-
 CREATE TABLE release_profile_domains (
  media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
  revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  locally_edited INTEGER NOT NULL DEFAULT 0 CHECK(locally_edited IN (0,1))
 );
-
 CREATE TABLE release_profile_indexers (
  profile_id INTEGER NOT NULL,
  media_type TEXT NOT NULL,
@@ -1712,7 +1593,6 @@ CREATE TABLE release_profile_indexers (
  FOREIGN KEY(profile_id,media_type)REFERENCES release_profiles(id,media_type) ON DELETE CASCADE,
  CHECK((provider_id IS NOT NULL AND reference_key='provider:'||provider_id AND source_application IS NULL AND source_fingerprint IS NULL AND source_id IS NULL) OR (provider_id IS NULL AND source_application IS NOT NULL AND source_application=CASE media_type WHEN 'tv' THEN 'sonarr' WHEN 'movies' THEN 'radarr' END AND source_fingerprint IS NOT NULL AND length(source_fingerprint)=64 AND source_fingerprint NOT GLOB '*[^0-9a-f]*' AND source_id IS NOT NULL AND typeof(source_id)='integer' AND source_id BETWEEN 1 AND 9007199254740991 AND reference_key='source:'||source_application||':'||source_fingerprint||':'||source_id))
 );
-
 CREATE TABLE release_profile_tags (
  profile_id INTEGER NOT NULL,
  media_type TEXT NOT NULL,
@@ -1722,7 +1602,6 @@ CREATE TABLE release_profile_tags (
  FOREIGN KEY(profile_id,media_type)REFERENCES release_profiles(id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type)REFERENCES tags(id,media_type)
 );
-
 CREATE TABLE release_profiles (
  id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL REFERENCES release_profile_domains(media_type),
@@ -1737,7 +1616,6 @@ CREATE TABLE release_profiles (
  CHECK((media_type='movies' AND air_date_restriction IS NULL AND air_date_grace_period_days IS NULL AND allow_season_pack_without_all_episodes_aired IS NULL) OR (media_type='tv' AND air_date_restriction IS NOT NULL AND air_date_grace_period_days IS NOT NULL AND allow_season_pack_without_all_episodes_aired IS NOT NULL)),
  CHECK(json_array_length(required_json)+json_array_length(ignored_json)>0 OR (media_type='tv' AND (air_date_restriction=1 OR allow_season_pack_without_all_episodes_aired=1)))
 );
-
 CREATE TABLE release_push_receipts (
     request_id TEXT PRIMARY KEY NOT NULL CHECK(length(request_id)=36),
     request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*'),
@@ -1746,7 +1624,6 @@ CREATE TABLE release_push_receipts (
     fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64 AND fingerprint NOT GLOB '*[^0-9a-f]*'),
     captured_target_json TEXT NOT NULL CHECK(json_valid(captured_target_json) AND json_type(captured_target_json)='object')
 );
-
 CREATE TABLE remote_path_mappings (
  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1758,7 +1635,6 @@ CREATE TABLE remote_path_mappings (
  revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  UNIQUE(media_type,host,remote_key)
 );
-
 CREATE TABLE rename_command_targets (
  command_id TEXT NOT NULL REFERENCES rename_commands(id) ON DELETE CASCADE,
  ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 399),
@@ -1768,7 +1644,6 @@ CREATE TABLE rename_command_targets (
  PRIMARY KEY(command_id,ordinal),
  CHECK((series_id IS NULL)!=(movie_id IS NULL))
 );
-
 CREATE TABLE rename_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name IN ('rename_files','rename_series','rename_movie','rename_series_folder','rename_movie_folder')),
@@ -1794,7 +1669,6 @@ CREATE TABLE rename_commands (
  CHECK(status!='retry_wait' OR attempts<3),
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL))
 );
-
 CREATE TABLE rename_events (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
  event_type TEXT NOT NULL DEFAULT 'rename' CHECK(event_type='rename'),
@@ -1811,7 +1685,6 @@ CREATE TABLE rename_events (
  dispatched_at TEXT,
  CHECK((media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL) OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL))
 );
-
 CREATE TABLE rename_items (
  id INTEGER PRIMARY KEY,
  command_id TEXT NOT NULL REFERENCES rename_commands(id) ON DELETE CASCADE,
@@ -1828,7 +1701,6 @@ CREATE TABLE rename_items (
  CHECK((series_id IS NULL)!=(movie_id IS NULL)),
  CHECK(kind='folder' OR file_id IS NOT NULL)
 );
-
 CREATE TABLE rescan_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1854,33 +1726,28 @@ CREATE TABLE rescan_commands (
  CHECK((status='skipped' AND skip_reason IS NOT NULL) OR (status!='skipped' AND skip_reason IS NULL)),
  CHECK((status='succeeded' AND files_adopted IS NOT NULL AND files_removed IS NOT NULL) OR (status!='succeeded' AND files_adopted IS NULL AND files_removed IS NULL))
 );
-
 CREATE TABLE retired_tag_ids (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
     high_water INTEGER NOT NULL CHECK(high_water BETWEEN 1 AND 9007199254740991)
 );
-
 CREATE TABLE revision_policies (
  media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
  mode TEXT NOT NULL CHECK(mode IN ('prefer_and_upgrade','do_not_upgrade','do_not_prefer')),
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  locally_edited INTEGER NOT NULL CHECK(locally_edited IN (0,1))
 );
-
 CREATE TABLE root_folders (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id BETWEEN 1 AND 9007199254740991),
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
     path TEXT NOT NULL CHECK(typeof(path)='text' AND length(CAST(path AS BLOB)) BETWEEN 2 AND 4096 AND substr(path,1,1)='/' AND substr(path,-1)!='/' AND instr(path,'//')=0 AND instr(path,char(0))=0 AND path NOT GLOB ('*['||char(1)||'-'||char(31)||char(127)||']*') AND instr(path,char(92))=0 AND instr(path||'/','/../')=0 AND instr(path||'/','/./')=0),
     UNIQUE(media_type,path)
 );
-
 CREATE TABLE rqbit_roots (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  download_root TEXT NOT NULL CHECK(typeof(download_root)='text' AND length(CAST(download_root AS BLOB)) BETWEEN 2 AND 1024
  AND instr(download_root,char(0))=0 AND substr(download_root,1,1)='/' AND substr(download_root,-1)!='/' AND instr(download_root,'//')=0
  AND instr(download_root||'/','/../')=0 AND instr(download_root||'/','/./')=0 AND instr(download_root,char(92))=0)
 ) WITHOUT ROWID;
-
 CREATE TABLE rss_candidate_episodes (
  candidate_id TEXT NOT NULL,
  series_id INTEGER NOT NULL,
@@ -1889,7 +1756,6 @@ CREATE TABLE rss_candidate_episodes (
  FOREIGN KEY(candidate_id,series_id) REFERENCES rss_candidates(id,series_id) ON DELETE CASCADE,
  FOREIGN KEY(episode_id,series_id) REFERENCES episodes(id,series_id) ON DELETE RESTRICT
 );
-
 CREATE TABLE rss_candidate_imports (
  candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  operation_id TEXT NOT NULL UNIQUE REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
@@ -1906,7 +1772,6 @@ CREATE TABLE rss_candidate_imports (
  CHECK(retirement_state!='quarantined' OR retirement_json IS NOT NULL),
  CHECK(retirement_json IS NULL OR json_type(retirement_json,'$.directory') IS 'object')
 );
-
 CREATE TABLE rss_candidates (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  command_id TEXT REFERENCES rss_commands(id) ON DELETE SET NULL,
@@ -1961,7 +1826,6 @@ CREATE TABLE rss_candidates (
  CHECK(selection_kind='legacy_fixed' OR status NOT IN ('rejected','cancelled','reconciling','observed','needs_attention') OR private_payload IS NULL),
  FOREIGN KEY(id,active_attempt) REFERENCES rss_client_attempts(candidate_id,ordinal) DEFERRABLE INITIALLY DEFERRED
 );
-
 CREATE TABLE rss_client_attempts (
  candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
  ordinal INTEGER NOT NULL CHECK(typeof(ordinal)='integer' AND ordinal BETWEEN 1 AND 128),
@@ -1978,7 +1842,6 @@ CREATE TABLE rss_client_attempts (
  CHECK(state NOT IN ('prepared','dispatching','observed','unknown') OR identity_json IS NOT NULL),
  CHECK((state IN ('definitely_not_submitted','unknown') AND error_code IS NOT NULL) OR (state='prepared' AND error_code IS 'local_storage_retry') OR (state NOT IN ('definitely_not_submitted','unknown') AND error_code IS NULL))
 );
-
 CREATE TABLE rss_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='rss_sync'),
@@ -2012,14 +1875,12 @@ CREATE TABLE rss_commands (
  CHECK((client_id IS NULL)=(client_revision IS NULL)),
  CHECK((selection_kind='default' AND client_id IS NULL) OR (selection_kind!='default' AND client_id IS NOT NULL))
 );
-
 CREATE TABLE rss_hash_claims (
  client_id TEXT NOT NULL,
  hash TEXT NOT NULL CHECK(length(hash) IN (40,64) AND hash NOT GLOB '*[^0-9a-f]*'),
  candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  PRIMARY KEY(client_id,hash)
 );
-
 CREATE TABLE rss_schedules (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -2039,13 +1900,11 @@ CREATE TABLE rss_schedules (
  CHECK((client_id IS NULL)=(client_revision IS NULL)),
  CHECK((selection_kind='default' AND client_id IS NULL) OR (selection_kind!='default' AND client_id IS NOT NULL))
 );
-
 CREATE TABLE same_path_replacements (
  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
  protocol_version INTEGER NOT NULL DEFAULT 1 CHECK(typeof(protocol_version)='integer' AND protocol_version=1),
  state TEXT NOT NULL DEFAULT 'exchange_intent' CHECK(state IN ('exchange_intent','installed','restore_intent','restored'))
 );
-
 CREATE TABLE scan_import_facts (
  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
  child_id TEXT NOT NULL UNIQUE REFERENCES downloaded_scan_children(id) ON DELETE RESTRICT,
@@ -2058,7 +1917,6 @@ CREATE TABLE scan_import_facts (
  expected_size INTEGER NOT NULL CHECK(typeof(expected_size)='integer' AND expected_size BETWEEN 0 AND 9007199254740991),
  comparison_facts_json TEXT NOT NULL CHECK(typeof(comparison_facts_json)='text' AND length(CAST(comparison_facts_json AS BLOB)) BETWEEN 1 AND 16384 AND instr(comparison_facts_json,char(0))=0) CHECK(comparison_facts_json IS NULL OR (json_valid(comparison_facts_json) AND json_type(comparison_facts_json)='object'))
 );
-
 CREATE TABLE scan_import_replacements (
  operation_id TEXT NOT NULL REFERENCES scan_import_facts(operation_id) ON DELETE RESTRICT,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -2073,7 +1931,6 @@ CREATE TABLE scan_import_replacements (
  CHECK(retirement_state!='quarantined' OR retirement_json IS NOT NULL),
  CHECK(retirement_json IS NULL OR json_type(retirement_json,'$.directory') IS 'object')
 );
-
 CREATE TABLE scene_refresh_schedules (
     series_id INTEGER PRIMARY KEY REFERENCES series(id) ON DELETE CASCADE,
     tvdb_id INTEGER CHECK(tvdb_id BETWEEN 1 AND 2147483647),
@@ -2091,11 +1948,9 @@ CREATE TABLE scene_refresh_schedules (
     CHECK((completed_at IS NULL)=(outcome IS NULL)),
     CHECK(mapped=0 OR outcome='succeeded')
 ) STRICT;
-
 CREATE TABLE schema_migrations (
     version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL,
     sql TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-
 CREATE TABLE search_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  mode TEXT NOT NULL CHECK(mode IN ('automatic','interactive')),
@@ -2129,12 +1984,10 @@ CREATE TABLE search_commands (
  CHECK((client_id IS NULL)=(client_revision IS NULL)),
  CHECK((selection_kind='default' AND client_id IS NULL) OR (selection_kind!='default' AND client_id IS NOT NULL))
 );
-
 CREATE TABLE search_release_identities (
  candidate_id TEXT PRIMARY KEY REFERENCES rss_candidates(id) ON DELETE CASCADE,
  digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')
 ) STRICT;
-
 CREATE TABLE search_results (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  command_id TEXT NOT NULL REFERENCES search_commands(id) ON DELETE RESTRICT,
@@ -2149,14 +2002,12 @@ CREATE TABLE search_results (
  selected_candidate_id TEXT UNIQUE REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  UNIQUE(command_id,ordinal), UNIQUE(command_id,fingerprint)
 );
-
 CREATE TABLE seasons (
     series_id INTEGER NOT NULL REFERENCES series(id),
     number INTEGER NOT NULL CHECK (number >= 0),
     monitored INTEGER NOT NULL DEFAULT 1 CHECK (monitored IN (0, 1)),
     PRIMARY KEY (series_id, number)
 );
-
 CREATE TABLE series (
     id INTEGER PRIMARY KEY,
     tvdb_id INTEGER UNIQUE CHECK (tvdb_id > 0),
@@ -2173,14 +2024,12 @@ CREATE TABLE series (
  (typeof(genres_json)='text' AND length(CAST(genres_json AS BLOB))<=65536 AND CASE WHEN json_valid(genres_json) THEN json_type(genres_json)='array' AND json_array_length(genres_json)<=128 ELSE 0 END)), runtime INTEGER
  CHECK(runtime IS NULL OR (typeof(runtime)='integer' AND runtime BETWEEN 0 AND 2147483647)), original_language INTEGER
  CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 53)));
-
 CREATE TABLE series_tags (
  series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
  media_type TEXT NOT NULL DEFAULT 'tv' CHECK(media_type='tv'),
  PRIMARY KEY(series_id,tag_id), FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type)
 );
-
 CREATE TABLE snapshot_blocklist (
  application TEXT NOT NULL CHECK(application IN ('sonarr','radarr')),
  fingerprint TEXT NOT NULL,
@@ -2190,7 +2039,6 @@ CREATE TABLE snapshot_blocklist (
  PRIMARY KEY(application,fingerprint,source_id),
  FOREIGN KEY(application,fingerprint) REFERENCES snapshot_imports(application,fingerprint) ON DELETE RESTRICT
 );
-
 CREATE TABLE snapshot_history_events (
  application TEXT NOT NULL CHECK(application IN ('sonarr','radarr')),
  fingerprint TEXT NOT NULL,
@@ -2222,7 +2070,6 @@ CREATE TABLE snapshot_history_events (
     OR (application='radarr' AND source_event_type=8 AND event_type='file_renamed')
     OR (application='radarr' AND source_event_type=9 AND event_type='download_ignored'))
 );
-
 CREATE TABLE snapshot_imports (
     application TEXT NOT NULL CHECK (application IN ('sonarr', 'radarr')),
     fingerprint TEXT NOT NULL,
@@ -2233,7 +2080,6 @@ CREATE TABLE snapshot_imports (
  CHECK(typeof(import_policy_version)='integer' AND import_policy_version IN (0,1)), collection_version INTEGER NOT NULL DEFAULT 0 CHECK(collection_version IN(0,1)), provider_authority_version INTEGER NOT NULL DEFAULT 0 CHECK(typeof(provider_authority_version)='integer' AND provider_authority_version IN(0,1)),
     PRIMARY KEY (application, fingerprint)
 );
-
 CREATE TABLE snapshot_mappings (
     application TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
@@ -2243,7 +2089,6 @@ CREATE TABLE snapshot_mappings (
     PRIMARY KEY (application, fingerprint, destination_table, source_id),
     FOREIGN KEY (application, fingerprint) REFERENCES snapshot_imports(application, fingerprint)
 );
-
 CREATE TABLE snapshot_provider_mappings (
     application TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
@@ -2254,7 +2099,6 @@ CREATE TABLE snapshot_provider_mappings (
     PRIMARY KEY(application,fingerprint,source_table,source_id),
     FOREIGN KEY(application,fingerprint) REFERENCES snapshot_imports(application,fingerprint)
 );
-
 CREATE TABLE snapshot_records (
     application TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
@@ -2264,7 +2108,6 @@ CREATE TABLE snapshot_records (
     PRIMARY KEY (application, fingerprint, source_table, ordinal),
     FOREIGN KEY (application, fingerprint) REFERENCES snapshot_imports(application, fingerprint)
 );
-
 CREATE TABLE system_events (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  scope TEXT NOT NULL CHECK (scope IN ('tv','movies','system')),
@@ -2276,21 +2119,18 @@ CREATE TABLE system_events (
  logged INTEGER NOT NULL DEFAULT 1 CHECK (logged IN (0,1))
 , list_missing_count INTEGER
     CHECK(list_missing_count IS NULL OR (source='list' AND state='issue' AND list_missing_count>0)));
-
 CREATE TABLE system_versions (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  version TEXT NOT NULL CHECK (length(version) BETWEEN 1 AND 64 AND version NOT GLOB '*[^0-9.]*'),
  recorded_at INTEGER NOT NULL DEFAULT (unixepoch()),
  logged INTEGER NOT NULL DEFAULT 1 CHECK (logged IN (0,1))
 );
-
 CREATE TABLE tags (
  id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
  label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 128 AND label NOT GLOB '*[^a-z0-9-]*'),
  UNIQUE(media_type,label), UNIQUE(id,media_type)
 );
-
 CREATE TABLE tracker_scope_options (
     provider_id TEXT NOT NULL,
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
@@ -2300,7 +2140,6 @@ CREATE TABLE tracker_scope_options (
     PRIMARY KEY (provider_id,media_type),
     FOREIGN KEY (provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
-
 CREATE TABLE tribler_settings (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  anonymity_level INTEGER NOT NULL CHECK(typeof(anonymity_level)='integer' AND anonymity_level BETWEEN 0 AND 2147483647),
@@ -2309,13 +2148,11 @@ CREATE TABLE tribler_settings (
  AND instr(directory,char(0))=0 AND substr(directory,1,1)='/' AND substr(directory,-1)!='/' AND instr(directory,'//')=0
  AND instr(directory||'/','/../')=0 AND instr(directory||'/','/./')=0 AND instr(directory,char(92))=0))
 ) WITHOUT ROWID;
-
 CREATE TABLE tv_metadata_source (
  id INTEGER PRIMARY KEY CHECK(id=1),
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  language TEXT NOT NULL CHECK(length(language)=2 AND language NOT GLOB '*[^a-z]*')
 );
-
 CREATE TABLE tv_search_groups (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36),
  series_id INTEGER NOT NULL CHECK(series_id BETWEEN 1 AND 9007199254740991),
@@ -2325,7 +2162,6 @@ CREATE TABLE tv_search_groups (
  indexer_revision INTEGER NOT NULL CHECK(indexer_revision BETWEEN 1 AND 9007199254740991),
  created_at INTEGER NOT NULL CHECK(created_at>=0)
 , skipped_json TEXT NOT NULL DEFAULT '[]') STRICT;
-
 CREATE TABLE tv_search_members (
  group_id TEXT NOT NULL REFERENCES tv_search_groups(id) ON DELETE CASCADE,
  episode_id INTEGER NOT NULL CHECK(episode_id BETWEEN 1 AND 9007199254740991),
@@ -2334,17 +2170,14 @@ CREATE TABLE tv_search_members (
  error_code TEXT,
  PRIMARY KEY(group_id,episode_id)
 ) STRICT;
-
 CREATE TABLE tv_series_languages (
  series_id INTEGER PRIMARY KEY REFERENCES series(id) ON DELETE CASCADE,
  language TEXT NOT NULL CHECK(length(language)=2 AND language NOT GLOB '*[^a-z]*')
 );
-
 CREATE TABLE ui_accessibility_settings (
  media_type TEXT PRIMARY KEY CHECK(media_type IN ('tv','movies')),
  color_impaired INTEGER NOT NULL DEFAULT 0 CHECK(color_impaired IN (0,1))
 ) STRICT;
-
 CREATE TABLE upgrade_recycle_history (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  recycle_id TEXT NOT NULL REFERENCES upgrade_recycles(id) ON DELETE RESTRICT,
@@ -2358,7 +2191,6 @@ CREATE TABLE upgrade_recycle_history (
  deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CHECK((media_type='episode' AND episode_id IS NOT NULL AND movie_id IS NULL) OR (media_type='movie' AND movie_id IS NOT NULL AND episode_id IS NULL))
 );
-
 CREATE TABLE upgrade_recycles (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
@@ -2390,7 +2222,6 @@ CREATE TABLE upgrade_recycles (
  CHECK(phase!='complete' OR transfer IS NOT NULL),
  CHECK(phase!='retained' OR error_code IS NOT NULL)
 );
-
 CREATE TABLE v3_import_list_settings (
     media_type TEXT PRIMARY KEY REFERENCES list_cleanup_domains(media_type),
     level TEXT NOT NULL DEFAULT 'disabled' CHECK(level IN ('disabled','logOnly')),
@@ -2398,7 +2229,6 @@ CREATE TABLE v3_import_list_settings (
     CHECK(tag_id IS NULL OR (media_type='tv' AND tag_id BETWEEN 1 AND 2147483647)),
     FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type)
 ) STRICT;
-
 CREATE TABLE "v3_wire_ids" (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id BETWEEN 1 AND 2147483647),
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -2409,14 +2239,12 @@ CREATE TABLE "v3_wire_ids" (
        OR (resource!='alttitle' AND metadata_id IS NULL)),
     UNIQUE(media_type,resource,identity_hash)
 );
-
 CREATE TABLE wanted_search_receipt_targets (
  request_id TEXT NOT NULL REFERENCES wanted_search_receipts(request_id) ON DELETE CASCADE,
  target_id INTEGER NOT NULL CHECK(typeof(target_id)='integer' AND target_id BETWEEN 1 AND 9007199254740991),
  command_id TEXT NOT NULL CHECK(typeof(command_id)='text' AND length(command_id)=36),
  PRIMARY KEY(request_id,target_id)
 ) WITHOUT ROWID;
-
 CREATE TABLE wanted_search_receipts (
  request_id TEXT PRIMARY KEY NOT NULL CHECK(typeof(request_id)='text' AND length(request_id)=36 AND substr(request_id,9,1)='-' AND substr(request_id,14,1)='-' AND substr(request_id,19,1)='-' AND substr(request_id,24,1)='-' AND length(replace(request_id,'-',''))=32 AND replace(request_id,'-','') NOT GLOB '*[^0-9a-f]*'),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -2429,370 +2257,196 @@ CREATE TABLE wanted_search_receipts (
  CHECK(matched=admitted+skipped_active),
  CHECK(expires_at>created_at)
 );
-
 CREATE TABLE wanted_tv_scopes (
  command_id TEXT PRIMARY KEY REFERENCES search_commands(id) ON DELETE CASCADE,
  series_id INTEGER NOT NULL CHECK(series_id BETWEEN 1 AND 9007199254740991),
  season INTEGER CHECK(season BETWEEN 0 AND 65535),
  kind TEXT NOT NULL CHECK(kind IN ('missing','cutoff'))
 ) STRICT;
-
 CREATE INDEX autotagging_rule_tags_tag ON autotagging_rule_tags(tag_id,rule_id);
-
 CREATE UNIQUE INDEX backup_commands_active ON backup_commands((1)) WHERE status IN ('queued','running');
-
 CREATE INDEX backup_commands_history ON backup_commands(created_at,id);
-
 CREATE UNIQUE INDEX blocklist_clear_active ON blocklist_clear_commands(media_type) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX blocklist_clear_history ON blocklist_clear_commands(created_at,id);
-
 CREATE INDEX blocklist_clear_ready ON blocklist_clear_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE INDEX blocklist_movie ON blocklist_entries(movie_id,occurred_at DESC);
-
 CREATE INDEX blocklist_order ON blocklist_entries(occurred_at DESC,application,fingerprint,source_id DESC);
-
 CREATE INDEX blocklist_series ON blocklist_entries(series_id,occurred_at DESC);
-
 CREATE INDEX blocklist_title_order ON blocklist_entries(source_title,application,fingerprint,source_id DESC);
-
 CREATE UNIQUE INDEX candidate_search_result ON rss_candidates(search_result_id) WHERE search_result_id IS NOT NULL;
-
 CREATE UNIQUE INDEX collection_refresh_active ON collection_refresh_commands((1)) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX collection_refresh_history ON collection_refresh_commands(created_at,id);
-
 CREATE INDEX collection_search_commands_movie ON collection_search_commands(movie_id);
-
 CREATE INDEX collection_search_requests_collection ON collection_search_requests(collection_id) WHERE collection_id IS NOT NULL;
-
 CREATE INDEX collection_search_requests_ready ON collection_search_requests(status,next_attempt_at,movie_id);
-
 CREATE INDEX collection_search_requests_refresh ON collection_search_requests(refresh_command_id) WHERE refresh_command_id IS NOT NULL;
-
 CREATE UNIQUE INDEX commands_active_scope ON commands(provider_id,media_type) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX commands_history ON commands(created_at,id);
-
 CREATE INDEX commands_ready ON commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE INDEX custom_format_profile_scores ON quality_profile_format_scores(format_id,media_type);
-
 CREATE INDEX download_client_status_health_due ON download_client_status(next_health_at) WHERE next_health_at IS NOT NULL;
-
 CREATE INDEX download_client_tags_tag ON download_client_tags(tag_id,media_type,provider_id);
-
 CREATE INDEX download_failures_pending ON download_failures(failed_at,candidate_id) WHERE replacement='pending';
-
 CREATE INDEX download_processing_path_unresolved ON download_processing(candidate_id)
 WHERE status NOT IN ('imported','cancelled');
-
 CREATE INDEX download_processing_ready ON download_processing(status,next_attempt_at,created_at,candidate_id);
-
 CREATE INDEX download_refresh_schedules_due ON download_refresh_schedules(enabled,next_run_at);
-
 CREATE UNIQUE INDEX downloaded_scan_active_candidate ON downloaded_scan_commands(candidate_id) WHERE candidate_id IS NOT NULL AND status IN ('queued','running','retry_wait');
-
 CREATE INDEX downloaded_scan_candidate ON downloaded_scan_commands(candidate_id,status,id);
-
 CREATE INDEX downloaded_scan_child_bytes ON downloaded_scan_children(command_id,manifest_bytes);
-
 CREATE UNIQUE INDEX downloaded_scan_child_destination_unique ON downloaded_scan_children(command_id,destination) WHERE selected=1;
-
 CREATE INDEX downloaded_scan_child_state ON downloaded_scan_children(command_id,disposition,ordinal);
-
 CREATE INDEX downloaded_scan_coverage_parent ON downloaded_scan_coverage(command_id);
-
 CREATE INDEX downloaded_scan_credit ON downloaded_scan_coverage(credited_operation_id);
-
 CREATE INDEX downloaded_scan_destination ON downloaded_scan_children(destination) WHERE selected=1;
-
 CREATE INDEX downloaded_scan_episode ON downloaded_scan_child_episodes(episode_id,child_id);
-
 CREATE UNIQUE INDEX downloaded_scan_expected_episode ON downloaded_scan_coverage(command_id,episode_id) WHERE episode_id IS NOT NULL;
-
 CREATE UNIQUE INDEX downloaded_scan_expected_movie ON downloaded_scan_coverage(command_id,movie_id) WHERE movie_id IS NOT NULL;
-
 CREATE INDEX downloaded_scan_history ON downloaded_scan_commands(media_type,created_at,id);
-
 CREATE UNIQUE INDEX downloaded_scan_inode ON downloaded_scan_children(command_id,source_dev,source_ino) WHERE selected=1;
-
 CREATE INDEX downloaded_scan_media_bytes ON downloaded_scan_media_observations(command_id,observation_bytes);
-
 CREATE INDEX downloaded_scan_old_episode ON downloaded_scan_child_episodes(expected_old_episode_file_id,child_id);
-
 CREATE INDEX downloaded_scan_prepare_refused ON downloaded_scan_children(command_id)
 WHERE disposition='failed' AND operation_id IS NULL;
-
 CREATE INDEX downloaded_scan_ready ON downloaded_scan_commands(status,next_attempt_at,priority,ready_order_at,id);
-
 CREATE INDEX downloaded_scan_source ON downloaded_scan_children(source_path) WHERE selected=1;
-
 CREATE INDEX downloaded_scan_source_request ON downloaded_scan_commands(media_type,source_path,created_at,id);
-
 CREATE INDEX downloaded_scan_successor ON downloaded_scan_commands(supersedes_command_id);
-
 CREATE INDEX episodes_external_identity ON episodes(tvdb_id) WHERE tvdb_id IS NOT NULL;
-
 CREATE INDEX episodes_file ON episodes(episode_file_id, series_id);
-
 CREATE UNIQUE INDEX episodes_identity_series ON episodes(id,series_id);
-
 CREATE INDEX failed_release_movie ON rss_candidates(movie_id) WHERE movie_id IS NOT NULL;
-
 CREATE INDEX failed_release_series ON rss_candidates(series_id) WHERE series_id IS NOT NULL;
-
 CREATE INDEX file_deletion_history_episode ON file_deletion_history(episode_id,deleted_at);
-
 CREATE INDEX file_deletion_history_movie ON file_deletion_history(movie_id,deleted_at);
-
 CREATE INDEX file_deletion_history_order ON file_deletion_history(deleted_at DESC,id DESC);
-
 CREATE UNIQUE INDEX file_deletion_history_target ON file_deletion_history(deletion_id,media_type,coalesce(episode_id,movie_id));
-
 CREATE UNIQUE INDEX file_deletions_active ON file_deletions(media_type,file_id) WHERE phase IN ('admitted','copied','committed');
-
 CREATE INDEX file_deletions_due ON file_deletions(recovery_next_at,id)
  WHERE phase IN ('admitted','copied','committed');
-
 CREATE INDEX file_deletions_ready ON file_deletions(recovery_attempts,created_at,id)
  WHERE phase IN ('admitted','copied','committed') AND coalesce(recovery_next_at,0)=0;
-
 CREATE INDEX file_deletions_unfinished ON file_deletions(created_at,id) WHERE phase IN ('admitted','copied','committed');
-
 CREATE UNIQUE INDEX health_active_batch ON health_commands((1)) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX health_history ON health_commands(completed_at,id);
-
 CREATE INDEX health_ready ON health_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE INDEX import_history_episode ON import_history(episode_id,imported_at);
-
 CREATE INDEX import_history_member ON import_history_episodes(episode_id,operation_id);
-
 CREATE INDEX import_history_movie ON import_history(movie_id,imported_at);
-
 CREATE INDEX import_history_order ON import_history(imported_at DESC,operation_id DESC);
-
 CREATE INDEX import_journal_path_unresolved ON import_journal(operation_id)
 WHERE phase!='complete' AND
  (path_failure_code IS NOT NULL OR error_code IS NOT NULL OR phase!='preview');
-
 CREATE INDEX import_journal_phase ON import_journal(phase,operation_id);
-
 CREATE INDEX import_list_additions_list ON import_list_additions(list_id);
-
 CREATE INDEX import_list_items_pending ON import_list_items(list_id,state,seq);
-
 CREATE UNIQUE INDEX import_list_runs_active ON import_list_runs(list_id) WHERE status IN ('queued','running');
-
 CREATE INDEX import_list_runs_due ON import_list_runs(status,next_attempt_at);
-
 CREATE INDEX import_list_runs_list ON import_list_runs(list_id,created_at);
-
 CREATE INDEX import_list_search_commands_addition ON import_list_search_commands(addition_id);
-
 CREATE INDEX import_list_search_requests_ready ON import_list_search_requests(status,next_attempt_at,addition_id);
-
 CREATE INDEX import_list_tags_tag ON import_list_tags(tag_id);
-
 CREATE UNIQUE INDEX import_lists_name ON import_lists(media_type,lower(name));
-
 CREATE INDEX indexer_status_health_due ON indexer_status(next_health_at) WHERE next_health_at IS NOT NULL;
-
 CREATE UNIQUE INDEX library_moves_active_owner ON library_moves(media_type,owner_id) WHERE phase IN ('queued','moving','attention');
-
 CREATE UNIQUE INDEX library_moves_active_path ON library_moves(new_path) WHERE phase IN ('queued','moving','attention');
-
 CREATE INDEX library_moves_due ON library_moves(phase,created_at,batch_id,owner_id);
-
 CREATE INDEX list_cleanup_runs_domain ON list_cleanup_runs(media_type,epoch,generation,list_id);
-
 CREATE UNIQUE INDEX manual_import_commands_active ON manual_import_commands(operation_id) WHERE status IN ('queued','retry_wait','running');
-
 CREATE INDEX manual_import_commands_batch ON manual_import_commands(batch_id,created_at,id);
-
 CREATE INDEX manual_import_commands_history ON manual_import_commands(created_at,id);
-
 CREATE INDEX manual_import_commands_ready ON manual_import_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE UNIQUE INDEX metadata_refresh_active_movie ON metadata_refresh_commands(movie_id) WHERE status IN ('queued','running','retry_wait');
-
 CREATE UNIQUE INDEX metadata_refresh_active_series ON metadata_refresh_commands(series_id) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX metadata_refresh_history ON metadata_refresh_commands(created_at,id);
-
 CREATE INDEX metadata_refresh_ready ON metadata_refresh_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE INDEX movie_collection_members_metadata ON movie_collection_members(metadata_id);
-
 CREATE INDEX movie_collection_tags_tag ON movie_collection_tags(tag_id,collection_id);
-
 CREATE INDEX movie_credits_page ON movie_credits(metadata_id,credit_type,credit_order,id);
-
 CREATE INDEX movie_tags_tag ON movie_tags(tag_id,movie_id);
-
 CREATE INDEX notification_deliveries_due ON notification_deliveries(state,next_attempt_at);
-
 CREATE INDEX notification_events_pending ON notification_events(fanned_out,sequence);
-
 CREATE INDEX notification_tags_tag ON notification_tags(tag_id);
-
 CREATE UNIQUE INDEX notifications_name ON notifications(lower(name));
-
 CREATE INDEX operations_episode ON operations(episode_id);
-
 CREATE INDEX operations_movie ON operations(movie_id);
-
 CREATE INDEX processing_recovery ON download_processing(candidate_id) WHERE status IN ('checking','queued');
-
 CREATE UNIQUE INDEX provider_blackhole_folders ON provider_scopes(provider_id,category COLLATE NOCASE)
  WHERE implementation IN ('torrentblackhole','usenetblackhole');
-
 CREATE UNIQUE INDEX provider_client_categories ON provider_scopes(provider_id,category) WHERE implementation='qbittorrent';
-
 CREATE UNIQUE INDEX provider_label_categories ON provider_scopes(provider_id,lower(category)) WHERE implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation');
-
 CREATE UNIQUE INDEX provider_nzb_destinations ON provider_scopes(provider_id,lower(category)) WHERE implementation='usenetdownloadstation';
-
 CREATE UNIQUE INDEX provider_nzbget_categories ON provider_scopes(provider_id,lower(category)) WHERE implementation='nzbget';
-
 CREATE UNIQUE INDEX provider_pneumatic_folders ON provider_scopes(provider_id,category COLLATE NOCASE)
  WHERE implementation='pneumatic';
-
 CREATE UNIQUE INDEX provider_rqbit_labels ON provider_scopes(provider_id,lower(category)) WHERE implementation='rqbit';
-
 CREATE INDEX provider_scope_tags_tag ON provider_scope_tags(tag_id,provider_id,media_type);
-
 CREATE UNIQUE INDEX provider_torrent_labels ON provider_scopes(provider_id,lower(category)) WHERE implementation IN ('transmission','vuze') AND category IS NOT NULL;
-
 CREATE UNIQUE INDEX provider_usenet_categories ON provider_scopes(provider_id,lower(category)) WHERE implementation='sabnzbd';
-
 CREATE UNIQUE INDEX provider_vortex_groups ON provider_scopes(provider_id,lower(category)) WHERE implementation='nzbvortex';
-
 CREATE INDEX providers_order ON providers(priority,name,id);
-
 CREATE UNIQUE INDEX quality_profile_item_position ON quality_profile_items(profile_id,coalesce(group_id,0),position);
-
 CREATE INDEX quality_profile_propagation ON quality_profile_items(media_type,quality_id);
-
 CREATE UNIQUE INDEX quality_reset_active ON quality_reset_commands(media_type) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX quality_reset_history ON quality_reset_commands(created_at,id);
-
 CREATE INDEX quality_reset_ready ON quality_reset_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE UNIQUE INDEX recycle_bin_cleanup_active ON recycle_bin_cleanup_commands(media_type) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX recycle_bin_cleanup_history ON recycle_bin_cleanup_commands(created_at,id);
-
 CREATE INDEX recycle_bin_cleanup_ready ON recycle_bin_cleanup_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE INDEX release_profile_provider_refs ON release_profile_indexers(provider_id);
-
 CREATE INDEX release_profile_tag_refs ON release_profile_tags(tag_id);
-
 CREATE INDEX rename_events_order ON rename_events(occurred_at DESC,id DESC);
-
 CREATE INDEX rename_events_pending ON rename_events(occurred_at,id) WHERE dispatched_at IS NULL;
-
 CREATE INDEX rename_history ON rename_commands(created_at,id);
-
 CREATE INDEX rename_items_command ON rename_items(command_id,id);
-
 CREATE INDEX rename_ready ON rename_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE UNIQUE INDEX rescan_active_movie ON rescan_commands(movie_id) WHERE status IN ('queued','running','retry_wait');
-
 CREATE UNIQUE INDEX rescan_active_series ON rescan_commands(series_id) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX rescan_history ON rescan_commands(created_at,id);
-
 CREATE INDEX rescan_ready ON rescan_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE UNIQUE INDEX rss_candidate_selection_identity ON rss_candidates(indexer_id,indexer_revision,selection_kind,coalesce(CASE WHEN selection_kind!='default' THEN client_id END,''),coalesce(CASE WHEN selection_kind!='default' THEN client_revision END,0),media_type,fingerprint);
-
 CREATE INDEX rss_candidates_command ON rss_candidates(command_id,status);
-
 CREATE INDEX rss_candidates_due ON rss_candidates(status,not_before,created_at,id);
-
 CREATE UNIQUE INDEX rss_client_attempt_active ON rss_client_attempts(candidate_id) WHERE state IN ('selected','prepared','dispatching');
-
 CREATE UNIQUE INDEX rss_commands_active ON rss_commands(indexer_id,selection_kind,coalesce(client_id,''),media_type) WHERE status IN ('queued','running','retry_wait');
-
 CREATE INDEX rss_commands_history ON rss_commands(created_at,id);
-
 CREATE INDEX rss_commands_ready ON rss_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE INDEX rss_dispatch_live ON rss_candidates(id)
  WHERE status IN ('pending','prepared','submitting','reconciling');
-
 CREATE INDEX rss_episode_claims ON rss_candidate_episodes(episode_id,candidate_id);
-
 CREATE INDEX rss_hash_claims_candidate ON rss_hash_claims(candidate_id, client_id);
-
 CREATE INDEX rss_movie_claims ON rss_candidates(movie_id,id)
  WHERE status IN ('prepared','submitting','reconciling','observed','needs_attention');
-
 CREATE UNIQUE INDEX rss_observed_remote_owned ON rss_candidates(client_id,observed_hash) WHERE observed_hash IS NOT NULL;
-
 CREATE INDEX rss_payload_live ON rss_candidates(length(private_payload)) WHERE private_payload IS NOT NULL;
-
 CREATE INDEX rss_retired_episode_file ON rss_candidate_imports(old_episode_file_id,retirement_state);
-
 CREATE INDEX rss_schedules_due ON rss_schedules(enabled,next_run_at);
-
 CREATE UNIQUE INDEX rss_schedules_selection ON rss_schedules(indexer_id,selection_kind,coalesce(client_id,''),media_type);
-
 CREATE INDEX scan_replaced_episode ON scan_import_replacements(old_episode_file_id,retirement_state);
-
 CREATE INDEX scan_replaced_movie ON scan_import_replacements(old_movie_file_id,retirement_state);
-
 CREATE INDEX scene_refresh_due ON scene_refresh_schedules(running,next_run_at);
-
 CREATE INDEX search_commands_history ON search_commands(created_at,id);
-
 CREATE INDEX search_commands_ready ON search_commands(status,next_attempt_at,priority,created_at,id);
-
 CREATE INDEX search_results_expiry ON search_results(expires_at) WHERE private_payload IS NOT NULL AND selected_candidate_id IS NULL;
-
 CREATE UNIQUE INDEX search_results_one_selection ON search_results(command_id) WHERE selected_candidate_id IS NOT NULL;
-
 CREATE INDEX search_results_page ON search_results(command_id,ordinal,id);
-
 CREATE INDEX search_unselected_expiry ON search_results(expires_at,id) WHERE selected_candidate_id IS NULL;
-
 CREATE INDEX series_path_lookup ON series(path);
-
 CREATE INDEX series_tags_tag ON series_tags(tag_id,series_id);
-
 CREATE INDEX snapshot_history_episode ON snapshot_history_events(episode_id,occurred_at DESC);
-
 CREATE INDEX snapshot_history_movie ON snapshot_history_events(movie_id,occurred_at DESC);
-
 CREATE INDEX snapshot_history_order ON snapshot_history_events(occurred_at DESC,application,fingerprint,source_id DESC);
-
 CREATE INDEX upgrade_recycle_history_episode ON upgrade_recycle_history(episode_id,deleted_at);
-
 CREATE INDEX upgrade_recycle_history_movie ON upgrade_recycle_history(movie_id,deleted_at);
-
 CREATE INDEX upgrade_recycle_history_order ON upgrade_recycle_history(deleted_at DESC,id DESC);
-
 CREATE UNIQUE INDEX upgrade_recycle_history_target ON upgrade_recycle_history(recycle_id,media_type,coalesce(episode_id,movie_id));
-
 CREATE INDEX upgrade_recycles_due ON upgrade_recycles(recovery_next_at,id)
  WHERE phase IN ('admitted','copied');
-
 CREATE UNIQUE INDEX upgrade_recycles_original ON upgrade_recycles(operation_id,media_type,old_file_id);
-
 CREATE INDEX upgrade_recycles_ready ON upgrade_recycles(recovery_attempts,created_at,id)
  WHERE phase IN ('admitted','copied') AND coalesce(recovery_next_at,0)=0;
-
 CREATE INDEX upgrade_recycles_unsettled ON upgrade_recycles(created_at,id) WHERE phase IN ('admitted','copied');
-
 CREATE INDEX wanted_search_receipts_expiry ON wanted_search_receipts(media_type,expires_at,request_id);
-
 CREATE TRIGGER autotag_movie_metadata_genres_json_insert BEFORE INSERT ON movie_metadata WHEN NEW.genres_json IS NOT NULL
 BEGIN
  SELECT CASE WHEN typeof(NEW.genres_json)!='text' OR length(CAST(NEW.genres_json AS BLOB))>65536 OR NOT json_valid(NEW.genres_json) THEN RAISE(ABORT,'invalid autotag metadata array') END;
@@ -2803,7 +2457,6 @@ BEGIN
   OR instr(value,char(0))!=0 OR value GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')
  THEN RAISE(ABORT,'invalid autotag metadata member') END;
 END;
-
 CREATE TRIGGER autotag_movie_metadata_genres_json_update BEFORE UPDATE OF genres_json ON movie_metadata WHEN NEW.genres_json IS NOT NULL
 BEGIN
  SELECT CASE WHEN typeof(NEW.genres_json)!='text' OR length(CAST(NEW.genres_json AS BLOB))>65536 OR NOT json_valid(NEW.genres_json) THEN RAISE(ABORT,'invalid autotag metadata array') END;
@@ -2814,7 +2467,6 @@ BEGIN
   OR instr(value,char(0))!=0 OR value GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')
  THEN RAISE(ABORT,'invalid autotag metadata member') END;
 END;
-
 CREATE TRIGGER autotag_movie_metadata_keywords_json_insert BEFORE INSERT ON movie_metadata WHEN NEW.keywords_json IS NOT NULL
 BEGIN
  SELECT CASE WHEN typeof(NEW.keywords_json)!='text' OR length(CAST(NEW.keywords_json AS BLOB))>65536 OR NOT json_valid(NEW.keywords_json) THEN RAISE(ABORT,'invalid autotag metadata array') END;
@@ -2825,7 +2477,6 @@ BEGIN
   OR instr(value,char(0))!=0 OR value GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')
  THEN RAISE(ABORT,'invalid autotag metadata member') END;
 END;
-
 CREATE TRIGGER autotag_movie_metadata_keywords_json_update BEFORE UPDATE OF keywords_json ON movie_metadata WHEN NEW.keywords_json IS NOT NULL
 BEGIN
  SELECT CASE WHEN typeof(NEW.keywords_json)!='text' OR length(CAST(NEW.keywords_json AS BLOB))>65536 OR NOT json_valid(NEW.keywords_json) THEN RAISE(ABORT,'invalid autotag metadata array') END;
@@ -2836,7 +2487,6 @@ BEGIN
   OR instr(value,char(0))!=0 OR value GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')
  THEN RAISE(ABORT,'invalid autotag metadata member') END;
 END;
-
 CREATE TRIGGER autotag_series_genres_json_insert BEFORE INSERT ON series WHEN NEW.genres_json IS NOT NULL
 BEGIN
  SELECT CASE WHEN typeof(NEW.genres_json)!='text' OR length(CAST(NEW.genres_json AS BLOB))>65536 OR NOT json_valid(NEW.genres_json) THEN RAISE(ABORT,'invalid autotag metadata array') END;
@@ -2847,7 +2497,6 @@ BEGIN
   OR instr(value,char(0))!=0 OR value GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')
  THEN RAISE(ABORT,'invalid autotag metadata member') END;
 END;
-
 CREATE TRIGGER autotag_series_genres_json_update BEFORE UPDATE OF genres_json ON series WHEN NEW.genres_json IS NOT NULL
 BEGIN
  SELECT CASE WHEN typeof(NEW.genres_json)!='text' OR length(CAST(NEW.genres_json AS BLOB))>65536 OR NOT json_valid(NEW.genres_json) THEN RAISE(ABORT,'invalid autotag metadata array') END;
@@ -2858,73 +2507,55 @@ BEGIN
   OR instr(value,char(0))!=0 OR value GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')
  THEN RAISE(ABORT,'invalid autotag metadata member') END;
 END;
-
 CREATE TRIGGER autotagging_rule_tags_limit BEFORE INSERT ON autotagging_rule_tags
 WHEN (SELECT count(*) FROM autotagging_rule_tags WHERE rule_id=NEW.rule_id)>=64
 BEGIN SELECT RAISE(ABORT,'autotagging tag limit reached'); END;
-
 CREATE TRIGGER autotagging_rules_limit BEFORE INSERT ON autotagging_rules
 WHEN (SELECT count(*) FROM autotagging_rules WHERE media_type=NEW.media_type)>=256
 BEGIN SELECT RAISE(ABORT,'autotagging rule limit reached'); END;
-
 CREATE TRIGGER autotagging_specifications_limit BEFORE INSERT ON autotagging_specifications
 WHEN (SELECT count(*) FROM autotagging_specifications WHERE rule_id=NEW.rule_id)>=64
 BEGIN SELECT RAISE(ABORT,'autotagging specification limit reached'); END;
-
 CREATE TRIGGER backup_commands_admit BEFORE INSERT ON backup_commands
 BEGIN
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.backup_id IS NOT NULL OR NEW.backup_name IS NOT NULL OR NEW.size_bytes IS NOT NULL OR NEW.pruned!=0 THEN RAISE(ABORT,'backup commands must be enqueued') END;
 END;
-
 CREATE TRIGGER backup_commands_delete_active BEFORE DELETE ON backup_commands WHEN OLD.status IN ('queued','running')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER backup_commands_transition BEFORE UPDATE ON backup_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.backup_type IS NOT OLD.backup_type OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status='queued' AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('succeeded','failed'))) THEN RAISE(ABORT,'invalid command transition') END;
 END;
-
 CREATE TRIGGER backup_settings_retained BEFORE DELETE ON backup_settings
 BEGIN SELECT RAISE(ABORT,'backup settings are a retained singleton'); END;
-
 CREATE TRIGGER blocklist_clear_admit BEFORE INSERT ON blocklist_clear_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 THEN RAISE(ABORT,'commands must be enqueued') END;
 END;
-
 CREATE TRIGGER blocklist_clear_delete_terminal BEFORE DELETE ON blocklist_clear_commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER blocklist_clear_transition BEFORE UPDATE ON blocklist_clear_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.media_type IS NOT OLD.media_type OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
 END;
-
 CREATE TRIGGER blocklist_episode_immutable BEFORE UPDATE ON blocklist_episodes BEGIN SELECT RAISE(ABORT,'source blocklist targets are immutable'); END;
-
 CREATE TRIGGER blocklist_episode_retained BEFORE DELETE ON blocklist_episodes
 WHEN EXISTS(SELECT 1 FROM blocklist_entries e WHERE e.application=OLD.application AND e.fingerprint=OLD.fingerprint AND e.source_id=OLD.source_id)
 BEGIN SELECT RAISE(ABORT,'remove whole blocklist entry, not individual episodes'); END;
-
 CREATE TRIGGER blocklist_immutable BEFORE UPDATE ON blocklist_entries BEGIN SELECT RAISE(ABORT,'source blocklist facts are immutable'); END;
-
 CREATE TRIGGER blocklist_no_resurrection BEFORE INSERT ON blocklist_entries
 WHEN EXISTS(SELECT 1 FROM snapshot_blocklist p WHERE p.application=NEW.application AND p.fingerprint=NEW.fingerprint AND p.source_id=NEW.source_id AND p.removed_at IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'removed blocklist provenance cannot reactivate'); END;
-
 CREATE TRIGGER blocklist_provenance_immutable BEFORE UPDATE ON snapshot_blocklist
 WHEN NEW.application IS NOT OLD.application OR NEW.fingerprint IS NOT OLD.fingerprint OR NEW.source_id IS NOT OLD.source_id OR NEW.facts_digest IS NOT OLD.facts_digest OR OLD.removed_at IS NOT NULL OR NEW.removed_at IS NULL
 BEGIN SELECT RAISE(ABORT,'blocklist provenance is immutable'); END;
-
 CREATE TRIGGER blocklist_provenance_retained BEFORE DELETE ON snapshot_blocklist BEGIN SELECT RAISE(ABORT,'blocklist provenance must be retained'); END;
-
 CREATE TRIGGER blocklist_removed BEFORE DELETE ON blocklist_entries
 BEGIN UPDATE snapshot_blocklist SET removed_at=COALESCE(removed_at,CURRENT_TIMESTAMP) WHERE application=OLD.application AND fingerprint=OLD.fingerprint AND source_id=OLD.source_id; END;
-
 CREATE TRIGGER candidate_import_admit BEFORE INSERT ON rss_candidate_imports BEGIN
  SELECT CASE WHEN NEW.retirement_state!='pending' OR NEW.retirement_json IS NOT NULL THEN RAISE(ABORT,'new import cannot claim retirement') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates r JOIN operations o ON o.id=NEW.operation_id JOIN import_journal j ON j.operation_id=o.id JOIN quality_definitions q ON q.media_type=r.media_type AND q.quality_id=NEW.quality_id WHERE r.id=NEW.candidate_id AND r.status='observed' AND j.phase='preview' AND ((r.media_type='movies' AND o.media_type='movie' AND o.movie_id=r.movie_id AND NEW.old_episode_file_id IS NULL) OR (r.media_type='tv' AND o.media_type='episode' AND NEW.old_movie_file_id IS NULL AND NEW.edition IS NULL AND EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=r.id AND e.episode_id=o.episode_id)))) THEN RAISE(ABORT,'import requires matching observed receipt and quality') END;
@@ -2934,7 +2565,6 @@ CREATE TRIGGER candidate_import_admit BEFORE INSERT ON rss_candidate_imports BEG
  SELECT CASE WHEN NEW.old_episode_file_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM operations o JOIN episodes e ON e.id=o.episode_id JOIN episode_files f ON f.id=e.episode_file_id WHERE o.id=NEW.operation_id AND f.id=NEW.old_episode_file_id AND f.path=json_extract(NEW.old_file_json,'$.path')) THEN RAISE(ABORT,'replaced episode file changed') END;
  SELECT CASE WHEN NEW.old_movie_file_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM operations o JOIN movie_files f ON f.movie_id=o.movie_id WHERE o.id=NEW.operation_id AND f.id=NEW.old_movie_file_id AND f.path=json_extract(NEW.old_file_json,'$.path')) THEN RAISE(ABORT,'replaced movie file changed') END;
 END;
-
 CREATE TRIGGER candidate_import_immutable BEFORE UPDATE ON rss_candidate_imports BEGIN
  SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id OR NEW.operation_id IS NOT OLD.operation_id OR NEW.quality_id IS NOT OLD.quality_id OR NEW.revision_json IS NOT OLD.revision_json OR NEW.edition IS NOT OLD.edition OR NEW.provenance_json IS NOT OLD.provenance_json OR NEW.old_episode_file_id IS NOT OLD.old_episode_file_id OR NEW.old_movie_file_id IS NOT OLD.old_movie_file_id OR NEW.old_file_json IS NOT OLD.old_file_json THEN RAISE(ABORT,'download import facts are immutable') END;
  SELECT CASE WHEN OLD.old_file_json IS NULL OR OLD.retirement_state!='pending' OR NOT EXISTS(SELECT 1 FROM import_journal WHERE operation_id=OLD.operation_id AND phase='committed') THEN RAISE(ABORT,'retirement requires committed import') END;
@@ -2942,61 +2572,48 @@ CREATE TRIGGER candidate_import_immutable BEFORE UPDATE ON rss_candidate_imports
  SELECT CASE WHEN NEW.retirement_state='shared_retained' AND (NEW.old_episode_file_id IS NULL OR NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=NEW.old_episode_file_id)) THEN RAISE(ABORT,'shared retention requires live episode association') END;
  SELECT CASE WHEN NEW.retirement_state='quarantined' AND NEW.old_episode_file_id IS NOT NULL AND (EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=NEW.old_episode_file_id) OR NOT EXISTS(SELECT 1 FROM episode_files f WHERE f.id=NEW.old_episode_file_id AND f.path!=json_extract(NEW.old_file_json,'$.path'))) THEN RAISE(ABORT,'quarantine requires retired episode path') END;
 END;
-
 CREATE TRIGGER candidate_import_old_path_unique BEFORE INSERT ON rss_candidate_imports
 WHEN NEW.old_file_json IS NOT NULL AND ((SELECT count(*) FROM episode_files WHERE path=json_extract(NEW.old_file_json,'$.path'))+(SELECT count(*) FROM movie_files WHERE path=json_extract(NEW.old_file_json,'$.path')))!=1
 BEGIN SELECT RAISE(ABORT,'replaced path has ambiguous file ownership'); END;
-
 CREATE TRIGGER candidate_import_retained BEFORE DELETE ON rss_candidate_imports BEGIN SELECT RAISE(ABORT,'download import facts must be retained'); END;
-
 CREATE TRIGGER clear_import_list_outages AFTER UPDATE OF revision ON import_lists
 WHEN NEW.revision<>OLD.revision BEGIN
  DELETE FROM import_list_outages WHERE list_id=NEW.id;
 END;
-
 CREATE TRIGGER clear_notification_outages AFTER UPDATE OF revision ON notifications
 WHEN NEW.revision<>OLD.revision BEGIN
  DELETE FROM notification_outages WHERE notification_id=NEW.id;
 END;
-
 CREATE TRIGGER collection_members_insert BEFORE INSERT ON movie_collection_members BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM movie_collection_members WHERE collection_id=NEW.collection_id AND metadata_id=NEW.metadata_id) AND ((SELECT count(*) FROM movie_collection_members WHERE collection_id=NEW.collection_id)>=1000 OR (SELECT count(*) FROM movie_collection_members)>=100000) THEN RAISE(ABORT,'collection_member_limit') END;
  SELECT CASE WHEN NEW.metadata_revision!=(SELECT metadata_revision FROM movie_collections WHERE id=NEW.collection_id) THEN RAISE(ABORT,'collection_member_revision') END;
 END;
-
 CREATE TRIGGER collection_members_update BEFORE UPDATE ON movie_collection_members BEGIN
  SELECT CASE WHEN NEW.collection_id IS NOT OLD.collection_id OR NEW.metadata_id IS NOT OLD.metadata_id THEN RAISE(ABORT,'collection_member_identity') END;
  SELECT CASE WHEN NEW.metadata_revision!=(SELECT metadata_revision FROM movie_collections WHERE id=NEW.collection_id) THEN RAISE(ABORT,'collection_member_revision') END;
 END;
-
 CREATE TRIGGER collection_profile_delete BEFORE DELETE ON quality_profiles
 WHEN EXISTS(SELECT 1 FROM movie_collection_settings WHERE quality_profile_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'collection_profile_in_use'); END;
-
 CREATE TRIGGER collection_profile_identity_update BEFORE UPDATE OF id,media_type ON quality_profiles
 WHEN (NEW.id!=OLD.id OR NEW.media_type!='movies')
  AND EXISTS(SELECT 1 FROM movie_collection_settings WHERE quality_profile_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'collection_profile_in_use'); END;
-
 CREATE TRIGGER collection_root_domain_update BEFORE UPDATE OF media_type ON root_folders WHEN NEW.media_type!='movies' AND EXISTS(SELECT 1 FROM movie_collection_settings WHERE root_folder_id=OLD.id) BEGIN
  SELECT RAISE(ABORT,'collection_root_domain');
 END;
-
 CREATE TRIGGER collection_search_commands_delete BEFORE DELETE ON collection_search_commands
  WHEN EXISTS(SELECT 1 FROM search_commands WHERE id=OLD.command_id)
  BEGIN SELECT RAISE(ABORT,'background search authority lasts until command deletion'); END;
-
 CREATE TRIGGER collection_search_commands_insert BEFORE INSERT ON collection_search_commands BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM search_commands WHERE id=NEW.command_id AND mode='automatic'
    AND status='queued' AND media_type='movies' AND requested_movie_id=NEW.movie_id)
   OR NOT EXISTS(SELECT 1 FROM collection_search_requests WHERE movie_id=NEW.movie_id AND status='pending')
  THEN RAISE(ABORT,'background search requires pending collection admission') END;
 END;
-
 CREATE TRIGGER collection_search_commands_update BEFORE UPDATE ON collection_search_commands
  WHEN NEW.command_id IS NOT OLD.command_id OR (NEW.movie_id IS NOT OLD.movie_id AND NEW.movie_id IS NOT NULL)
  BEGIN SELECT RAISE(ABORT,'background search authority is immutable'); END;
-
 CREATE TRIGGER collection_search_requests_insert BEFORE INSERT ON collection_search_requests BEGIN
  SELECT CASE WHEN NEW.status!='pending' OR NEW.collection_id IS NULL OR NOT EXISTS(
   SELECT 1 FROM movies m JOIN movie_collection_members cm ON cm.metadata_id=m.metadata_id
@@ -3004,7 +2621,6 @@ CREATE TRIGGER collection_search_requests_insert BEFORE INSERT ON collection_sea
   WHERE m.id=NEW.movie_id AND cm.collection_id=NEW.collection_id AND s.monitored=1 AND s.search_on_add=1)
  THEN RAISE(ABORT,'collection search intent requires a search-on-add collection member') END;
 END;
-
 CREATE TRIGGER collection_search_requests_update BEFORE UPDATE ON collection_search_requests BEGIN
  SELECT CASE WHEN NEW.movie_id IS NOT OLD.movie_id
   OR (NEW.collection_id IS NOT OLD.collection_id AND NEW.collection_id IS NOT NULL)
@@ -3017,51 +2633,40 @@ CREATE TRIGGER collection_search_requests_update BEFORE UPDATE ON collection_sea
    OR (NEW.metadata_command_id IS NOT OLD.metadata_command_id AND NEW.metadata_command_id IS NOT NULL)))
  THEN RAISE(ABORT,'collection search intent is immutable once settled') END;
 END;
-
 CREATE TRIGGER collection_settings_revision BEFORE UPDATE ON movie_collection_settings BEGIN
  SELECT CASE WHEN NEW.collection_id IS NOT OLD.collection_id OR (OLD.local_edit=1 AND NEW.local_edit=0) THEN RAISE(ABORT,'collection_settings_identity') END;
  SELECT CASE WHEN (NEW.settings_revision IS NOT OLD.settings_revision OR NEW.monitored IS NOT OLD.monitored OR NEW.root_folder_id IS NOT OLD.root_folder_id OR NEW.quality_profile_id IS NOT OLD.quality_profile_id OR NEW.minimum_availability IS NOT OLD.minimum_availability OR NEW.search_on_add IS NOT OLD.search_on_add OR NEW.local_edit IS NOT OLD.local_edit) AND (OLD.settings_revision=9007199254740991 OR NEW.settings_revision!=OLD.settings_revision+1) THEN RAISE(ABORT,'collection_settings_revision') END;
 END;
-
 CREATE TRIGGER collection_settings_root_insert BEFORE INSERT ON movie_collection_settings WHEN NEW.root_folder_id IS NOT NULL BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM root_folders WHERE id=NEW.root_folder_id AND media_type='movies') THEN RAISE(ABORT,'collection_root_domain') END;
 END;
-
 CREATE TRIGGER collection_settings_root_update BEFORE UPDATE OF root_folder_id ON movie_collection_settings WHEN NEW.root_folder_id IS NOT NULL BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM root_folders WHERE id=NEW.root_folder_id AND media_type='movies') THEN RAISE(ABORT,'collection_root_domain') END;
 END;
-
 CREATE TRIGGER collection_tags_insert BEFORE INSERT ON movie_collection_tags BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM movie_collection_tags WHERE collection_id=NEW.collection_id)>=200 THEN RAISE(ABORT,'collection_tag_limit') END;
 END;
-
 CREATE TRIGGER collection_tags_revision_delete AFTER DELETE ON movie_collection_tags BEGIN
  UPDATE movie_collection_settings SET settings_revision=settings_revision+1 WHERE collection_id=OLD.collection_id;
 END;
-
 CREATE TRIGGER collection_tags_revision_insert AFTER INSERT ON movie_collection_tags BEGIN
  UPDATE movie_collection_settings SET settings_revision=settings_revision+1 WHERE collection_id=NEW.collection_id;
 END;
-
 CREATE TRIGGER collection_tags_update BEFORE UPDATE ON movie_collection_tags BEGIN
  SELECT RAISE(ABORT,'collection_tag_replace');
 END;
-
 CREATE TRIGGER collections_generated_id AFTER INSERT ON movie_collections WHEN NEW.id NOT BETWEEN 1 AND 9007199254740991 BEGIN
  SELECT RAISE(ABORT,'collection_identity');
 END;
-
 CREATE TRIGGER collections_identity_insert BEFORE INSERT ON movie_collections BEGIN
  SELECT CASE WHEN NEW.id NOT BETWEEN 1 AND 9007199254740991 AND NEW.id!=-1 THEN RAISE(ABORT,'collection_identity') END;
  SELECT CASE WHEN NEW.tmdb_id IS NOT NULL AND (typeof(NEW.tmdb_id)!='integer' OR NEW.tmdb_id NOT BETWEEN 1 AND 9007199254740991) THEN RAISE(ABORT,'collection_identity') END;
  SELECT CASE WHEN typeof(NEW.title)!='text' OR length(CAST(NEW.title AS BLOB)) NOT BETWEEN 1 AND 1024 OR instr(NEW.title,char(0))!=0 THEN RAISE(ABORT,'collection_title') END;
 END;
-
 CREATE TRIGGER collections_identity_update BEFORE UPDATE OF id,tmdb_id,title ON movie_collections BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.tmdb_id IS NOT OLD.tmdb_id THEN RAISE(ABORT,'collection_identity_immutable') END;
  SELECT CASE WHEN NEW.title IS NOT OLD.title AND (typeof(NEW.title)!='text' OR length(CAST(NEW.title AS BLOB)) NOT BETWEEN 1 AND 1024 OR instr(NEW.title,char(0))!=0) THEN RAISE(ABORT,'collection_title') END;
 END;
-
 CREATE TRIGGER collections_images_insert BEFORE INSERT ON movie_collections WHEN NEW.images_json IS NOT NULL BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.images_json) e WHERE e.type!='object'
   OR (SELECT count(*) FROM json_each(e.value))!=2
@@ -3078,7 +2683,6 @@ CREATE TRIGGER collections_images_insert BEFORE INSERT ON movie_collections WHEN
   OR json_extract(e.value,'$.source_url') GLOB '*['||char(1)||'-'||char(31)||char(127)||']*')
  THEN RAISE(ABORT,'collection_images') END;
 END;
-
 CREATE TRIGGER collections_images_update BEFORE UPDATE OF images_json ON movie_collections WHEN NEW.images_json IS NOT NULL BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.images_json) e WHERE e.type!='object'
   OR (SELECT count(*) FROM json_each(e.value))!=2
@@ -3095,35 +2699,28 @@ CREATE TRIGGER collections_images_update BEFORE UPDATE OF images_json ON movie_c
   OR json_extract(e.value,'$.source_url') GLOB '*['||char(1)||'-'||char(31)||char(127)||']*')
  THEN RAISE(ABORT,'collection_images') END;
 END;
-
 CREATE TRIGGER collections_metadata_revision BEFORE UPDATE ON movie_collections BEGIN
  SELECT CASE WHEN NEW.metadata_revision IS NOT OLD.metadata_revision AND (OLD.metadata_revision=9007199254740991 OR NEW.metadata_revision!=OLD.metadata_revision+1) THEN RAISE(ABORT,'collection_revision') END;
  SELECT CASE WHEN (NEW.added IS NOT OLD.added OR NEW.title IS NOT OLD.title OR NEW.sort_title IS NOT OLD.sort_title OR NEW.overview IS NOT OLD.overview OR NEW.images_json IS NOT OLD.images_json OR NEW.last_info_sync IS NOT OLD.last_info_sync OR NEW.graph_complete IS NOT OLD.graph_complete) AND (OLD.metadata_revision=9007199254740991 OR NEW.metadata_revision!=OLD.metadata_revision+1) THEN RAISE(ABORT,'collection_revision') END;
 END;
-
 CREATE TRIGGER collections_sync_insert BEFORE INSERT ON movie_collections
 WHEN NEW.last_info_sync IS NOT NULL AND (typeof(NEW.last_info_sync)!='text' OR length(CAST(NEW.last_info_sync AS BLOB))!=20 OR NEW.last_info_sync NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' OR substr(NEW.last_info_sync,1,4) NOT BETWEEN '0001' AND '9999' OR strftime('%Y-%m-%dT%H:%M:%SZ',julianday(NEW.last_info_sync)) IS NOT NEW.last_info_sync)
 BEGIN SELECT RAISE(ABORT,'collection_sync_date'); END;
-
 CREATE TRIGGER collections_sync_update BEFORE UPDATE OF last_info_sync ON movie_collections
 WHEN NEW.last_info_sync IS NOT NULL AND (typeof(NEW.last_info_sync)!='text' OR length(CAST(NEW.last_info_sync AS BLOB))!=20 OR NEW.last_info_sync NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' OR substr(NEW.last_info_sync,1,4) NOT BETWEEN '0001' AND '9999' OR strftime('%Y-%m-%dT%H:%M:%SZ',julianday(NEW.last_info_sync)) IS NOT NEW.last_info_sync)
 BEGIN SELECT RAISE(ABORT,'collection_sync_date'); END;
-
 CREATE TRIGGER commands_admit BEFORE INSERT ON commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 THEN RAISE(ABORT,'commands must be enqueued') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.revision=NEW.provider_revision AND p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid refresh provider scope or revision') END;
 END;
-
 CREATE TRIGGER commands_backoff_identity BEFORE UPDATE ON commands BEGIN
  SELECT CASE WHEN NEW.origin IS NOT OLD.origin THEN RAISE(ABORT,'command origin is immutable') END;
  SELECT CASE WHEN NEW.manual_bypass IS NOT OLD.manual_bypass AND NOT (OLD.origin='automatic' AND OLD.status IN ('queued','running','retry_wait') AND OLD.manual_bypass=0 AND NEW.manual_bypass=1 AND NEW.id IS OLD.id AND NEW.name IS OLD.name AND NEW.provider_id IS OLD.provider_id AND NEW.media_type IS OLD.media_type AND NEW.provider_revision IS OLD.provider_revision AND NEW.priority IS OLD.priority AND NEW.status IS OLD.status AND NEW.attempts IS OLD.attempts AND NEW.next_attempt_at IS OLD.next_attempt_at AND NEW.created_at IS OLD.created_at AND NEW.started_at IS OLD.started_at AND NEW.completed_at IS OLD.completed_at AND NEW.error_code IS OLD.error_code AND NEW.items_observed IS OLD.items_observed AND NEW.origin IS OLD.origin) THEN RAISE(ABORT,'invalid manual bypass promotion') END;
 END;
-
 CREATE TRIGGER commands_delete_terminal BEFORE DELETE ON commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER commands_transition BEFORE UPDATE ON commands
 WHEN NOT (OLD.origin='automatic' AND OLD.status IN ('queued','running','retry_wait') AND OLD.manual_bypass=0 AND NEW.manual_bypass=1 AND NEW.id IS OLD.id AND NEW.name IS OLD.name AND NEW.provider_id IS OLD.provider_id AND NEW.media_type IS OLD.media_type AND NEW.provider_revision IS OLD.provider_revision AND NEW.priority IS OLD.priority AND NEW.status IS OLD.status AND NEW.attempts IS OLD.attempts AND NEW.next_attempt_at IS OLD.next_attempt_at AND NEW.created_at IS OLD.created_at AND NEW.started_at IS OLD.started_at AND NEW.completed_at IS OLD.completed_at AND NEW.error_code IS OLD.error_code AND NEW.items_observed IS OLD.items_observed AND NEW.origin IS OLD.origin)
 BEGIN
@@ -3132,31 +2729,21 @@ BEGIN
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.status IN ('running','succeeded') AND NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.revision=NEW.provider_revision AND p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'stale refresh command') END;
 END;
-
 CREATE TRIGGER custom_filter_limit BEFORE INSERT ON custom_filters
 WHEN (SELECT count(*) FROM custom_filters WHERE media_type = NEW.media_type) >= 256
 BEGIN SELECT RAISE(ABORT, 'custom filter limit reached'); END;
-
 CREATE TRIGGER delay_global_delete BEFORE DELETE ON delay_profiles WHEN OLD.is_global=1 BEGIN SELECT RAISE(ABORT,'global delay profile cannot be deleted'); END;
-
 CREATE TRIGGER delay_profile_capacity BEFORE INSERT ON delay_profiles WHEN NOT EXISTS(SELECT 1 FROM delay_profiles WHERE id=NEW.id) AND (SELECT count(*) FROM delay_profiles WHERE media_type=NEW.media_type)>=1024 BEGIN SELECT RAISE(ABORT,'delay profile capacity reached'); END;
-
 CREATE TRIGGER delay_profile_identity BEFORE UPDATE ON delay_profiles WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.is_global IS NOT OLD.is_global BEGIN SELECT RAISE(ABORT,'delay profile identity is immutable'); END;
-
 CREATE TRIGGER delay_profile_tag_capacity BEFORE INSERT ON delay_profile_tags WHEN (SELECT count(*) FROM delay_profile_tags WHERE profile_id=NEW.profile_id)>=200 BEGIN SELECT RAISE(ABORT,'delay tag capacity reached'); END;
-
 CREATE TRIGGER delay_profile_tag_global BEFORE INSERT ON delay_profile_tags WHEN EXISTS(SELECT 1 FROM delay_profiles WHERE id=NEW.profile_id AND is_global=1) BEGIN SELECT RAISE(ABORT,'global delay profile cannot have tags'); END;
-
 CREATE TRIGGER delay_profile_tag_identity BEFORE UPDATE ON delay_profile_tags BEGIN SELECT RAISE(ABORT,'replace delay tag membership explicitly'); END;
-
 CREATE TRIGGER directory_client_category_insert BEFORE INSERT ON provider_scopes
 WHEN NEW.implementation IN ('aria2','downloadstation') AND NEW.category IN ('.','..')
 BEGIN SELECT RAISE(ABORT,'invalid directory client category'); END;
-
 CREATE TRIGGER directory_client_category_update BEFORE UPDATE ON provider_scopes
 WHEN NEW.implementation IN ('aria2','downloadstation') AND NEW.category IN ('.','..')
 BEGIN SELECT RAISE(ABORT,'invalid directory client category'); END;
-
 CREATE TRIGGER download_client_scope_capacity_insert
 BEFORE INSERT ON provider_scopes
 WHEN EXISTS (
@@ -3176,7 +2763,6 @@ AND (
 BEGIN
     SELECT RAISE(ABORT, 'download_client_capacity');
 END;
-
 CREATE TRIGGER download_client_scope_capacity_update
 BEFORE UPDATE OF implementation, media_type, provider_id ON provider_scopes
 WHEN EXISTS (
@@ -3201,29 +2787,23 @@ AND (
 BEGIN
     SELECT RAISE(ABORT, 'download_client_capacity');
 END;
-
 CREATE TRIGGER download_client_status_insert BEFORE INSERT ON download_client_status BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid download client status owner') END;
 END;
-
 CREATE TRIGGER download_client_status_update BEFORE UPDATE ON download_client_status BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'download client status identity is immutable') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid download client status owner') END;
 END;
-
 CREATE TRIGGER download_client_tags_admit BEFORE INSERT ON download_client_tags BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client')) THEN RAISE(ABORT,'download client tag requires scoped client') END;
  SELECT CASE WHEN (SELECT count(*) FROM download_client_tags WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type)>=200 THEN RAISE(ABORT,'download client tag capacity reached') END;
 END;
-
 CREATE TRIGGER download_client_tags_immutable BEFORE UPDATE ON download_client_tags BEGIN SELECT RAISE(ABORT,'replace download client tags explicitly'); END;
-
 CREATE TRIGGER downloaded_scan_admit BEFORE INSERT ON downloaded_scan_commands BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.run_generation!=0 OR NEW.cancel_requested!=0 OR NEW.inventory_revision!=0 OR NEW.inventory_count!=0 OR NEW.inventory_bytes!=0 OR NEW.inventory_json IS NOT NULL OR NEW.candidate_id IS NOT NULL OR NEW.cleanup_json IS NOT NULL OR NEW.cleanup_resume_generation!=0 OR NEW.cleanup_resume_requested!=0 OR NEW.ready_order_at!=NEW.created_at THEN RAISE(ABORT,'scan must be queued without resolved authority') END;
  SELECT CASE WHEN NEW.supersedes_command_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.id=NEW.supersedes_command_id AND p.media_type=NEW.media_type AND p.source_path=NEW.source_path AND p.status IN ('succeeded','failed','cancelled') AND p.coverage_state='incomplete' AND NOT EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE c.command_id=p.id)) THEN RAISE(ABORT,'scan successor requires settled incomplete predecessor') END;
 END;
-
 CREATE TRIGGER downloaded_scan_child_admit BEFORE INSERT ON downloaded_scan_children BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.id=NEW.command_id AND p.status='running' AND p.inventory_revision=0 AND p.cancel_requested=0 AND ((p.media_type='tv' AND NEW.movie_id IS NULL) OR (p.media_type='movies' AND NEW.series_id IS NULL)) AND (NEW.source_path=p.source_path OR substr(NEW.source_path,1,length(rtrim(p.source_path,'/'))+1)=rtrim(p.source_path,'/')||'/')) THEN RAISE(ABORT,'child requires unpublished scoped inventory') END;
  SELECT CASE WHEN NEW.operation_id IS NOT NULL OR NEW.resume_generation!=0 OR NEW.resume_requested!=0 OR NEW.disposition NOT IN ('ready','rejected','already_imported') OR (NEW.selected=1 AND NEW.disposition!='ready') OR (NEW.selected=0 AND NEW.disposition='ready') THEN RAISE(ABORT,'invalid initial child disposition') END;
@@ -3234,11 +2814,9 @@ CREATE TRIGGER downloaded_scan_child_admit BEFORE INSERT ON downloaded_scan_chil
  SELECT CASE WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM rescan_commands r WHERE r.status IN ('queued','running','retry_wait') AND ((NEW.series_id IS NOT NULL AND r.series_id=NEW.series_id) OR (NEW.movie_id IS NOT NULL AND r.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'scan owner has active rescan') END;
  SELECT CASE WHEN NEW.selected=1 AND NEW.movie_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE r.movie_id=NEW.movie_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan movie has unrelated receipt owner') END;
 END;
-
 CREATE TRIGGER downloaded_scan_child_episodes_retained BEFORE DELETE ON downloaded_scan_child_episodes
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan authority must be retained'); END;
-
 CREATE TRIGGER downloaded_scan_child_transition BEFORE UPDATE ON downloaded_scan_children BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.command_id IS NOT OLD.command_id OR NEW.ordinal IS NOT OLD.ordinal OR NEW.relative_path IS NOT OLD.relative_path OR NEW.source_path IS NOT OLD.source_path OR NEW.source_identity_json IS NOT OLD.source_identity_json OR NEW.source_dev IS NOT OLD.source_dev OR NEW.source_ino IS NOT OLD.source_ino OR NEW.decision_json IS NOT OLD.decision_json OR NEW.selected IS NOT OLD.selected OR NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id OR NEW.expected_old_movie_file_id IS NOT OLD.expected_old_movie_file_id OR NEW.destination IS NOT OLD.destination OR NEW.resolved_mode IS NOT OLD.resolved_mode OR NEW.quality_id IS NOT OLD.quality_id OR NEW.revision_json IS NOT OLD.revision_json OR NEW.edition IS NOT OLD.edition THEN RAISE(ABORT,'scan inventory facts are immutable') END;
  SELECT CASE WHEN OLD.operation_id IS NOT NULL AND NEW.operation_id IS NOT OLD.operation_id THEN RAISE(ABORT,'scan operation is immutable') END;
@@ -3251,30 +2829,24 @@ CREATE TRIGGER downloaded_scan_child_transition BEFORE UPDATE ON downloaded_scan
  SELECT CASE WHEN NEW.resume_generation NOT IN (OLD.resume_generation,OLD.resume_generation+1) OR (NEW.resume_generation=OLD.resume_generation+1 AND (OLD.resume_requested!=0 OR NEW.resume_requested!=1 OR NOT EXISTS(SELECT 1 FROM import_journal j WHERE j.operation_id=NEW.operation_id AND j.phase!='complete' AND (j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL)))) OR (NEW.resume_requested>OLD.resume_requested AND NEW.resume_generation!=OLD.resume_generation+1) THEN RAISE(ABORT,'invalid scan resume generation') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') OR (SELECT count(*) FROM json_each(NEW.reasons_json))!=(SELECT count(DISTINCT value) FROM json_each(NEW.reasons_json)) THEN RAISE(ABORT,'invalid scan reason') END;
 END;
-
 CREATE TRIGGER downloaded_scan_children_retained BEFORE DELETE ON downloaded_scan_children
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan authority must be retained'); END;
-
 CREATE TRIGGER downloaded_scan_commands_retained BEFORE DELETE ON downloaded_scan_commands
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan authority must be retained'); END;
-
 CREATE TRIGGER downloaded_scan_coverage_retained BEFORE DELETE ON downloaded_scan_coverage
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan authority must be retained'); END;
-
 CREATE TRIGGER downloaded_scan_member_admit BEFORE INSERT ON downloaded_scan_child_episodes BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id JOIN episodes e ON e.id=NEW.episode_id WHERE c.id=NEW.child_id AND c.command_id=NEW.command_id AND c.selected=1 AND c.series_id=NEW.series_id AND e.series_id=NEW.series_id AND e.episode_file_id IS NEW.expected_old_episode_file_id AND p.status='running' AND p.inventory_revision=0 AND p.cancel_requested=0) THEN RAISE(ABORT,'invalid scan episode membership') END;
  SELECT CASE WHEN (SELECT count(*) FROM downloaded_scan_child_episodes WHERE command_id=NEW.command_id)>=20000 THEN RAISE(ABORT,'scan membership capacity reached') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN downloaded_scan_reserved_children c ON c.id=m.child_id WHERE m.episode_id=NEW.episode_id AND m.command_id!=NEW.command_id) THEN RAISE(ABORT,'scan episode already reserved') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN rss_candidates r ON r.id=e.candidate_id JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE e.episode_id=NEW.episode_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan episode has unrelated receipt owner') END;
 END;
-
 CREATE TRIGGER downloaded_scan_member_immutable BEFORE UPDATE ON downloaded_scan_child_episodes
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan membership is immutable'); END;
-
 CREATE TRIGGER downloaded_scan_transition BEFORE UPDATE ON downloaded_scan_commands BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.source_path IS NOT OLD.source_path OR NEW.requested_mode IS NOT OLD.requested_mode OR NEW.requested_provider_id IS NOT OLD.requested_provider_id OR NEW.requested_remote_id IS NOT OLD.requested_remote_id OR NEW.supersedes_command_id IS NOT OLD.supersedes_command_id OR NEW.priority IS NOT OLD.priority OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'scan request is immutable') END;
  SELECT CASE WHEN OLD.status IN ('succeeded','failed','cancelled') THEN RAISE(ABORT,'terminal scan proof is immutable') END;
@@ -3300,47 +2872,36 @@ CREATE TRIGGER downloaded_scan_transition BEFORE UPDATE ON downloaded_scan_comma
  SELECT CASE WHEN NEW.status IN ('succeeded','failed','cancelled') AND NEW.candidate_id IS NOT NULL AND (NEW.coverage_state NOT IN ('complete','incomplete') OR (NEW.coverage_state='complete')!=(EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=NEW.id) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=NEW.id AND v.credited_operation_id IS NULL))) THEN RAISE(ABORT,'scan coverage must match exact credited set') END;
  SELECT CASE WHEN NEW.coverage_state IN ('complete','incomplete') AND NEW.status NOT IN ('succeeded','failed','cancelled') THEN RAISE(ABORT,'scan coverage settles with parent') END;
 END;
-
 CREATE TRIGGER failed_receipt_no_import BEFORE INSERT ON download_processing
 WHEN EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=NEW.candidate_id)
 BEGIN SELECT RAISE(ABORT,'failed receipt cannot import'); END;
-
 CREATE TRIGGER failed_receipt_only BEFORE INSERT ON download_failures
 WHEN NOT EXISTS (SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND r.status='observed'
  AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id)
  AND NOT EXISTS (SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id))
 BEGIN SELECT RAISE(ABORT,'failure requires unprocessed observed receipt'); END;
-
 CREATE TRIGGER file_deletion_history_immutable BEFORE UPDATE ON file_deletion_history
 BEGIN SELECT RAISE(ABORT,'file deletion history is immutable'); END;
-
 CREATE TRIGGER file_deletion_history_owner BEFORE INSERT ON file_deletion_history
 WHEN NOT EXISTS(SELECT 1 FROM file_deletions d WHERE d.id=NEW.deletion_id AND d.file_id=NEW.file_id AND d.path=NEW.path AND d.destination IS NEW.recycle_path AND d.phase IN ('admitted','copied') AND ((NEW.media_type='episode' AND d.media_type='tv') OR (NEW.media_type='movie' AND d.media_type='movies' AND d.owner_id=NEW.movie_id)))
 BEGIN SELECT RAISE(ABORT,'file deletion history ownership mismatch'); END;
-
 CREATE TRIGGER file_deletion_history_retained BEFORE DELETE ON file_deletion_history
 BEGIN SELECT RAISE(ABORT,'file deletion history must be retained'); END;
-
 CREATE TRIGGER file_deletion_rss_old_file BEFORE INSERT ON rss_candidate_imports
 WHEN EXISTS(SELECT 1 FROM file_deletions d WHERE d.phase IN ('admitted','copied','committed') AND ((d.media_type='tv' AND d.file_id=NEW.old_episode_file_id) OR (d.media_type='movies' AND d.file_id=NEW.old_movie_file_id)))
 BEGIN SELECT RAISE(ABORT,'file deletion is in progress'); END;
-
 CREATE TRIGGER file_deletion_scan_child_episode BEFORE INSERT ON downloaded_scan_child_episodes
 WHEN NEW.expected_old_episode_file_id IS NOT NULL AND EXISTS(SELECT 1 FROM file_deletions d WHERE d.phase IN ('admitted','copied','committed') AND d.media_type='tv' AND d.file_id=NEW.expected_old_episode_file_id)
 BEGIN SELECT RAISE(ABORT,'file deletion is in progress'); END;
-
 CREATE TRIGGER file_deletion_scan_child_movie BEFORE INSERT ON downloaded_scan_children
 WHEN NEW.expected_old_movie_file_id IS NOT NULL AND EXISTS(SELECT 1 FROM file_deletions d WHERE d.phase IN ('admitted','copied','committed') AND d.media_type='movies' AND d.file_id=NEW.expected_old_movie_file_id)
 BEGIN SELECT RAISE(ABORT,'file deletion is in progress'); END;
-
 CREATE TRIGGER file_deletion_scan_child_movie_update BEFORE UPDATE OF expected_old_movie_file_id ON downloaded_scan_children
 WHEN NEW.expected_old_movie_file_id IS NOT NULL AND NEW.expected_old_movie_file_id IS NOT OLD.expected_old_movie_file_id AND EXISTS(SELECT 1 FROM file_deletions d WHERE d.phase IN ('admitted','copied','committed') AND d.media_type='movies' AND d.file_id=NEW.expected_old_movie_file_id)
 BEGIN SELECT RAISE(ABORT,'file deletion is in progress'); END;
-
 CREATE TRIGGER file_deletion_scan_old_file BEFORE INSERT ON scan_import_replacements
 WHEN EXISTS(SELECT 1 FROM file_deletions d WHERE d.phase IN ('admitted','copied','committed') AND ((d.media_type='tv' AND d.file_id=NEW.old_episode_file_id) OR (d.media_type='movies' AND d.file_id=NEW.old_movie_file_id)))
 BEGIN SELECT RAISE(ABORT,'file deletion is in progress'); END;
-
 CREATE TRIGGER file_deletions_intent BEFORE UPDATE ON file_deletions
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.batch_id IS NOT OLD.batch_id OR NEW.media_type IS NOT OLD.media_type OR NEW.file_id IS NOT OLD.file_id OR NEW.owner_id IS NOT OLD.owner_id OR NEW.path IS NOT OLD.path OR NEW.mode IS NOT OLD.mode OR NEW.bin_path IS NOT OLD.bin_path OR NEW.destination IS NOT OLD.destination OR NEW.source_dev IS NOT OLD.source_dev OR NEW.source_ino IS NOT OLD.source_ino OR NEW.source_size IS NOT OLD.source_size OR NEW.source_mtime IS NOT OLD.source_mtime OR NEW.source_mtime_ns IS NOT OLD.source_mtime_ns OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'file deletion intent is immutable') END;
@@ -3348,30 +2909,20 @@ BEGIN
  SELECT CASE WHEN OLD.dest_dev IS NOT NULL AND (NEW.dest_dev IS NOT OLD.dest_dev OR NEW.dest_ino IS NOT OLD.dest_ino) THEN RAISE(ABORT,'recycled copy identity is immutable') END;
  SELECT CASE WHEN OLD.transfer IS NOT NULL AND NEW.transfer IS NOT OLD.transfer THEN RAISE(ABORT,'file deletion transfer is immutable') END;
 END;
-
 CREATE TRIGGER file_deletions_retained BEFORE DELETE ON file_deletions
 BEGIN SELECT RAISE(ABORT,'file deletion journal must be retained'); END;
-
 CREATE TRIGGER freebox_settings_owner BEFORE INSERT ON freebox_settings
 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND implementation='freebox')
 BEGIN SELECT RAISE(ABORT,'invalid Freebox settings owner'); END;
-
 CREATE TRIGGER freebox_settings_owner_update BEFORE UPDATE OF provider_id ON freebox_settings
 WHEN NEW.provider_id<>OLD.provider_id
 BEGIN SELECT RAISE(ABORT,'immutable Freebox settings owner'); END;
-
 CREATE TRIGGER health_admit BEFORE INSERT ON health_commands BEGIN SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END; SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.epoch IS NOT (SELECT epoch FROM health_lifecycle WHERE id=1) THEN RAISE(ABORT,'invalid health admission') END; END;
-
 CREATE TRIGGER health_checks_bound BEFORE INSERT ON health_checks WHEN (SELECT count(*) FROM health_checks)>=128 BEGIN SELECT RAISE(ABORT,'health registry capacity reached'); END;
-
 CREATE TRIGGER health_checks_identity BEFORE UPDATE ON health_checks BEGIN SELECT CASE WHEN NEW.scope IS NOT OLD.scope OR NEW.check_key IS NOT OLD.check_key OR NEW.generation<OLD.generation OR NEW.generation>OLD.generation+1 THEN RAISE(ABORT,'invalid health identity or generation') END; END;
-
 CREATE TRIGGER health_command_delete BEFORE DELETE ON health_commands WHEN OLD.status IN ('queued','running','retry_wait') BEGIN SELECT RAISE(ABORT,'active health commands cannot be deleted'); END;
-
 CREATE TRIGGER health_command_retention_finish AFTER UPDATE OF status ON health_commands WHEN NEW.status IN ('succeeded','failed','cancelled') BEGIN DELETE FROM health_commands WHERE id IN (SELECT id FROM health_commands WHERE status IN ('succeeded','failed','cancelled') ORDER BY completed_at DESC,id DESC LIMIT -1 OFFSET 128); END;
-
 CREATE TRIGGER health_command_retention_insert AFTER INSERT ON health_commands BEGIN DELETE FROM health_commands WHERE id IN (SELECT id FROM health_commands WHERE status IN ('succeeded','failed','cancelled') ORDER BY completed_at DESC,id DESC LIMIT -1 OFFSET 128); END;
-
 CREATE TRIGGER health_command_transition BEFORE UPDATE ON health_commands BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.scope IS NOT OLD.scope OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'health command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status='queued' AND NEW.status IN ('queued','running','cancelled','failed')) OR (OLD.status='retry_wait' AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid health command transition') END;
@@ -3383,23 +2934,18 @@ CREATE TRIGGER health_command_transition BEFORE UPDATE ON health_commands BEGIN
  SELECT CASE WHEN NEW.status='running' AND NEW.is_grace=1 AND NOT EXISTS(SELECT 1 FROM health_lifecycle WHERE id=1 AND epoch=NEW.epoch AND grace_due_at<=NEW.started_at AND grace_phase='rechecking') THEN RAISE(ABORT,'grace claim is not due') END;
  SELECT CASE WHEN NEW.status='running' AND NEW.is_grace=1 AND EXISTS(SELECT 1 FROM health_checks h WHERE h.startup=1 AND NOT EXISTS(SELECT 1 FROM health_command_checks m WHERE m.command_id=NEW.id AND m.scope=h.scope AND m.check_key=h.check_key)) THEN RAISE(ABORT,'grace claim requires every startup check') END;
 END;
-
 CREATE TRIGGER health_lifecycle_keep BEFORE DELETE ON health_lifecycle BEGIN SELECT RAISE(ABORT,'health lifecycle is required'); END;
-
 CREATE TRIGGER health_members_admit BEFORE INSERT ON health_command_checks BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM health_commands WHERE id=NEW.command_id AND status='queued' AND attempts=0) THEN RAISE(ABORT,'health membership is frozen') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM health_checks WHERE scope=NEW.scope AND check_key=NEW.check_key AND generation=NEW.admitted_generation) OR NEW.captured_generation IS NOT NULL THEN RAISE(ABORT,'invalid health admission generation') END;
 END;
-
 CREATE TRIGGER health_members_delete BEFORE DELETE ON health_command_checks WHEN EXISTS(SELECT 1 FROM health_commands WHERE id=OLD.command_id AND status IN ('queued','running','retry_wait')) BEGIN SELECT RAISE(ABORT,'active health membership cannot be deleted'); END;
-
 CREATE TRIGGER health_members_update BEFORE UPDATE ON health_command_checks BEGIN
  SELECT CASE WHEN NEW.command_id IS NOT OLD.command_id OR NEW.scope IS NOT OLD.scope OR NEW.check_key IS NOT OLD.check_key THEN RAISE(ABORT,'health membership identity is immutable') END;
  SELECT CASE WHEN NEW.admitted_generation IS NOT OLD.admitted_generation AND NOT EXISTS(SELECT 1 FROM health_commands WHERE id=OLD.command_id AND status='queued' AND attempts=0) THEN RAISE(ABORT,'health admission ownership is frozen') END;
  SELECT CASE WHEN NEW.admitted_generation<OLD.admitted_generation OR NOT EXISTS(SELECT 1 FROM health_checks WHERE scope=NEW.scope AND check_key=NEW.check_key AND generation>=NEW.admitted_generation AND (NEW.captured_generation IS NULL OR generation>=NEW.captured_generation)) THEN RAISE(ABORT,'invalid health member generation') END;
  SELECT CASE WHEN (NEW.captured_generation IS NOT OLD.captured_generation OR NEW.captured_reasons IS NOT OLD.captured_reasons OR NEW.captured_due_at IS NOT OLD.captured_due_at) AND NOT EXISTS(SELECT 1 FROM health_commands WHERE id=OLD.command_id AND status='running') THEN RAISE(ABORT,'health attempt capture requires running command') END;
 END;
-
 CREATE TRIGGER health_movie_naming_update AFTER UPDATE OF movie_folder_format ON naming_settings
 WHEN NEW.domain='movies' AND NEW.movie_folder_format IS NOT OLD.movie_folder_format BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
@@ -3407,7 +2953,6 @@ WHEN NEW.domain='movies' AND NEW.movie_folder_format IS NOT OLD.movie_folder_for
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope='movies' AND check_key='movie_folder_naming' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER health_ptp_delete AFTER DELETE ON providers
 WHEN OLD.implementation='passthepopcorn' BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
@@ -3415,7 +2960,6 @@ WHEN OLD.implementation='passthepopcorn' BEGIN
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope='movies' AND check_key='ptp_old_settings' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER health_ptp_insert AFTER INSERT ON providers
 WHEN NEW.implementation='passthepopcorn' BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
@@ -3423,7 +2967,6 @@ WHEN NEW.implementation='passthepopcorn' BEGIN
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope='movies' AND check_key='ptp_old_settings' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER health_ptp_update AFTER UPDATE OF credentials ON providers
 WHEN NEW.implementation='passthepopcorn' AND NEW.credentials IS NOT OLD.credentials BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
@@ -3431,13 +2974,9 @@ WHEN NEW.implementation='passthepopcorn' AND NEW.credentials IS NOT OLD.credenti
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope='movies' AND check_key='ptp_old_settings' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER health_transition_attempt BEFORE INSERT ON health_transitions WHEN NEW.command_attempt NOT BETWEEN 1 AND 3 BEGIN SELECT RAISE(ABORT,'health transition requires an attempt'); END;
-
 CREATE TRIGGER health_transition_immutable BEFORE UPDATE ON health_transitions BEGIN SELECT RAISE(ABORT,'health transition is immutable'); END;
-
 CREATE TRIGGER health_transition_retention AFTER INSERT ON health_transitions BEGIN DELETE FROM health_transitions WHERE sequence IN (SELECT sequence FROM health_transitions ORDER BY sequence DESC LIMIT -1 OFFSET 1024); END;
-
 CREATE TRIGGER import_cleanup_checkpoint BEFORE UPDATE OF stage_json ON import_journal
 WHEN (
  json_extract(NEW.stage_json,'$.quarantine.dev','$.quarantine.ino','$.quarantine.size','$.quarantine.mtime','$.quarantine.mtime_ns','$.quarantine.ctime','$.quarantine.ctime_ns','$.source_retired')
@@ -3449,25 +2988,19 @@ WHEN (
  json_extract(NEW.stage_json,'$.quarantine.dev','$.quarantine.ino','$.quarantine.size','$.quarantine.mtime','$.quarantine.mtime_ns','$.quarantine.ctime','$.quarantine.ctime_ns')
  IS NOT json_extract(OLD.stage_json,'$.quarantine.dev','$.quarantine.ino','$.quarantine.size','$.quarantine.mtime','$.quarantine.mtime_ns','$.quarantine.ctime','$.quarantine.ctime_ns')))
 BEGIN SELECT RAISE(ABORT,'invalid import cleanup checkpoint'); END;
-
 CREATE TRIGGER import_commit_requires_history BEFORE UPDATE OF phase ON import_journal
 WHEN NEW.phase IN ('committed','complete') AND NOT EXISTS(SELECT 1 FROM import_history WHERE operation_id=NEW.operation_id)
 BEGIN SELECT RAISE(ABORT,'committed import requires history'); END;
-
 CREATE TRIGGER import_complete_requires_retirement BEFORE UPDATE OF phase ON import_journal
 WHEN NEW.phase='complete' AND EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.operation_id=NEW.operation_id AND i.old_file_json IS NOT NULL AND i.retirement_state NOT IN ('quarantined','shared_retained'))
 BEGIN SELECT RAISE(ABORT,'replacement retirement must complete'); END;
-
 CREATE TRIGGER import_history_episodes_retained BEFORE DELETE ON import_history_episodes
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan authority must be retained'); END;
-
 CREATE TRIGGER import_history_immutable BEFORE UPDATE ON import_history
 BEGIN SELECT RAISE(ABORT,'import history is immutable'); END;
-
 CREATE TRIGGER import_history_no_delete BEFORE DELETE ON import_history
 BEGIN SELECT RAISE(ABORT,'import history must be retained'); END;
-
 CREATE TRIGGER import_history_owner BEFORE INSERT ON import_history
 WHEN NOT EXISTS(SELECT 1 FROM operations o WHERE o.id=NEW.operation_id AND o.media_type=NEW.media_type
  AND o.episode_id IS NEW.episode_id AND o.movie_id IS NEW.movie_id AND o.source=NEW.source AND o.destination=NEW.destination)
@@ -3475,67 +3008,53 @@ WHEN NOT EXISTS(SELECT 1 FROM operations o WHERE o.id=NEW.operation_id AND o.med
      WHERE e.id=NEW.episode_id AND f.id=NEW.episode_file_id AND f.path=NEW.destination))
  OR (NEW.media_type='movie' AND NOT EXISTS(SELECT 1 FROM movie_files f WHERE f.movie_id=NEW.movie_id AND f.id=NEW.movie_file_id AND f.path=NEW.destination))
 BEGIN SELECT RAISE(ABORT,'import history ownership mismatch'); END;
-
 CREATE TRIGGER import_insert_requires_preview BEFORE INSERT ON import_journal
 WHEN NEW.phase NOT IN ('preview','staging')
 BEGIN SELECT RAISE(ABORT,'new import must begin before transfer'); END;
-
 CREATE TRIGGER import_list_exclusions_capacity BEFORE INSERT ON import_list_exclusions
 WHEN (SELECT count(*) FROM import_list_exclusions)>=20000 BEGIN SELECT RAISE(ABORT,'import list exclusion capacity reached'); END;
-
 CREATE TRIGGER import_list_items_capacity BEFORE INSERT ON import_list_items
 WHEN (SELECT count(*) FROM import_list_items WHERE list_id=NEW.list_id)>=5000
 BEGIN SELECT RAISE(ABORT,'import list item capacity reached'); END;
-
 CREATE TRIGGER import_list_oauth_connections_identity BEFORE UPDATE ON import_list_oauth_connections
 WHEN NEW.list_id IS NOT OLD.list_id
 BEGIN SELECT RAISE(ABORT,'import list connection identity is immutable'); END;
-
 CREATE TRIGGER import_list_oauth_connections_implementation BEFORE INSERT ON import_list_oauth_connections
 WHEN (SELECT implementation FROM import_lists WHERE id=NEW.list_id) IS NOT 'trakt'
 BEGIN SELECT RAISE(ABORT,'import list implementation has no authorization flow'); END;
-
 CREATE TRIGGER import_list_oauth_connections_revision BEFORE UPDATE ON import_list_oauth_connections
 WHEN NEW.revision!=OLD.revision+1
 BEGIN SELECT RAISE(ABORT,'import list connection revisions advance by one'); END;
-
 CREATE TRIGGER import_list_oauth_sessions_identity BEFORE UPDATE ON import_list_oauth_sessions
 WHEN NEW.list_id IS NOT OLD.list_id OR NEW.session_id IS NOT OLD.session_id OR NEW.created_at IS NOT OLD.created_at
 BEGIN SELECT RAISE(ABORT,'import list authorization session identity is immutable'); END;
-
 CREATE TRIGGER import_list_oauth_sessions_implementation BEFORE INSERT ON import_list_oauth_sessions
 WHEN (SELECT implementation FROM import_lists WHERE id=NEW.list_id) IS NOT 'trakt'
 BEGIN SELECT RAISE(ABORT,'import list implementation has no authorization flow'); END;
-
 CREATE TRIGGER import_list_outage_delete AFTER DELETE ON import_list_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
   SELECT 1 FROM health_checks WHERE scope=OLD.media_type AND check_key='import_list_status' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope=OLD.media_type AND check_key='import_list_status' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER import_list_outage_insert AFTER INSERT ON import_list_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
   SELECT 1 FROM health_checks WHERE scope=NEW.media_type AND check_key='import_list_status' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope=NEW.media_type AND check_key='import_list_status' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER import_list_runs_interruptions BEFORE UPDATE OF interruptions ON import_list_runs
 WHEN NEW.interruptions NOT IN (0,OLD.interruptions,OLD.interruptions+1)
 BEGIN SELECT RAISE(ABORT,'import list run interruptions advance by one or reset'); END;
-
 CREATE TRIGGER import_list_runs_retention AFTER UPDATE OF status ON import_list_runs
 WHEN NEW.status IN ('succeeded','failed')
 BEGIN
  DELETE FROM import_list_runs WHERE list_id=NEW.list_id AND status IN ('succeeded','failed')
   AND id NOT IN (SELECT id FROM import_list_runs WHERE list_id=NEW.list_id AND status IN ('succeeded','failed') ORDER BY created_at DESC,rowid DESC LIMIT 32);
 END;
-
 CREATE TRIGGER import_list_search_commands_delete BEFORE DELETE ON import_list_search_commands
  WHEN EXISTS(SELECT 1 FROM search_commands WHERE id=OLD.command_id)
  BEGIN SELECT RAISE(ABORT,'background search authority lasts until command deletion'); END;
-
 CREATE TRIGGER import_list_search_commands_insert BEFORE INSERT ON import_list_search_commands BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM search_commands WHERE id=NEW.command_id AND mode='automatic' AND status='queued')
   OR NOT EXISTS(SELECT 1 FROM import_list_search_requests WHERE addition_id=NEW.addition_id AND status='pending')
@@ -3545,11 +3064,9 @@ CREATE TRIGGER import_list_search_commands_insert BEFORE INSERT ON import_list_s
     OR (a.media_type='tv' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=c.requested_episode_id AND e.series_id=a.series_id))))
   THEN RAISE(ABORT,'background search requires pending import-list admission') END;
 END;
-
 CREATE TRIGGER import_list_search_commands_update BEFORE UPDATE ON import_list_search_commands
  WHEN NEW.command_id IS NOT OLD.command_id OR (NEW.addition_id IS NOT OLD.addition_id AND NEW.addition_id IS NOT NULL)
  BEGIN SELECT RAISE(ABORT,'background search authority is immutable'); END;
-
 CREATE TRIGGER import_list_search_requests_progress BEFORE UPDATE ON import_list_search_requests
 WHEN NEW.addition_id IS NOT OLD.addition_id OR NEW.created_at IS NOT OLD.created_at
  OR (OLD.status='admitted' AND (NEW.status!='admitted' OR NEW.cursor_target!=OLD.cursor_target
@@ -3563,50 +3080,39 @@ WHEN NEW.addition_id IS NOT OLD.addition_id OR NEW.created_at IS NOT OLD.created
  OR (NEW.chunked_at IS NULL AND NEW.cursor_target!=0)
  OR NEW.cursor_target>coalesce(NEW.capture_max_target,0)
 BEGIN SELECT RAISE(ABORT,'import-list search progress only advances within its capture'); END;
-
 CREATE TRIGGER import_list_tag_capacity BEFORE INSERT ON import_list_tags
 WHEN (SELECT count(*) FROM import_list_tags WHERE list_id=NEW.list_id)>=200
 BEGIN SELECT RAISE(ABORT,'import list tag capacity reached'); END;
-
 CREATE TRIGGER import_lists_capacity BEFORE INSERT ON import_lists
 WHEN (SELECT count(*) FROM import_lists)>=64 BEGIN SELECT RAISE(ABORT,'import list capacity reached'); END;
-
 CREATE TRIGGER import_lists_identity BEFORE UPDATE ON import_lists
 WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.implementation IS NOT OLD.implementation OR NEW.created_at IS NOT OLD.created_at
 BEGIN SELECT RAISE(ABORT,'import list identity is immutable'); END;
-
 CREATE TRIGGER import_lists_profile_deleted BEFORE DELETE ON quality_profiles
 BEGIN UPDATE import_lists SET quality_profile_id=NULL,enable_automatic_add=0 WHERE quality_profile_id=OLD.id AND media_type=OLD.media_type; END;
-
 CREATE TRIGGER import_lists_revision BEFORE UPDATE ON import_lists
 WHEN NEW.revision!=OLD.revision+1 AND NEW.revision!=OLD.revision
 BEGIN SELECT RAISE(ABORT,'import list revisions advance by one'); END;
-
 CREATE TRIGGER import_lists_root_deleted BEFORE DELETE ON root_folders
 BEGIN UPDATE import_lists SET root_folder_id=NULL,enable_automatic_add=0 WHERE root_folder_id=OLD.id AND media_type=OLD.media_type; END;
-
 CREATE TRIGGER import_operation_immutable BEFORE UPDATE OF id,media_type,episode_id,movie_id,source,mode,destination ON operations
 WHEN EXISTS(SELECT 1 FROM import_journal WHERE operation_id=OLD.id)
  AND (NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.episode_id IS NOT OLD.episode_id
  OR NEW.movie_id IS NOT OLD.movie_id OR NEW.source IS NOT OLD.source OR NEW.mode IS NOT OLD.mode OR NEW.destination IS NOT OLD.destination)
 BEGIN SELECT RAISE(ABORT,'journaled import identity is immutable'); END;
-
 CREATE TRIGGER import_phase_monotonic BEFORE UPDATE OF phase ON import_journal
 WHEN (CASE NEW.phase WHEN 'preview' THEN 0 WHEN 'staging' THEN 1 WHEN 'staged' THEN 2 WHEN 'published' THEN 3 WHEN 'committed' THEN 4 WHEN 'complete' THEN 5 END)
    < (CASE OLD.phase WHEN 'preview' THEN 0 WHEN 'staging' THEN 1 WHEN 'staged' THEN 2 WHEN 'published' THEN 3 WHEN 'committed' THEN 4 WHEN 'complete' THEN 5 END)
 BEGIN SELECT RAISE(ABORT,'import phase cannot regress'); END;
-
 CREATE TRIGGER import_plan_immutable BEFORE UPDATE OF operation_id,version,plan_json ON import_journal
 WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.version IS NOT OLD.version OR NEW.plan_json IS NOT OLD.plan_json
 BEGIN SELECT RAISE(ABORT,'import plan is immutable'); END;
-
 CREATE TRIGGER import_quarantine_generation BEFORE UPDATE OF stage_json ON import_journal
 WHEN json_type(OLD.stage_json,'$.quarantine') IS 'object' AND (
  json_type(NEW.stage_json,'$.quarantine_generation') IS NOT json_type(OLD.stage_json,'$.quarantine_generation')
  OR json_extract(NEW.stage_json,'$.quarantine_generation.created.secs_since_epoch','$.quarantine_generation.created.nanos_since_epoch','$.quarantine_generation.inode_version')
  IS NOT json_extract(OLD.stage_json,'$.quarantine_generation.created.secs_since_epoch','$.quarantine_generation.created.nanos_since_epoch','$.quarantine_generation.inode_version'))
 BEGIN SELECT RAISE(ABORT,'quarantine generation is immutable'); END;
-
 CREATE TRIGGER import_stage_identity_immutable BEFORE UPDATE OF stage_json ON import_journal
 WHEN OLD.phase IN ('staged','published','committed','complete') AND (
  json_extract(NEW.stage_json,'$.directory.dev','$.directory.ino','$.directory.size','$.directory.mtime','$.directory.mtime_ns','$.directory.ctime','$.directory.ctime_ns')
@@ -3614,147 +3120,115 @@ WHEN OLD.phase IN ('staged','published','committed','complete') AND (
  OR json_extract(NEW.stage_json,'$.file.dev','$.file.ino','$.file.size','$.file.mtime','$.file.mtime_ns','$.file.ctime','$.file.ctime_ns','$.sha256')
  IS NOT json_extract(OLD.stage_json,'$.file.dev','$.file.ino','$.file.size','$.file.mtime','$.file.mtime_ns','$.file.ctime','$.file.ctime_ns','$.sha256'))
 BEGIN SELECT RAISE(ABORT,'validated stage identity is immutable'); END;
-
 CREATE TRIGGER indexer_status_configuration_reset AFTER UPDATE OF revision ON providers
 WHEN NEW.revision IS NOT OLD.revision
 BEGIN DELETE FROM indexer_status WHERE provider_id=NEW.id; END;
-
 CREATE TRIGGER indexer_status_insert BEFORE INSERT ON indexer_status BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
 END;
-
 CREATE TRIGGER indexer_status_update BEFORE UPDATE ON indexer_status BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'indexer status identity is immutable') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
 END;
-
 CREATE TRIGGER library_move_active_retained BEFORE DELETE ON library_moves
 WHEN OLD.phase IN ('queued','moving','attention')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_catalog_identity BEFORE UPDATE OF tmdb_id ON movie_metadata
 WHEN OLD.tmdb_id IS NOT NEW.tmdb_id AND EXISTS(SELECT 1 FROM moving_owners a JOIN movies m ON m.id=a.owner_id WHERE a.media_type='movies' AND m.metadata_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_delete BEFORE INSERT ON file_deletions
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type=NEW.media_type AND owner_id=NEW.owner_id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_entries_immutable BEFORE UPDATE OF stage_entries_json ON library_moves
 WHEN OLD.stage_json IS NULL OR OLD.stage_entries_json IS NOT NULL OR OLD.phase!='moving' OR NEW.phase!='moving'
 BEGIN SELECT RAISE(ABORT,'immutable library move entries'); END;
-
 CREATE TRIGGER library_move_episode_files_delete BEFORE DELETE ON episode_files
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=OLD.series_id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_episode_files_insert BEFORE INSERT ON episode_files
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=NEW.series_id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_episode_files_update BEFORE UPDATE OF path,series_id ON episode_files
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=OLD.series_id) OR
  EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=NEW.series_id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_import BEFORE UPDATE OF phase ON import_journal
 WHEN NEW.phase='staging' AND EXISTS(SELECT 1 FROM operations o,moving_paths p WHERE o.id=NEW.operation_id AND
  (substr(o.destination,1,length(p.path)+1)=p.path||'/' OR substr(o.source,1,length(p.path)+1)=p.path||'/'))
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_manual_import BEFORE INSERT ON manual_import_commands
 WHEN EXISTS(SELECT 1 FROM operations o,moving_paths p WHERE o.id=NEW.operation_id AND
  (substr(o.destination,1,length(p.path)+1)=p.path||'/' OR substr(o.source,1,length(p.path)+1)=p.path||'/'))
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_movie_files_delete BEFORE DELETE ON movie_files
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=OLD.movie_id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_movie_files_insert BEFORE INSERT ON movie_files
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=NEW.movie_id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_movie_files_update BEFORE UPDATE OF path,movie_id ON movie_files
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=OLD.movie_id) OR
  EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=NEW.movie_id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_movie_identity BEFORE UPDATE OF metadata_id ON movies
 WHEN OLD.metadata_id!=NEW.metadata_id AND EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_movies_delete BEFORE DELETE ON movies
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_movies_insert BEFORE INSERT ON movies
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=NEW.id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_movies_update BEFORE UPDATE OF path,id ON movies
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=OLD.id) OR
  EXISTS(SELECT 1 FROM moving_owners WHERE media_type='movies' AND owner_id=NEW.id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_rename BEFORE INSERT ON rename_command_targets
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE (media_type='tv' AND owner_id=NEW.series_id) OR (media_type='movies' AND owner_id=NEW.movie_id))
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_rescan BEFORE INSERT ON rescan_commands
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE (media_type='tv' AND owner_id=NEW.series_id) OR (media_type='movies' AND owner_id=NEW.movie_id))
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_root BEFORE DELETE ON root_folders
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE root_id=OLD.id OR substr(old_path,1,length(OLD.path)+1)=OLD.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_root_insert BEFORE INSERT ON root_folders
 WHEN EXISTS(SELECT 1 FROM moving_paths WHERE substr(NEW.path||'/',1,length(path)+1)=path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_root_update BEFORE UPDATE ON root_folders
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE root_id=OLD.id OR substr(old_path,1,length(OLD.path)+1)=OLD.path||'/')
  OR EXISTS(SELECT 1 FROM moving_paths WHERE substr(NEW.path||'/',1,length(path)+1)=path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_series_delete BEFORE DELETE ON series
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_series_identity BEFORE UPDATE OF tvdb_id ON series
 WHEN OLD.tvdb_id IS NOT NEW.tvdb_id AND EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_series_insert BEFORE INSERT ON series
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=NEW.id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_series_update BEFORE UPDATE OF path,id ON series
 WHEN EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=OLD.id) OR
  EXISTS(SELECT 1 FROM moving_owners WHERE media_type='tv' AND owner_id=NEW.id) OR
  EXISTS(SELECT 1 FROM moving_paths p WHERE substr(NEW.path||'/',1,length(p.path)+1)=p.path||'/' OR substr(p.path||'/',1,length(NEW.path)+1)=NEW.path||'/')
 BEGIN SELECT RAISE(ABORT,'library move active'); END;
-
 CREATE TRIGGER library_move_stage_immutable BEFORE UPDATE OF stage_json ON library_moves
 WHEN OLD.stage_json IS NOT NULL OR OLD.phase!='moving' OR NEW.phase!='moving'
 BEGIN SELECT RAISE(ABORT,'immutable library move stage'); END;
-
 CREATE TRIGGER library_move_transition BEFORE UPDATE OF phase ON library_moves
 WHEN NOT ((OLD.phase='preview' AND NEW.phase='queued') OR (OLD.phase='queued' AND NEW.phase IN ('cancelled','moving'))
  OR (OLD.phase='moving' AND NEW.phase IN ('attention','complete')) OR (OLD.phase='attention' AND NEW.phase='moving'))
 BEGIN SELECT RAISE(ABORT,'invalid library move transition'); END;
-
 CREATE TRIGGER library_moves_immutable BEFORE UPDATE OF batch_id,media_type,owner_id,root_id,old_path,new_path,plan_json,created_at ON library_moves
 BEGIN SELECT RAISE(ABORT,'immutable library move'); END;
-
 CREATE TRIGGER library_refresh_owner BEFORE UPDATE OF command_id ON library_refresh_schedules
 WHEN NEW.command_id IS NOT NULL AND NOT EXISTS(
     SELECT 1 FROM metadata_refresh_commands WHERE id=NEW.command_id AND media_type=NEW.media_type
@@ -3762,7 +3236,6 @@ WHEN NEW.command_id IS NOT NULL AND NOT EXISTS(
 BEGIN
     SELECT RAISE(ABORT,'invalid library refresh target');
 END;
-
 CREATE TRIGGER library_refresh_settle AFTER UPDATE OF status ON metadata_refresh_commands
 WHEN NEW.status IN ('succeeded','failed','cancelled')
 BEGIN
@@ -3772,111 +3245,92 @@ BEGIN
         skipped=skipped+(NEW.status='cancelled')
     WHERE command_id=NEW.id;
 END;
-
 CREATE TRIGGER list_cleanup_bin AFTER UPDATE OF path ON recycle_bin_settings
 WHEN OLD.path IS NOT NEW.path
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=OLD.media_type;
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='bin_changed' WHERE media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_change AFTER UPDATE OF revision,enabled,implementation,settings_json,credentials,root_folder_id,quality_profile_id,enable_automatic_add ON import_lists
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=OLD.media_type;
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_delete BEFORE DELETE ON import_lists
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=OLD.media_type;
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_epoch AFTER UPDATE OF epoch ON list_cleanup_domains
 BEGIN
     DELETE FROM list_cleanup_runs WHERE media_type=NEW.media_type AND generation IS NULL;
     DELETE FROM list_cleanup_candidates WHERE media_type=NEW.media_type;
     DELETE FROM list_cleanup_previews WHERE list_id IN (SELECT id FROM import_lists WHERE media_type=NEW.media_type);
 END;
-
 CREATE TRIGGER list_cleanup_failed AFTER UPDATE ON import_list_runs
 WHEN NEW.status='failed' OR NEW.attempts>OLD.attempts OR NEW.interruptions>OLD.interruptions
 BEGIN
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='incomplete_run' WHERE media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_granted AFTER INSERT ON list_cleanup_policies
 BEGIN
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='consent_changed' WHERE media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_import_list_oauth_connections_delete AFTER DELETE ON import_list_oauth_connections
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=(SELECT media_type FROM import_lists WHERE id=OLD.list_id);
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=(SELECT media_type FROM import_lists WHERE id=OLD.list_id);
 END;
-
 CREATE TRIGGER list_cleanup_import_list_oauth_connections_insert AFTER INSERT ON import_list_oauth_connections
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
 END;
-
 CREATE TRIGGER list_cleanup_import_list_oauth_connections_update AFTER UPDATE ON import_list_oauth_connections
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
 END;
-
 CREATE TRIGGER list_cleanup_import_list_tags_delete AFTER DELETE ON import_list_tags
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=(SELECT media_type FROM import_lists WHERE id=OLD.list_id);
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=(SELECT media_type FROM import_lists WHERE id=OLD.list_id);
 END;
-
 CREATE TRIGGER list_cleanup_import_list_tags_insert AFTER INSERT ON import_list_tags
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
 END;
-
 CREATE TRIGGER list_cleanup_import_list_tags_update AFTER UPDATE ON import_list_tags
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=(SELECT media_type FROM import_lists WHERE id=NEW.list_id);
 END;
-
 CREATE TRIGGER list_cleanup_insert AFTER INSERT ON import_lists
 BEGIN
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='participants_changed' WHERE media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_movie_incarnation AFTER DELETE ON movies
 BEGIN DELETE FROM list_cleanup_candidates WHERE media_type='movies' AND owner_id=OLD.id; END;
-
 CREATE TRIGGER list_cleanup_reset AFTER UPDATE OF username,password_hash ON administrator
 BEGIN
     DELETE FROM list_cleanup_policies;
     DELETE FROM list_cleanup_previews;
 END;
-
 CREATE TRIGGER list_cleanup_revoked AFTER DELETE ON list_cleanup_policies
 BEGIN
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='consent_changed' WHERE media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_root AFTER UPDATE OF path ON root_folders
 BEGIN
     DELETE FROM list_cleanup_policies WHERE media_type=OLD.media_type;
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='root_changed' WHERE media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER list_cleanup_signout BEFORE DELETE ON administrator
 BEGIN
     DELETE FROM list_cleanup_policies;
     DELETE FROM list_cleanup_previews;
 END;
-
 CREATE TRIGGER list_cleanup_start AFTER INSERT ON import_list_runs
 BEGIN
     INSERT INTO list_cleanup_runs(run_id,media_type,list_id,revision,grant_id,grant_json,epoch)
@@ -3885,10 +3339,8 @@ BEGIN
         JOIN list_cleanup_domains d ON d.media_type=l.media_type LEFT JOIN list_cleanup_policies p ON p.list_id=l.id
         WHERE l.id=NEW.list_id AND l.enabled=1;
 END;
-
 CREATE TRIGGER list_cleanup_tv_incarnation AFTER DELETE ON series
 BEGIN DELETE FROM list_cleanup_candidates WHERE media_type='tv' AND owner_id=OLD.id; END;
-
 CREATE TRIGGER manual_import_commands_admit BEFORE INSERT ON manual_import_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
@@ -3896,27 +3348,22 @@ BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM import_journal WHERE operation_id=NEW.operation_id) THEN RAISE(ABORT,'operation has no import journal') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_imports WHERE operation_id=NEW.operation_id) THEN RAISE(ABORT,'operation is owned by automated download import') END;
 END;
-
 CREATE TRIGGER manual_import_commands_delete_terminal BEFORE DELETE ON manual_import_commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER manual_import_commands_transition BEFORE UPDATE ON manual_import_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.batch_id IS NOT OLD.batch_id OR NEW.operation_id IS NOT OLD.operation_id OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
 END;
-
 CREATE TRIGGER metadata_refresh_admit BEFORE INSERT ON metadata_refresh_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 THEN RAISE(ABORT,'commands must be enqueued') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM series s WHERE s.id=NEW.series_id AND s.tvdb_id=NEW.external_id) AND NOT EXISTS(SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=NEW.movie_id AND m.metadata_id=NEW.metadata_id AND d.tmdb_id=NEW.external_id) THEN RAISE(ABORT,'invalid metadata refresh target') END;
 END;
-
 CREATE TRIGGER metadata_refresh_delete_terminal BEFORE DELETE ON metadata_refresh_commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER metadata_refresh_transition BEFORE UPDATE ON metadata_refresh_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.media_type IS NOT OLD.media_type OR NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id OR NEW.external_id IS NOT OLD.external_id OR NEW.metadata_id IS NOT OLD.metadata_id OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
@@ -3924,68 +3371,52 @@ BEGIN
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.status IN ('running','succeeded') AND NOT EXISTS(SELECT 1 FROM series s WHERE s.id=NEW.series_id AND s.tvdb_id=NEW.external_id) AND NOT EXISTS(SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=NEW.movie_id AND m.metadata_id=NEW.metadata_id AND d.tmdb_id=NEW.external_id) THEN RAISE(ABORT,'stale metadata refresh target') END;
 END;
-
 CREATE TRIGGER move_movie_added AFTER INSERT ON movies BEGIN
  INSERT INTO library_move_incarnations(media_type,owner_id) VALUES('movies',NEW.id);
 END;
-
 CREATE TRIGGER move_movie_removed AFTER DELETE ON movies BEGIN
  DELETE FROM library_move_incarnations WHERE media_type='movies' AND owner_id=OLD.id;
 END;
-
 CREATE TRIGGER move_series_added AFTER INSERT ON series BEGIN
  INSERT INTO library_move_incarnations(media_type,owner_id) VALUES('tv',NEW.id);
 END;
-
 CREATE TRIGGER move_series_removed AFTER DELETE ON series BEGIN
  DELETE FROM library_move_incarnations WHERE media_type='tv' AND owner_id=OLD.id;
 END;
-
 CREATE TRIGGER movie_alternative_title_limit BEFORE INSERT ON movie_alternative_titles
 WHEN NOT EXISTS(SELECT 1 FROM movie_alternative_titles WHERE metadata_id=NEW.metadata_id AND title=NEW.title)
  AND (SELECT count(*) FROM movie_alternative_titles WHERE metadata_id=NEW.metadata_id)>=64
 BEGIN SELECT RAISE(ABORT,'movie alternate title limit reached'); END;
-
 CREATE TRIGGER movie_collection_intents_retain BEFORE DELETE ON movie_collection_intents WHEN OLD.local_edit=1 BEGIN
  SELECT RAISE(ABORT,'collection_local_intent_retained');
 END;
-
 CREATE TRIGGER movie_collection_intents_revision BEFORE UPDATE ON movie_collection_intents BEGIN
  SELECT CASE WHEN NEW.tmdb_id IS NOT OLD.tmdb_id OR (OLD.local_edit=1 AND NEW.local_edit=0) OR OLD.revision=9007199254740991 OR NEW.revision!=OLD.revision+1 THEN RAISE(ABORT,'collection_intent_revision') END;
 END;
-
 CREATE TRIGGER movie_collections_monitor_policy BEFORE UPDATE OF monitored ON movie_collections
 WHEN NEW.monitored=1 AND (NEW.quality_profile_id IS NULL OR NEW.root_folder_id IS NULL OR NEW.minimum_availability IS NULL)
 BEGIN SELECT RAISE(ABORT,'collection_policy_incomplete'); END;
-
 CREATE TRIGGER movie_collections_profile_insert BEFORE INSERT ON movie_collections
 WHEN NEW.quality_profile_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM quality_profiles WHERE id=NEW.quality_profile_id AND media_type='movies')
 BEGIN SELECT RAISE(ABORT,'collection_profile_domain'); END;
-
 CREATE TRIGGER movie_collections_profile_update BEFORE UPDATE OF quality_profile_id ON movie_collections
 WHEN NEW.quality_profile_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM quality_profiles WHERE id=NEW.quality_profile_id AND media_type='movies')
 BEGIN SELECT RAISE(ABORT,'collection_profile_domain'); END;
-
 CREATE TRIGGER movie_collections_root_update BEFORE UPDATE OF root_folder_id ON movie_collections
 WHEN NEW.root_folder_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM root_folders WHERE id=NEW.root_folder_id AND media_type='movies')
 BEGIN SELECT RAISE(ABORT,'collection_root_domain'); END;
-
 CREATE TRIGGER movie_credit_limit BEFORE INSERT ON movie_credits
 WHEN (SELECT count(*) FROM movie_credits WHERE metadata_id=NEW.metadata_id)>=500
 BEGIN SELECT RAISE(ABORT,'movie credit limit reached'); END;
-
 CREATE TRIGGER movie_import_exclusions_retain BEFORE DELETE ON movie_import_exclusions WHEN OLD.local_edit=1 BEGIN
  SELECT RAISE(ABORT,'collection_local_intent_retained');
 END;
-
 CREATE TRIGGER movie_import_exclusions_revision BEFORE UPDATE ON movie_import_exclusions BEGIN
  SELECT CASE WHEN NEW.tmdb_id IS NOT OLD.tmdb_id OR (OLD.local_edit=1 AND NEW.local_edit=0) OR OLD.revision=9007199254740991 OR NEW.revision!=OLD.revision+1 THEN RAISE(ABORT,'collection_intent_revision') END;
 END;
-
 CREATE TRIGGER naming_settings_revision_step BEFORE UPDATE ON naming_settings
 WHEN NEW.revision IS NOT OLD.revision+1
 BEGIN SELECT RAISE(ABORT,'naming settings update requires the next revision'); END;
-
 CREATE TRIGGER notification_event_episode_file_delete BEFORE DELETE ON episode_files
 WHEN NOT EXISTS(SELECT 1 FROM membership_removal_guard WHERE media_type='tv' AND owner_id=OLD.series_id)
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND (s.on_file_delete=1 OR s.on_file_delete_for_upgrade=1))
@@ -3999,7 +3430,6 @@ BEGIN
      ELSE 'MissingFromDisk' END),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=OLD.series_id),CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_grab AFTER UPDATE OF status ON rss_candidates
 WHEN NEW.status='observed' AND OLD.status IS NOT 'observed'
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type=NEW.media_type AND s.on_grab=1)
@@ -4009,7 +3439,6 @@ BEGIN
   json_object('candidate_id',NEW.id,'release_title',NEW.title,'indexer_id',NEW.indexer_id,'client_id',NEW.client_id),
   CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_health AFTER INSERT ON health_transitions
 WHEN NEW.in_grace=0
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id
@@ -4021,7 +3450,6 @@ BEGIN
   json_object('check_key',NEW.check_key,'severity',NEW.severity,'reason',NEW.reason,'message',NEW.message,
    'wiki_url',NEW.wiki_url,'type',NEW.compatibility_type),CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_import_episode AFTER INSERT ON import_history
 WHEN NEW.media_type='episode'
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND s.on_import=1)
@@ -4035,7 +3463,6 @@ BEGIN
   CAST(strftime('%s','now') AS INTEGER)
  FROM episodes e WHERE e.id=NEW.episode_id;
 END;
-
 CREATE TRIGGER notification_event_import_movie AFTER INSERT ON import_history
 WHEN NEW.media_type='movie'
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='movies' AND s.on_import=1)
@@ -4048,7 +3475,6 @@ BEGIN
      OR EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.operation_id=NEW.operation_id) THEN 1 ELSE 0 END),
   CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_manual AFTER UPDATE OF status ON rss_candidates
 WHEN NEW.status='needs_attention' AND OLD.status IS NOT 'needs_attention' AND coalesce(NEW.series_id,NEW.movie_id) IS NOT NULL
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type=NEW.media_type AND s.on_manual_interaction=1)
@@ -4058,7 +3484,6 @@ BEGIN
   json_object('candidate_id',NEW.id,'release_title',NEW.title,'indexer_id',NEW.indexer_id,'client_id',NEW.client_id),
   CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_movie_add AFTER INSERT ON movies
 WHEN EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='movies' AND s.on_add=1)
 BEGIN
@@ -4066,7 +3491,6 @@ BEGIN
  SELECT 'add','movies',NEW.id,json_object('title',d.title,'year',d.year,'tmdb_id',d.tmdb_id,'imdb_id',d.imdb_id,'path',NEW.path),CAST(strftime('%s','now') AS INTEGER)
  FROM movie_metadata d WHERE d.id=NEW.metadata_id;
 END;
-
 CREATE TRIGGER notification_event_movie_delete BEFORE DELETE ON movies
 WHEN EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='movies' AND s.on_delete=1)
 BEGIN
@@ -4075,7 +3499,6 @@ BEGIN
   (SELECT json_group_array(tag_id) FROM movie_tags WHERE movie_id=OLD.id),CAST(strftime('%s','now') AS INTEGER)
  FROM movie_metadata d WHERE d.id=OLD.metadata_id;
 END;
-
 CREATE TRIGGER notification_event_movie_file_delete BEFORE DELETE ON movie_files
 WHEN NOT EXISTS(SELECT 1 FROM membership_removal_guard WHERE media_type='movies' AND owner_id=OLD.movie_id)
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='movies' AND (s.on_file_delete=1 OR s.on_file_delete_for_upgrade=1))
@@ -4088,7 +3511,6 @@ BEGIN
      ELSE 'MissingFromDisk' END),
   (SELECT json_group_array(tag_id) FROM movie_tags WHERE movie_id=OLD.movie_id),CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_rename_movies AFTER UPDATE OF status ON rename_commands
 WHEN NEW.media_type='movies' AND NEW.status IN ('succeeded','failed','cancelled') AND OLD.status NOT IN ('succeeded','failed','cancelled') AND NEW.items_renamed>0
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='movies' AND s.on_rename=1)
@@ -4102,7 +3524,6 @@ BEGIN
   WHERE running<=15000 ORDER BY movie_id,rowid)
  GROUP BY movie_id;
 END;
-
 CREATE TRIGGER notification_event_rename_tv AFTER UPDATE OF status ON rename_commands
 WHEN NEW.media_type='tv' AND NEW.status IN ('succeeded','failed','cancelled') AND OLD.status NOT IN ('succeeded','failed','cancelled') AND NEW.items_renamed>0
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND s.on_rename=1)
@@ -4116,14 +3537,12 @@ BEGIN
   WHERE running<=15000 ORDER BY series_id,rowid)
  GROUP BY series_id;
 END;
-
 CREATE TRIGGER notification_event_series_add AFTER INSERT ON series
 WHEN EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND s.on_add=1)
 BEGIN
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,created_at)
  VALUES('add','tv',NEW.id,json_object('title',NEW.title,'year',NEW.year,'tvdb_id',NEW.tvdb_id,'path',NEW.path),CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_series_delete BEFORE DELETE ON series
 WHEN EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND s.on_delete=1)
 BEGIN
@@ -4131,7 +3550,6 @@ BEGIN
  VALUES('delete','tv',OLD.id,json_object('title',OLD.title,'year',OLD.year,'tvdb_id',OLD.tvdb_id,'path',OLD.path),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=OLD.id),CAST(strftime('%s','now') AS INTEGER));
 END;
-
 CREATE TRIGGER notification_event_upgrade_file_delete_rss AFTER UPDATE OF retirement_state ON rss_candidate_imports
 WHEN NEW.retirement_state='quarantined'
  AND OLD.retirement_state IS NOT 'quarantined'
@@ -4158,7 +3576,6 @@ BEGIN
  FROM movie_files f
  WHERE NEW.old_movie_file_id IS NOT NULL AND f.id=NEW.old_movie_file_id;
 END;
-
 CREATE TRIGGER notification_event_upgrade_file_delete_scan AFTER UPDATE OF retirement_state ON scan_import_replacements
 WHEN NEW.retirement_state='quarantined'
  AND OLD.retirement_state IS NOT 'quarantined'
@@ -4184,43 +3601,34 @@ BEGIN
  FROM movie_files f
  WHERE NEW.media_type='movies' AND NEW.old_movie_file_id IS NOT NULL AND f.id=NEW.old_movie_file_id;
 END;
-
 CREATE TRIGGER notification_events_retention AFTER INSERT ON notification_events
 BEGIN DELETE FROM notification_events WHERE sequence IN (SELECT sequence FROM notification_events ORDER BY sequence DESC LIMIT -1 OFFSET 2048); END;
-
 CREATE TRIGGER notification_outage_delete AFTER DELETE ON notification_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
   SELECT 1 FROM health_checks WHERE scope=OLD.media_type AND check_key='notification_status' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope=OLD.media_type AND check_key='notification_status' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER notification_outage_insert AFTER INSERT ON notification_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
   SELECT 1 FROM health_checks WHERE scope=NEW.media_type AND check_key='notification_status' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope=NEW.media_type AND check_key='notification_status' AND generation<9007199254740991;
 END;
-
 CREATE TRIGGER notification_tag_capacity BEFORE INSERT ON notification_tags
 WHEN (SELECT count(*) FROM notification_tags WHERE notification_id=NEW.notification_id AND media_type=NEW.media_type)>=200
 BEGIN SELECT RAISE(ABORT,'notification tag capacity reached'); END;
-
 CREATE TRIGGER notifications_capacity BEFORE INSERT ON notifications
 WHEN (SELECT count(*) FROM notifications)>=64 BEGIN SELECT RAISE(ABORT,'notification capacity reached'); END;
-
 CREATE TRIGGER notifications_identity BEFORE UPDATE ON notifications
 WHEN NEW.id IS NOT OLD.id OR NEW.implementation IS NOT OLD.implementation OR NEW.created_at IS NOT OLD.created_at OR NEW.revision!=OLD.revision+1
 BEGIN SELECT RAISE(ABORT,'notification identity is immutable and revisions advance by one'); END;
-
 CREATE TRIGGER owned_import_movie_root BEFORE UPDATE OF path ON movies
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN operations o ON o.id=i.operation_id WHERE o.movie_id=OLD.id AND j.phase!='complete')
 BEGIN SELECT RAISE(ABORT,'library root is owned by unfinished download import'); END;
-
 CREATE TRIGGER owned_import_series_root BEFORE UPDATE OF path ON series
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN operations o ON o.id=i.operation_id JOIN episodes e ON e.id=o.episode_id WHERE e.series_id=OLD.id AND j.phase!='complete')
 BEGIN SELECT RAISE(ABORT,'library root is owned by unfinished download import'); END;
-
 CREATE TRIGGER owned_old_path_episode_insert BEFORE INSERT ON episode_files
 WHEN EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE j.phase!='complete' AND json_extract(i.old_file_json,'$.path')=NEW.path
  AND NOT EXISTS(SELECT 1 FROM same_path_replacements x JOIN operations o ON o.id=x.operation_id JOIN episodes e ON e.id=o.episode_id JOIN episode_files old ON old.id=i.old_episode_file_id
@@ -4228,57 +3636,44 @@ WHEN EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.ope
  AND NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=old.id)
  AND old.path=rtrim(json_extract(i.old_file_json,'$.path'),replace(json_extract(i.old_file_json,'$.path'),'/',''))||json_extract(i.old_file_json,'$.quarantine_name')||'/original'))
 BEGIN SELECT RAISE(ABORT,'file path is owned by unfinished download import'); END;
-
 CREATE TRIGGER owned_old_path_episode_update BEFORE UPDATE OF path ON episode_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE j.phase!='complete' AND json_extract(i.old_file_json,'$.path')=NEW.path)
 BEGIN SELECT RAISE(ABORT,'file path is owned by unfinished download import'); END;
-
 CREATE TRIGGER owned_old_path_movie_insert BEFORE INSERT ON movie_files
 WHEN EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE j.phase!='complete' AND json_extract(i.old_file_json,'$.path')=NEW.path)
 BEGIN SELECT RAISE(ABORT,'file path is owned by unfinished download import'); END;
-
 CREATE TRIGGER owned_old_path_movie_update BEFORE UPDATE OF path ON movie_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE j.phase!='complete' AND json_extract(i.old_file_json,'$.path')=NEW.path)
 BEGIN SELECT RAISE(ABORT,'file path is owned by unfinished download import'); END;
-
 CREATE TRIGGER processing_admit BEFORE INSERT ON download_processing BEGIN
  SELECT CASE WHEN NEW.status!='queued' OR NEW.preflight_attempts!=0 OR NEW.total_preflight_attempts!=0 OR NEW.resume_requested!=0 THEN RAISE(ABORT,'processing must be queued') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=NEW.candidate_id AND r.status='observed' AND p.enabled=1 AND v.enabled=1 AND v.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND p.revision=NEW.policy_revision AND p.provider_revision=r.client_revision AND v.revision=r.client_revision) THEN RAISE(ABORT,'processing requires current authorized observed receipt') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') THEN RAISE(ABORT,'invalid processing reason') END;
 END;
-
 CREATE TRIGGER processing_policy_insert BEFORE INSERT ON download_processing_policies BEGIN
  SELECT CASE WHEN NEW.revision!=1 OR NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.revision=NEW.provider_revision AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) THEN RAISE(ABORT,'invalid processing policy') END;
 END;
-
 CREATE TRIGGER processing_policy_master_insert BEFORE INSERT ON download_processing_policies WHEN NEW.enabled=1 BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM completed_download_handling_settings WHERE media_type=NEW.media_type AND enabled=1) THEN RAISE(ABORT,'completed handling disabled') END;
 END;
-
 CREATE TRIGGER processing_policy_update BEFORE UPDATE ON download_processing_policies BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type OR NEW.revision!=OLD.revision+1 THEN RAISE(ABORT,'invalid processing policy revision') END;
  SELECT CASE WHEN NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM completed_download_handling_settings WHERE media_type=NEW.media_type AND enabled=1) THEN RAISE(ABORT,'completed handling disabled') END;
  SELECT CASE WHEN (NEW.enabled=1 OR NEW.provider_revision IS NOT OLD.provider_revision) AND NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.revision=NEW.provider_revision AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) THEN RAISE(ABORT,'stale processing policy') END;
 END;
-
 CREATE TRIGGER processing_provider_changed AFTER UPDATE ON providers BEGIN
  UPDATE download_processing_policies SET enabled=0,revision=revision+1 WHERE provider_id=OLD.id;
 END;
-
 CREATE TRIGGER processing_retained BEFORE DELETE ON download_processing BEGIN SELECT RAISE(ABORT,'download processing journal must be retained'); END;
-
 CREATE TRIGGER processing_scope_delete AFTER DELETE ON provider_scopes BEGIN
  UPDATE download_processing_policies SET enabled=0,revision=revision+1 WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER processing_scope_insert AFTER INSERT ON provider_scopes BEGIN
  UPDATE download_processing_policies SET enabled=0,revision=revision+1 WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER processing_scope_update AFTER UPDATE ON provider_scopes BEGIN
  UPDATE download_processing_policies SET enabled=0,revision=revision+1 WHERE (provider_id=OLD.provider_id AND media_type=OLD.media_type) OR (provider_id=NEW.provider_id AND media_type=NEW.media_type);
 END;
-
 CREATE TRIGGER processing_transition BEFORE UPDATE ON download_processing WHEN NEW.scan_command_id IS NULL BEGIN
  SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'processing identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status='queued' AND NEW.status IN ('checking','blocked','cancelled')) OR (OLD.status='checking' AND NEW.status IN ('queued','importing','blocked','cancelled')) OR (OLD.status='importing' AND NEW.status IN ('importing','imported')) OR (OLD.status IN ('blocked','cancelled') AND NEW.status IN ('queued','cancelled'))) THEN RAISE(ABORT,'invalid processing transition') END;
@@ -4290,40 +3685,33 @@ CREATE TRIGGER processing_transition BEFORE UPDATE ON download_processing WHEN N
  SELECT CASE WHEN NEW.status='imported' AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=NEW.candidate_id AND j.phase='complete') THEN RAISE(ABORT,'processing requires complete import history') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') THEN RAISE(ABORT,'invalid processing reason') END;
 END;
-
 CREATE TRIGGER profile_policy_cutoff_insert BEFORE INSERT ON quality_profile_policies
 WHEN NOT EXISTS(SELECT 1 FROM quality_profile_items WHERE profile_id=NEW.profile_id AND quality_id=NEW.cutoff_quality_id AND group_id IS NULL AND allowed=1)
  AND NOT EXISTS(SELECT 1 FROM quality_profile_groups WHERE profile_id=NEW.profile_id AND id=NEW.cutoff_group_id AND allowed=1)
 BEGIN SELECT RAISE(ABORT,'policy cutoff must be an allowed root'); END;
-
 CREATE TRIGGER profile_policy_cutoff_update BEFORE UPDATE ON quality_profile_policies
 WHEN NOT EXISTS(SELECT 1 FROM quality_profile_items WHERE profile_id=NEW.profile_id AND quality_id=NEW.cutoff_quality_id AND group_id IS NULL AND allowed=1)
  AND NOT EXISTS(SELECT 1 FROM quality_profile_groups WHERE profile_id=NEW.profile_id AND id=NEW.cutoff_group_id AND allowed=1)
 BEGIN SELECT RAISE(ABORT,'policy cutoff must be an allowed root'); END;
-
 CREATE TRIGGER profile_policy_group_guard BEFORE UPDATE ON quality_profile_groups
 WHEN EXISTS(SELECT 1 FROM quality_profile_policies WHERE profile_id=OLD.profile_id AND cutoff_group_id=OLD.id) AND NEW.allowed!=1
 BEGIN SELECT RAISE(ABORT,'policy cutoff must remain allowed'); END;
-
 CREATE TRIGGER profile_policy_leaf_guard BEFORE UPDATE ON quality_profile_items
 WHEN EXISTS(SELECT 1 FROM quality_profile_policies WHERE profile_id=OLD.profile_id AND cutoff_quality_id=OLD.quality_id)
  AND (NEW.allowed!=1 OR NEW.group_id IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'policy cutoff must remain an allowed root'); END;
-
 CREATE TRIGGER provider_categories_insert BEFORE INSERT ON provider_scopes
 WHEN EXISTS(SELECT 1 FROM json_each(NEW.categories) WHERE type!='integer' OR value<=0 OR value>2147483647)
  OR EXISTS(SELECT 1 FROM json_each(NEW.anime_categories) WHERE type!='integer' OR value<=0 OR value>2147483647)
  OR (SELECT count(*) FROM json_each(NEW.categories))!=(SELECT count(DISTINCT value) FROM json_each(NEW.categories))
  OR (SELECT count(*) FROM json_each(NEW.anime_categories))!=(SELECT count(DISTINCT value) FROM json_each(NEW.anime_categories))
 BEGIN SELECT RAISE(ABORT,'invalid provider category IDs'); END;
-
 CREATE TRIGGER provider_categories_update BEFORE UPDATE OF categories,anime_categories ON provider_scopes
 WHEN EXISTS(SELECT 1 FROM json_each(NEW.categories) WHERE type!='integer' OR value<=0 OR value>2147483647)
  OR EXISTS(SELECT 1 FROM json_each(NEW.anime_categories) WHERE type!='integer' OR value<=0 OR value>2147483647)
  OR (SELECT count(*) FROM json_each(NEW.categories))!=(SELECT count(DISTINCT value) FROM json_each(NEW.categories))
  OR (SELECT count(*) FROM json_each(NEW.anime_categories))!=(SELECT count(DISTINCT value) FROM json_each(NEW.anime_categories))
 BEGIN SELECT RAISE(ABORT,'invalid provider category IDs'); END;
-
 CREATE TRIGGER provider_client_options_insert BEFORE INSERT ON provider_scopes
 WHEN NOT ((NEW.implementation='qbittorrent'
  AND typeof(NEW.initial_state)='text' AND NEW.initial_state IN ('started','stopped','forced')
@@ -4337,7 +3725,6 @@ WHEN NOT ((NEW.implementation='qbittorrent'
  OR (NEW.implementation IN ('torznab','newznab','sabnzbd','nzbvortex','usenetdownloadstation','torrentblackhole','usenetblackhole','pneumatic','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND NEW.initial_state IS NULL AND NEW.content_layout IS NULL
  AND NEW.sequential_order IS NULL AND NEW.first_last_first IS NULL AND NEW.add_tags IS NULL))
 BEGIN SELECT RAISE(ABORT,'invalid client scope options'); END;
-
 CREATE TRIGGER provider_client_options_update BEFORE UPDATE ON provider_scopes
 WHEN NOT ((NEW.implementation='qbittorrent'
  AND typeof(NEW.initial_state)='text' AND NEW.initial_state IN ('started','stopped','forced')
@@ -4351,7 +3738,6 @@ WHEN NOT ((NEW.implementation='qbittorrent'
  OR (NEW.implementation IN ('torznab','newznab','sabnzbd','nzbvortex','usenetdownloadstation','torrentblackhole','usenetblackhole','pneumatic','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND NEW.initial_state IS NULL AND NEW.content_layout IS NULL
  AND NEW.sequential_order IS NULL AND NEW.first_last_first IS NULL AND NEW.add_tags IS NULL))
 BEGIN SELECT RAISE(ABORT,'invalid client scope options'); END;
-
 CREATE TRIGGER provider_client_ownership_insert BEFORE INSERT ON provider_scopes
 WHEN NEW.implementation='qbittorrent' AND EXISTS (
  SELECT 1 FROM provider_scopes s,
@@ -4363,7 +3749,6 @@ WHEN NEW.implementation='qbittorrent' AND EXISTS (
  OR substr(existing.value,1,length(proposed.value)+1)=proposed.value||'/'
  OR substr(proposed.value,1,length(existing.value)+1)=existing.value||'/'))
 BEGIN SELECT RAISE(ABORT,'conflicting client category ownership'); END;
-
 CREATE TRIGGER provider_client_ownership_update BEFORE UPDATE ON provider_scopes
 WHEN NEW.implementation='qbittorrent' AND EXISTS (
  SELECT 1 FROM provider_scopes s,
@@ -4375,42 +3760,31 @@ WHEN NEW.implementation='qbittorrent' AND EXISTS (
  OR substr(existing.value,1,length(proposed.value)+1)=proposed.value||'/'
  OR substr(proposed.value,1,length(existing.value)+1)=existing.value||'/'))
 BEGIN SELECT RAISE(ABORT,'conflicting client category ownership'); END;
-
 CREATE TRIGGER provider_configuration_invalidates_test AFTER UPDATE ON providers
 BEGIN DELETE FROM provider_tests WHERE provider_id=OLD.id; END;
-
 CREATE TRIGGER provider_cursor_insert BEFORE INSERT ON provider_selection_cursors BEGIN
  SELECT CASE WHEN NEW.revision!=1 THEN RAISE(ABORT,'provider_cursor_revision') END;
  SELECT CASE WHEN NEW.protocol!='torrent' OR NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.last_client_id AND media_type=NEW.media_type AND implementation='qbittorrent') THEN RAISE(ABORT,'provider_cursor_client') END;
 END;
-
 CREATE TRIGGER provider_cursor_update BEFORE UPDATE ON provider_selection_cursors BEGIN
  SELECT CASE WHEN NEW.media_type IS NOT OLD.media_type OR NEW.protocol IS NOT OLD.protocol OR OLD.revision=9007199254740991 OR NEW.revision!=OLD.revision+1 THEN RAISE(ABORT,'provider_cursor_revision') END;
  SELECT CASE WHEN NEW.protocol!='torrent' OR NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.last_client_id AND media_type=NEW.media_type AND implementation='qbittorrent') THEN RAISE(ABORT,'provider_cursor_client') END;
 END;
-
 CREATE TRIGGER provider_identity_immutable BEFORE UPDATE OF id,implementation,settings_version ON providers
 WHEN NEW.id IS NOT OLD.id OR NEW.implementation IS NOT OLD.implementation OR NEW.settings_version IS NOT OLD.settings_version
 BEGIN SELECT RAISE(ABORT,'provider identity is immutable'); END;
-
 CREATE TRIGGER provider_implementation_immutable BEFORE UPDATE ON provider_implementations BEGIN SELECT RAISE(ABORT,'provider implementation registry is immutable'); END;
-
 CREATE TRIGGER provider_implementation_retained BEFORE DELETE ON provider_implementations BEGIN SELECT RAISE(ABORT,'provider implementation registry is immutable'); END;
-
 CREATE TRIGGER provider_revision_step BEFORE UPDATE ON providers
 WHEN NEW.revision IS NOT OLD.revision+1
 BEGIN SELECT RAISE(ABORT,'provider update requires the next revision'); END;
-
 CREATE TRIGGER provider_scope_delete_invalidates_test AFTER DELETE ON provider_scopes
 BEGIN DELETE FROM provider_tests WHERE provider_id=OLD.provider_id; END;
-
 CREATE TRIGGER provider_scope_directory_category BEFORE UPDATE OF category ON provider_scopes
 WHEN NEW.category IS NOT NULL AND EXISTS(SELECT 1 FROM provider_scope_directories WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type)
 BEGIN SELECT RAISE(ABORT,'a scope cannot have both a category and a directory'); END;
-
 CREATE TRIGGER provider_scope_directory_immutable BEFORE UPDATE ON provider_scope_directories
 BEGIN SELECT RAISE(ABORT,'directory placement is immutable; replace the scope'); END;
-
 CREATE TRIGGER provider_scope_directory_insert BEFORE INSERT ON provider_scope_directories BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND implementation=NEW.implementation AND category IS NULL) THEN RAISE(ABORT,'directory placement requires a category-free client scope') END;
  -- Neither domain's directory may equal or contain the other's, compared separator- and
@@ -4422,15 +3796,12 @@ CREATE TRIGGER provider_scope_directory_insert BEFORE INSERT ON provider_scope_d
      OR substr(lower(replace(d.directory,'\','/')),1,length(lower(replace(NEW.directory,'\','/')))+1)=lower(replace(NEW.directory,'\','/'))||'/'))
   THEN RAISE(ABORT,'conflicting client directory ownership') END;
 END;
-
 CREATE TRIGGER provider_scope_directory_invalidates AFTER INSERT ON provider_scope_directories BEGIN
  DELETE FROM provider_tests WHERE provider_id=NEW.provider_id;
  DELETE FROM download_refresh_snapshots WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER provider_scope_insert_invalidates_test AFTER INSERT ON provider_scopes
 BEGIN DELETE FROM provider_tests WHERE provider_id=NEW.provider_id; END;
-
 CREATE TRIGGER provider_scope_options_insert BEFORE INSERT ON provider_scopes
 WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.media_type='tv'
     AND typeof(NEW.anime_standard_format_search)='integer' AND NEW.anime_standard_format_search IN (0,1) AND NEW.remove_year IS NULL)
@@ -4441,7 +3812,6 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.media_type='tv'
     AND NEW.enable_automatic_search=0 AND NEW.enable_interactive_search=0)
  OR (NEW.implementation IN ('nyaa','fanzub','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND NEW.anime_standard_format_search IS NULL AND NEW.remove_year IS NULL))
 BEGIN SELECT RAISE(ABORT,'invalid indexer scope options'); END;
-
 CREATE TRIGGER provider_scope_options_update BEFORE UPDATE ON provider_scopes
 WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.media_type='tv'
     AND typeof(NEW.anime_standard_format_search)='integer' AND NEW.anime_standard_format_search IN (0,1) AND NEW.remove_year IS NULL)
@@ -4452,7 +3822,6 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.media_type='tv'
     AND NEW.enable_automatic_search=0 AND NEW.enable_interactive_search=0)
  OR (NEW.implementation IN ('nyaa','fanzub','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND NEW.anime_standard_format_search IS NULL AND NEW.remove_year IS NULL))
 BEGIN SELECT RAISE(ABORT,'invalid indexer scope options'); END;
-
 CREATE TRIGGER provider_scope_shape_insert BEFORE INSERT ON provider_scopes
 WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT NULL AND NEW.anime_categories IS NOT NULL
     AND NEW.category IS NULL AND NEW.imported_category IS NULL AND NEW.recent_priority IS NULL AND NEW.older_priority IS NULL
@@ -4490,7 +3859,6 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
-
 CREATE TRIGGER provider_scope_shape_update BEFORE UPDATE ON provider_scopes
 WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT NULL AND NEW.anime_categories IS NOT NULL
     AND NEW.category IS NULL AND NEW.imported_category IS NULL AND NEW.recent_priority IS NULL AND NEW.older_priority IS NULL
@@ -4528,72 +3896,56 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
-
 CREATE TRIGGER provider_scope_update_invalidates_test AFTER UPDATE ON provider_scopes
 BEGIN DELETE FROM provider_tests WHERE provider_id=OLD.provider_id OR provider_id=NEW.provider_id; END;
-
 CREATE TRIGGER provider_status_insert BEFORE INSERT ON provider_status BEGIN
  SELECT CASE WHEN NEW.status_version!=1 THEN RAISE(ABORT,'provider_status_version') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND revision=NEW.last_observed_config_revision AND implementation IN('torznab','newznab','torrentrss')) THEN RAISE(ABORT,'provider_status_owner_revision') END;
 END;
-
 CREATE TRIGGER provider_status_update BEFORE UPDATE ON provider_status BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR OLD.status_version=9007199254740991 OR NEW.status_version!=OLD.status_version+1 THEN RAISE(ABORT,'provider_status_version') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND revision=NEW.last_observed_config_revision AND implementation IN('torznab','newznab','torrentrss')) THEN RAISE(ABORT,'provider_status_owner_revision') END;
 END;
-
 CREATE TRIGGER provider_tags_delete_invalidates_test AFTER DELETE ON provider_scope_tags BEGIN
  DELETE FROM provider_tests WHERE provider_id=OLD.provider_id;
 END;
-
 CREATE TRIGGER provider_tags_identity BEFORE UPDATE ON provider_scope_tags BEGIN
  SELECT RAISE(ABORT,'provider_tag_replace');
 END;
-
 CREATE TRIGGER provider_tags_insert_invalidates_test AFTER INSERT ON provider_scope_tags BEGIN
  DELETE FROM provider_tests WHERE provider_id=NEW.provider_id;
 END;
-
 CREATE TRIGGER provider_tags_limit BEFORE INSERT ON provider_scope_tags BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM provider_scope_tags WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type)>=64 THEN RAISE(ABORT,'provider_tag_limit') END;
 END;
-
 CREATE TRIGGER provider_test_insert_owner BEFORE INSERT ON provider_tests
 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND revision=NEW.config_revision AND implementation IN (SELECT implementation FROM provider_implementations))
 BEGIN SELECT RAISE(ABORT,'provider test revision or implementation mismatch'); END;
-
 CREATE TRIGGER provider_test_update_owner BEFORE UPDATE ON provider_tests
 WHEN NEW.provider_id IS NOT OLD.provider_id OR NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND revision=NEW.config_revision AND implementation IN (SELECT implementation FROM provider_implementations))
 BEGIN SELECT RAISE(ABORT,'provider test revision or implementation mismatch'); END;
-
 CREATE TRIGGER quality_identity_immutable BEFORE UPDATE OF media_type,quality_id,name,source,resolution,modifier,weight,group_name,default_min,default_max,default_preferred ON quality_definitions
 BEGIN SELECT RAISE(ABORT, 'quality catalog identity and defaults are immutable'); END;
-
 CREATE TRIGGER quality_reset_admit BEFORE INSERT ON quality_reset_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 THEN RAISE(ABORT,'commands must be enqueued') END;
 END;
-
 CREATE TRIGGER quality_reset_delete_terminal BEFORE DELETE ON quality_reset_commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER quality_reset_transition BEFORE UPDATE ON quality_reset_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.reset_titles IS NOT OLD.reset_titles OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
 END;
-
 CREATE TRIGGER recycle_bin_cleanup_admit BEFORE INSERT ON recycle_bin_cleanup_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.outcome IS NOT NULL OR NEW.bin_path IS NOT NULL OR NEW.cleanup_days IS NOT NULL THEN RAISE(ABORT,'commands must be enqueued') END;
 END;
-
 CREATE TRIGGER recycle_bin_cleanup_delete_terminal BEFORE DELETE ON recycle_bin_cleanup_commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER recycle_bin_cleanup_transition BEFORE UPDATE ON recycle_bin_cleanup_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.media_type IS NOT OLD.media_type OR NEW.origin IS NOT OLD.origin OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
@@ -4601,82 +3953,65 @@ BEGIN
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.busy_deferrals < OLD.busy_deferrals THEN RAISE(ABORT,'invalid busy deferral counter') END;
 END;
-
 CREATE TRIGGER recycle_bin_movie_insert BEFORE INSERT ON movies
 WHEN EXISTS(SELECT 1 FROM recycle_bin_settings b WHERE b.path IS NOT NULL AND (rtrim(NEW.path,'/')=b.path OR substr(rtrim(NEW.path,'/'),1,length(b.path)+1)=b.path||'/' OR substr(b.path,1,length(rtrim(NEW.path,'/'))+1)=rtrim(NEW.path,'/')||'/'))
 BEGIN SELECT RAISE(ABORT,'library path overlaps the recycle bin'); END;
-
 CREATE TRIGGER recycle_bin_movie_update BEFORE UPDATE OF path ON movies
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM recycle_bin_settings b WHERE b.path IS NOT NULL AND (rtrim(NEW.path,'/')=b.path OR substr(rtrim(NEW.path,'/'),1,length(b.path)+1)=b.path||'/' OR substr(b.path,1,length(rtrim(NEW.path,'/'))+1)=rtrim(NEW.path,'/')||'/'))
 BEGIN SELECT RAISE(ABORT,'library path overlaps the recycle bin'); END;
-
 CREATE TRIGGER recycle_bin_root_folder_insert BEFORE INSERT ON root_folders
 WHEN EXISTS(SELECT 1 FROM recycle_bin_settings b WHERE b.path IS NOT NULL AND (rtrim(NEW.path,'/')=b.path OR substr(rtrim(NEW.path,'/'),1,length(b.path)+1)=b.path||'/' OR substr(b.path,1,length(rtrim(NEW.path,'/'))+1)=rtrim(NEW.path,'/')||'/'))
 BEGIN SELECT RAISE(ABORT,'library path overlaps the recycle bin'); END;
-
 CREATE TRIGGER recycle_bin_root_folder_update BEFORE UPDATE OF path ON root_folders
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM recycle_bin_settings b WHERE b.path IS NOT NULL AND (rtrim(NEW.path,'/')=b.path OR substr(rtrim(NEW.path,'/'),1,length(b.path)+1)=b.path||'/' OR substr(b.path,1,length(rtrim(NEW.path,'/'))+1)=rtrim(NEW.path,'/')||'/'))
 BEGIN SELECT RAISE(ABORT,'library path overlaps the recycle bin'); END;
-
 CREATE TRIGGER recycle_bin_series_insert BEFORE INSERT ON series
 WHEN EXISTS(SELECT 1 FROM recycle_bin_settings b WHERE b.path IS NOT NULL AND (rtrim(NEW.path,'/')=b.path OR substr(rtrim(NEW.path,'/'),1,length(b.path)+1)=b.path||'/' OR substr(b.path,1,length(rtrim(NEW.path,'/'))+1)=rtrim(NEW.path,'/')||'/'))
 BEGIN SELECT RAISE(ABORT,'library path overlaps the recycle bin'); END;
-
 CREATE TRIGGER recycle_bin_series_update BEFORE UPDATE OF path ON series
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM recycle_bin_settings b WHERE b.path IS NOT NULL AND (rtrim(NEW.path,'/')=b.path OR substr(rtrim(NEW.path,'/'),1,length(b.path)+1)=b.path||'/' OR substr(b.path,1,length(rtrim(NEW.path,'/'))+1)=rtrim(NEW.path,'/')||'/'))
 BEGIN SELECT RAISE(ABORT,'library path overlaps the recycle bin'); END;
-
 CREATE TRIGGER recycle_bin_settings_identity BEFORE UPDATE OF media_type ON recycle_bin_settings
 WHEN NEW.media_type IS NOT OLD.media_type
 BEGIN SELECT RAISE(ABORT,'recycle bin settings domain is immutable'); END;
-
 CREATE TRIGGER recycle_bin_settings_overlap BEFORE UPDATE OF path ON recycle_bin_settings
 WHEN NEW.path IS NOT NULL AND NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM (SELECT path p FROM root_folders UNION ALL SELECT path FROM series UNION ALL SELECT path FROM movies) WHERE rtrim(p,'/')=NEW.path OR substr(rtrim(p,'/'),1,length(NEW.path)+1)=NEW.path||'/' OR substr(NEW.path,1,length(rtrim(p,'/'))+1)=rtrim(p,'/')||'/')
 BEGIN SELECT RAISE(ABORT,'recycle bin overlaps a library path'); END;
-
 CREATE TRIGGER recycle_bin_settings_retained BEFORE DELETE ON recycle_bin_settings
 BEGIN SELECT RAISE(ABORT,'recycle bin settings are retained singletons'); END;
-
 CREATE TRIGGER refresh_provider_changed AFTER UPDATE ON providers
 BEGIN
  DELETE FROM download_refresh_snapshots WHERE provider_id=OLD.id;
  UPDATE download_refresh_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE provider_id=OLD.id;
 END;
-
 CREATE TRIGGER refresh_schedule_admit BEFORE INSERT ON download_refresh_schedules BEGIN
  SELECT CASE WHEN NEW.intent!='suppressed' AND (SELECT count(*) FROM download_refresh_schedules WHERE intent!='suppressed')>=64 AND NOT EXISTS(SELECT 1 FROM download_refresh_schedules WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND intent!='suppressed') THEN RAISE(ABORT,'refresh schedule capacity reached') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.revision=NEW.provider_revision AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) THEN RAISE(ABORT,'invalid schedule provider scope or revision') END;
  SELECT CASE WHEN (NEW.intent='explicit')!=(NEW.requested_enabled IS NOT NULL) OR (NEW.intent='suppressed' AND NEW.enabled!=0) THEN RAISE(ABORT,'invalid refresh intent') END;
 END;
-
 CREATE TRIGGER refresh_schedule_intent_update BEFORE UPDATE ON download_refresh_schedules BEGIN
  SELECT CASE WHEN (NEW.intent='explicit')!=(NEW.requested_enabled IS NOT NULL) OR (NEW.intent='suppressed' AND NEW.enabled!=0) THEN RAISE(ABORT,'invalid refresh intent') END;
  SELECT CASE WHEN OLD.intent='suppressed' AND NEW.intent!='suppressed' AND (SELECT count(*) FROM download_refresh_schedules WHERE intent!='suppressed')>=64 THEN RAISE(ABORT,'refresh schedule capacity reached') END;
 END;
-
 CREATE TRIGGER refresh_schedule_update BEFORE UPDATE ON download_refresh_schedules
 BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'schedule identity is immutable') END;
  SELECT CASE WHEN (NEW.enabled=1 OR NEW.provider_revision IS NOT OLD.provider_revision) AND NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.revision=NEW.provider_revision AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) THEN RAISE(ABORT,'invalid schedule provider scope or revision') END;
 END;
-
 CREATE TRIGGER refresh_scope_delete AFTER DELETE ON provider_scopes
 BEGIN
  UPDATE download_refresh_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER refresh_scope_insert AFTER INSERT ON provider_scopes
 BEGIN
  DELETE FROM download_refresh_snapshots WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type;
  UPDATE download_refresh_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER refresh_scope_update AFTER UPDATE ON provider_scopes
 BEGIN
  DELETE FROM download_refresh_snapshots WHERE (provider_id=OLD.provider_id AND media_type=OLD.media_type) OR (provider_id=NEW.provider_id AND media_type=NEW.media_type);
  UPDATE download_refresh_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE (provider_id=OLD.provider_id AND media_type=OLD.media_type) OR (provider_id=NEW.provider_id AND media_type=NEW.media_type);
 END;
-
 CREATE TRIGGER refresh_snapshot_insert BEFORE INSERT ON download_refresh_snapshots
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM download_refresh_snapshots)>=64 AND NOT EXISTS(SELECT 1 FROM download_refresh_snapshots WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type) THEN RAISE(ABORT,'refresh snapshot capacity reached') END;
@@ -4684,7 +4019,6 @@ BEGIN
  SELECT CASE WHEN NEW.command_id IS NULL OR NOT EXISTS(SELECT 1 FROM commands WHERE id=NEW.command_id AND provider_id=NEW.provider_id AND media_type=NEW.media_type AND provider_revision=NEW.provider_revision AND status='succeeded' AND items_observed=json_array_length(NEW.items_json)) THEN RAISE(ABORT,'snapshot command mismatch') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.items_json) WHERE type!='object' OR json_extract(value,'$.domain') IS NOT NEW.media_type OR json_type(value,'$.hash') IS NOT 'text' OR length(json_extract(value,'$.hash')) NOT IN (40,64) OR json_extract(value,'$.hash') GLOB '*[^0-9a-f]*') OR (SELECT count(*) FROM json_each(NEW.items_json))!=(SELECT count(DISTINCT json_extract(value,'$.hash')) FROM json_each(NEW.items_json)) THEN RAISE(ABORT,'invalid snapshot domain or download identity') END;
 END;
-
 CREATE TRIGGER refresh_snapshot_update BEFORE UPDATE ON download_refresh_snapshots
 BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'snapshot identity is immutable') END;
@@ -4693,51 +4027,37 @@ BEGIN
  SELECT CASE WHEN NEW.command_id IS NULL AND (NEW.provider_revision IS NOT OLD.provider_revision OR NEW.observed_at IS NOT OLD.observed_at OR NEW.items_json IS NOT OLD.items_json) THEN RAISE(ABORT,'snapshot replacement requires a command') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.items_json) WHERE type!='object' OR json_extract(value,'$.domain') IS NOT NEW.media_type OR json_type(value,'$.hash') IS NOT 'text' OR length(json_extract(value,'$.hash')) NOT IN (40,64) OR json_extract(value,'$.hash') GLOB '*[^0-9a-f]*') OR (SELECT count(*) FROM json_each(NEW.items_json))!=(SELECT count(DISTINCT json_extract(value,'$.hash')) FROM json_each(NEW.items_json)) THEN RAISE(ABORT,'invalid snapshot domain or download identity') END;
 END;
-
 CREATE TRIGGER release_profile_capacity BEFORE INSERT ON release_profiles WHEN NOT EXISTS(SELECT 1 FROM release_profiles WHERE id=NEW.id) AND (SELECT count(*) FROM release_profiles WHERE media_type=NEW.media_type)>=1024 BEGIN SELECT RAISE(ABORT,'release profile capacity'); END;
-
 CREATE TRIGGER release_profile_identity BEFORE UPDATE ON release_profiles WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type BEGIN SELECT RAISE(ABORT,'release profile identity is immutable'); END;
-
 CREATE TRIGGER release_profile_indexer_capacity BEFORE INSERT ON release_profile_indexers WHEN (SELECT count(*) FROM release_profile_indexers WHERE profile_id=NEW.profile_id)>=CASE NEW.media_type WHEN 'movies' THEN 1 ELSE 200 END BEGIN SELECT RAISE(ABORT,'release profile indexer capacity'); END;
-
 CREATE TRIGGER release_profile_indexer_identity BEFORE UPDATE ON release_profile_indexers BEGIN SELECT RAISE(ABORT,'replace release profile indexer explicitly'); END;
-
 CREATE TRIGGER release_profile_tag_capacity BEFORE INSERT ON release_profile_tags WHEN (SELECT count(*) FROM release_profile_tags WHERE profile_id=NEW.profile_id)>=200 BEGIN SELECT RAISE(ABORT,'release profile tag capacity'); END;
-
 CREATE TRIGGER release_profile_tag_identity BEFORE UPDATE ON release_profile_tags BEGIN SELECT RAISE(ABORT,'replace release profile tag explicitly'); END;
-
 CREATE TRIGGER release_profile_unresolved_enable BEFORE UPDATE OF enabled ON release_profiles WHEN NEW.enabled=1 AND EXISTS(SELECT 1 FROM release_profile_indexers WHERE profile_id=NEW.id AND provider_id IS NULL) BEGIN SELECT RAISE(ABORT,'resolve indexers before enabling'); END;
-
 CREATE TRIGGER release_profile_unresolved_insert BEFORE INSERT ON release_profile_indexers WHEN NEW.provider_id IS NULL AND EXISTS(SELECT 1 FROM release_profiles WHERE id=NEW.profile_id AND enabled=1) BEGIN SELECT RAISE(ABORT,'unresolved release profile must be disabled'); END;
-
 CREATE TRIGGER release_push_episode BEFORE INSERT ON rss_candidate_episodes
 WHEN EXISTS(SELECT 1 FROM release_push_receipts p WHERE p.candidate_id=NEW.candidate_id
     AND json_extract(p.captured_target_json,'$.episode_id') IS NOT NEW.episode_id)
 BEGIN
     SELECT RAISE(ABORT,'release push must match captured episode');
 END;
-
 CREATE TRIGGER release_push_immutable BEFORE UPDATE ON release_push_receipts
 BEGIN
     SELECT RAISE(ABORT,'immutable release push receipt');
 END;
-
 CREATE TRIGGER release_push_new BEFORE INSERT ON release_push_receipts
 WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id)
 BEGIN
     SELECT RAISE(ABORT,'release push cannot claim an existing candidate');
 END;
-
 CREATE TRIGGER release_push_retained BEFORE DELETE ON release_push_receipts
 WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id)
 BEGIN
     SELECT RAISE(ABORT,'release push must retain its candidate identity');
 END;
-
 CREATE TRIGGER remote_mapping_revision BEFORE UPDATE ON remote_path_mappings
 WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.revision IS NOT OLD.revision+1
 BEGIN SELECT RAISE(ABORT,'mapping update requires stable identity and next revision'); END;
-
 CREATE TRIGGER removed_metadata_catalog_update AFTER UPDATE OF id,status,title,tmdb_id ON movie_metadata
 WHEN (OLD.status='deleted' OR NEW.status='deleted') AND (OLD.id IS NOT NEW.id OR OLD.status IS NOT NEW.status OR OLD.title IS NOT NEW.title OR OLD.tmdb_id IS NOT NEW.tmdb_id) AND EXISTS(SELECT 1 FROM movies WHERE metadata_id IN (OLD.id,NEW.id))
 BEGIN
@@ -4749,7 +4069,6 @@ BEGIN
   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
   WHERE scope='movies' AND check_key='removed_metadata';
 END;
-
 CREATE TRIGGER removed_metadata_movie_delete AFTER DELETE ON movies
 WHEN EXISTS(SELECT 1 FROM movie_metadata WHERE id=OLD.metadata_id AND status='deleted')
 BEGIN
@@ -4761,7 +4080,6 @@ BEGIN
   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
   WHERE scope='movies' AND check_key='removed_metadata';
 END;
-
 CREATE TRIGGER removed_metadata_movie_insert AFTER INSERT ON movies
 WHEN EXISTS(SELECT 1 FROM movie_metadata WHERE id=NEW.metadata_id AND status='deleted')
 BEGIN
@@ -4773,7 +4091,6 @@ BEGIN
   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
   WHERE scope='movies' AND check_key='removed_metadata';
 END;
-
 CREATE TRIGGER removed_metadata_movie_update AFTER UPDATE OF id,metadata_id ON movies
 WHEN (OLD.id IS NOT NEW.id OR OLD.metadata_id IS NOT NEW.metadata_id) AND EXISTS(SELECT 1 FROM movie_metadata WHERE id IN (OLD.metadata_id,NEW.metadata_id) AND status='deleted')
 BEGIN
@@ -4785,7 +4102,6 @@ BEGIN
   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
   WHERE scope='movies' AND check_key='removed_metadata';
 END;
-
 CREATE TRIGGER removed_metadata_series_delete AFTER DELETE ON series
 WHEN OLD.status='deleted'
 BEGIN
@@ -4797,7 +4113,6 @@ BEGIN
   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
   WHERE scope='tv' AND check_key='removed_metadata';
 END;
-
 CREATE TRIGGER removed_metadata_series_insert AFTER INSERT ON series
 WHEN NEW.status='deleted'
 BEGIN
@@ -4809,7 +4124,6 @@ BEGIN
   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
   WHERE scope='tv' AND check_key='removed_metadata';
 END;
-
 CREATE TRIGGER removed_metadata_series_update AFTER UPDATE OF id,status,title,tvdb_id ON series
 WHEN (OLD.status='deleted' OR NEW.status='deleted') AND (OLD.id IS NOT NEW.id OR OLD.status IS NOT NEW.status OR OLD.title IS NOT NEW.title OR OLD.tvdb_id IS NOT NEW.tvdb_id)
 BEGIN
@@ -4821,23 +4135,18 @@ BEGIN
   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
   WHERE scope='tv' AND check_key='removed_metadata';
 END;
-
 CREATE TRIGGER rename_admit BEFORE INSERT ON rename_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.cancel_requested!=0 OR NEW.items_renamed!=0 OR NEW.items_unchanged!=0 OR NEW.items_failed!=0 OR NEW.bounded!=0 THEN RAISE(ABORT,'commands must be enqueued') END;
 END;
-
 CREATE TRIGGER rename_delete_terminal BEFORE DELETE ON rename_commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER rename_events_immutable BEFORE UPDATE ON rename_events
 WHEN NEW.id IS NOT OLD.id OR NEW.kind IS NOT OLD.kind OR NEW.media_type IS NOT OLD.media_type OR NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id OR NEW.file_id IS NOT OLD.file_id OR NEW.command_id IS NOT OLD.command_id OR NEW.old_path IS NOT OLD.old_path OR NEW.new_path IS NOT OLD.new_path OR NEW.occurred_at IS NOT OLD.occurred_at OR (OLD.dispatched_at IS NOT NULL AND NEW.dispatched_at IS NOT OLD.dispatched_at)
 BEGIN SELECT RAISE(ABORT,'rename events are immutable except first dispatch'); END;
-
 CREATE TRIGGER rename_events_retained BEFORE DELETE ON rename_events
 BEGIN SELECT RAISE(ABORT,'rename events must be retained'); END;
-
 CREATE TRIGGER rename_transition BEFORE UPDATE ON rename_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.media_type IS NOT OLD.media_type OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority OR NEW.expected_naming_revision IS NOT OLD.expected_naming_revision THEN RAISE(ABORT,'command identity is immutable') END;
@@ -4846,21 +4155,17 @@ BEGIN
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled')) OR (NEW.status=OLD.status AND NEW.completed_at IS OLD.completed_at AND NEW.error_code IS OLD.error_code AND NEW.started_at IS OLD.started_at AND NEW.next_attempt_at=OLD.next_attempt_at AND NEW.cancel_requested=OLD.cancel_requested AND NEW.bounded=OLD.bounded)) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
 END;
-
 CREATE TRIGGER replaced_episode_file_no_attach BEFORE INSERT ON episodes
 WHEN NEW.episode_file_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=NEW.episode_file_id)
 BEGIN SELECT RAISE(ABORT,'replaced episode file cannot acquire associations'); END;
-
 CREATE TRIGGER replaced_episode_file_no_reattach BEFORE UPDATE OF episode_file_id ON episodes
 WHEN NEW.episode_file_id IS NOT OLD.episode_file_id AND NEW.episode_file_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=NEW.episode_file_id)
 BEGIN SELECT RAISE(ABORT,'replaced episode file cannot acquire associations'); END;
-
 CREATE TRIGGER replaced_episode_file_path BEFORE UPDATE OF path ON episode_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=OLD.id)
  AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.old_episode_file_id=OLD.id AND i.retirement_state='pending' AND NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=OLD.id)
  AND (j.phase='committed' OR (j.phase='published' AND EXISTS(SELECT 1 FROM same_path_replacements x WHERE x.operation_id=j.operation_id AND x.state='installed') AND NEW.path=rtrim(json_extract(i.old_file_json,'$.path'),replace(json_extract(i.old_file_json,'$.path'),'/',''))||json_extract(i.old_file_json,'$.quarantine_name')||'/original')))
 BEGIN SELECT RAISE(ABORT,'replaced episode path requires retirement checkpoint'); END;
-
 CREATE TRIGGER rescan_admit BEFORE INSERT ON rescan_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
@@ -4872,22 +4177,17 @@ BEGIN
  -- 'queued' has not started preflight/transfer work; 'blocked'/'cancelled' are paused, not active.
  SELECT CASE WHEN EXISTS(SELECT 1 FROM download_processing dp JOIN rss_candidates r ON r.id=dp.candidate_id WHERE dp.status IN ('checking','importing') AND ((NEW.media_type='tv' AND r.media_type='tv' AND r.series_id=NEW.series_id) OR (NEW.media_type='movies' AND r.media_type='movies' AND r.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'rescan target has in-flight download processing') END;
 END;
-
 CREATE TRIGGER rescan_blocks_import_insert BEFORE INSERT ON import_journal
 WHEN NEW.phase!='preview' AND EXISTS(SELECT 1 FROM rescan_commands r JOIN operations o ON o.id=NEW.operation_id WHERE r.status IN ('queued','running','retry_wait') AND ((o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=r.series_id)) OR (o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id)))
 BEGIN SELECT RAISE(ABORT,'import target has an active rescan'); END;
-
 CREATE TRIGGER rescan_blocks_import_update BEFORE UPDATE OF phase ON import_journal
 WHEN OLD.phase='preview' AND NEW.phase!='preview' AND EXISTS(SELECT 1 FROM rescan_commands r JOIN operations o ON o.id=NEW.operation_id WHERE r.status IN ('queued','running','retry_wait') AND ((o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=r.series_id)) OR (o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id)))
 BEGIN SELECT RAISE(ABORT,'import target has an active rescan'); END;
-
 CREATE TRIGGER rescan_blocks_processing BEFORE UPDATE OF status ON download_processing
 WHEN NEW.status='checking' AND OLD.status!='checking' AND EXISTS(SELECT 1 FROM rescan_commands r JOIN rss_candidates c ON c.id=NEW.candidate_id WHERE r.status IN ('queued','running','retry_wait') AND ((c.media_type='tv' AND r.media_type='tv' AND r.series_id=c.series_id) OR (c.media_type='movies' AND r.media_type='movies' AND r.movie_id=c.movie_id)))
 BEGIN SELECT RAISE(ABORT,'download processing target has an active rescan'); END;
-
 CREATE TRIGGER rescan_delete_terminal BEFORE DELETE ON rescan_commands WHEN OLD.status IN ('queued','running','retry_wait')
 BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER rescan_transition BEFORE UPDATE ON rescan_commands
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
@@ -4900,27 +4200,21 @@ BEGIN
  SELECT CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND ((NEW.media_type='tv' AND o.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=NEW.series_id)) OR (NEW.media_type='movies' AND o.media_type='movie' AND o.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'rescan target has an in-flight import') END;
  SELECT CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM download_processing dp JOIN rss_candidates r ON r.id=dp.candidate_id WHERE dp.status IN ('checking','importing') AND ((NEW.media_type='tv' AND r.media_type='tv' AND r.series_id=NEW.series_id) OR (NEW.media_type='movies' AND r.media_type='movies' AND r.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'rescan target has in-flight download processing') END;
 END;
-
 CREATE TRIGGER retire_tag_id AFTER DELETE ON tags BEGIN
     INSERT INTO retired_tag_ids(singleton, high_water) VALUES (1, OLD.id)
     ON CONFLICT(singleton) DO UPDATE SET high_water = max(high_water, excluded.high_water);
 END;
-
 CREATE TRIGGER rqbit_roots_owner BEFORE INSERT ON rqbit_roots
 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND implementation='rqbit')
 BEGIN SELECT RAISE(ABORT,'invalid rqbit root owner'); END;
-
 CREATE TRIGGER rqbit_roots_replace BEFORE UPDATE ON rqbit_roots
 BEGIN SELECT RAISE(ABORT,'replace rqbit root instead'); END;
-
 CREATE TRIGGER rqbit_scope_insert BEFORE INSERT ON provider_scopes
 WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority IS NOT 0 OR NEW.older_priority IS NOT 0 OR NEW.initial_state IS NOT 'started' OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
-
 CREATE TRIGGER rqbit_scope_update BEFORE UPDATE ON provider_scopes
 WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority IS NOT 0 OR NEW.older_priority IS NOT 0 OR NEW.initial_state IS NOT 'started' OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
-
 CREATE TRIGGER rss_candidate_admit BEFORE INSERT ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.status='pending' AND (SELECT count(*) FROM rss_dispatch_slots)>=1024 THEN RAISE(ABORT,'RSS candidate capacity reached') END;
  -- A selected offer is transferred by the mandatory AFTER trigger in this same statement.
@@ -4947,13 +4241,10 @@ CREATE TRIGGER rss_candidate_admit BEFORE INSERT ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.search_result_id IS NOT NULL AND (NEW.command_id IS NOT NULL OR NEW.status!='pending' OR NOT EXISTS(SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id WHERE o.id=NEW.search_result_id AND o.selected_candidate_id IS NULL AND o.private_payload IS NOT NULL AND o.expires_at>unixepoch() AND c.fetch_complete=1 AND ((c.mode='automatic' AND c.status='running') OR (c.mode='interactive' AND c.status='succeeded')) AND c.media_type=NEW.media_type AND c.indexer_id=NEW.indexer_id AND c.indexer_revision=NEW.indexer_revision AND c.selection_kind=NEW.selection_kind AND c.client_id IS NEW.client_id AND c.client_revision IS NEW.client_revision AND o.fingerprint=NEW.fingerprint AND o.title=NEW.title AND ((c.media_type='movies' AND NEW.movie_id=c.requested_movie_id) OR (c.media_type='tv' AND NEW.series_id=json_extract(c.captured_target_json,'$.series_id'))))) THEN RAISE(ABORT,'candidate requires selectable captured search result') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.decision_reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') THEN RAISE(ABORT,'invalid decision reason') END;
 END;
-
 CREATE TRIGGER rss_candidate_delete BEFORE DELETE ON rss_candidates WHEN OLD.status NOT IN ('rejected','cancelled') BEGIN SELECT RAISE(ABORT,'only unclaimed rejected or cancelled candidates may be removed'); END;
-
 CREATE TRIGGER rss_candidate_imports_manual_disjoint BEFORE INSERT ON rss_candidate_imports
 WHEN EXISTS(SELECT 1 FROM manual_import_commands WHERE operation_id=NEW.operation_id)
 BEGIN SELECT RAISE(ABORT,'operation is owned by manual import command'); END;
-
 CREATE TRIGGER rss_candidate_local_storage_retry BEFORE UPDATE ON rss_candidates BEGIN
  SELECT CASE WHEN OLD.status='submitting' AND NEW.status='pending' AND NOT (
   OLD.selection_kind!='legacy_fixed' AND NEW.command_id IS OLD.command_id AND NEW.error_code IS 'local_storage_retry'
@@ -4976,11 +4267,9 @@ CREATE TRIGGER rss_candidate_local_storage_retry BEFORE UPDATE ON rss_candidates
    OR (NEW.status='pending' AND (NEW.not_before IS NULL OR NEW.not_before<OLD.not_before)))
  THEN RAISE(ABORT,'local retry deadline must be reached before preparation') END;
 END;
-
 CREATE TRIGGER rss_candidate_selection_admit BEFORE INSERT ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.selection_round!=0 OR NEW.selection_plan_json IS NOT NULL OR NEW.active_attempt IS NOT NULL OR NEW.selection_strict!=0 OR NEW.payload_expires_at IS NOT NULL THEN RAISE(ABORT,'candidate selection starts unresolved') END;
 END;
-
 CREATE TRIGGER rss_candidate_selection_transition BEFORE UPDATE ON rss_candidates BEGIN
  -- Pending unavailable is automation authority, never an implicit interactive retry.
  SELECT CASE WHEN NEW.selection_strict<OLD.selection_strict OR (NEW.selection_strict>OLD.selection_strict AND NOT (
@@ -5035,7 +4324,6 @@ CREATE TRIGGER rss_candidate_selection_transition BEFORE UPDATE ON rss_candidate
  SELECT CASE WHEN NEW.selection_kind!='legacy_fixed' AND NEW.status IN ('prepared','submitting','observed','reconciling','needs_attention') AND NOT EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=NEW.id AND a.selection_round=NEW.selection_round AND a.ordinal=NEW.active_attempt AND a.client_id=NEW.client_id AND a.client_revision=NEW.client_revision AND a.identity_json=NEW.submission_identity_json AND ((NEW.status='prepared' AND a.state='prepared') OR (NEW.status='submitting' AND a.state='dispatching') OR (NEW.status='observed' AND a.state='observed') OR (NEW.status IN ('reconciling','needs_attention') AND a.state='unknown'))) THEN RAISE(ABORT,'candidate requires matching durable client attempt') END;
  SELECT CASE WHEN NEW.selection_round>0 AND (NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id) THEN RAISE(ABORT,'selected candidate target is immutable') END;
 END;
-
 CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.selection_kind IS NOT OLD.selection_kind OR NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.indexer_id IS NOT OLD.indexer_id OR NEW.indexer_revision IS NOT OLD.indexer_revision OR NEW.fingerprint IS NOT OLD.fingerprint OR NEW.title IS NOT OLD.title OR NEW.created_at IS NOT OLD.created_at OR (NEW.command_id IS NOT OLD.command_id AND NEW.command_id IS NOT NULL) THEN RAISE(ABORT,'candidate identity is immutable') END;
  SELECT CASE WHEN NOT ((NEW.command_id IS NULL AND OLD.command_id IS NOT NULL AND NEW.id IS OLD.id AND NEW.media_type IS OLD.media_type AND NEW.indexer_id IS OLD.indexer_id AND NEW.indexer_revision IS OLD.indexer_revision AND NEW.client_id IS OLD.client_id AND NEW.client_revision IS OLD.client_revision AND NEW.fingerprint IS OLD.fingerprint AND NEW.title IS OLD.title AND NEW.created_at IS OLD.created_at AND NEW.private_payload IS OLD.private_payload AND NEW.series_id IS OLD.series_id AND NEW.movie_id IS OLD.movie_id AND NEW.status IS OLD.status AND NEW.decision_reasons_json IS OLD.decision_reasons_json AND NEW.not_before IS OLD.not_before AND NEW.submission_identity_json IS OLD.submission_identity_json AND NEW.observed_hash IS OLD.observed_hash AND NEW.attempts IS OLD.attempts AND NEW.updated_at IS OLD.updated_at AND NEW.error_code IS OLD.error_code) OR (OLD.selection_kind!='legacy_fixed' AND NEW.status IN ('pending','rejected','cancelled') AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='definitely_not_submitted') AND NOT EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=OLD.id AND h.client_id=OLD.client_id)) OR (OLD.status='pending' AND NEW.status IN ('pending','rejected','prepared','cancelled')) OR (OLD.status='prepared' AND NEW.status IN ('prepared','submitting','rejected','cancelled')) OR (OLD.status='submitting' AND NEW.status='pending' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='prepared' AND a.error_code='local_storage_retry')) OR (OLD.status='submitting' AND NEW.status IN ('reconciling','observed','needs_attention')) OR (OLD.status='reconciling' AND NEW.status IN ('reconciling','needs_attention'))) THEN RAISE(ABORT,'invalid RSS candidate transition') END;
@@ -5048,17 +4336,14 @@ CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.status='prepared' AND (json_extract(NEW.submission_identity_json,'$.version') IS NOT 1 OR json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT CASE WHEN NEW.media_type='tv' THEN 'episode' ELSE 'movie' END OR (CASE WHEN NEW.media_type='tv' THEN NOT EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.id AND e.episode_id=json_extract(NEW.submission_identity_json,'$.target.id')) ELSE json_extract(NEW.submission_identity_json,'$.target.id') IS NOT NEW.movie_id END) OR json_type(NEW.submission_identity_json,'$.hashes') IS NOT 'array' OR json_array_length(NEW.submission_identity_json,'$.hashes') NOT BETWEEN 1 AND 2 OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') WHERE type!='text' OR length(value) NOT IN (40,64) OR value GLOB '*[^0-9a-f]*') OR (SELECT count(DISTINCT value) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')) THEN RAISE(ABORT,'invalid submission identity') END;
  SELECT CASE WHEN NEW.status='submitting' AND EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') j WHERE NOT EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.client_id=NEW.client_id AND h.hash=j.value AND h.candidate_id=NEW.id)) THEN RAISE(ABORT,'dispatch requires complete hash ownership') END;
 END;
-
 CREATE TRIGGER rss_client_attempt_admit BEFORE INSERT ON rss_client_attempts BEGIN
  SELECT CASE WHEN NEW.state!='selected' OR NEW.identity_json IS NOT NULL OR NEW.error_code IS NOT NULL OR NEW.created_at!=NEW.updated_at THEN RAISE(ABORT,'client attempt must start selected') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c,json_each(c.selection_plan_json) p WHERE c.id=NEW.candidate_id AND c.selection_round=NEW.selection_round AND c.selection_kind!='legacy_fixed' AND c.status='pending' AND c.active_attempt IS NULL AND c.private_payload IS NOT NULL AND c.payload_expires_at>NEW.created_at AND json_extract(p.value,'$.client_id')=NEW.client_id AND json_extract(p.value,'$.client_revision')=NEW.client_revision) THEN RAISE(ABORT,'client attempt requires unexpired selection plan') END;
  SELECT CASE WHEN NEW.ordinal!=(SELECT coalesce(max(ordinal),0)+1 FROM rss_client_attempts WHERE candidate_id=NEW.candidate_id) OR EXISTS(SELECT 1 FROM rss_client_attempts WHERE candidate_id=NEW.candidate_id AND state!='definitely_not_submitted') THEN RAISE(ABORT,'previous client attempts prohibit another selection') END;
 END;
-
 CREATE TRIGGER rss_client_attempt_delete BEFORE DELETE ON rss_client_attempts
 WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id)
 BEGIN SELECT RAISE(ABORT,'client attempt evidence belongs to retained candidate'); END;
-
 CREATE TRIGGER rss_client_attempt_transition BEFORE UPDATE ON rss_client_attempts BEGIN
  SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id OR NEW.selection_round IS NOT OLD.selection_round OR NEW.ordinal IS NOT OLD.ordinal OR NEW.client_id IS NOT OLD.client_id OR NEW.client_revision IS NOT OLD.client_revision OR NEW.created_at IS NOT OLD.created_at OR NEW.updated_at<OLD.updated_at THEN RAISE(ABORT,'client attempt identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.state='selected' AND NEW.state IN ('prepared','definitely_not_submitted')) OR (OLD.state='prepared' AND NEW.state IN ('dispatching','definitely_not_submitted')) OR (OLD.state='dispatching' AND NEW.state IN ('definitely_not_submitted','observed','unknown')) OR (OLD.state='dispatching' AND NEW.state='prepared' AND NEW.error_code IS 'local_storage_retry')) THEN RAISE(ABORT,'invalid client attempt transition') END;
@@ -5076,26 +4361,21 @@ CREATE TRIGGER rss_client_attempt_transition BEFORE UPDATE ON rss_client_attempt
  SELECT CASE WHEN NEW.state IN ('observed','unknown') AND NOT EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND status='submitting') THEN RAISE(ABORT,'client result requires dispatched candidate') END;
  SELECT CASE WHEN NEW.state='prepared' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=NEW.candidate_id AND a.identity_json IS NOT NULL AND json_extract(a.identity_json,'$.payload_sha256') IS NOT json_extract(NEW.identity_json,'$.payload_sha256')) THEN RAISE(ABORT,'fallback release bytes changed') END;
 END;
-
 CREATE TRIGGER rss_commands_admit BEFORE INSERT ON rss_commands BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.fetch_complete!=0 THEN RAISE(ABORT,'commands must be enqueued') END;
  SELECT CASE WHEN NOT (EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.indexer_id AND p.revision=NEW.indexer_revision AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=NEW.media_type AND p.enabled=1) AND (NEW.selection_kind='default' OR EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.client_id AND p.revision=NEW.client_revision AND p.implementation IN (SELECT c.implementation FROM provider_implementations c JOIN provider_implementations i ON i.protocol=c.protocol JOIN providers x ON x.implementation=i.implementation WHERE c.kind='download_client' AND x.id=NEW.indexer_id) AND s.media_type=NEW.media_type AND p.enabled=1))) THEN RAISE(ABORT,'invalid RSS provider scope or revision') END;
 END;
-
 CREATE TRIGGER rss_commands_delete_terminal BEFORE DELETE ON rss_commands WHEN OLD.status IN ('queued','running','retry_wait') BEGIN SELECT RAISE(ABORT,'active commands cannot be deleted'); END;
-
 CREATE TRIGGER rss_commands_transition BEFORE UPDATE ON rss_commands BEGIN
  SELECT CASE WHEN NEW.selection_kind IS NOT OLD.selection_kind OR NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.media_type IS NOT OLD.media_type OR NEW.indexer_id IS NOT OLD.indexer_id OR NEW.indexer_revision IS NOT OLD.indexer_revision OR NEW.client_id IS NOT OLD.client_id OR NEW.client_revision IS NOT OLD.client_revision OR NEW.priority IS NOT OLD.priority OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.next_attempt_at=0 AND OLD.next_attempt_at>0 AND NEW.id IS OLD.id AND NEW.name IS OLD.name AND NEW.media_type IS OLD.media_type AND NEW.priority IS OLD.priority AND NEW.status IS OLD.status AND NEW.attempts IS OLD.attempts AND NEW.created_at IS OLD.created_at AND NEW.started_at IS OLD.started_at AND NEW.completed_at IS OLD.completed_at AND NEW.indexer_id IS OLD.indexer_id AND NEW.indexer_revision IS OLD.indexer_revision AND NEW.client_id IS OLD.client_id AND NEW.client_revision IS OLD.client_revision AND NEW.error_code IS OLD.error_code AND NEW.fetched IS OLD.fetched AND NEW.evaluated IS OLD.evaluated AND NEW.rejected IS OLD.rejected AND NEW.pending IS OLD.pending AND NEW.observed IS OLD.observed AND NEW.uncertain IS OLD.uncertain AND NEW.fetch_complete IS OLD.fetch_complete) OR (OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.fetch_complete<OLD.fetch_complete OR (NEW.fetch_complete>OLD.fetch_complete AND NEW.status!='running') THEN RAISE(ABORT,'invalid RSS fetch checkpoint') END;
 END;
-
 CREATE TRIGGER rss_comparison_facts_insert BEFORE INSERT ON rss_candidates
 WHEN NEW.comparison_facts_json IS NOT NULL
 BEGIN SELECT RAISE(ABORT,'comparison facts require submission transition'); END;
-
 CREATE TRIGGER rss_comparison_facts_update BEFORE UPDATE ON rss_candidates
 WHEN NEW.comparison_facts_json IS NOT OLD.comparison_facts_json
  AND NOT (OLD.status='prepared' AND NEW.status='submitting'
@@ -5103,29 +4383,21 @@ WHEN NEW.comparison_facts_json IS NOT OLD.comparison_facts_json
  AND NOT (OLD.status='submitting' AND NEW.status='pending' AND NEW.error_code='local_storage_retry' AND NEW.comparison_facts_json IS NULL)
  AND NOT (OLD.selection_kind='default' AND NEW.status='pending' AND NEW.comparison_facts_json IS NULL AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='definitely_not_submitted'))
 BEGIN SELECT RAISE(ABORT,'submitted comparison facts are immutable'); END;
-
 CREATE TRIGGER rss_episode_delete BEFORE DELETE ON rss_candidate_episodes WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id AND status!='pending') BEGIN SELECT RAISE(ABORT,'prepared membership is immutable'); END;
-
 CREATE TRIGGER rss_episode_insert BEFORE INSERT ON rss_candidate_episodes BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND status='pending' AND media_type='tv') OR (SELECT count(*) FROM rss_candidate_episodes WHERE candidate_id=NEW.candidate_id)>=10000 THEN RAISE(ABORT,'invalid candidate episode membership') END;
 END;
-
 CREATE TRIGGER rss_episode_target_owned BEFORE UPDATE OF status ON rss_candidates
 WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidate_episodes incoming JOIN rss_candidate_episodes existing ON existing.episode_id=incoming.episode_id JOIN rss_candidates owner ON owner.id=existing.candidate_id WHERE incoming.candidate_id=NEW.id AND owner.id!=NEW.id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id AND f.replacement IN ('admitted','released')) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
 BEGIN SELECT RAISE(ABORT,'episode target already owned'); END;
-
 CREATE TRIGGER rss_episode_update BEFORE UPDATE ON rss_candidate_episodes BEGIN SELECT RAISE(ABORT,'replace pending membership explicitly'); END;
-
 CREATE TRIGGER rss_hash_admit BEFORE INSERT ON rss_hash_claims
 WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c,json_each(c.submission_identity_json,'$.hashes') j WHERE c.id=NEW.candidate_id AND c.client_id=NEW.client_id AND c.status='prepared' AND j.value=NEW.hash)
 BEGIN SELECT RAISE(ABORT,'invalid hash ownership claim'); END;
-
 CREATE TRIGGER rss_hash_immutable BEFORE UPDATE ON rss_hash_claims BEGIN SELECT RAISE(ABORT,'hash ownership is immutable'); END;
-
 CREATE TRIGGER rss_hash_retained BEFORE DELETE ON rss_hash_claims
 WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c JOIN rss_client_attempts a ON a.candidate_id=c.id AND a.ordinal=c.active_attempt WHERE c.id=OLD.candidate_id AND a.selection_round=c.selection_round AND a.client_id=OLD.client_id AND (a.state='definitely_not_submitted' OR (a.state='prepared' AND a.error_code IS 'local_storage_retry' AND c.status='submitting' AND a.client_revision=c.client_revision AND a.identity_json=c.submission_identity_json)))
 BEGIN SELECT RAISE(ABORT,'uncertain or observed hash ownership must be retained'); END;
-
 CREATE TRIGGER rss_identity_closed BEFORE UPDATE OF status,submission_identity_json ON rss_candidates
 WHEN NEW.status='prepared' AND (
  (SELECT count(*) FROM json_each(NEW.submission_identity_json))!=5
@@ -5143,45 +4415,35 @@ WHEN NEW.status='prepared' AND (
  OR json_extract(NEW.submission_identity_json,'$.payload_sha256') GLOB '*[^0-9a-f]*'
  OR (SELECT count(DISTINCT length(value)) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes'))
 BEGIN SELECT RAISE(ABORT,'submission identity must contain only validated receipt facts'); END;
-
 CREATE TRIGGER rss_movie_target_owned BEFORE UPDATE OF status ON rss_candidates
 WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidates owner WHERE owner.id!=NEW.id AND owner.movie_id=NEW.movie_id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id AND f.replacement IN ('admitted','released')) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
 BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
-
 CREATE TRIGGER rss_provider_changed AFTER UPDATE ON providers BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE indexer_id=OLD.id OR client_id=OLD.id;
 END;
-
 CREATE TRIGGER rss_schedules_admit BEFORE INSERT ON rss_schedules BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM rss_schedules)>=64 THEN RAISE(ABORT,'RSS schedule capacity reached') END;
  SELECT CASE WHEN NOT (EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.indexer_id AND p.revision=NEW.indexer_revision AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) AND (NEW.selection_kind='default' OR EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.client_id AND p.revision=NEW.client_revision AND p.implementation IN (SELECT c.implementation FROM provider_implementations c JOIN provider_implementations i ON i.protocol=c.protocol JOIN providers x ON x.implementation=i.implementation WHERE c.kind='download_client' AND x.id=NEW.indexer_id) AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)))) THEN RAISE(ABORT,'invalid RSS schedule provider scope or revision') END;
 END;
-
 CREATE TRIGGER rss_schedules_update BEFORE UPDATE ON rss_schedules BEGIN
  SELECT CASE WHEN NEW.selection_kind IS NOT OLD.selection_kind OR NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.indexer_id IS NOT OLD.indexer_id OR NEW.client_id IS NOT OLD.client_id OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'RSS schedule identity is immutable') END;
  SELECT CASE WHEN (NEW.enabled=1 OR NEW.indexer_revision IS NOT OLD.indexer_revision OR NEW.client_revision IS NOT OLD.client_revision) AND NOT (EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.indexer_id AND p.revision=NEW.indexer_revision AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) AND (NEW.selection_kind='default' OR EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.client_id AND p.revision=NEW.client_revision AND p.implementation IN (SELECT c.implementation FROM provider_implementations c JOIN provider_implementations i ON i.protocol=c.protocol JOIN providers x ON x.implementation=i.implementation WHERE c.kind='download_client' AND x.id=NEW.indexer_id) AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)))) THEN RAISE(ABORT,'invalid RSS schedule provider scope or revision') END;
 END;
-
 CREATE TRIGGER rss_scope_delete AFTER DELETE ON provider_scopes BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE (indexer_id=OLD.provider_id OR client_id=OLD.provider_id) AND media_type=OLD.media_type;
 END;
-
 CREATE TRIGGER rss_scope_insert AFTER INSERT ON provider_scopes BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE (indexer_id=NEW.provider_id OR client_id=NEW.provider_id) AND media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER rss_scope_update AFTER UPDATE ON provider_scopes BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE (indexer_id=NEW.provider_id OR client_id=NEW.provider_id) AND media_type=NEW.media_type;
 END;
-
 CREATE TRIGGER rss_selected_episode_delete BEFORE DELETE ON rss_candidate_episodes
 WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id AND selection_round>0)
 BEGIN SELECT RAISE(ABORT,'selected episode membership is immutable'); END;
-
 CREATE TRIGGER rss_selected_episode_insert BEFORE INSERT ON rss_candidate_episodes
 WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND selection_round>0)
 BEGIN SELECT RAISE(ABORT,'selected episode membership is immutable'); END;
-
 CREATE TRIGGER same_path_admit BEFORE INSERT ON same_path_replacements BEGIN
  SELECT CASE WHEN NEW.state!='exchange_intent' OR (NOT EXISTS(
  SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id JOIN rss_candidate_imports i ON i.operation_id=j.operation_id
@@ -5194,78 +4456,60 @@ CREATE TRIGGER same_path_admit BEFORE INSERT ON same_path_replacements BEGIN
  AND NOT EXISTS(SELECT 1 FROM scan_import_facts f JOIN scan_import_replacements r ON r.operation_id=f.operation_id JOIN downloaded_scan_children c ON c.id=f.child_id JOIN operations o ON o.id=f.operation_id JOIN import_journal j ON j.operation_id=o.id WHERE f.operation_id=NEW.operation_id AND c.operation_id=f.operation_id AND j.phase='staged' AND json_type(j.stage_json,'$.sha256')='text' AND length(json_extract(j.stage_json,'$.sha256'))=64 AND json_extract(j.stage_json,'$.sha256') NOT GLOB '*[^0-9a-f]*' AND o.destination=json_extract(j.plan_json,'$.destination') AND o.destination=json_extract(r.old_file_json,'$.path') AND r.retirement_state='pending' AND r.retirement_json IS NULL AND (SELECT count(*) FROM scan_import_replacements other WHERE other.operation_id=f.operation_id AND json_extract(other.old_file_json,'$.path')=o.destination)=1 AND ((o.media_type='episode' AND EXISTS(SELECT 1 FROM episode_files ef WHERE ef.id=r.old_episode_file_id AND ef.path=o.destination AND ef.series_id=c.series_id) AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_file_id=r.old_episode_file_id AND NOT EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id AND m.episode_id=e.id))) OR (o.media_type='movie' AND EXISTS(SELECT 1 FROM movie_files mf WHERE mf.id=r.old_movie_file_id AND mf.movie_id=o.movie_id AND mf.path=o.destination)))))
  THEN RAISE(ABORT,'same path exchange requires staged owned unshared original') END;
 END;
-
 CREATE TRIGGER same_path_commit BEFORE UPDATE OF phase ON import_journal
 WHEN NEW.phase IN ('committed','complete') AND EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.operation_id=NEW.operation_id AND json_extract(i.old_file_json,'$.path')=json_extract(NEW.plan_json,'$.destination')) AND NOT EXISTS(SELECT 1 FROM same_path_replacements WHERE operation_id=NEW.operation_id AND state='installed')
 BEGIN SELECT RAISE(ABORT,'same path commit requires installed replacement'); END;
-
 CREATE TRIGGER same_path_retained BEFORE DELETE ON same_path_replacements BEGIN SELECT RAISE(ABORT,'same path authority must be retained'); END;
-
 CREATE TRIGGER same_path_transition BEFORE UPDATE ON same_path_replacements BEGIN
  SELECT CASE WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.protocol_version IS NOT OLD.protocol_version THEN RAISE(ABORT,'same path identity is immutable') END;
  SELECT CASE WHEN NEW.state IS NOT OLD.state AND (EXISTS(SELECT 1 FROM import_journal WHERE operation_id=OLD.operation_id AND phase IN ('committed','complete')) OR EXISTS(SELECT 1 FROM import_history WHERE operation_id=OLD.operation_id)) THEN RAISE(ABORT,'committed replacement cannot restore') END;
  SELECT CASE WHEN NOT (NEW.state=OLD.state OR (OLD.state='exchange_intent' AND NEW.state IN ('installed','restore_intent')) OR (OLD.state='installed' AND NEW.state='restore_intent') OR (OLD.state='restore_intent' AND NEW.state='restored') OR (OLD.state='restored' AND NEW.state='exchange_intent')) THEN RAISE(ABORT,'invalid same path transition') END;
 END;
-
 CREATE TRIGGER scan_blocks_journal_arm BEFORE UPDATE OF phase ON import_journal
 WHEN OLD.phase='preview' AND NEW.phase!='preview' AND EXISTS(SELECT 1 FROM operations o JOIN downloaded_scan_reserved_children c ON c.source_path=o.source OR c.destination=o.destination OR (o.media_type='movie' AND c.movie_id=o.movie_id) OR (o.media_type='episode' AND EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id AND m.episode_id=o.episode_id)) JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE o.id=NEW.operation_id AND c.operation_id IS NOT NEW.operation_id AND p.predecessor_operation_id IS NOT NEW.operation_id)
 BEGIN SELECT RAISE(ABORT,'scan reservation excludes direct transfer'); END;
-
 CREATE TRIGGER scan_blocks_journal_insert BEFORE INSERT ON import_journal
 WHEN NEW.phase!='preview' AND EXISTS(SELECT 1 FROM operations o JOIN downloaded_scan_reserved_children c ON c.source_path=o.source OR c.destination=o.destination OR (o.media_type='movie' AND c.movie_id=o.movie_id) OR (o.media_type='episode' AND EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id AND m.episode_id=o.episode_id)) WHERE o.id=NEW.operation_id)
 BEGIN SELECT RAISE(ABORT,'scan reservation excludes direct transfer'); END;
-
 CREATE TRIGGER scan_blocks_manual_admit BEFORE INSERT ON manual_import_commands
 WHEN EXISTS(SELECT 1 FROM scan_import_facts WHERE operation_id=NEW.operation_id)
  OR EXISTS(SELECT 1 FROM operations o JOIN downloaded_scan_reserved_children c ON c.source_path=o.source OR c.destination=o.destination OR (o.media_type='movie' AND c.movie_id=o.movie_id) OR (o.media_type='episode' AND EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id AND m.episode_id=o.episode_id)) WHERE o.id=NEW.operation_id)
 BEGIN SELECT RAISE(ABORT,'scan reservation excludes manual import'); END;
-
 CREATE TRIGGER scan_blocks_rescan BEFORE INSERT ON rescan_commands
 WHEN EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE (NEW.media_type='tv' AND c.series_id=NEW.series_id) OR (NEW.media_type='movies' AND c.movie_id=NEW.movie_id))
 BEGIN SELECT RAISE(ABORT,'scan reservation excludes rescan'); END;
-
 CREATE TRIGGER scan_blocks_rss_link BEFORE INSERT ON rss_candidate_imports
 WHEN EXISTS(SELECT 1 FROM scan_import_facts WHERE operation_id=NEW.operation_id) OR EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=NEW.candidate_id)
 BEGIN SELECT RAISE(ABORT,'scan proof excludes singleton import producer'); END;
-
 CREATE TRIGGER scan_blocks_rss_old_path BEFORE INSERT ON rss_candidate_imports
 WHEN EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase!='complete' AND json_extract(r.old_file_json,'$.path')=json_extract(NEW.old_file_json,'$.path'))
 BEGIN SELECT RAISE(ABORT,'scan owns original path'); END;
-
 CREATE TRIGGER scan_blocks_rss_target BEFORE UPDATE OF status ON rss_candidates
 WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE (NEW.media_type='movies' AND c.movie_id=NEW.movie_id) OR (NEW.media_type='tv' AND EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN rss_candidate_episodes e ON e.episode_id=m.episode_id WHERE m.child_id=c.id AND e.candidate_id=NEW.id)))
 BEGIN SELECT RAISE(ABORT,'scan reservation excludes RSS target'); END;
-
 CREATE TRIGGER scan_capture_processing_fence BEFORE UPDATE OF candidate_id ON downloaded_scan_commands
 WHEN NEW.candidate_id IS NOT OLD.candidate_id
 BEGIN
  SELECT CASE WHEN (json_type(NEW.processing_fence_json,'$.version') IS NOT 'integer' OR json_extract(NEW.processing_fence_json,'$.version') IS NOT 1) OR NOT ((json_type(NEW.processing_fence_json,'$.absent') IS 'true' AND (SELECT count(*) FROM json_each(NEW.processing_fence_json))=2 AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=NEW.candidate_id)) OR ((SELECT count(*) FROM json_each(NEW.processing_fence_json))=12 AND coalesce(json_type(NEW.processing_fence_json,'$.error_code') IN ('null','text'),0) AND coalesce(json_type(NEW.processing_fence_json,'$.scan_command_id') IN ('null','text'),0) AND EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=NEW.candidate_id AND json_extract(NEW.processing_fence_json,'$.policy_revision') IS d.policy_revision AND json_extract(NEW.processing_fence_json,'$.status') IS d.status AND json_extract(NEW.processing_fence_json,'$.resume_requested') IS d.resume_requested AND json_extract(NEW.processing_fence_json,'$.preflight_attempts') IS d.preflight_attempts AND json_extract(NEW.processing_fence_json,'$.total_preflight_attempts') IS d.total_preflight_attempts AND json_extract(NEW.processing_fence_json,'$.next_attempt_at') IS d.next_attempt_at AND json_extract(NEW.processing_fence_json,'$.created_at') IS d.created_at AND json_extract(NEW.processing_fence_json,'$.updated_at') IS d.updated_at AND json_extract(NEW.processing_fence_json,'$.error_code') IS d.error_code AND json_extract(NEW.processing_fence_json,'$.reasons_json') IS d.reasons_json AND json_extract(NEW.processing_fence_json,'$.scan_command_id') IS d.scan_command_id))) THEN RAISE(ABORT,'scan requires exact processing fence') END;
 END;
-
 CREATE TRIGGER scan_child_byte_capacity BEFORE INSERT ON downloaded_scan_children
 WHEN (SELECT bytes FROM downloaded_scan_inventory_size WHERE id=NEW.command_id)+length(CAST(NEW.relative_path AS BLOB))+length(CAST(NEW.source_path AS BLOB))+coalesce(length(CAST(NEW.source_identity_json AS BLOB)),0)+length(CAST(NEW.decision_json AS BLOB))+length(CAST(NEW.reasons_json AS BLOB))+coalesce(length(CAST(NEW.destination AS BLOB)),0)+coalesce(length(CAST(NEW.revision_json AS BLOB)),0)+coalesce(length(CAST(NEW.edition AS BLOB)),0)+128>67108864
 BEGIN SELECT RAISE(ABORT,'scan inventory byte capacity reached'); END;
-
 CREATE TRIGGER scan_child_existing_transfer BEFORE INSERT ON downloaded_scan_children
 WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM operations o JOIN import_journal j ON j.operation_id=o.id JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE j.phase NOT IN ('preview','complete') AND o.id IS NOT p.predecessor_operation_id AND (o.source=NEW.source_path OR o.destination=NEW.destination OR (NEW.movie_id IS NOT NULL AND o.movie_id=NEW.movie_id)))
 BEGIN SELECT RAISE(ABORT,'scan conflicts with existing transfer'); END;
-
 CREATE TRIGGER scan_child_observation_shape AFTER INSERT ON downloaded_scan_children
 WHEN EXISTS(SELECT 1 FROM downloaded_scan_invalid_observations v WHERE v.id=NEW.id)
 BEGIN SELECT RAISE(ABORT,'invalid scan observation descriptor'); END;
-
 CREATE TRIGGER scan_child_reason_byte_capacity BEFORE UPDATE OF reasons_json ON downloaded_scan_children
 WHEN (SELECT v.bytes+coalesce((SELECT sum(length(CAST(r.old_file_json AS BLOB))+4096) FROM scan_import_replacements r JOIN scan_import_facts f ON f.operation_id=r.operation_id WHERE f.command_id=v.id),0) FROM downloaded_scan_inventory_size v WHERE v.id=NEW.command_id)+length(CAST(NEW.reasons_json AS BLOB))-length(CAST(OLD.reasons_json AS BLOB))>67108864
 BEGIN SELECT RAISE(ABORT,'scan inventory byte capacity reached'); END;
-
 CREATE TRIGGER scan_child_tracked_owner BEFORE INSERT ON downloaded_scan_children
 WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM downloaded_scan_commands p JOIN rss_candidates r ON r.id=p.candidate_id WHERE p.id=NEW.command_id AND ((p.media_type='tv' AND NEW.series_id IS NOT r.series_id) OR (p.media_type='movies' AND NEW.movie_id IS NOT r.movie_id)))
 BEGIN SELECT RAISE(ABORT,'scan child differs from tracked owner'); END;
-
 CREATE TRIGGER scan_child_waits_for_predecessor BEFORE INSERT ON downloaded_scan_children
 WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.id=NEW.command_id AND p.predecessor_operation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM import_journal j JOIN import_history h ON h.operation_id=j.operation_id WHERE j.operation_id=p.predecessor_operation_id AND j.phase='complete'))
 BEGIN SELECT RAISE(ABORT,'scan predecessor must settle before selecting children'); END;
-
 CREATE TRIGGER scan_cleanup_generations BEFORE UPDATE OF cleanup_json ON downloaded_scan_commands
 WHEN OLD.cleanup_json IS NOT NULL AND (
  json_type(NEW.cleanup_json,'$.root_identity.generation') IS NOT json_type(OLD.cleanup_json,'$.root_identity.generation')
@@ -5277,40 +4521,31 @@ WHEN OLD.cleanup_json IS NOT NULL AND (
     '$.root_identity.generation.created.secs_since_epoch','$.root_identity.generation.created.nanos_since_epoch','$.root_identity.generation.inode_version',
     '$.parent_identity.generation.created.secs_since_epoch','$.parent_identity.generation.created.nanos_since_epoch','$.parent_identity.generation.inode_version'))
 BEGIN SELECT RAISE(ABORT,'scan cleanup generation is immutable'); END;
-
 CREATE TRIGGER scan_coverage_admit BEFORE INSERT ON downloaded_scan_coverage BEGIN
  SELECT CASE WHEN NEW.credited_operation_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM downloaded_scan_commands p JOIN rss_candidates r ON r.id=p.candidate_id WHERE p.id=NEW.command_id AND p.status='running' AND p.inventory_revision=0 AND p.cancel_requested=0 AND ((p.media_type='movies' AND NEW.movie_id=r.movie_id AND NEW.episode_id IS NULL) OR (p.media_type='tv' AND NEW.movie_id IS NULL AND EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=r.id AND e.episode_id=NEW.episode_id)))) THEN RAISE(ABORT,'invalid scan expected coverage') END;
  SELECT CASE WHEN (SELECT count(*) FROM downloaded_scan_coverage WHERE command_id=NEW.command_id)>=20000 THEN RAISE(ABORT,'scan expected coverage capacity reached') END;
 END;
-
 CREATE TRIGGER scan_coverage_byte_capacity BEFORE INSERT ON downloaded_scan_coverage
 WHEN (SELECT bytes FROM downloaded_scan_inventory_size WHERE id=NEW.command_id)+64>67108864
 BEGIN SELECT RAISE(ABORT,'scan inventory byte capacity reached'); END;
-
 CREATE TRIGGER scan_coverage_credit BEFORE UPDATE ON downloaded_scan_coverage BEGIN
  SELECT CASE WHEN NEW.command_id IS NOT OLD.command_id OR NEW.episode_id IS NOT OLD.episode_id OR NEW.movie_id IS NOT OLD.movie_id OR OLD.credited_operation_id IS NOT NULL OR NEW.credited_operation_id IS NULL THEN RAISE(ABORT,'scan coverage is write-once') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_commands p JOIN import_journal j ON j.operation_id=NEW.credited_operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE p.id=NEW.command_id AND p.status='running' AND p.inventory_revision=1 AND j.phase='complete' AND ((h.operation_id=p.predecessor_operation_id) OR EXISTS(SELECT 1 FROM downloaded_scan_children c WHERE c.command_id=p.id AND c.operation_id=h.operation_id AND c.disposition='imported') OR EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=p.supersedes_command_id AND v.credited_operation_id=h.operation_id AND v.episode_id IS NEW.episode_id AND v.movie_id IS NEW.movie_id AND v.credited_file_id=NEW.credited_file_id)) AND ((NEW.movie_id IS NOT NULL AND h.media_type='movie' AND h.movie_id=NEW.movie_id AND h.movie_file_id=NEW.credited_file_id AND EXISTS(SELECT 1 FROM movie_files mf WHERE mf.id=NEW.credited_file_id AND mf.movie_id=NEW.movie_id AND mf.path=h.destination)) OR (NEW.episode_id IS NOT NULL AND h.media_type='episode' AND ((h.episode_id=NEW.episode_id AND h.episode_file_id=NEW.credited_file_id) OR EXISTS(SELECT 1 FROM import_history_episodes hm WHERE hm.operation_id=h.operation_id AND hm.episode_id=NEW.episode_id AND hm.episode_file_id=NEW.credited_file_id)) AND EXISTS(SELECT 1 FROM episodes e JOIN episode_files ef ON ef.id=e.episode_file_id AND ef.series_id=e.series_id WHERE e.id=NEW.episode_id AND ef.id=NEW.credited_file_id AND ef.path=h.destination)))) THEN RAISE(ABORT,'scan coverage requires current typed historical proof') END;
 END;
-
 CREATE TRIGGER scan_envelope_byte_capacity BEFORE UPDATE OF inventory_json ON downloaded_scan_commands
 WHEN (SELECT v.bytes+coalesce((SELECT sum(length(CAST(r.old_file_json AS BLOB))+4096) FROM scan_import_replacements r JOIN scan_import_facts f ON f.operation_id=r.operation_id WHERE f.command_id=v.id),0) FROM downloaded_scan_inventory_size v WHERE v.id=NEW.id)+coalesce(length(CAST(NEW.inventory_json AS BLOB)),0)-coalesce(length(CAST(OLD.inventory_json AS BLOB)),0)>67108864
 BEGIN SELECT RAISE(ABORT,'scan inventory byte capacity reached'); END;
-
 CREATE TRIGGER scan_episode_association BEFORE UPDATE OF episode_file_id ON episodes
 WHEN NEW.episode_file_id IS NOT OLD.episode_file_id AND EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN downloaded_scan_reserved_children c ON c.id=m.child_id LEFT JOIN import_journal j ON j.operation_id=c.operation_id WHERE m.episode_id=OLD.id AND (j.phase IS NOT 'published' OR (NEW.episode_file_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM episode_files f WHERE f.id=NEW.episode_file_id AND f.series_id=NEW.series_id AND f.path=c.destination))))
 BEGIN SELECT RAISE(ABORT,'scan association requires published child'); END;
-
 CREATE TRIGGER scan_episode_owner BEFORE UPDATE OF series_id,season,number ON episodes
 WHEN (NEW.series_id IS NOT OLD.series_id OR NEW.season IS NOT OLD.season OR NEW.number IS NOT OLD.number) AND EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN downloaded_scan_reserved_children c ON c.id=m.child_id WHERE m.episode_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'scan reserves episode identity'); END;
-
 CREATE TRIGGER scan_history_member_admit BEFORE INSERT ON import_history_episodes BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM import_history h JOIN scan_import_facts f ON f.operation_id=h.operation_id JOIN downloaded_scan_child_episodes m ON m.child_id=f.child_id JOIN episodes e ON e.id=m.episode_id JOIN episode_files ef ON ef.id=e.episode_file_id WHERE h.operation_id=NEW.operation_id AND h.media_type='episode' AND m.episode_id=NEW.episode_id AND e.series_id=m.series_id AND ef.series_id=m.series_id AND ef.id=NEW.episode_file_id AND h.episode_file_id=ef.id AND ef.path=h.destination) THEN RAISE(ABORT,'invalid scan history membership') END;
 END;
-
 CREATE TRIGGER scan_history_member_immutable BEFORE UPDATE ON import_history_episodes
 BEGIN SELECT RAISE(ABORT,'scan history membership is immutable'); END;
-
 CREATE TRIGGER scan_import_facts_admit BEFORE INSERT ON scan_import_facts BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id JOIN operations o ON o.id=NEW.operation_id JOIN import_journal j ON j.operation_id=o.id JOIN quality_definitions q ON q.media_type=p.media_type AND q.quality_id=NEW.quality_id WHERE c.id=NEW.child_id AND c.command_id=NEW.command_id AND c.selected=1 AND c.disposition='ready' AND c.operation_id IS NULL AND p.status='running' AND p.cancel_requested=0 AND p.inventory_revision=NEW.inventory_revision AND p.run_generation=NEW.run_generation AND (p.predecessor_operation_id IS NULL OR EXISTS(SELECT 1 FROM import_journal predecessor JOIN import_history h ON h.operation_id=predecessor.operation_id WHERE predecessor.operation_id=p.predecessor_operation_id AND predecessor.phase='complete')) AND j.phase='preview' AND j.path_failure_code IS NULL AND j.error_code IS NULL AND o.source=c.source_path AND o.destination=c.destination AND o.mode=c.resolved_mode AND NEW.quality_id=c.quality_id AND NEW.revision_json=c.revision_json AND NEW.edition IS c.edition AND ((p.media_type='movies' AND o.media_type='movie' AND o.movie_id=c.movie_id) OR (p.media_type='tv' AND o.media_type='episode' AND o.episode_id=(SELECT min(m.episode_id) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id)))) THEN RAISE(ABORT,'invalid scan producer authority') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_imports WHERE operation_id=NEW.operation_id) OR EXISTS(SELECT 1 FROM manual_import_commands WHERE operation_id=NEW.operation_id) THEN RAISE(ABORT,'operation already has a producer') END;
@@ -5319,18 +4554,14 @@ CREATE TRIGGER scan_import_facts_admit BEFORE INSERT ON scan_import_facts BEGIN
  SELECT CASE WHEN (json_type(NEW.comparison_facts_json,'$.version') IS NOT 'integer' OR json_extract(NEW.comparison_facts_json,'$.version') IS NOT 1) THEN RAISE(ABORT,'invalid scan comparison facts') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN episodes e ON e.id=m.episode_id WHERE m.child_id=NEW.child_id AND e.episode_file_id IS NOT m.expected_old_episode_file_id) OR EXISTS(SELECT 1 FROM downloaded_scan_children c WHERE c.id=NEW.child_id AND c.movie_id IS NOT NULL AND c.expected_old_movie_file_id IS NOT (SELECT id FROM movie_files WHERE movie_id=c.movie_id)) THEN RAISE(ABORT,'scan old association changed') END;
 END;
-
 CREATE TRIGGER scan_import_facts_immutable BEFORE UPDATE ON scan_import_facts
 BEGIN SELECT RAISE(ABORT,'scan producer facts are immutable'); END;
-
 CREATE TRIGGER scan_import_facts_retained BEFORE DELETE ON scan_import_facts
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan authority must be retained'); END;
-
 CREATE TRIGGER scan_import_replacements_retained BEFORE DELETE ON scan_import_replacements
 WHEN 1
 BEGIN SELECT RAISE(ABORT,'scan authority must be retained'); END;
-
 CREATE TRIGGER scan_journal_commit BEFORE UPDATE OF phase ON import_journal
 WHEN EXISTS(SELECT 1 FROM scan_import_facts WHERE operation_id=NEW.operation_id)
 BEGIN
@@ -5339,98 +4570,76 @@ BEGIN
  SELECT CASE WHEN NEW.phase IN ('committed','complete') AND EXISTS(SELECT 1 FROM scan_import_facts f JOIN downloaded_scan_child_episodes m ON m.child_id=f.child_id WHERE f.operation_id=NEW.operation_id AND NOT EXISTS(SELECT 1 FROM import_history_episodes h WHERE h.operation_id=NEW.operation_id AND h.episode_id=m.episode_id)) THEN RAISE(ABORT,'scan commit requires every member history') END;
  SELECT CASE WHEN NEW.phase='complete' AND EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.operation_id=NEW.operation_id AND r.retirement_state='pending') THEN RAISE(ABORT,'scan retirement must complete') END;
 END;
-
 CREATE TRIGGER scan_library_settings_delete BEFORE DELETE ON library_settings
 WHEN EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE c.series_id=OLD.series_id OR c.movie_id=OLD.movie_id)
 BEGIN SELECT RAISE(ABORT,'scan reserves library settings'); END;
-
 CREATE TRIGGER scan_library_settings_insert BEFORE INSERT ON library_settings
 WHEN EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE c.series_id=NEW.series_id OR c.movie_id=NEW.movie_id)
 BEGIN SELECT RAISE(ABORT,'scan reserves library settings'); END;
-
 CREATE TRIGGER scan_library_settings_update BEFORE UPDATE ON library_settings
 WHEN EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE c.series_id=OLD.series_id OR c.movie_id=OLD.movie_id OR c.series_id=NEW.series_id OR c.movie_id=NEW.movie_id)
 BEGIN SELECT RAISE(ABORT,'scan reserves library settings'); END;
-
 CREATE TRIGGER scan_link_requires_replacements BEFORE UPDATE OF operation_id ON downloaded_scan_children
 WHEN OLD.operation_id IS NULL AND NEW.operation_id IS NOT NULL
 BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m WHERE m.child_id=NEW.id AND m.expected_old_episode_file_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.operation_id=NEW.operation_id AND r.old_episode_file_id=m.expected_old_episode_file_id)) OR (NEW.expected_old_movie_file_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.operation_id=NEW.operation_id AND r.old_movie_file_id=NEW.expected_old_movie_file_id)) THEN RAISE(ABORT,'scan link requires every replacement archive') END;
 END;
-
 CREATE TRIGGER scan_media_admit BEFORE INSERT ON downloaded_scan_media_observations
 BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM downloaded_scan_media_observations WHERE child_id=NEW.child_id) THEN RAISE(ABORT,'scan media observation is immutable') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.id=NEW.child_id AND c.command_id=NEW.command_id AND p.status='running' AND p.inventory_revision=0 AND p.cancel_requested=0 AND json_extract(c.decision_json,'$.observation.state') IS 'measured' AND json_extract(c.decision_json,'$.observation.sha256') IS NEW.sha256 AND NOT EXISTS(SELECT 1 FROM downloaded_scan_invalid_observations v WHERE v.id=c.id)) THEN RAISE(ABORT,'scan media requires matching unpublished child') END;
  SELECT CASE WHEN (SELECT bytes FROM downloaded_scan_inventory_size WHERE id=NEW.command_id)+length(CAST(NEW.media_info_json AS BLOB))+64+128>67108864 THEN RAISE(ABORT,'scan inventory byte capacity reached') END;
 END;
-
 CREATE TRIGGER scan_media_immutable BEFORE UPDATE ON downloaded_scan_media_observations
 BEGIN SELECT RAISE(ABORT,'scan media observation is immutable'); END;
-
 CREATE TRIGGER scan_media_retained BEFORE DELETE ON downloaded_scan_media_observations
 BEGIN SELECT RAISE(ABORT,'scan media observation must be retained'); END;
-
 CREATE TRIGGER scan_member_byte_capacity BEFORE INSERT ON downloaded_scan_child_episodes
 WHEN (SELECT bytes FROM downloaded_scan_inventory_size WHERE id=NEW.command_id)+64>67108864
 BEGIN SELECT RAISE(ABORT,'scan inventory byte capacity reached'); END;
-
 CREATE TRIGGER scan_member_existing_transfer BEFORE INSERT ON downloaded_scan_child_episodes
 WHEN EXISTS(SELECT 1 FROM operations o JOIN import_journal j ON j.operation_id=o.id JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE o.episode_id=NEW.episode_id AND o.media_type='episode' AND j.phase NOT IN ('preview','complete') AND o.id IS NOT p.predecessor_operation_id)
 BEGIN SELECT RAISE(ABORT,'scan member conflicts with existing transfer'); END;
-
 CREATE TRIGGER scan_movie_identity BEFORE UPDATE OF path ON movies
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM downloaded_scan_reserved_children WHERE movie_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'scan reserves movie identity'); END;
-
 CREATE TRIGGER scan_observations_publish BEFORE UPDATE OF inventory_revision ON downloaded_scan_commands
 WHEN OLD.inventory_revision=0 AND NEW.inventory_revision=1
 BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM downloaded_scan_invalid_observations v WHERE v.command_id=NEW.id) OR EXISTS(SELECT 1 FROM downloaded_scan_children c LEFT JOIN downloaded_scan_media_observations m ON m.child_id=c.id WHERE c.command_id=NEW.id AND ((json_extract(c.decision_json,'$.observation.state') IS 'measured' AND (m.child_id IS NULL OR m.command_id IS NOT c.command_id OR m.sha256 IS NOT json_extract(c.decision_json,'$.observation.sha256'))) OR (json_extract(c.decision_json,'$.observation.state') IS NOT 'measured' AND m.child_id IS NOT NULL))) THEN RAISE(ABORT,'scan observation inventory incomplete') END;
 END;
-
 CREATE TRIGGER scan_old_episode_attach BEFORE INSERT ON episodes
 WHEN EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=NEW.episode_file_id AND (j.phase!='complete' OR r.retirement_state='quarantined'))
 BEGIN SELECT RAISE(ABORT,'scan replacement cannot gain associations'); END;
-
 CREATE TRIGGER scan_old_episode_path BEFORE UPDATE OF path ON episode_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=OLD.id AND (j.phase!='complete' OR r.retirement_state='quarantined'))
  AND NOT EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=OLD.id AND r.retirement_state='pending' AND NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=OLD.id) AND NEW.path=rtrim(json_extract(r.old_file_json,'$.path'),replace(json_extract(r.old_file_json,'$.path'),'/',''))||json_extract(r.old_file_json,'$.quarantine_name')||'/original' AND (j.phase='committed' OR (j.phase='published' AND EXISTS(SELECT 1 FROM same_path_replacements x WHERE x.operation_id=j.operation_id AND x.state='installed'))))
 BEGIN SELECT RAISE(ABORT,'scan old path requires retirement checkpoint'); END;
-
 CREATE TRIGGER scan_old_episode_reattach BEFORE UPDATE OF episode_file_id ON episodes
 WHEN NEW.episode_file_id IS NOT OLD.episode_file_id AND EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=NEW.episode_file_id AND (j.phase!='complete' OR r.retirement_state='quarantined'))
 BEGIN SELECT RAISE(ABORT,'scan replacement cannot gain associations'); END;
-
 CREATE TRIGGER scan_old_movie_path BEFORE UPDATE OF path ON movie_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_movie_file_id=OLD.id AND j.phase!='complete')
  AND NOT EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id JOIN operations o ON o.id=j.operation_id WHERE r.old_movie_file_id=OLD.id AND r.retirement_state='pending' AND j.phase='published' AND NEW.path=o.destination)
 BEGIN SELECT RAISE(ABORT,'scan movie replacement requires published child'); END;
-
 CREATE TRIGGER scan_old_path_episode_insert BEFORE INSERT ON episode_files
 WHEN EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase!='complete' AND json_extract(r.old_file_json,'$.path')=NEW.path AND NOT EXISTS(SELECT 1 FROM same_path_replacements x JOIN scan_import_facts f ON f.operation_id=x.operation_id JOIN downloaded_scan_children c ON c.id=f.child_id JOIN episode_files old ON old.id=r.old_episode_file_id WHERE x.operation_id=r.operation_id AND x.state='installed' AND j.phase='published' AND c.series_id=NEW.series_id AND NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=old.id) AND old.path=rtrim(json_extract(r.old_file_json,'$.path'),replace(json_extract(r.old_file_json,'$.path'),'/',''))||json_extract(r.old_file_json,'$.quarantine_name')||'/original'))
 BEGIN SELECT RAISE(ABORT,'scan owns original path'); END;
-
 CREATE TRIGGER scan_old_path_episode_update BEFORE UPDATE OF path ON episode_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase!='complete' AND json_extract(r.old_file_json,'$.path')=NEW.path)
 BEGIN SELECT RAISE(ABORT,'scan owns original path'); END;
-
 CREATE TRIGGER scan_old_path_movie_insert BEFORE INSERT ON movie_files
 WHEN EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase!='complete' AND json_extract(r.old_file_json,'$.path')=NEW.path)
 BEGIN SELECT RAISE(ABORT,'scan owns original path'); END;
-
 CREATE TRIGGER scan_old_path_movie_update BEFORE UPDATE OF path ON movie_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase!='complete' AND json_extract(r.old_file_json,'$.path')=NEW.path)
 BEGIN SELECT RAISE(ABORT,'scan owns original path'); END;
-
 CREATE TRIGGER scan_processing_insert BEFORE INSERT ON download_processing
 WHEN NEW.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=NEW.candidate_id)
 BEGIN SELECT RAISE(ABORT,'retained scan proof owns processing admission'); END;
-
 CREATE TRIGGER scan_processing_legacy_guard BEFORE UPDATE ON download_processing
 WHEN NEW.scan_command_id IS NULL AND (OLD.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.candidate_id=NEW.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=NEW.candidate_id AND i.operation_id=p.predecessor_operation_id)))
 BEGIN SELECT RAISE(ABORT,'retained scan proof requires coverage-aware recovery'); END;
-
 CREATE TRIGGER scan_processing_transition BEFORE UPDATE ON download_processing
 WHEN NEW.scan_command_id IS NOT NULL
 BEGIN
@@ -5439,19 +4648,16 @@ BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') OR (SELECT count(*) FROM json_each(NEW.reasons_json))!=(SELECT count(DISTINCT value) FROM json_each(NEW.reasons_json)) THEN RAISE(ABORT,'invalid scan handback reasons') END;
  SELECT CASE WHEN NEW.status='blocked' AND (SELECT value FROM json_each(OLD.reasons_json) WHERE key=0 AND value LIKE 'hc021_%') IS NOT (SELECT value FROM json_each(NEW.reasons_json) WHERE key=0 AND value LIKE 'hc021_%') THEN RAISE(ABORT,'partial scan cannot clear retained path evidence') END;
 END;
-
 CREATE TRIGGER scan_replacement_admit BEFORE INSERT ON scan_import_replacements BEGIN
  SELECT CASE WHEN NEW.retirement_state!='pending' OR NEW.retirement_json IS NOT NULL OR NOT EXISTS(SELECT 1 FROM scan_import_facts f JOIN downloaded_scan_children c ON c.id=f.child_id JOIN downloaded_scan_commands p ON p.id=f.command_id JOIN import_journal j ON j.operation_id=f.operation_id WHERE f.operation_id=NEW.operation_id AND j.phase='preview' AND c.operation_id IS NULL AND p.status='running' AND p.cancel_requested=0 AND p.run_generation=f.run_generation AND p.media_type=NEW.media_type AND ((NEW.media_type='tv' AND EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN episode_files e ON e.id=m.expected_old_episode_file_id WHERE m.child_id=c.id AND e.id=NEW.old_episode_file_id AND e.path=json_extract(NEW.old_file_json,'$.path'))) OR (NEW.media_type='movies' AND EXISTS(SELECT 1 FROM movie_files m WHERE m.id=NEW.old_movie_file_id AND m.id=c.expected_old_movie_file_id AND m.movie_id=c.movie_id AND m.path=json_extract(NEW.old_file_json,'$.path'))))) THEN RAISE(ABORT,'invalid scan replacement authority') END;
  SELECT CASE WHEN (json_type(NEW.old_file_json,'$.version') IS NOT 'integer' OR json_extract(NEW.old_file_json,'$.version') IS NOT 1) OR json_extract(NEW.old_file_json,'$.file_id') IS NOT NEW.old_file_id OR json_type(NEW.old_file_json,'$.path') IS NOT 'text' OR length(CAST(json_extract(NEW.old_file_json,'$.path') AS BLOB)) NOT BETWEEN 1 AND 4096 OR instr(json_extract(NEW.old_file_json,'$.path'),char(0))!=0 OR json_extract(NEW.old_file_json,'$.quarantine_name') IS NOT '.hrrdarr-replaced-'||NEW.operation_id||'-'||NEW.old_file_id THEN RAISE(ABORT,'invalid scan replacement archive') END;
  SELECT CASE WHEN (SELECT v.bytes+coalesce((SELECT sum(length(CAST(r.old_file_json AS BLOB))+4096) FROM scan_import_replacements r JOIN scan_import_facts f ON f.operation_id=r.operation_id WHERE f.command_id=v.id),0) FROM downloaded_scan_inventory_size v JOIN scan_import_facts f ON f.command_id=v.id WHERE f.operation_id=NEW.operation_id)+length(CAST(NEW.old_file_json AS BLOB))+4096>67108864 THEN RAISE(ABORT,'scan inventory byte capacity reached') END;
 END;
-
 CREATE TRIGGER scan_replacement_path_unique BEFORE INSERT ON scan_import_replacements
 WHEN ((SELECT count(*) FROM episode_files WHERE path=json_extract(NEW.old_file_json,'$.path'))+(SELECT count(*) FROM movie_files WHERE path=json_extract(NEW.old_file_json,'$.path')))!=1
  OR EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE j.phase!='complete' AND json_extract(i.old_file_json,'$.path')=json_extract(NEW.old_file_json,'$.path'))
  OR EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase!='complete' AND r.operation_id!=NEW.operation_id AND json_extract(r.old_file_json,'$.path')=json_extract(NEW.old_file_json,'$.path'))
 BEGIN SELECT RAISE(ABORT,'scan original path has conflicting ownership'); END;
-
 CREATE TRIGGER scan_replacement_transition BEFORE UPDATE ON scan_import_replacements BEGIN
  SELECT CASE WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.media_type IS NOT OLD.media_type OR NEW.old_file_id IS NOT OLD.old_file_id OR NEW.old_episode_file_id IS NOT OLD.old_episode_file_id OR NEW.old_movie_file_id IS NOT OLD.old_movie_file_id OR NEW.old_file_json IS NOT OLD.old_file_json THEN RAISE(ABORT,'scan replacement facts are immutable') END;
  SELECT CASE WHEN OLD.retirement_state!='pending' OR NOT EXISTS(SELECT 1 FROM import_journal WHERE operation_id=OLD.operation_id AND phase='committed') THEN RAISE(ABORT,'scan retirement requires committed import') END;
@@ -5460,175 +4666,140 @@ CREATE TRIGGER scan_replacement_transition BEFORE UPDATE ON scan_import_replacem
  SELECT CASE WHEN NEW.retirement_state='shared_retained' AND (NEW.media_type!='tv' OR NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=NEW.old_episode_file_id) OR NOT EXISTS(SELECT 1 FROM episode_files WHERE id=NEW.old_episode_file_id AND path=json_extract(NEW.old_file_json,'$.path'))) THEN RAISE(ABORT,'scan shared retention requires unchanged live original') END;
  SELECT CASE WHEN NEW.retirement_state='quarantined' AND ((NEW.media_type='tv' AND (EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=NEW.old_episode_file_id) OR NOT EXISTS(SELECT 1 FROM episode_files WHERE id=NEW.old_episode_file_id AND path!=json_extract(NEW.old_file_json,'$.path'))))) THEN RAISE(ABORT,'scan quarantine requires detached original') END;
 END;
-
 CREATE TRIGGER scan_same_path_commit BEFORE UPDATE OF phase ON import_journal
 WHEN NEW.phase IN ('committed','complete') AND EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.operation_id=NEW.operation_id AND json_extract(r.old_file_json,'$.path')=json_extract(NEW.plan_json,'$.destination')) AND NOT EXISTS(SELECT 1 FROM same_path_replacements WHERE operation_id=NEW.operation_id AND state='installed')
 BEGIN SELECT RAISE(ABORT,'scan same path commit requires installed exchange'); END;
-
 CREATE TRIGGER scan_series_identity BEFORE UPDATE OF path ON series
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM downloaded_scan_reserved_children WHERE series_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'scan reserves series identity'); END;
-
 CREATE TRIGGER scan_successor_lineage BEFORE INSERT ON downloaded_scan_commands
 WHEN NEW.supersedes_command_id IS NOT NULL
 BEGIN
  SELECT CASE WHEN EXISTS(WITH RECURSIVE ancestry(id,previous,depth) AS (SELECT id,supersedes_command_id,1 FROM downloaded_scan_commands WHERE id=NEW.supersedes_command_id UNION ALL SELECT a.id,a.supersedes_command_id,x.depth+1 FROM downloaded_scan_commands a JOIN ancestry x ON a.id=x.previous WHERE x.depth<1024) SELECT 1 FROM ancestry WHERE depth=1024 AND previous IS NOT NULL) THEN RAISE(ABORT,'scan lineage capacity reached') END;
 END;
-
 CREATE TRIGGER scan_successor_unique BEFORE INSERT ON downloaded_scan_commands
 WHEN NEW.supersedes_command_id IS NOT NULL AND EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.supersedes_command_id=NEW.supersedes_command_id AND (s.status IN ('queued','running','retry_wait') OR s.candidate_id IS NOT NULL))
 BEGIN SELECT RAISE(ABORT,'competing scan successor'); END;
-
 CREATE TRIGGER scene_refresh_created AFTER INSERT ON series
 BEGIN
     INSERT INTO scene_refresh_schedules(series_id) VALUES(NEW.id);
 END;
-
 CREATE TRIGGER scene_refresh_identity AFTER UPDATE OF tvdb_id ON series
 WHEN OLD.tvdb_id IS NOT NEW.tvdb_id
 BEGIN
     INSERT OR REPLACE INTO scene_refresh_schedules(series_id) VALUES(OLD.id);
 END;
-
 CREATE TRIGGER scene_refresh_preference AFTER UPDATE OF series_id,use_scene_numbering ON library_settings
 WHEN OLD.series_id IS NOT NULL AND (OLD.series_id IS NOT NEW.series_id OR OLD.use_scene_numbering IS NOT NEW.use_scene_numbering)
 BEGIN
     INSERT OR REPLACE INTO scene_refresh_schedules(series_id) VALUES(OLD.series_id);
 END;
-
 CREATE TRIGGER scene_refresh_removed AFTER DELETE ON library_settings
 WHEN OLD.series_id IS NOT NULL
 BEGIN
     INSERT OR REPLACE INTO scene_refresh_schedules(series_id) VALUES(OLD.series_id);
 END;
-
 CREATE TRIGGER scene_refresh_target BEFORE INSERT ON scene_refresh_schedules
 WHEN NEW.tvdb_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series s JOIN library_settings l ON l.series_id=s.id
     WHERE s.id=NEW.series_id AND s.tvdb_id=NEW.tvdb_id AND l.use_scene_numbering=1)
 BEGIN
     SELECT RAISE(ABORT,'invalid scene refresh target');
 END;
-
 CREATE TRIGGER search_candidate_origin BEFORE UPDATE OF search_result_id ON rss_candidates
 WHEN NEW.search_result_id IS NOT OLD.search_result_id
 BEGIN SELECT RAISE(ABORT,'candidate origin is immutable'); END;
-
 CREATE TRIGGER search_candidate_target BEFORE UPDATE OF series_id,movie_id ON rss_candidates
 WHEN OLD.search_result_id IS NOT NULL AND (NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id)
 BEGIN SELECT RAISE(ABORT,'requested search target is immutable'); END;
-
 CREATE TRIGGER search_commands_admit BEFORE INSERT ON search_commands BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.fetch_complete!=0 THEN RAISE(ABORT,'commands must be enqueued') END;
  SELECT CASE WHEN NOT (EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.indexer_id AND p.revision=NEW.indexer_revision AND p.implementation IN ('torznab','newznab','nyaa','fanzub','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=NEW.media_type AND p.enabled=1) AND (NEW.selection_kind='default' OR EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.client_id AND p.revision=NEW.client_revision AND p.implementation IN (SELECT c.implementation FROM provider_implementations c JOIN provider_implementations i ON i.protocol=c.protocol JOIN providers x ON x.implementation=i.implementation WHERE c.kind='download_client' AND x.id=NEW.indexer_id) AND s.media_type=NEW.media_type AND p.enabled=1))) THEN RAISE(ABORT,'invalid RSS provider scope or revision') END;
  SELECT CASE WHEN NOT ((NEW.media_type='tv' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=NEW.requested_episode_id AND json_extract(NEW.captured_target_json,'$.media_type')='tv' AND json_extract(NEW.captured_target_json,'$.episode_id')=e.id AND json_extract(NEW.captured_target_json,'$.series_id')=e.series_id)) OR (NEW.media_type='movies' AND EXISTS(SELECT 1 FROM movies m WHERE m.id=NEW.requested_movie_id AND json_extract(NEW.captured_target_json,'$.media_type')='movies' AND json_extract(NEW.captured_target_json,'$.movie_id')=m.id AND json_extract(NEW.captured_target_json,'$.metadata_id')=m.metadata_id))) THEN RAISE(ABORT,'invalid search target') END;
 END;
-
 CREATE TRIGGER search_commands_delete BEFORE DELETE ON search_commands
 WHEN OLD.status IN ('queued','running','retry_wait') OR EXISTS(SELECT 1 FROM search_results WHERE command_id=OLD.id AND selected_candidate_id IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'selected or active search command must be retained'); END;
-
 CREATE TRIGGER search_commands_dispatch BEFORE UPDATE OF dispatch_completed_at ON search_commands
 WHEN NEW.dispatch_completed_at IS NOT OLD.dispatch_completed_at
 BEGIN
  SELECT CASE WHEN OLD.status!='running' OR NEW.status!='running' OR NEW.dispatch_completed_at IS NULL OR NEW.dispatch_completed_at<coalesce(OLD.dispatch_completed_at,0) THEN RAISE(ABORT,'search dispatch is recorded only while running and never moves backwards') END;
 END;
-
 CREATE TRIGGER search_commands_dispatch_admit BEFORE INSERT ON search_commands
 WHEN NEW.dispatch_completed_at IS NOT NULL
 BEGIN SELECT RAISE(ABORT,'search dispatch is recorded only after admission'); END;
-
 CREATE TRIGGER search_commands_transition BEFORE UPDATE ON search_commands BEGIN
  SELECT CASE WHEN NEW.selection_kind IS NOT OLD.selection_kind OR NEW.id IS NOT OLD.id OR NEW.mode IS NOT OLD.mode OR NEW.decision_context IS NOT OLD.decision_context OR NEW.requested_episode_id IS NOT OLD.requested_episode_id OR NEW.requested_movie_id IS NOT OLD.requested_movie_id OR NEW.captured_target_json IS NOT OLD.captured_target_json OR NEW.media_type IS NOT OLD.media_type OR NEW.indexer_id IS NOT OLD.indexer_id OR NEW.indexer_revision IS NOT OLD.indexer_revision OR NEW.client_id IS NOT OLD.client_id OR NEW.client_revision IS NOT OLD.client_revision OR NEW.priority IS NOT OLD.priority OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.fetch_complete<OLD.fetch_complete OR (NEW.fetch_complete>OLD.fetch_complete AND NEW.status!='running') THEN RAISE(ABORT,'invalid search fetch checkpoint') END;
 END;
-
 CREATE TRIGGER search_result_transfer AFTER INSERT ON rss_candidates WHEN NEW.search_result_id IS NOT NULL BEGIN
  UPDATE search_results SET selected_candidate_id=NEW.id,private_payload=NULL WHERE id=NEW.search_result_id;
 END;
-
 CREATE TRIGGER search_results_admit BEFORE INSERT ON search_results BEGIN
  SELECT CASE WHEN NEW.private_payload IS NOT NULL AND (SELECT count(*) FROM search_offer_slots)>=1024 THEN RAISE(ABORT,'search result capacity reached') END;
  SELECT CASE WHEN (SELECT bytes FROM release_payload_usage)+coalesce(length(NEW.private_payload),0)>16777216 THEN RAISE(ABORT,'release payload capacity reached') END;
  SELECT CASE WHEN NEW.selected_candidate_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM search_commands WHERE id=NEW.command_id AND status='running' AND fetch_complete=0) THEN RAISE(ABORT,'search results require running fetch') END;
 END;
-
 CREATE TRIGGER search_results_delete BEFORE DELETE ON search_results
 WHEN OLD.selected_candidate_id IS NOT NULL OR EXISTS(SELECT 1 FROM search_commands WHERE id=OLD.command_id AND status IN ('queued','running','retry_wait'))
 BEGIN SELECT RAISE(ABORT,'selected or active search results must be retained'); END;
-
 CREATE TRIGGER search_results_immutable BEFORE UPDATE ON search_results BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.command_id IS NOT OLD.command_id OR NEW.ordinal IS NOT OLD.ordinal OR NEW.fingerprint IS NOT OLD.fingerprint OR NEW.title IS NOT OLD.title OR NEW.metadata_json IS NOT OLD.metadata_json OR NEW.decision_json IS NOT OLD.decision_json OR NEW.created_at IS NOT OLD.created_at OR NEW.expires_at IS NOT OLD.expires_at OR OLD.selected_candidate_id IS NOT NULL THEN RAISE(ABORT,'search result facts are immutable') END;
  SELECT CASE WHEN NEW.private_payload IS NOT NULL OR NOT ((NEW.selected_candidate_id IS NULL AND OLD.expires_at<=unixepoch()) OR (NEW.selected_candidate_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=NEW.selected_candidate_id AND r.search_result_id=OLD.id AND r.command_id IS NULL AND r.status='pending'))) THEN RAISE(ABORT,'search payload can only expire or transfer once') END;
 END;
-
 CREATE TRIGGER snapshot_history_immutable BEFORE UPDATE ON snapshot_history_events
 BEGIN SELECT RAISE(ABORT,'source history is immutable'); END;
-
 CREATE TRIGGER snapshot_history_retained BEFORE DELETE ON snapshot_history_events
 BEGIN SELECT RAISE(ABORT,'source history must be retained'); END;
-
 CREATE TRIGGER system_event_download AFTER UPDATE OF status ON commands
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
  INSERT INTO system_events(scope,source,state,level)
  VALUES (NEW.media_type,'download',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
 END;
-
 CREATE TRIGGER system_event_health AFTER INSERT ON health_transitions BEGIN
  INSERT INTO system_events(scope,source,state,level)
  VALUES (NEW.scope,'health',NEW.kind,CASE WHEN NEW.kind='restored' THEN 'info' WHEN NEW.severity>=3 THEN 'error' ELSE 'warn' END);
 END;
-
 CREATE TRIGGER system_event_list AFTER UPDATE OF status ON import_list_runs
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
  INSERT INTO system_events(scope,source,state,level)
  VALUES (NEW.media_type,'list',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
 END;
-
 CREATE TRIGGER system_event_metadata AFTER UPDATE OF status ON metadata_refresh_commands
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
  INSERT INTO system_events(scope,source,state,level)
  VALUES (NEW.media_type,'metadata',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
 END;
-
 CREATE TRIGGER system_event_rss AFTER UPDATE OF status ON rss_commands
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
  INSERT INTO system_events(scope,source,state,level)
  VALUES (NEW.media_type,'rss',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
 END;
-
 CREATE TRIGGER system_event_search AFTER UPDATE OF status ON search_commands
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
  INSERT INTO system_events(scope,source,state,level)
  VALUES (NEW.media_type,'search',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
 END;
-
 CREATE TRIGGER system_events_bound AFTER INSERT ON system_events BEGIN
  DELETE FROM system_events WHERE id<=NEW.id-4096;
 END;
-
 CREATE TRIGGER system_versions_bound AFTER INSERT ON system_versions BEGIN
  DELETE FROM system_versions WHERE id<=NEW.id-64;
 END;
-
 CREATE TRIGGER tracker_scope_options_identity BEFORE UPDATE ON tracker_scope_options
 WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type OR NEW.implementation IS NOT OLD.implementation
 BEGIN SELECT RAISE(ABORT,'tracker options identity is immutable'); END;
-
 CREATE TRIGGER tracker_scope_options_owner BEFORE INSERT ON tracker_scope_options
 WHEN NOT EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=NEW.provider_id AND s.media_type=NEW.media_type AND s.implementation=NEW.implementation)
 BEGIN SELECT RAISE(ABORT,'tracker options need a matching scope'); END;
-
 CREATE TRIGGER tribler_settings_owner BEFORE INSERT ON tribler_settings
 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND implementation='tribler')
 BEGIN SELECT RAISE(ABORT,'invalid Tribler settings owner'); END;
-
 CREATE TRIGGER tribler_settings_owner_update BEFORE UPDATE OF provider_id ON tribler_settings
 WHEN NEW.provider_id<>OLD.provider_id
 BEGIN SELECT RAISE(ABORT,'immutable Tribler settings owner'); END;
-
 CREATE TRIGGER tv_search_member_admit BEFORE INSERT ON tv_search_members
 WHEN NEW.status!='queued' OR NOT EXISTS (
  SELECT 1 FROM tv_search_groups g JOIN wanted_tv_scopes w ON w.command_id=NEW.command_id
@@ -5638,29 +4809,23 @@ WHEN NEW.status!='queued' OR NOT EXISTS (
  AND c.media_type='tv' AND c.requested_episode_id=NEW.episode_id AND c.status='queued'
 )
 BEGIN SELECT RAISE(ABORT,'invalid TV search member'); END;
-
 CREATE TRIGGER tv_search_member_removed AFTER DELETE ON search_commands
 BEGIN
  UPDATE tv_search_members SET status='cancelled',error_code=NULL
  WHERE command_id=OLD.id AND status IN ('queued','running','retry_wait');
 END;
-
 CREATE TRIGGER tv_search_member_status AFTER UPDATE OF status,error_code ON search_commands
 BEGIN
  UPDATE tv_search_members SET status=NEW.status,error_code=NEW.error_code
  WHERE command_id=NEW.id AND status IN ('queued','running','retry_wait');
 END;
-
 CREATE TRIGGER upgrade_recycle_history_immutable BEFORE UPDATE ON upgrade_recycle_history
 BEGIN SELECT RAISE(ABORT,'upgrade recycle history is immutable'); END;
-
 CREATE TRIGGER upgrade_recycle_history_owner BEFORE INSERT ON upgrade_recycle_history
 WHEN NOT EXISTS(SELECT 1 FROM upgrade_recycles r WHERE r.id=NEW.recycle_id AND r.old_file_id=NEW.file_id AND r.original_path=NEW.path AND r.destination=NEW.recycle_path AND r.phase IN ('admitted','copied') AND ((NEW.media_type='episode' AND r.media_type='tv') OR (NEW.media_type='movie' AND r.media_type='movies' AND r.owner_id=NEW.movie_id)))
 BEGIN SELECT RAISE(ABORT,'upgrade recycle history ownership mismatch'); END;
-
 CREATE TRIGGER upgrade_recycle_history_retained BEFORE DELETE ON upgrade_recycle_history
 BEGIN SELECT RAISE(ABORT,'upgrade recycle history must be retained'); END;
-
 CREATE TRIGGER upgrade_recycles_admit BEFORE INSERT ON upgrade_recycles
 BEGIN
  SELECT CASE WHEN NEW.phase NOT IN ('admitted','retained') OR NEW.transfer IS NOT NULL OR NEW.dest_dev IS NOT NULL THEN RAISE(ABORT,'invalid upgrade recycle admission') END;
@@ -5670,14 +4835,11 @@ BEGIN
   THEN RAISE(ABORT,'upgrade recycle requires a quarantined original') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM recycle_bin_settings b WHERE b.media_type=NEW.media_type AND b.path=NEW.bin_path) THEN RAISE(ABORT,'upgrade recycle requires the configured recycle bin') END;
 END;
-
 CREATE TRIGGER upgrade_recycles_retained BEFORE DELETE ON upgrade_recycles
 BEGIN SELECT RAISE(ABORT,'upgrade recycle journal must be retained'); END;
-
 CREATE TRIGGER upgrade_recycles_settle_before_complete BEFORE UPDATE OF phase ON import_journal
 WHEN NEW.phase='complete' AND EXISTS(SELECT 1 FROM upgrade_recycles r WHERE r.operation_id=NEW.operation_id AND r.phase IN ('admitted','copied'))
 BEGIN SELECT RAISE(ABORT,'upgrade recycle must settle before import completion'); END;
-
 CREATE TRIGGER upgrade_recycles_transition BEFORE UPDATE ON upgrade_recycles
 BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.operation_id IS NOT OLD.operation_id OR NEW.media_type IS NOT OLD.media_type OR NEW.old_file_id IS NOT OLD.old_file_id OR NEW.owner_id IS NOT OLD.owner_id OR NEW.original_path IS NOT OLD.original_path OR NEW.source IS NOT OLD.source OR NEW.bin_path IS NOT OLD.bin_path OR NEW.destination IS NOT OLD.destination OR NEW.source_dev IS NOT OLD.source_dev OR NEW.source_ino IS NOT OLD.source_ino OR NEW.source_size IS NOT OLD.source_size OR NEW.source_mtime IS NOT OLD.source_mtime OR NEW.source_mtime_ns IS NOT OLD.source_mtime_ns OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'upgrade recycle intent is immutable') END;
@@ -5686,7 +4848,6 @@ BEGIN
  SELECT CASE WHEN OLD.transfer IS NOT NULL AND NEW.transfer IS NOT OLD.transfer THEN RAISE(ABORT,'upgrade recycle transfer is immutable') END;
  SELECT CASE WHEN NEW.phase='complete' AND NOT EXISTS(SELECT 1 FROM upgrade_recycle_history h WHERE h.recycle_id=NEW.id) THEN RAISE(ABORT,'upgrade recycle completion requires history') END;
 END;
-
 CREATE TRIGGER v3_import_list_report AFTER UPDATE OF generation ON list_cleanup_domains
 WHEN NEW.generation>OLD.generation AND NEW.reason='complete'
     AND EXISTS(SELECT 1 FROM v3_import_list_settings WHERE media_type=NEW.media_type AND level='logOnly')
@@ -5705,29 +4866,22 @@ BEGIN
     )
     HAVING count(*)>0;
 END;
-
 CREATE TRIGGER v3_wire_ids_no_edit BEFORE UPDATE ON v3_wire_ids
 BEGIN SELECT RAISE(ABORT,'immutable V3 resource identifier'); END;
-
 CREATE TRIGGER v3_wire_ids_no_remove BEFORE DELETE ON v3_wire_ids
 BEGIN SELECT RAISE(ABORT,'retained V3 resource identifier'); END;
-
 CREATE TRIGGER wanted_search_receipt_targets_immutable BEFORE UPDATE ON wanted_search_receipt_targets
 BEGIN SELECT RAISE(ABORT,'wanted receipts are immutable'); END;
-
 CREATE TRIGGER wanted_search_receipts_admit BEFORE INSERT ON wanted_search_receipts
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM wanted_search_receipts WHERE expires_at>NEW.created_at)>=4096 THEN RAISE(ABORT,'wanted receipt capacity reached') END;
  SELECT CASE WHEN (SELECT coalesce(sum(admitted),0) FROM wanted_search_receipts WHERE expires_at>NEW.created_at)+NEW.admitted>65536 THEN RAISE(ABORT,'wanted receipt target capacity reached') END;
 END;
-
 CREATE TRIGGER wanted_search_receipts_immutable BEFORE UPDATE ON wanted_search_receipts
 BEGIN SELECT RAISE(ABORT,'wanted receipts are immutable'); END;
-
 CREATE TRIGGER wanted_tv_scope_delete BEFORE DELETE ON wanted_tv_scopes
 WHEN EXISTS(SELECT 1 FROM search_commands WHERE id=OLD.command_id)
 BEGIN SELECT RAISE(ABORT,'Wanted TV scope belongs to its command'); END;
-
 CREATE TRIGGER wanted_tv_scope_insert BEFORE INSERT ON wanted_tv_scopes
 WHEN NOT EXISTS (
  SELECT 1 FROM search_commands c JOIN episodes e ON e.id=c.requested_episode_id
@@ -5735,10 +4889,8 @@ WHEN NOT EXISTS (
  AND e.series_id=NEW.series_id AND (NEW.season IS NULL OR e.season=NEW.season)
 )
 BEGIN SELECT RAISE(ABORT,'invalid Wanted TV search scope'); END;
-
 CREATE TRIGGER wanted_tv_scope_update BEFORE UPDATE ON wanted_tv_scopes
 BEGIN SELECT RAISE(ABORT,'Wanted TV search scope is immutable'); END;
-
 CREATE VIEW cdh_scope_authority AS
  SELECT p.id provider_id,s.media_type,p.revision provider_revision,
         CASE WHEN p.enabled=1 AND d.enabled=1 AND coalesce(a.enabled_override,1)=1 THEN 1 ELSE 0 END desired_enabled
@@ -5746,13 +4898,11 @@ CREATE VIEW cdh_scope_authority AS
  JOIN completed_download_handling_settings d ON d.media_type=s.media_type
  LEFT JOIN download_processing_policies a ON a.provider_id=p.id AND a.media_type=s.media_type
  WHERE p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client');
-
 CREATE VIEW downloaded_scan_complete_coverage AS
 SELECT p.id,p.candidate_id FROM downloaded_scan_commands p
 WHERE p.inventory_revision=1 AND p.coverage_state='complete' AND p.status IN ('succeeded','cancelled','failed')
  AND EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=p.id)
  AND NOT EXISTS(SELECT 1 FROM downloaded_scan_coverage v LEFT JOIN import_journal j ON j.operation_id=v.credited_operation_id WHERE v.command_id=p.id AND (v.credited_operation_id IS NULL OR j.phase IS NOT 'complete'));
-
 CREATE VIEW downloaded_scan_invalid_observations AS
 SELECT c.id,c.command_id FROM downloaded_scan_children c
 WHERE (c.selected=1 OR json_type(c.decision_json,'$.observation') IS NOT NULL)
@@ -5770,7 +4920,6 @@ WHERE (c.selected=1 OR json_type(c.decision_json,'$.observation') IS NOT NULL)
        AND json_type(c.decision_json,'$.observation.sha256') IS NULL
        AND json_type(c.decision_json,'$.observation.reason') IS 'text'
        AND coalesce(json_extract(c.decision_json,'$.observation.reason') IN ('probe_cancelled','probe_descriptor_failed','probe_duration_invalid','probe_executable_missing','probe_failed','probe_frame_rate_invalid','probe_integer_invalid','probe_json_invalid','probe_kill_failed','probe_media_invalid','probe_metadata_limit','probe_normalization_invalid','probe_normalization_limit','probe_object_invalid','probe_output_failed','probe_output_limit','probe_output_missing','probe_reap_failed','probe_reported_error','probe_spawn_failed','probe_stream_limit','probe_stream_type_invalid','probe_stream_type_missing','probe_streams_invalid','probe_streams_missing','probe_text_invalid','probe_timeout','probe_wait_failed'),0)))),0);
-
 CREATE VIEW downloaded_scan_inventory_size AS
 SELECT p.id,
  (SELECT count(*) FROM downloaded_scan_children c WHERE c.command_id=p.id) AS child_count,
@@ -5782,25 +4931,18 @@ SELECT p.id,
  +coalesce((SELECT sum(m.observation_bytes) FROM downloaded_scan_media_observations m WHERE m.command_id=p.id),0)
  +coalesce(length(CAST(p.inventory_json AS BLOB)),0) AS bytes
 FROM downloaded_scan_commands p;
-
 CREATE VIEW downloaded_scan_reserved_children AS
 SELECT c.id,c.command_id,c.series_id,c.movie_id,c.source_path,c.source_dev,c.source_ino,c.destination,c.operation_id
 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id
 LEFT JOIN import_journal j ON j.operation_id=c.operation_id
 WHERE c.selected=1 AND (p.status IN ('queued','running','retry_wait') OR
  (j.phase!='complete' AND NOT(c.disposition='cancelled' AND j.phase='preview' AND j.path_failure_code IS NULL AND j.error_code IS NULL)));
-
 CREATE VIEW moving_owners AS SELECT media_type,owner_id,root_id,old_path,new_path FROM library_moves WHERE phase IN ('queued','moving','attention');
-
 CREATE VIEW moving_paths AS SELECT old_path AS path FROM moving_owners UNION ALL SELECT new_path FROM moving_owners;
-
 CREATE VIEW release_payload_usage AS SELECT
  (SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates WHERE private_payload IS NOT NULL)
  + (SELECT coalesce(sum(length(private_payload)),0) FROM search_offer_slots) AS bytes;
-
 CREATE VIEW rss_dispatch_slots AS SELECT id FROM rss_candidates
  WHERE status IN ('pending','prepared','submitting','reconciling');
-
 CREATE VIEW search_offer_slots AS SELECT id,private_payload FROM search_results
  WHERE selected_candidate_id IS NULL AND private_payload IS NOT NULL;
-
