@@ -26,7 +26,7 @@ async fn emit(path: &PathBuf) -> Result<(), Box<dyn std::error::Error + Send + S
     println!("-- Source: migrations applied by hrrdarr::db::Database::open_local");
     while let Some(row) = rows.next().await? {
         let sql: String = row.get(3)?;
-        println!("{sql};\n");
+        print!("{sql};\n");
     }
     Ok(())
 }

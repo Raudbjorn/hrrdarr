@@ -70,9 +70,8 @@ def main() -> None:
                 "Generated from [`../parity-ledger.md`](../parity-ledger.md). Edit the root ledger and rerun `python3 tools/split_parity.py`.",
                 "",
                 *body,
-                "",
             ]
-        )
+        ) + "\n"
         (OUT / f"{bucket}.md").write_text(text, encoding="utf-8")
 
 
