@@ -1303,11 +1303,12 @@ All eight derive from `MetadataBase`. `meta.002` (Kometa) is historical only: no
 ### Maintenance and integration
 
 
-GitHub state checked 2026-12-15. [#89](https://github.com/Raudbjorn/hrrdarr/pull/89) and #91–99 merged. Issues #41, #51, #55, #64, #66, #67, #69, #70, #71, #75, #76, #77, #78 and #90 closed completed. [#82](https://github.com/Raudbjorn/hrrdarr/issues/82) closed **not planned**, not remediated. [PR #105][pr105] merged at `d75fdda`. [PR #100][pr100] merged at `85e8294` and closed [#52][i52] and [#65][i65]. Twelve focused Aria2 lost-response runs and three full-target runs passed on PR #237, with per-run host-load evidence in the issue discussion. These results do not diagnose every possible historical stall.
+GitHub state checked 2026-12-17. [#89](https://github.com/Raudbjorn/hrrdarr/pull/89) and #91–99 merged. Issues #41, #51, #55, #64, #66, #67, #69, #70, #71, #75, #76, #77, #78 and #90 closed completed. [#82](https://github.com/Raudbjorn/hrrdarr/issues/82) closed **not planned**, not remediated. [PR #105][pr105] merged at `d75fdda`. [PR #100][pr100] merged at `85e8294` and closed [#52][i52] and [#65][i65]. Requested issue slices #60, #107, #110, #111, #113, #114, #115 and #116 have merged evidence PRs #237, #239, #240, #242, #241, #244, #243 and #245 respectively. These are incremental proofs, not a claim that the complete December inventory or #139 release gate is finished.
 
 | Issue | Title | Labels | Ledger rows |
 | --- | --- | --- | --- |
 | [#40](https://github.com/Raudbjorn/hrrdarr/issues/40) | Bound and diagnose the import-recovery test's wait for the global execution permit | — | per.001 |
+| [#101](https://github.com/Raudbjorn/hrrdarr/issues/101) | December tracker reconciled against merged slice evidence; full inventory remains open | enhancement | fnd.*, api.*, grb.*, per.*, job.*, ui.*, scn.* |
 | [#102][i102] | Housekeeping rename fixture corrected in [#105][pr105] | tests | job.005 |
 | [#103][i103] | Import-list capacity reason checked before and after a due attempt in [#105][pr105] | tests | api.014 |
 | [#104][i104] | Startup and runtime logging pass with isolated build output | tests | api.017 |
