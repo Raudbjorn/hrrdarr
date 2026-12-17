@@ -470,11 +470,58 @@ const RECEIPT_ROWS: &str = "
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
  LEFT JOIN download_failures f ON f.candidate_id=r.id
  WHERE r.status='observed' AND EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id)";
+// History event-type integers shared by the Sonarr and Radarr enums for the
+// origins this union produces natively. Snapshot events carry their own
+// source_event_type integer and are filtered on that column directly.
+const ET_GRABBED: i64 = 1;
+const ET_IMPORTED: i64 = 3;
+const ET_FAILED: i64 = 4;
+const ET_DELETED: i64 = 5;
+// A fixed-type origin is dropped entirely when the requested event types exclude
+// it; `AND 0` (or `WHERE 0` for an otherwise unfiltered branch) keeps the LIMIT
+// parameter position stable. The integers are validated before reaching here.
+fn et_fixed(predicate: &str, event_types: Option<&[i64]>, origin_type: i64) -> String {
+    match event_types {
+        Some(types) if !types.contains(&origin_type) => {
+            if predicate.is_empty() {
+                " WHERE 0".to_string()
+            } else {
+                format!("{predicate} AND 0")
+            }
+        }
+        _ => predicate.to_string(),
+    }
+}
+fn et_source(predicate: &str, event_types: Option<&[i64]>) -> String {
+    match event_types {
+        Some(types) => {
+            let list = types
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            if predicate.is_empty() {
+                format!(" WHERE h.source_event_type IN ({list})")
+            } else {
+                format!("{predicate} AND h.source_event_type IN ({list})")
+            }
+        }
+        None => predicate.to_string(),
+    }
+}
 // Bound compact identities before combining origins; fetching paths/metadata before LIMIT
 // made SQLite materialize and sort the entire historical payload in the measured union plan.
-pub(crate) fn page_sql(predicate: &str, receipts: bool) -> String {
-    let source_predicate = predicate.replace("h.imported_at", "h.occurred_at");
-    let deletion_predicate = predicate.replace("h.imported_at", "h.deleted_at");
+pub(crate) fn page_sql(predicate: &str, receipts: bool, event_types: Option<&[i64]>) -> String {
+    let source_predicate = et_source(
+        &predicate.replace("h.imported_at", "h.occurred_at"),
+        event_types,
+    );
+    let deletion_predicate = et_fixed(
+        &predicate.replace("h.imported_at", "h.deleted_at"),
+        event_types,
+        ET_DELETED,
+    );
+    let import_predicate = et_fixed(predicate, event_types, ET_IMPORTED);
     let (
         receipt_ctes,
         extra,
@@ -486,13 +533,21 @@ pub(crate) fn page_sql(predicate: &str, receipts: bool) -> String {
         receipt_columns,
         receipt_joins,
     ) = if receipts {
-        let grab_predicate = predicate.replace("h.imported_at", "h.grabbed_at");
+        let grab_predicate = et_fixed(
+            &predicate.replace("h.imported_at", "h.grabbed_at"),
+            event_types,
+            ET_GRABBED,
+        );
         let failure_predicate = predicate.replace("h.imported_at", "h.failed_at");
-        let failure_filter = if predicate.is_empty() {
-            "WHERE h.failed_at IS NOT NULL".to_string()
-        } else {
-            format!("{failure_predicate} AND h.failed_at IS NOT NULL")
-        };
+        let failure_filter = et_fixed(
+            &if predicate.is_empty() {
+                "WHERE h.failed_at IS NOT NULL".to_string()
+            } else {
+                format!("{failure_predicate} AND h.failed_at IS NOT NULL")
+            },
+            event_types,
+            ET_FAILED,
+        );
         (
             format!(
                 ", receipt_rows AS ({RECEIPT_ROWS}), grab_keys AS (
@@ -526,7 +581,7 @@ pub(crate) fn page_sql(predicate: &str, receipts: bool) -> String {
         )
     };
     format!("WITH native_keys AS (
-        SELECT h.operation_id AS native_id,h.imported_at AS event_at FROM import_history h {predicate}
+        SELECT h.operation_id AS native_id,h.imported_at AS event_at FROM import_history h {import_predicate}
         ORDER BY h.imported_at DESC,h.operation_id DESC LIMIT ?
     ), deletion_keys AS (
         SELECT h.id AS native_id,h.deleted_at AS event_at FROM file_deletion_history h {deletion_predicate}
@@ -558,22 +613,38 @@ pub(crate) fn page_sql(predicate: &str, receipts: bool) -> String {
     LEFT JOIN upgrade_recycle_history u ON s.origin_rank=3 AND u.id=s.native_id{receipt_joins}
     ORDER BY s.event_at DESC,s.origin_rank ASC,s.native_id DESC{extra_order},s.application ASC,s.fingerprint ASC,s.source_id DESC")
 }
-fn count_sql(predicate: &str, receipts: bool) -> String {
-    let source_predicate = predicate.replace("h.imported_at", "h.occurred_at");
-    let deletion_predicate = predicate.replace("h.imported_at", "h.deleted_at");
+fn count_sql(predicate: &str, receipts: bool, event_types: Option<&[i64]>) -> String {
+    let source_predicate = et_source(
+        &predicate.replace("h.imported_at", "h.occurred_at"),
+        event_types,
+    );
+    let deletion_predicate = et_fixed(
+        &predicate.replace("h.imported_at", "h.deleted_at"),
+        event_types,
+        ET_DELETED,
+    );
+    let import_predicate = et_fixed(predicate, event_types, ET_IMPORTED);
     let base = format!(
-        "SELECT (SELECT count(*) FROM import_history h {predicate}) + (SELECT count(*) FROM snapshot_history_events h {source_predicate}) + (SELECT count(*) FROM file_deletion_history h {deletion_predicate}) + (SELECT count(*) FROM upgrade_recycle_history h {deletion_predicate})"
+        "SELECT (SELECT count(*) FROM import_history h {import_predicate}) + (SELECT count(*) FROM snapshot_history_events h {source_predicate}) + (SELECT count(*) FROM file_deletion_history h {deletion_predicate}) + (SELECT count(*) FROM upgrade_recycle_history h {deletion_predicate})"
     );
     if !receipts {
         return base;
     }
-    let grab_predicate = predicate.replace("h.imported_at", "h.grabbed_at");
+    let grab_predicate = et_fixed(
+        &predicate.replace("h.imported_at", "h.grabbed_at"),
+        event_types,
+        ET_GRABBED,
+    );
     let failure_predicate = predicate.replace("h.imported_at", "h.failed_at");
-    let failure_filter = if predicate.is_empty() {
-        "WHERE h.failed_at IS NOT NULL".to_string()
-    } else {
-        format!("{failure_predicate} AND h.failed_at IS NOT NULL")
-    };
+    let failure_filter = et_fixed(
+        &if predicate.is_empty() {
+            "WHERE h.failed_at IS NOT NULL".to_string()
+        } else {
+            format!("{failure_predicate} AND h.failed_at IS NOT NULL")
+        },
+        event_types,
+        ET_FAILED,
+    );
     format!(
         "WITH receipt_rows AS ({RECEIPT_ROWS}) {base} + (SELECT count(*) FROM receipt_rows h {grab_predicate}) + (SELECT count(*) FROM receipt_rows h {failure_filter})"
     )
@@ -588,8 +659,9 @@ pub fn router(db: Arc<Database>) -> Router {
 pub(crate) async fn read_page_with_receipts(
     db: Arc<Database>,
     query: HistoryQuery,
+    event_types: Option<Vec<i64>>,
 ) -> std::result::Result<ApiPage<HistoryEvent>, StatusCode> {
-    read(db, query, true)
+    read(db, query, true, event_types.as_deref())
         .await
         .map(|page| page.0)
         .map_err(|error| error.0)
@@ -600,13 +672,14 @@ async fn list(
     query: std::result::Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<ApiPage<HistoryEvent>>> {
     let q = query.map_err(|_| bad())?.0;
-    read(db, q, false).await
+    read(db, q, false, None).await
 }
 
 async fn read(
     db: Arc<Database>,
     q: HistoryQuery,
     receipts: bool,
+    event_types: Option<&[i64]>,
 ) -> Result<Json<ApiPage<HistoryEvent>>> {
     let (predicate, values) = filter(&q)?;
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -626,7 +699,7 @@ async fn read(
                 count_values.extend(values.iter().chain(values.iter()).cloned());
             }
             let total = tx
-                .query(&count_sql(&predicate, receipts), count_values)
+                .query(&count_sql(&predicate, receipts, event_types), count_values)
                 .await?
                 .next()
                 .await?
@@ -646,7 +719,7 @@ async fn read(
             page_values.push(Value::Integer(i64::from(q.limit)));
             page_values.push(Value::Integer(i64::from(q.offset)));
             let mut rows = tx
-                .query(&page_sql(&predicate, receipts), page_values)
+                .query(&page_sql(&predicate, receipts, event_types), page_values)
                 .await?;
             let mut items = Vec::new();
             while let Some(row) = rows.next().await? {
