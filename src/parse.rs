@@ -9,7 +9,10 @@
 //! logic and response DTOs are original, not a port. See docs/parse-api.md for the
 //! deliberate simplifications versus `decision.rs`.
 use crate::db::Database;
-use crate::search::parser::{self, Numbering, ParsedRelease};
+use crate::search::{
+    downloaded::{absolute_candidates, daily_candidates},
+    parser::{self, Numbering, ParsedRelease},
+};
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
@@ -34,6 +37,15 @@ impl IntoResponse for Error {
             Json(crate::api::ApiErrorEnvelope::new(self.1, self.2)),
         )
             .into_response()
+    }
+}
+impl From<crate::search::SearchError> for Error {
+    fn from(error: crate::search::SearchError) -> Self {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            error.0,
+            "Episode match could not be resolved",
+        )
     }
 }
 impl From<libsql::Error> for Error {
@@ -132,43 +144,124 @@ async fn match_series(conn: &Connection, normalized_title: &str) -> Result<Optio
         None
     })
 }
-/// Resolves `Episodes`/`Season` numbering against one series; `Daily`/`Absolute`
-/// numbering is intentionally not resolved (documented scope limit, not a schema gap
-/// -- see docs/parse-api.md).
+/// Resolves every numbering kind through the resolvers `search::decision` and the
+/// downloaded-file matcher already share, so this diagnostic cannot disagree with a real
+/// grab decision. A coordinate that resolves to no episode, or only through an unverified
+/// scene override, stays unresolved rather than being guessed; more than one episode that
+/// shares a resolved coordinate is returned in full instead of picking one.
 async fn match_episodes(
     conn: &Connection,
     series_id: i64,
     numbering: &Numbering,
 ) -> Result<Vec<MatchedEpisode>> {
-    let season = match numbering {
-        Numbering::Episodes { season, .. } | Numbering::Season { season } => *season,
-        Numbering::Daily { .. } | Numbering::Absolute { .. } => return Ok(Vec::new()),
+    let settings = conn
+        .query(
+            "SELECT series_type,use_scene_numbering FROM library_settings WHERE series_id=? AND media_type='tv'",
+            [series_id],
+        )
+        .await?
+        .next()
+        .await?;
+    let (series_type, scene) = match settings {
+        Some(row) => (
+            row.get::<Option<String>>(0)?,
+            row.get::<Option<i64>>(1)? == Some(1),
+        ),
+        // Without a configured type the decision engine resolves no daily release and
+        // reads the ordinary coordinates; this diagnostic does the same.
+        None => (None, false),
     };
-    let wanted: Option<&[i64]> = match numbering {
-        Numbering::Episodes { episodes, .. } => Some(episodes.as_slice()),
-        _ => None,
+    let (season, wanted) = match numbering {
+        Numbering::Episodes { season, episodes } => (*season, Some(episodes.as_slice())),
+        Numbering::Season { season } => (*season, None),
+        Numbering::Daily { date } => {
+            if !matches!(series_type.as_deref(), Some(kind) if kind != "standard") {
+                return Ok(Vec::new());
+            }
+            return episodes_by_id(
+                conn,
+                series_id,
+                daily_candidates(conn, series_id, date).await?,
+            )
+            .await;
+        }
+        Numbering::Absolute { episode } => {
+            let hits = absolute_candidates(conn, series_id, scene, *episode).await?;
+            return if hits.unverified_scene {
+                Ok(Vec::new())
+            } else {
+                episodes_by_id(conn, series_id, hits.ids).await
+            };
+        }
+    };
+    // A scene-numbered series is matched only through its scene coordinates.
+    let (season_column, number_column) = if scene {
+        ("scene_season_number", "scene_episode_number")
+    } else {
+        ("season", "number")
     };
     let mut rows = conn
         .query(
-            "SELECT id,season,number FROM episodes WHERE series_id=? AND season=? ORDER BY number LIMIT 1001",
+            &format!(
+                "SELECT id,season,number,{number_column},unverified_scene_numbering FROM episodes
+                 WHERE series_id=? AND {season_column}=? ORDER BY number LIMIT 1001"
+            ),
             params![series_id, season],
         )
         .await?;
     let mut result = Vec::new();
+    let mut unverified = false;
     let mut scanned = 0i64;
     while let Some(row) = rows.next().await? {
         scanned += 1;
         if scanned > EPISODE_LIMIT {
             return Err(scan_limit());
         }
-        let number: i64 = row.get(2)?;
-        if wanted.is_none_or(|numbers| numbers.contains(&number)) {
+        let number: Option<i64> = if scene {
+            row.get(3)?
+        } else {
+            Some(row.get(2)?)
+        };
+        if number.is_some_and(|n| wanted.is_none_or(|numbers| numbers.contains(&n))) {
+            unverified |= scene && row.get::<Option<i64>>(4)? == Some(1);
             result.push(MatchedEpisode {
                 id: row.get(0)?,
                 season: row.get(1)?,
-                number,
+                number: row.get(2)?,
             });
         }
+    }
+    // An unverified override authorizes no grab decision, so it resolves nothing here.
+    if unverified {
+        return Ok(Vec::new());
+    }
+    Ok(result)
+}
+/// Rows of one series for resolved episode IDs, in ID order. `json_each` keeps the
+/// statement static; the bound is the same per-series episode cap as the scan above.
+async fn episodes_by_id(
+    conn: &Connection,
+    series_id: i64,
+    ids: Vec<i64>,
+) -> Result<Vec<MatchedEpisode>> {
+    let body = serde_json::to_string(&ids).map_err(|_| scan_limit())?;
+    let mut rows = conn
+        .query(
+            "SELECT e.id,e.season,e.number FROM episodes e JOIN json_each(?1) j ON e.id=j.value
+             WHERE e.series_id=?2 ORDER BY e.id LIMIT 1001",
+            params![body, series_id],
+        )
+        .await?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().await? {
+        if result.len() as i64 >= EPISODE_LIMIT {
+            return Err(scan_limit());
+        }
+        result.push(MatchedEpisode {
+            id: row.get(0)?,
+            season: row.get(1)?,
+            number: row.get(2)?,
+        });
     }
     Ok(result)
 }
@@ -379,12 +472,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tv_parse_daily_and_absolute_numbering_never_resolve_episodes() {
+    async fn tv_parse_daily_absolute_and_scene_coordinates_follow_the_decision_resolvers() {
         let (_s, ctx) = ctx().await;
         let c = ctx.db.connect().await.unwrap();
         c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'Harbor','/tv/harbor');INSERT INTO seasons(series_id,number) VALUES(1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,23,'Twenty Three');").await.unwrap();
-        for title in ["Harbor.2026.09.24.720p.HDTV", "Harbor - 023 1080p WEB-DL"] {
-            let result = parse_tv(
+        let resolve = async |title: &str| {
+            parse_tv(
                 State(ctx.clone()),
                 Ok(Q(ParseQuery {
                     title: title.into(),
@@ -392,13 +485,58 @@ mod tests {
             )
             .await
             .unwrap()
-            .0;
+            .0
+        };
+        // No configured type, air date or absolute number: nothing can resolve.
+        for title in ["Harbor.2026.09.24.720p.HDTV", "Harbor - 023 1080p WEB-DL"] {
+            let result = resolve(title).await;
             assert!(result.parsed.is_some(), "{title}");
             assert!(result.series.is_some(), "{title}");
-            assert!(
-                result.episodes.is_empty(),
-                "{title}: daily/absolute numbering is out of scope for this diagnostic endpoint"
-            );
+            assert!(result.episodes.is_empty(), "{title}");
+        }
+        c.execute_batch("INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering) VALUES('tv',1,'daily',0);UPDATE episodes SET air_date='2026-09-24' WHERE id=1;").await.unwrap();
+        let daily = resolve("Harbor.2026.09.24.720p.HDTV").await;
+        assert_eq!(daily.episodes.len(), 1);
+        assert_eq!(daily.episodes[0].id, 1);
+        // A standard series resolves no daily release, exactly like a grab decision.
+        c.execute("UPDATE library_settings SET series_type='standard'", ())
+            .await
+            .unwrap();
+        assert!(
+            resolve("Harbor.2026.09.24.720p.HDTV")
+                .await
+                .episodes
+                .is_empty()
+        );
+        c.execute_batch(
+            "UPDATE library_settings SET series_type='anime',use_scene_numbering=1;
+             UPDATE episodes SET absolute_episode_number=23,scene_absolute_episode_number=99,
+                scene_season_number=6,scene_episode_number=7,unverified_scene_numbering=0;",
+        )
+        .await
+        .unwrap();
+        for title in [
+            "Harbor - 099 1080p WEB-DL",
+            "Harbor - 023 1080p WEB-DL",
+            "Harbor.S06E07.1080p.WEB-DL",
+        ] {
+            let result = resolve(title).await;
+            assert_eq!(result.episodes.len(), 1, "{title}");
+            assert_eq!(result.episodes[0].id, 1, "{title}");
+        }
+        // Scene coordinates replace the ordinary ones instead of extending them.
+        assert!(
+            resolve("Harbor.S01E23.1080p.WEB-DL")
+                .await
+                .episodes
+                .is_empty()
+        );
+        // An unverified override resolves nothing, here or in a grab decision.
+        c.execute("UPDATE episodes SET unverified_scene_numbering=1", ())
+            .await
+            .unwrap();
+        for title in ["Harbor - 099 1080p WEB-DL", "Harbor.S06E07.1080p.WEB-DL"] {
+            assert!(resolve(title).await.episodes.is_empty(), "{title}");
         }
     }
 

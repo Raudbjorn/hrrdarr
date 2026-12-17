@@ -23,14 +23,14 @@ fn rejected(reason: &str) -> DownloadedDecision {
     }
 }
 
-pub(super) struct AbsoluteMatches {
-    pub(super) ids: Vec<i64>,
-    pub(super) unverified_scene: bool,
+pub(crate) struct AbsoluteMatches {
+    pub(crate) ids: Vec<i64>,
+    pub(crate) unverified_scene: bool,
 }
 
 // This retains the existing native scene-policy switch; upstream sceneSource/origin mapping
 // is a separate unfinished contract. Local rescans deliberately do not call this resolver.
-pub(super) async fn absolute_candidates(
+pub(crate) async fn absolute_candidates(
     c: &Connection,
     series_id: i64,
     scene: bool,
@@ -378,7 +378,7 @@ async fn match_daily(
 
 // Shared by release selection and downloaded-target validation. Resolve identity before
 // accumulating monitoring/runtime/file facts, so excluded specials cannot affect policy.
-pub(super) async fn daily_candidates(
+pub(crate) async fn daily_candidates(
     c: &Connection,
     series_id: i64,
     date: &str,

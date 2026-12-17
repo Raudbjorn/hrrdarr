@@ -311,8 +311,10 @@ async fn decision_context(c: &Connection, id: Uuid) -> Result<SearchContext> {
 }
 fn matches_target(requested: &MediaTarget, actual: &Option<crate::search::ReleaseTarget>) -> bool {
     match (requested, actual) {
+        // A pack covering the requested episode is one offer for it; the interactive
+        // release preview already admits the same membership (`src/search/mod.rs`).
         (MediaTarget::Episode(id), Some(crate::search::ReleaseTarget::Tv { episode_ids, .. })) => {
-            episode_ids.as_slice() == [*id]
+            episode_ids.contains(id)
         }
         (MediaTarget::Movie(id), Some(crate::search::ReleaseTarget::Movies { movie_id })) => {
             id == movie_id
@@ -1512,13 +1514,12 @@ async fn select(
     let sealed = client.seal_release(&rss::payload_context(candidate_id, command.source), &bytes);
     bytes.fill(0);
     let sealed = sealed.map_err(|e| Error(StatusCode::CONFLICT, e.code))?;
-    let (series, movie, episode) = match decision.target.ok_or_else(bad)? {
+    let (series, movie, episodes) = match decision.target.ok_or_else(bad)? {
         crate::search::ReleaseTarget::Tv {
             series_id,
             episode_ids,
-        } if episode_ids.len() == 1 => (Some(series_id), None, Some(episode_ids[0])),
-        crate::search::ReleaseTarget::Movies { movie_id } => (None, Some(movie_id), None),
-        _ => return Err(Error(StatusCode::CONFLICT, "unsupported_target")),
+        } => (Some(series_id), None, episode_ids),
+        crate::search::ReleaseTarget::Movies { movie_id } => (None, Some(movie_id), Vec::new()),
     };
     let timestamp = now()?;
     expire_payloads(c).await?;
@@ -1529,7 +1530,7 @@ async fn select(
         params![candidate_id.to_string(), stable_digest],
     )
     .await?;
-    if let Some(episode) = episode {
+    for episode in episodes {
         c.execute(
             "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",
             params![candidate_id.to_string(), series, episode],

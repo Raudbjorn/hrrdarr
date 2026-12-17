@@ -1017,11 +1017,14 @@ async fn settle_local(
     )
     .await?;
     grab::apply(&current.public, &mut decision);
-    if !singleton(&decision.target) || matches!(decision.disposition, Disposition::Reject) {
-        let reasons = if singleton(&decision.target) {
-            decision.reasons
-        } else {
+    // A search candidate may own every episode its pack covers; an RSS capture stays one episode.
+    let unsupported = !singleton(&decision.target)
+        && matches!(current.public.origin, super::search::CandidateOrigin::Rss);
+    if unsupported || matches!(decision.disposition, Disposition::Reject) {
+        let reasons = if unsupported {
             vec!["unsupported_target".into()]
+        } else {
+            decision.reasons
         };
         c.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='target_changed',updated_at=? WHERE candidate_id=? AND state IN ('selected','prepared')",params![timestamp,expected.id.to_string()]).await?;
         c.execute("UPDATE rss_candidates SET status='rejected',private_payload=NULL,decision_reasons_json=?,not_before=NULL,updated_at=? WHERE id=? AND status IN ('pending','prepared')",params![serde_json::to_string(&reasons).map_err(|_|bad())?,timestamp,expected.id.to_string()]).await?;
@@ -1044,11 +1047,11 @@ async fn settle_local(
 
 fn selected_target(target: &ReleaseTarget) -> Result<crate::db::MediaTarget> {
     match target {
-        ReleaseTarget::Tv { episode_ids, .. } if episode_ids.len() == 1 => {
-            Ok(crate::db::MediaTarget::Episode(episode_ids[0]))
-        }
+        // A pack is submitted once; its first member anchors client selection.
+        ReleaseTarget::Tv { episode_ids, .. } => Ok(crate::db::MediaTarget::Episode(
+            *episode_ids.first().ok_or_else(bad)?,
+        )),
         ReleaseTarget::Movies { movie_id } => Ok(crate::db::MediaTarget::Movie(*movie_id)),
-        _ => Err(bad()),
     }
 }
 fn selection_intent(source: RssTarget) -> Result<crate::providers::ClientSelection> {
@@ -1113,11 +1116,13 @@ fn automatic_selection(p: &RssCandidate) -> bool {
 // Match both target-ownership triggers in 0054. Coverage must belong to this exact
 // prior receipt. Neither a terminal scan status nor a matching path releases a target.
 async fn target_owned(c: &Connection, id: Uuid, target: &ReleaseTarget) -> Result<bool> {
-    let (source, key) = match target {
-        ReleaseTarget::Movies { movie_id } => ("rss_candidates c WHERE c.movie_id=?", *movie_id),
+    let (source, key): (String, libsql::Value) = match target {
+        ReleaseTarget::Movies { movie_id } => {
+            ("rss_candidates c WHERE c.movie_id=?".into(), (*movie_id).into())
+        }
         ReleaseTarget::Tv { episode_ids, .. } => (
-            "rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE e.episode_id=?",
-            *episode_ids.first().ok_or_else(bad)?,
+            "rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE e.episode_id IN (SELECT value FROM json_each(?))".into(),
+            serde_json::to_string(episode_ids).map_err(|_| bad())?.into(),
         ),
     };
     let sql = format!(
@@ -1617,7 +1622,7 @@ async fn process_candidate(
     };
     p = candidate(&c, p.id).await?.public;
     let target = decision.target.ok_or_else(bad)?;
-    let (media_target, series, movie, episode) = match &target {
+    let (media_target, series, movie, episodes) = match &target {
         ReleaseTarget::Tv {
             series_id,
             episode_ids,
@@ -1625,13 +1630,13 @@ async fn process_candidate(
             crate::db::MediaTarget::Episode(episode_ids[0]),
             Some(*series_id),
             None,
-            Some(episode_ids[0]),
+            episode_ids.clone(),
         ),
         ReleaseTarget::Movies { movie_id } => (
             crate::db::MediaTarget::Movie(*movie_id),
             None,
             Some(*movie_id),
-            None,
+            Vec::new(),
         ),
     };
     let source = match &release.facts.torrent {
@@ -1741,9 +1746,9 @@ async fn process_candidate(
         if p.status=="pending" {
             if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
             if matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
-            tx.execute("DELETE FROM rss_candidate_episodes WHERE candidate_id=?",[p.id.to_string()]).await?;
+            tx.execute("DELETE FROM rss_candidate_episodes WHERE candidate_id=? AND episode_id NOT IN (SELECT value FROM json_each(?))",params![p.id.to_string(),serde_json::to_string(&episodes).map_err(|_|bad())?]).await?;
             tx.execute("UPDATE rss_candidates SET series_id=?,movie_id=?,updated_at=? WHERE id=?",params![series,movie,now()?,p.id.to_string()]).await?;
-            if let Some(episode)=episode{tx.execute("INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",params![p.id.to_string(),series,episode]).await?;}
+            for episode in &episodes{tx.execute("INSERT OR IGNORE INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",params![p.id.to_string(),series,episode]).await?;}
             } else {
                 tx.execute("UPDATE rss_client_attempts SET state='prepared',identity_json=?,updated_at=? WHERE candidate_id=? AND ordinal=(SELECT active_attempt FROM rss_candidates WHERE id=?) AND state='selected'",params![identity.clone(),timestamp,p.id.to_string(),p.id.to_string()]).await?;
             }
