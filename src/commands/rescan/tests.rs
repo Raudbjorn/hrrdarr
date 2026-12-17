@@ -531,6 +531,76 @@ async fn missing_subfolder_with_root_present_is_a_real_deletion_for_movies() {
     assert_eq!(remaining, 0);
 }
 
+// Movies-domain counterpart of the series-path revalidation: the bounded walk observed one
+// folder, so a movie that moved meanwhile (or a record a replacement rewrote under the same id)
+// must never be cleared from that stale observation.
+#[tokio::test]
+async fn movie_stale_cleanup_refuses_a_target_or_record_changed_during_the_walk() {
+    async fn count(c: &Connection, sql: &str) -> i64 {
+        c.query(sql, ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap()
+    }
+    let scratch = Scratch::new();
+    let path = scratch.dir("movies/Movie (2020)");
+    let db = scratch.database().await;
+    let c = connection(&db).await.unwrap();
+    let seed = format!(
+        "INSERT INTO movie_metadata(id,title,year) VALUES(1,'Gone',2020);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{path}');
+         INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'{path}/old.mkv');
+         INSERT INTO file_metadata(media_type,movie_file_id,size,date_added) VALUES('movies',1,10,'2026-01-01T00:00:00Z');"
+    );
+    let file = format!(
+        "INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'{path}/old.mkv');
+         INSERT INTO file_metadata(media_type,movie_file_id,size,date_added) VALUES('movies',1,10,'2026-01-01T00:00:00Z');"
+    );
+    c.execute_batch(&seed).await.unwrap();
+    // Genuine removal still clears the record and its metadata.
+    assert_eq!(
+        reconcile_movie(&c, 1, &path, Vec::new()).await.unwrap(),
+        (0, 1)
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM movie_files").await, 0);
+    assert_eq!(count(&c, "SELECT count(*) FROM file_metadata").await, 0);
+    // The movie moved during the walk: nothing the old walk observed may delete its file.
+    c.execute_batch(&file).await.unwrap();
+    c.execute(
+        "UPDATE movies SET path=? WHERE id=1",
+        [scratch.dir("movies/Moved (2020)")],
+    )
+    .await
+    .unwrap();
+    let error = reconcile_movie(&c, 1, &path, Vec::new()).await.unwrap_err();
+    assert_eq!(error.1, "target_changed");
+    assert_eq!(count(&c, "SELECT count(*) FROM movie_files").await, 1);
+    assert_eq!(count(&c, "SELECT count(*) FROM file_metadata").await, 1);
+    // A movie replacement keeps the file id and rewrites its path; the stale observation is not
+    // authority to clear the new record.
+    c.execute("UPDATE movies SET path=? WHERE id=1", [path.clone()])
+        .await
+        .unwrap();
+    c.execute(
+        "UPDATE movie_files SET path=? WHERE id=1",
+        [format!("{path}/new.mkv")],
+    )
+    .await
+    .unwrap();
+    assert!(
+        !delete_movie_file(&c, 1, &path, 1, &format!("{path}/old.mkv"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM movie_files").await, 1);
+    assert_eq!(count(&c, "SELECT count(*) FROM file_metadata").await, 1);
+}
+
 #[tokio::test]
 async fn whole_library_fan_out_rejects_the_whole_batch_over_capacity() {
     let scratch = Scratch::new();

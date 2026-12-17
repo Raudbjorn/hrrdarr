@@ -808,11 +808,13 @@ async fn clear_episode_file(c: &Connection, file_id: i64) -> Result<bool> {
         .await?;
     Ok(true)
 }
-async fn current_series_path(c: &Connection, series_id: i64, expected: &str) -> Result<()> {
+/// The bounded walk observed one folder; a library item that moved since must not be written
+/// against, in either domain.
+async fn current_target_path(c: &Connection, table: &str, id: i64, expected: &str) -> Result<()> {
     let matches = c
         .query(
-            "SELECT 1 FROM series WHERE id=? AND path=?",
-            params![series_id, expected],
+            &format!("SELECT 1 FROM {table} WHERE id=? AND path=?"),
+            params![id, expected],
         )
         .await?
         .next()
@@ -834,7 +836,7 @@ async fn delete_stale_episode_file(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let result = async {
-        current_series_path(&tx, series_id, expected).await?;
+        current_target_path(&tx, "series", series_id, expected).await?;
         if tx
             .query(
                 "SELECT 1 FROM episode_files WHERE id=? AND series_id=? AND path=?",
@@ -861,7 +863,13 @@ async fn delete_stale_episode_file(
         }
     }
 }
-async fn delete_movie_file(c: &Connection, file_id: i64) -> Result<bool> {
+async fn delete_movie_file(
+    c: &Connection,
+    movie_id: i64,
+    expected: &str,
+    file_id: i64,
+    path: &str,
+) -> Result<bool> {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -870,13 +878,18 @@ async fn delete_movie_file(c: &Connection, file_id: i64) -> Result<bool> {
             .await?;
         tx.execute("DELETE FROM movie_files WHERE id=?", [file_id])
             .await?;
-        Ok(())
+        Ok(true)
     }
     .await;
     match outcome {
-        Ok(()) => {
+        Ok(value) => {
             tx.commit().await?;
-            Ok(true)
+            Ok(value)
+        }
+        // A moved owner is a target change, not an FK-protected association.
+        Err(error) if error.1 == "target_changed" => {
+            tx.rollback().await?;
+            Err(error)
         }
         Err(_) => {
             let _ = tx.rollback().await;
@@ -1013,7 +1026,7 @@ async fn reconcile_episode_candidate(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let result: Result<(bool,Vec<i64>)> = async {
-        current_series_path(&tx,series_id,expected_path).await?;
+        current_target_path(&tx,"series",series_id,expected_path).await?;
         let Some(numbering)=&parsed.numbering else {return Ok((false,vec![]))};
         let Some((season,ids))=local_episode_ids(&tx,series_id,numbering).await? else {return Ok((false,vec![]))};
         if ids.iter().any(|id|claimed.contains(id)) {return Ok((false,vec![]))}
@@ -1064,7 +1077,7 @@ async fn reconcile_series(
     expected_path: &str,
     mut files: Vec<WalkFile>,
 ) -> Result<(i64, i64)> {
-    current_series_path(c, series_id, expected_path).await?;
+    current_target_path(c, "series", series_id, expected_path).await?;
     let present: HashSet<String> = files.iter().map(|f| f.absolute.clone()).collect();
     let mut stale = vec![];
     let mut rows = c
@@ -1114,6 +1127,7 @@ async fn reconcile_series(
 async fn reconcile_movie(
     c: &Connection,
     movie_id: i64,
+    expected_path: &str,
     mut files: Vec<WalkFile>,
 ) -> Result<(i64, i64)> {
     let present: HashSet<String> = files.iter().map(|f| f.absolute.clone()).collect();
@@ -1132,7 +1146,7 @@ async fn reconcile_movie(
         let path: String = r.get(1)?;
         if present.contains(&path) {
             have_file = true;
-        } else if delete_movie_file(c, id).await? {
+        } else if delete_movie_file(c, movie_id, expected_path, id, &path).await? {
             removed = 1;
         } else {
             have_file = true; // FK-protected; the existing association remains authoritative
@@ -1217,7 +1231,7 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
     };
     let result = match (command.series_id, command.movie_id) {
         (Some(sid), None) => reconcile_series(&c, sid, &expected_path, files).await,
-        (None, Some(mid)) => reconcile_movie(&c, mid, files).await,
+        (None, Some(mid)) => reconcile_movie(&c, mid, &expected_path, files).await,
         _ => return Settlement::Failed("storage_error"),
     };
     match result {
