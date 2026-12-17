@@ -583,3 +583,61 @@ async fn unfiltered_history_exposes_native_grabs_and_failures() {
         assert_eq!(beyond["records"], json!([]));
     }
 }
+
+#[tokio::test]
+async fn receipt_ownership_is_a_semijoin_with_multiple_claims() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let _flow = FLOW_LOCK.lock().await;
+    let app = usenet_app("v3-cardinality", UsenetFixture::Sab).await;
+    let (base, _server) =
+        serve(axum::Router::new().nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)))
+            .await;
+    let (code, command) = enqueue(&app.base, target(&app.indexer, &app.sab, "movies")).await;
+    assert_eq!(code, 202, "{command}");
+    let command_id = command["id"].as_str().unwrap();
+    let c = app.db.connect().await.unwrap();
+    let candidate = "00000000-0000-4000-8000-0000000000aa";
+    c.execute(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,
+           client_id,client_revision,fingerprint,title,private_payload,movie_id,status,
+           decision_reasons_json,not_before,created_at,updated_at)
+         SELECT ?1,id,media_type,indexer_id,indexer_revision,client_id,client_revision,
+           printf('%064x',99),'Multi.Hash.2001.1080p.WEB-DL',zeroblob(29),1,'pending',
+           '[]',unixepoch()+86400,unixepoch(),unixepoch()
+         FROM rss_commands WHERE id=?2",
+        libsql::params![candidate, command_id],
+    )
+    .await
+    .unwrap();
+    // A prepared candidate may carry several hashes; claim two of them, then observe.
+    c.execute_batch(&format!(
+        "UPDATE rss_candidates SET status='prepared',not_before=NULL,
+           submission_identity_json=json_object('version',1,
+             'target',json_object('media_type','movie','id',movie_id),
+             'hashes',json_array(printf('%040x',1),printf('%064x',2)),
+             'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
+         WHERE id='{candidate}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
+           SELECT client_id,printf('%040x',1),id FROM rss_candidates WHERE id='{candidate}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
+           SELECT client_id,printf('%064x',2),id FROM rss_candidates WHERE id='{candidate}';
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{candidate}';
+         UPDATE rss_candidates SET status='observed',observed_hash=printf('%040x',1)
+           WHERE id='{candidate}';"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM rss_hash_claims WHERE candidate_id='00000000-0000-4000-8000-0000000000aa'").await,
+        2
+    );
+    let (code, feed) = request(&base, "GET", "/radarr/api/v3/history", Value::Null).await;
+    assert_eq!(code, 200, "{feed}");
+    // Ownership is a semijoin: two claims for one candidate yield one receipt.
+    assert_eq!(
+        feed["totalRecords"], 1,
+        "two claims must not duplicate: {feed}"
+    );
+    assert_eq!(feed["records"][0]["eventType"], "grabbed");
+    assert_eq!(feed["records"][0]["downloadId"], format!("{:040x}", 1));
+}

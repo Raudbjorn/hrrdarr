@@ -467,11 +467,9 @@ const RECEIPT_ROWS: &str = "
         strftime('%Y-%m-%d %H:%M:%S',r.updated_at,'unixepoch') AS grabbed_at,
         strftime('%Y-%m-%d %H:%M:%S',f.failed_at,'unixepoch') AS failed_at
  FROM rss_candidates r
- JOIN rss_hash_claims cl INDEXED BY rss_hash_claims_candidate
-   ON cl.candidate_id=r.id AND cl.client_id=r.client_id
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
  LEFT JOIN download_failures f ON f.candidate_id=r.id
- WHERE r.status='observed'";
+ WHERE r.status='observed' AND EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id)";
 // Bound compact identities before combining origins; fetching paths/metadata before LIMIT
 // made SQLite materialize and sort the entire historical payload in the measured union plan.
 pub(crate) fn page_sql(predicate: &str, receipts: bool) -> String {
