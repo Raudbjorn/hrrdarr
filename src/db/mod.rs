@@ -546,6 +546,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "pack_membership",
         include_str!("../../migrations/0141_pack_membership.sql"),
     ),
+    (
+        "tv_search_group_sources",
+        include_str!("../../migrations/0142_tv_search_group_sources.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

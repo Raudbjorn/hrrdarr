@@ -35,6 +35,7 @@ pub(crate) struct Group {
     pub failed: u32,
     pub cancelled: u32,
     commands: Vec<Member>,
+    skipped_sources: Vec<Skipped>,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[ts(rename = "TvSearchGroupMember")]
@@ -45,9 +46,48 @@ pub(crate) struct Member {
     error_code: Option<String>,
 }
 
+/// A configured automatic-search indexer a group could not use, and why.
+#[derive(Deserialize, Serialize, ts_rs::TS)]
+#[ts(rename = "TvSearchGroupSkippedSource")]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Skipped {
+    indexer_id: Uuid,
+    reason: String,
+}
+
+/// Closed vocabulary of reasons an indexer was not used by a group.
+const SKIP_REASONS: [&str; 7] = [
+    "provider_changed",
+    "indexer_backoff",
+    "tag_mismatch",
+    "download_client_unavailable",
+    "provider_unavailable",
+    "protocol_mismatch",
+    "unsupported_target",
+];
+/// Reasons that clear without a configuration change. An admission that lost only these
+/// is an outage to retry, never a series that nothing can search.
+fn transient(reason: &str) -> bool {
+    matches!(
+        reason,
+        "indexer_backoff" | "download_client_unavailable" | "provider_unavailable"
+    )
+}
+fn skipped(json: &str) -> Result<Vec<Skipped>> {
+    let skipped: Vec<Skipped> = serde_json::from_str(json).map_err(|_| bad())?;
+    if skipped.len() > MAX_SOURCES as usize
+        || skipped
+            .iter()
+            .any(|s| !SKIP_REASONS.contains(&s.reason.as_str()))
+    {
+        return Err(bad());
+    }
+    Ok(skipped)
+}
+
 pub(crate) async fn summaries(c: &Connection, id: Option<Uuid>) -> Result<Vec<Group>> {
     let mut rows=c.query("SELECT g.id,g.series_id,g.season,g.indexer_id,g.indexer_revision,g.created_at,
-        count(*),sum(m.status='succeeded'),sum(m.status='failed'),sum(m.status='cancelled'),sum(m.status='running'),g.request_id
+        count(*),sum(m.status='succeeded'),sum(m.status='failed'),sum(m.status='cancelled'),sum(m.status='running'),g.request_id,g.skipped_json
         FROM tv_search_groups g JOIN tv_search_members m ON g.id=m.group_id
         WHERE ?1 IS NULL OR g.id=?1 GROUP BY g.id ORDER BY g.created_at DESC,g.id LIMIT ?2",
         params![id.map(|v|v.to_string()),MAX_GROUPS+1]).await?;
@@ -89,6 +129,7 @@ pub(crate) async fn summaries(c: &Connection, id: Option<Uuid>) -> Result<Vec<Gr
             failed,
             cancelled,
             commands: vec![],
+            skipped_sources: skipped(&r.get::<String>(12)?)?,
         });
     }
     if result.len() > MAX_GROUPS as usize {
@@ -117,28 +158,50 @@ pub(crate) async fn read_group(c: &Connection, id: Uuid) -> Result<Group> {
     Ok(group)
 }
 
-// Select a single compatible source for the whole series. Client eligibility
-// depends on the series tags and protocol, never on an individual episode number.
+// Select the first compatible source for the whole series and record every configured
+// indexer that could not serve it. Client eligibility depends on the series tags and
+// protocol, never on an individual episode number.
 async fn source(
     c: &Connection,
     client: &RefreshClient,
     series: i64,
     episode: i64,
     now: i64,
-) -> Result<rss::RssTarget> {
+) -> Result<(rss::RssTarget, Vec<Skipped>)> {
     let sources = list_sources(c, MediaDomain::Tv, MAX_SOURCES + 1).await?;
     if sources.len() > MAX_SOURCES as usize {
         return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_source_limit"));
     }
+    let mut skipped = Vec::new();
     for source in sources {
+        let indexer = source.indexer_id;
+        let skip = |reason: &str| Skipped {
+            indexer_id: indexer,
+            reason: reason.to_owned(),
+        };
         if !rss::valid_target(c, source, SearchMode::Automatic.operation()).await? {
+            skipped.push(skip("provider_changed"));
             continue;
         }
-        if c.query("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type='tv'
-            AND config_revision=?3 AND disabled_until>?4)
-            AND (NOT EXISTS(SELECT 1 FROM provider_scope_tags WHERE provider_id=?1 AND media_type='tv')
+        if c.query(
+            "SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type='tv'
+            AND config_revision=?2 AND disabled_until>?3",
+            params![indexer.to_string(), source.indexer_revision, now],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+        {
+            skipped.push(skip("indexer_backoff"));
+            continue;
+        }
+        if c.query("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM provider_scope_tags WHERE provider_id=?1 AND media_type='tv')
             OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
-                WHERE pt.provider_id=?1 AND pt.media_type='tv' AND st.series_id=?2))",params![source.indexer_id.to_string(),series,source.indexer_revision,now]).await?.next().await?.is_none(){continue}
+                WHERE pt.provider_id=?1 AND pt.media_type='tv' AND st.series_id=?2)",params![indexer.to_string(),series]).await?.next().await?.is_none() {
+            skipped.push(skip("tag_mismatch"));
+            continue;
+        }
         match client
             .selection_plan(
                 c,
@@ -152,9 +215,9 @@ async fn source(
         {
             Ok(plan) if !plan.is_empty() => {
                 preflight(c, client, source, SearchMode::Automatic).await?;
-                return Ok(source);
+                return Ok((source, skipped));
             }
-            Ok(_) => continue,
+            Ok(_) => skipped.push(skip("download_client_unavailable")),
             Err(e)
                 if matches!(
                     e.code,
@@ -165,10 +228,18 @@ async fn source(
                         | "unsupported_target"
                 ) =>
             {
-                continue;
+                skipped.push(skip(e.code));
             }
             Err(e) => return Err(Error(StatusCode::SERVICE_UNAVAILABLE, e.code)),
         }
+    }
+    // Every configured indexer was refused. A reason that clears on its own makes this an
+    // outage to retry; permanent reasons cannot serve this series at all.
+    if skipped.iter().any(|s| transient(&s.reason)) {
+        return Err(Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "search_source_outage",
+        ));
     }
     Err(Error(StatusCode::CONFLICT, "search_source_unavailable"))
 }
@@ -210,7 +281,7 @@ pub(crate) async fn admit(
         return Ok(group);
     }
     let first=c.query("SELECT id FROM episodes WHERE series_id=?1 AND (?2 IS NULL OR season=?2) ORDER BY id LIMIT 1",params![series,season]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_target_not_found"))?.get::<i64>(0)?;
-    let source = source(c, client, series, first, timestamp).await?;
+    let (source, skipped) = source(c, client, series, first, timestamp).await?;
     let mut active = std::collections::BTreeSet::new();
     let mut rows=c.query("SELECT requested_episode_id FROM search_commands WHERE media_type='tv' AND status IN ('queued','running','retry_wait') LIMIT ?",[MAX_COMMANDS+1]).await?;
     while let Some(r) = rows.next().await? {
@@ -264,7 +335,7 @@ pub(crate) async fn admit(
         ));
     }
     let id = Uuid::new_v4();
-    c.execute("INSERT INTO tv_search_groups(id,series_id,season,request_id,indexer_id,indexer_revision,created_at) VALUES(?,?,?,?,?,?,?)",params![id.to_string(),series,season,request.map(|v|v.to_string()),source.indexer_id.to_string(),source.indexer_revision,timestamp]).await?;
+    c.execute("INSERT INTO tv_search_groups(id,series_id,season,request_id,indexer_id,indexer_revision,created_at,skipped_json) VALUES(?,?,?,?,?,?,?,?)",params![id.to_string(),series,season,request.map(|v|v.to_string()),source.indexer_id.to_string(),source.indexer_revision,timestamp,serde_json::to_string(&skipped).map_err(|_| bad())?]).await?;
     for (episode, label) in targets {
         let command = Uuid::new_v4();
         let target = MediaTarget::Episode(episode);

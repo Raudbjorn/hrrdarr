@@ -1966,6 +1966,79 @@ async fn tv_search_groups_keep_membership_replay_and_cancellation_scoped() {
 }
 
 #[tokio::test]
+async fn tv_search_groups_report_skipped_indexers_and_refuse_a_total_outage() {
+    const GROUPS: &str = "/api/v1/tv/search/groups";
+    let app = app().await;
+    seed(&app).await;
+    let c = app.db.connect().await.unwrap();
+    c.execute(
+        "UPDATE episodes SET air_date_utc='2099-01-01T00:00:00Z' WHERE id=17",
+        (),
+    )
+    .await
+    .unwrap();
+    let (preferred, _) = providers(&app).await;
+    let (status, fallback) = request(
+        &app.base,
+        "POST",
+        "/api/v1/providers",
+        Some(json!({"name":"second","enabled":true,"priority":2,"settings":{"implementation":"torznab","endpoint":app.remote,"tv":{"categories":[5030],"anime_categories":[]},"movies":{"categories":[2030]}}})),
+    )
+    .await;
+    assert_eq!(status, 201, "{fallback}");
+    // One failed observation at the current revision keeps an indexer out of service.
+    let backoff = |indexer: &Value| {
+        format!(
+            "INSERT INTO indexer_status(provider_id,media_type,config_revision,failure_count,initial_failure_at,last_failure_at,disabled_until) VALUES('{}','tv',{},1,unixepoch()-60,unixepoch(),unixepoch()+3600)",
+            indexer["id"].as_str().unwrap(),
+            indexer["revision"].as_i64().unwrap()
+        )
+    };
+    c.execute(&backoff(&preferred), ()).await.unwrap();
+    let input = json!({"request_id":uuid::Uuid::new_v4(),"series_id":1,"season":1});
+    let (status, group) = request(&app.base, "POST", GROUPS, Some(input)).await;
+    assert_eq!(status, 202, "{group}");
+    assert_eq!(group["indexer_id"], fallback["id"]);
+    let skipped = json!([{"indexer_id": preferred["id"], "reason": "indexer_backoff"}]);
+    assert_eq!(group["skipped_sources"], skipped);
+    // The degraded admission outlives the request that produced it.
+    let path = format!("{GROUPS}/{}", group["id"].as_str().unwrap());
+    assert_eq!(get(&app.base, &path).await["skipped_sources"], skipped);
+    assert_eq!(
+        get(&app.base, &format!("{GROUPS}?series_id=1")).await[0]["skipped_sources"],
+        skipped
+    );
+    // With the fallback down too this is an outage to retry, not a permanent refusal.
+    c.execute(&backoff(&fallback), ()).await.unwrap();
+    let (status, outage) = request(
+        &app.base,
+        "POST",
+        GROUPS,
+        Some(json!({"request_id":uuid::Uuid::new_v4(),"series_id":1,"season":1})),
+    )
+    .await;
+    assert_eq!(status, 503, "{outage}");
+    assert_eq!(outage["error"]["code"], "search_source_outage");
+    // A reason that cannot clear on its own keeps the original refusal.
+    c.execute("DELETE FROM indexer_status", ()).await.unwrap();
+    c.execute_batch(
+        "INSERT INTO tags(id,media_type,label) VALUES(900,'tv','group-skip');
+         INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) SELECT id,'tv',900 FROM providers WHERE implementation='torznab';",
+    )
+    .await
+    .unwrap();
+    let (status, unavailable) = request(
+        &app.base,
+        "POST",
+        GROUPS,
+        Some(json!({"request_id":uuid::Uuid::new_v4(),"series_id":1,"season":1})),
+    )
+    .await;
+    assert_eq!(status, 409, "{unavailable}");
+    assert_eq!(unavailable["error"]["code"], "search_source_unavailable");
+}
+
+#[tokio::test]
 async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
     use hrrdarr::{api::MediaDomain, v3};
     let app = app().await;
