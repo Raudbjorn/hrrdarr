@@ -143,7 +143,12 @@ fn target(
     Ok(())
 }
 
-pub(super) async fn by_download(app: &Application, page: Page, download: String) -> Result {
+pub(super) async fn by_download(
+    app: &Application,
+    page: Page,
+    download: String,
+    event_types: Option<&[i64]>,
+) -> Result {
     if download.is_empty()
         || download.len() > 256
         || !download
@@ -155,16 +160,23 @@ pub(super) async fn by_download(app: &Application, page: Page, download: String)
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let mut events = vec![];
-    snapshots(&tx, app, &download, &mut events).await?;
+    snapshots(&tx, app, &download, &mut events, event_types).await?;
     let mut rows = tx
         .query(OBSERVATIONS, params![app.media(), download, MAX_ROWS + 1])
         .await?;
+    let mut scanned = 0usize;
     while let Some(row) = rows.next().await? {
+        scanned += 1;
+        if scanned > MAX_ROWS as usize {
+            return Err(unavailable());
+        }
         let r = receipt(row, app)?;
         let mut record =
             json!({"eventType":"grabbed","sourceTitle":r.title,"downloadId":r.hash,"data":{}});
         target(&mut record, r.series, r.episode, r.movie)?;
-        if let Some(failed) = r.failed {
+        if let Some(failed) = r.failed
+            && et_allows(event_types, 4)
+        {
             let mut failure = record.clone();
             failure["eventType"] = json!("downloadFailed");
             events.push((
@@ -173,7 +185,9 @@ pub(super) async fn by_download(app: &Application, page: Page, download: String)
                 failure,
             ));
         }
-        events.push((date(r.at)?, r.key, record));
+        if et_allows(event_types, 1) {
+            events.push((date(r.at)?, r.key, record));
+        }
         if events.len() > MAX_ROWS as usize {
             return Err(unavailable());
         }
@@ -199,6 +213,7 @@ async fn snapshots(
     app: &Application,
     download: &str,
     events: &mut Events,
+    event_types: Option<&[i64]>,
 ) -> Result<()> {
     use crate::snapshots::Application as Source;
     let (source, media) = if app.is_tv() {
@@ -206,9 +221,20 @@ async fn snapshots(
     } else {
         (Source::Radarr, "movie")
     };
-    let mut rows=c.query("SELECT h.fingerprint,h.source_id,h.event_type,h.source_title,h.occurred_at,e.series_id,h.episode_id,h.movie_id
+    let type_filter = match event_types {
+        Some(types) => format!(
+            " AND h.source_event_type IN ({})",
+            types
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        None => String::new(),
+    };
+    let mut rows=c.query(&format!("SELECT h.fingerprint,h.source_id,h.event_type,h.source_title,h.occurred_at,e.series_id,h.episode_id,h.movie_id
       FROM snapshot_history_events h LEFT JOIN episodes e ON e.id=h.episode_id
-      WHERE h.media_type=? AND h.download_id=? LIMIT ?",params![media,download,MAX_ROWS+1]).await?;
+      WHERE h.media_type=? AND h.download_id=?{type_filter} LIMIT ?"),params![media,download,MAX_ROWS+1]).await?;
     while let Some(row) = rows.next().await? {
         if events.len() >= MAX_ROWS as usize {
             return Err(unavailable());

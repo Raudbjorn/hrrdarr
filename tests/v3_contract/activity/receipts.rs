@@ -581,6 +581,74 @@ async fn unfiltered_history_exposes_native_grabs_and_failures() {
         )
         .await;
         assert_eq!(beyond["records"], json!([]));
+        // eventType filters by the shared Sonarr/Radarr integer enum: 1 grabbed,
+        // 4 downloadFailed. Repeated keys and comma-separated lists both bind.
+        for (query, count, kind) in [
+            ("eventType=1", 1, "grabbed"),
+            ("eventType=4", 1, "downloadFailed"),
+            ("eventType=1&eventType=4", 2, ""),
+            ("eventType=1,4", 2, ""),
+            ("eventType=3", 0, ""),
+        ] {
+            let (code, v) = request(
+                &base,
+                "GET",
+                &format!("/{mount}/api/v3/history?{query}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(code, 200, "{query}: {v}");
+            assert_eq!(v["totalRecords"], count, "{query}: {v}");
+            if !kind.is_empty() {
+                assert_eq!(v["records"][0]["eventType"], kind, "{query}: {v}");
+            }
+        }
+        for bad_query in ["eventType=abc", "eventType=-1", "eventType="] {
+            let (code, _) = request(
+                &base,
+                "GET",
+                &format!("/{mount}/api/v3/history?{bad_query}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(code, 400, "{bad_query}");
+        }
+        // The scalar since endpoint takes a single eventType and rejects arrays.
+        let (code, since_grab) = request(
+            &base,
+            "GET",
+            &format!("/{mount}/api/v3/history/since?date=2000-01-01T00:00:00Z&eventType=1"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{since_grab}");
+        assert_eq!(since_grab.as_array().unwrap().len(), 1);
+        assert_eq!(since_grab[0]["eventType"], "grabbed");
+        let (code, _) = request(
+            &base,
+            "GET",
+            &format!(
+                "/{mount}/api/v3/history/since?date=2000-01-01T00:00:00Z&eventType=1&eventType=4"
+            ),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 400);
+        // downloadId combines with eventType on the receipt feed.
+        for (et, count, kind) in [(1, 1, "grabbed"), (4, 1, "downloadFailed"), (3, 0, "")] {
+            let (code, v) = request(
+                &base,
+                "GET",
+                &format!("/{mount}/api/v3/history?downloadId={hash}&eventType={et}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(code, 200, "{v}");
+            assert_eq!(v["totalRecords"], count, "et={et}: {v}");
+            if !kind.is_empty() {
+                assert_eq!(v["records"][0]["eventType"], kind);
+            }
+        }
     }
 }
 

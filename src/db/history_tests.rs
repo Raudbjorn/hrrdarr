@@ -200,7 +200,7 @@ async fn mixed_history_page_uses_covering_candidate_indices() -> Result<(), Erro
             .query(
                 &format!(
                     "EXPLAIN QUERY PLAN {}",
-                    crate::history::page_sql(predicate, false)
+                    crate::history::page_sql(predicate, false, None)
                 ),
                 params![100, 100, 100, 0],
             )
@@ -241,7 +241,10 @@ async fn receipt_history_page_seeks_claim_ownership_by_candidate() -> Result<(),
     // then the merged page LIMIT and OFFSET.
     let mut rows = conn
         .query(
-            &format!("EXPLAIN QUERY PLAN {}", crate::history::page_sql("", true)),
+            &format!(
+                "EXPLAIN QUERY PLAN {}",
+                crate::history::page_sql("", true, None)
+            ),
             params![100, 100, 100, 100, 100, 100, 100, 0],
         )
         .await?;

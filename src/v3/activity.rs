@@ -299,10 +299,47 @@ fn label(e: Event, tv: bool) -> &'static str {
         Event::FileRenamed => "movieFileRenamed",
     }
 }
+// Sonarr binds `eventType` as an int array (repeated query keys); the scalar
+// since/series/movie endpoints take a single value. Values may also arrive
+// comma-separated. Extract them before Args collapses duplicate keys.
+fn take_event_types(query: Filters) -> Result<(Filters, Option<Vec<i64>>, usize)> {
+    let pairs = query.map_err(|_| bad())?.0;
+    let mut rest = Vec::new();
+    let mut types: Vec<i64> = Vec::new();
+    let mut raw_count = 0;
+    for (k, v) in pairs {
+        if k == "eventType" {
+            for part in v.split(',') {
+                raw_count += 1;
+                let t: i64 = part.trim().parse().map_err(|_| bad())?;
+                if !(0..=i64::from(i32::MAX)).contains(&t) {
+                    return Err(bad());
+                }
+                types.push(t);
+            }
+        } else {
+            rest.push((k, v));
+        }
+    }
+    if types.len() > 64 {
+        return Err(bad());
+    }
+    types.sort_unstable();
+    types.dedup();
+    let event_types = if types.is_empty() { None } else { Some(types) };
+    Ok((Ok(Query(rest)), event_types, raw_count))
+}
+fn et_allows(event_types: Option<&[i64]>, origin_type: i64) -> bool {
+    event_types.is_none_or(|types| types.contains(&origin_type))
+}
 async fn events(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
+    let (query, event_types, raw_event_type_count) = take_event_types(query)?;
     let mut args = Args::new(query)?;
     args.flags(&app)?;
     let action = path.as_str().rsplit('/').next().ok_or_else(bad)?;
+    if action != "history" && raw_event_type_count > 1 {
+        return Err(bad());
+    }
     let page = Page::new(&mut args, action != "history", "date")?;
     if page.asc || page.sort != "date" {
         return Err(bad());
@@ -311,7 +348,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         && let Some(download) = args.take("downloadId")
     {
         args.finish()?;
-        return receipts::by_download(&app, page, download).await;
+        return receipts::by_download(&app, page, download, event_types.as_deref()).await;
     }
     let mut q = HistoryQuery {
         media_type: Some(app.domain),
@@ -342,7 +379,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         _ => return Err(bad()),
     }
     args.finish()?;
-    let data = history::read_page_with_receipts(app.db.clone(), q)
+    let data = history::read_page_with_receipts(app.db.clone(), q, event_types)
         .await
         .map_err(Failure)?;
     let mut items = vec![];
