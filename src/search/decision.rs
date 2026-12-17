@@ -1242,6 +1242,59 @@ fn blocklist_query(column: &str) -> String {
     )
 }
 
+// A search receipt's candidate fingerprint is namespaced by its request UUID; only the separate
+// identity digest names the same release in a later request. A failed release stays excluded
+// through that digest alone, never through the request-scoped fingerprint.
+#[tokio::test]
+async fn failed_search_release_stays_excluded_across_request_ids() {
+    let db = libsql::Builder::new_local(":memory:")
+        .build()
+        .await
+        .unwrap();
+    let c = db.connect().unwrap();
+    c.execute_batch(
+        "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
+         CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
+         CREATE TABLE search_release_identities(candidate_id,digest);
+         CREATE TABLE download_failures(candidate_id,blocklisted);",
+    )
+    .await
+    .unwrap();
+    let stable = crate::commands::rss::digest(b"release-guid");
+    let namespaced = crate::commands::rss::digest(b"user_search/2f0c/The.Final.Cut.2004");
+    let other = crate::commands::rss::digest(b"other-guid");
+    c.execute_batch(&format!(
+        "INSERT INTO rss_candidates VALUES('c',NULL,1,'movies','indexer','{namespaced}','The.Final.Cut.2004.1080p.WEB-DL');
+         INSERT INTO search_release_identities VALUES('c','{stable}');
+         INSERT INTO download_failures VALUES('c',0);"
+    ))
+    .await
+    .unwrap();
+    let sql = blocklist_query("movie_id");
+    let title = "The.Final.Cut.2004.1080p.WEB-DL";
+    let mut rows = c
+        .query(
+            &sql,
+            params![1, title, "movies", "indexer", stable.as_str()],
+        )
+        .await
+        .unwrap();
+    assert!(
+        rows.next().await.unwrap().is_some(),
+        "a failed release must stay excluded under a new search request id"
+    );
+    for (movie, digest) in [(1, other.as_str()), (2, stable.as_str())] {
+        let mut rows = c
+            .query(&sql, params![movie, title, "movies", "indexer", digest])
+            .await
+            .unwrap();
+        assert!(
+            rows.next().await.unwrap().is_none(),
+            "movie {movie} digest {digest} must not inherit the exclusion"
+        );
+    }
+}
+
 #[tokio::test]
 async fn failed_releases_seek_the_library_target_in_both_domains() {
     let dir = std::env::temp_dir().join(format!("hrrdarr-release-plan-{}", uuid::Uuid::new_v4()));
