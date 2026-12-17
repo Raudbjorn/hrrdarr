@@ -1878,6 +1878,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "rss_claim_candidate_index" => "DROP INDEX rss_hash_claims_candidate;",
+            "retired_tag_ids" => "DROP TRIGGER retire_tag_id;
+                DROP TABLE retired_tag_ids;",
             // Restore the exact pre-opt-in schema, including triggers owned by existing tables.
             "scene_refresh" => "DROP TRIGGER scene_refresh_removed;
                 DROP TRIGGER scene_refresh_preference;

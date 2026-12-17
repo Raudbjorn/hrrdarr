@@ -229,6 +229,43 @@ async fn mixed_history_page_uses_covering_candidate_indices() -> Result<(), Erro
 }
 
 #[tokio::test]
+async fn receipt_history_page_seeks_claim_ownership_by_candidate() -> Result<(), Error> {
+    let files = Sandbox(std::env::temp_dir().join(format!(
+        "hrrdarr-history-receipt-plan-{}",
+        uuid::Uuid::new_v4()
+    )));
+    std::fs::create_dir(&files.0)?;
+    let db = Database::open_local(files.0.join("db")).await?;
+    let conn = db.connect().await?;
+    // Six candidate-key LIMITs (native, deletion, recycle, source, grab, failure),
+    // then the merged page LIMIT and OFFSET.
+    let mut rows = conn
+        .query(
+            &format!("EXPLAIN QUERY PLAN {}", crate::history::page_sql("", true)),
+            params![100, 100, 100, 100, 100, 100, 100, 0],
+        )
+        .await?;
+    let mut details = String::new();
+    while let Some(row) = rows.next().await? {
+        details.push_str(&row.get::<String>(3)?);
+        details.push('\n');
+    }
+    // The ownership join must seek the candidate-first covering claim index, not
+    // scan a client's claims per receipt; the receipt branches stay compact co-routines.
+    assert!(
+        details.contains(
+            "USING COVERING INDEX rss_hash_claims_candidate (candidate_id=? AND client_id=?)"
+        ),
+        "{details}"
+    );
+    assert!(
+        details.contains("CO-ROUTINE grab_keys") && details.contains("CO-ROUTINE failure_keys"),
+        "{details}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn source_history_predecessor_backfill_rollback_and_reopen() -> Result<(), Error> {
     let _guard = crate::snapshots::IMPORT_TEST_LOCK.lock().await;
     let files = Sandbox(
