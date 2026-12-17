@@ -167,6 +167,24 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(item[if tv { "episodeId" } else { "movieId" }], 1);
     assert!(item.get(foreign).is_none());
     assert_eq!(read(history).await[0], *item);
+    // eventType selects snapshot events by their domain-specific source integer
+    // (Sonarr episodeFileRenamed=6, Radarr movieFileRenamed=8); other types empty.
+    let renamed = if tv { 6 } else { 8 };
+    assert_eq!(
+        read(&format!("history?eventType={renamed}")).await["records"][0],
+        *item
+    );
+    assert_eq!(
+        read("history?eventType=6&eventType=8").await["totalRecords"],
+        1
+    );
+    for absent in [1, 3, 4, 5] {
+        assert_eq!(
+            read(&format!("history?eventType={absent}")).await["totalRecords"],
+            0,
+            "eventType={absent}"
+        );
+    }
     // Imported history can be selected by download ID but grants no authority
     // over an active client, even with a coincident external identifier.
     assert_eq!(read("history?downloadId=shared").await["records"][0], *item);

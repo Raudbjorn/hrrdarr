@@ -219,7 +219,11 @@ async fn snapshots(
     let type_filter = match event_types {
         Some(types) => format!(
             " AND h.source_event_type IN ({})",
-            types.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+            types
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
         ),
         None => String::new(),
     };
