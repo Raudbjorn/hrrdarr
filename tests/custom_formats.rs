@@ -536,6 +536,158 @@ async fn schema_presets_are_valid_scoped_copies_with_independent_patterns() {
 }
 
 #[tokio::test]
+async fn format_clone_and_native_json_roundtrip_stay_domain_scoped() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-format-clone-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = hrrdarr::custom_formats::router(db.clone())
+        .merge(hrrdarr::quality_profiles::router(db.clone()));
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }));
+    let spec = |name: &str, condition: Value| json!({"name":name,"negate":false,"required":false,"condition":condition});
+    for (media, tv) in [("tv", true), ("movies", false)] {
+        let other = if tv { "movies" } else { "tv" };
+        let prefix = format!("/api/v1/{media}/custom-formats");
+        let other_prefix = format!("/api/v1/{other}/custom-formats");
+        // Every kind this domain supports, at its own domain-specific value bounds.
+        let mut specifications = vec![
+            spec(
+                "Title",
+                json!({"kind":"release_title","pattern":"(?<=WEB[.-])HEVC"}),
+            ),
+            spec("Group", json!({"kind":"release_group","pattern":"-GRP"})),
+            spec(
+                "Language",
+                json!({"kind":"language","value":if tv {1} else {-1},"except_language":tv}),
+            ),
+            spec("Size", json!({"kind":"size","min_gib":0.25,"max_gib":20.5})),
+            spec(
+                "Source",
+                json!({"kind":"source","value":if tv {7} else {9}}),
+            ),
+            spec(
+                "Resolution",
+                json!({"kind":"resolution","value":if tv {1080} else {2160}}),
+            ),
+            spec(
+                "Flag",
+                json!({"kind":"indexer_flag","value":if tv {256} else {2048}}),
+            ),
+        ];
+        if tv {
+            specifications.push(spec("Pack", json!({"kind":"release_type","value":3})));
+        } else {
+            specifications.extend([
+                spec("Edition", json!({"kind":"edition","pattern":"extended"})),
+                spec("Modifier", json!({"kind":"quality_modifier","value":5})),
+                spec("Year", json!({"kind":"year","min":1980,"max":2030})),
+            ]);
+        }
+        let source =
+            json!({"name":"Source","include_when_renaming":true,"specifications":specifications});
+        let (code, created) = request(&base, "POST", &prefix, source.clone()).await;
+        assert_eq!(code, 201, "{created}");
+        let id = created["id"].as_i64().unwrap();
+        // The read representation is the export; identity and domain are chosen outside the document.
+        let (code, exported) = request(&base, "GET", &format!("{prefix}/{id}"), Value::Null).await;
+        assert_eq!(code, 200);
+        assert_eq!(exported["media_type"], media);
+        let mut document = exported.clone();
+        let object = document.as_object_mut().unwrap();
+        object.remove("id");
+        object.remove("media_type");
+        assert_eq!(document, source);
+        // Importing the export under a new name clones an independent definition with a new identity.
+        let mut clone = document.clone();
+        clone["name"] = json!("Clone");
+        let (code, cloned) = request(&base, "POST", &prefix, clone).await;
+        assert_eq!(code, 201, "{cloned}");
+        let clone_id = cloned["id"].as_i64().unwrap();
+        assert_ne!(clone_id, id);
+        assert_eq!(cloned["media_type"], media);
+        assert_eq!(cloned["include_when_renaming"], true);
+        assert_eq!(cloned["specifications"], document["specifications"]);
+        // The export is not a second copy of the source, and native JSON stays strict.
+        assert_eq!(
+            request(&base, "POST", &prefix, document.clone()).await.0,
+            409
+        );
+        let mut unknown = document.clone();
+        unknown["specifications"][0]["condition"]["unknown"] = json!(true);
+        assert_eq!(request(&base, "POST", &prefix, unknown).await.0, 400);
+        // Domain-only kinds and values do not cross media types.
+        let mut cross = document.clone();
+        cross["name"] = json!("Cross");
+        assert_eq!(request(&base, "POST", &other_prefix, cross).await.0, 400);
+        assert_eq!(
+            request(&base, "GET", &other_prefix, Value::Null).await.1,
+            json!([])
+        );
+        assert_eq!(
+            request(&base, "GET", &format!("{other_prefix}/{id}"), Value::Null)
+                .await
+                .0,
+            404
+        );
+        // A clone carries no inherited score: it reads as zero beside the scored source.
+        let profile = json!({"name":"Clone policy","items":[{"kind":"quality","quality_id":3,"allowed":true}],"policy":{"upgrade_allowed":true,"cutoff":{"kind":"quality","quality_id":3},"min_format_score":0,"cutoff_format_score":100,"min_upgrade_format_score":10,"language_id":if tv {Value::Null} else {json!(-1)},"format_items":[{"format_id":id,"score":10}]}});
+        let (code, profile) = request(
+            &base,
+            "POST",
+            &format!("/api/v1/{media}/quality-profiles"),
+            profile,
+        )
+        .await;
+        assert_eq!(code, 201, "{profile}");
+        let profile_path = format!("/api/v1/{media}/quality-profiles/{}", profile["id"]);
+        assert_eq!(
+            profile["policy"]["format_items"],
+            json!([{"format_id":id,"score":10},{"format_id":clone_id,"score":0}])
+        );
+        // Editing and deleting the source leaves the clone's stored conditions untouched.
+        let mut edited = source.clone();
+        edited["specifications"][0]["condition"]["pattern"] = json!("changed");
+        assert_eq!(
+            request(&base, "PUT", &format!("{prefix}/{id}"), edited)
+                .await
+                .0,
+            200
+        );
+        assert_eq!(
+            request(&base, "DELETE", &format!("{prefix}/{id}"), Value::Null)
+                .await
+                .0,
+            204
+        );
+        let (code, remaining) =
+            request(&base, "GET", &format!("{prefix}/{clone_id}"), Value::Null).await;
+        assert_eq!(code, 200);
+        assert_eq!(remaining["specifications"], document["specifications"]);
+        assert_eq!(
+            request(&base, "GET", &profile_path, Value::Null).await.1["policy"]["format_items"],
+            json!([{"format_id":clone_id,"score":0}])
+        );
+        // Leave the domain empty: the next iteration asserts the other domain starts empty.
+        assert_eq!(
+            request(
+                &base,
+                "DELETE",
+                &format!("{prefix}/{clone_id}"),
+                Value::Null
+            )
+            .await
+            .0,
+            204
+        );
+    }
+}
+
+#[tokio::test]
 async fn final_format_delete_resets_only_its_domain_atomically_and_survives_reopen() {
     for media in ["tv", "movies"] {
         for bulk in [false, true] {
