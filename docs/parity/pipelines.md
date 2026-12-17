@@ -78,6 +78,52 @@ A scenario is Verified only when automated tests exercise it for both domains.
 | scn.003 | RSS, automatic/manual search, rejection reasons, delay/cutoff/CF upgrades and failed-download retries | Both | N/A | 3 | Partial | `src/commands/rss.rs`; `src/commands/search.rs`; `tests/rss_commands.rs::rss_grabs_both_domains_and_replay_does_not_duplicate_submissions`; `tests/search_commands.rs::custom_format_ranking_and_changed_offer_policy_reach_real_client_boundary`; `tests/release_decisions.rs::selected_full_delay_uses_domain_revision_and_highest_allowed_quality`; `tests/search_commands.rs::retained_selections_and_observed_hashes_leave_search_and_grab_capacity`; `tests/search_commands.rs::concurrent_grabs_share_the_last_dispatch_slot_and_leave_the_loser_selectable`; `tests/downloaded_scan_tracked.rs::complete_tracked_scans_allow_one_rss_upgrade_per_domain_but_keep_hash_claims` | integration,mock-http | failed-download retry with blocklisting not implemented; no single test spans the scenario |
 | scn.004 | One shared client handling concurrent TV/movie downloads: no cross-imports, path mapping, category isolation | Both | N/A | 2, 4 | Partial | `src/commands/processing.rs`; `src/remote_paths.rs`; `tests/download_processing.rs::real_add_rss_owned_completed_downloads_import_both_domains_once`; `tests/commands_api.rs::durable_refresh_preserves_domains_retries_cancellation_schedules_and_restart`; `tests/remote_paths.rs::mappings_crud_provider_preview_and_safe_manual_boundary`; `tests/download_processing.rs::preparation_retries_a_rolled_back_link_once_without_resubmitting`; `tests/download_processing.rs::preparation_blocks_after_three_storage_failures_without_creating_intent`; `tests/download_processing.rs::preparation_blocks_stale_policy_provider_and_mapping_before_link` | integration,mock-http | Full contract unconfirmed. mock qBittorrent only; no live client |
 | scn.005 | Copy/move/hardlink, cross-device, rename, extras, recycle/delete, upgrades and disk/DB interruption | Both | N/A | 4 | Partial | `tests/import_api.rs::initial_import_http_both_domains_modes_and_preservation`; `src/import/tests.rs::restart_recovers_publication_commit_and_cleanup_without_losing_sources`; `tests/upgrade_recycle.rs::scan_upgrades_recycle_each_original_once_in_both_domains_and_expire_by_cleanup`; `src/recycle_bin/tests.rs::blocked_journals_cannot_starve_later_recovery_in_either_domain`, `cancelled_follow_up_wait_still_backs_off_and_settles_the_next_row`; `tests/rename_commands.rs`; `tests/downloaded_scan_commands.rs` | unit,integration | Directory creation time, inode generation where available and content witnesses address [prior disk failures](https://github.com/Raudbjorn/hrrdarr/actions/runs/49112201628/job/151074448258). Path-derived inode pools lacking atomic no-replace rename are unsupported; extra-file tracking not claimed. |
-| scn.006 | Collections and list sync: defaults, monitoring, search-on-add, exclusions, cleanup, duplicate prevention | Both | N/A | 5 | Partial | `src/collections.rs`; `src/import_lists/sync.rs`; `tests/import_lists_api.rs::movie_list_applies_availability_monitoring_and_exclusions_by_domain`; `tests/import_lists_search.rs::list_searches_execute_for_both_domains_and_keep_background_policy_after_restart`; `tests/collections_api.rs::collection_discovery_preserves_removed_and_local_edit_intents`; `tests/collections_api.rs::monitoring_and_refresh_additions_admit_and_execute_background_searches`; `tests/collections_api.rs::intents_survive_restart_unavailability_pressure_and_interrupted_admission` | integration,mock-http | list deletion revokes cleanup. See [cleanup policy](import-lists.md#authenticated-cleanup), [authenticated fixtures](../tests/import_lists_support/cleanup.rs), [installed cleanup review](../frontend/tests/import-list-cleanup-browser.mjs) and [generation journal](../src/import_lists/cleanup/generation.rs). Physical removal is blocked, chunked search-on-add ([#67](https://github.com/Raudbjorn/hrrdarr/issues/67)); Trakt private lists refresh rotated tokens and resume per domain against an owned fake ([#71](https://github.com/Raudbjorn/hrrdarr/issues/71)) |
+| scn.006 | Collections and list sync: defaults, monitoring, search-on-add, exclusions, cleanup, duplicate prevention | Both | N/A | 5 | Partial | `src/collections.rs`; `src/import_lists/sync.rs`; `tests/import_lists_api.rs::movie_list_applies_availability_monitoring_and_exclusions_by_domain`; `tests/import_lists_search.rs::list_searches_execute_for_both_domains_and_keep_background_policy_after_restart`; `tests/collections_api.rs::collection_discovery_preserves_removed_and_local_edit_intents`; `tests/collections_api.rs::monitoring_and_refresh_additions_admit_and_execute_background_searches`; `tests/collections_api.rs::intents_survive_restart_unavailability_pressure_and_interrupted_admission` | integration,mock-http | list deletion revokes cleanup. See [cleanup policy](import-lists.md#authenticated-cleanup), [authenticated fixtures](../../tests/import_lists_support/cleanup.rs), [installed cleanup review](../../frontend/tests/import-list-cleanup-browser.mjs) and [generation journal](../../src/import_lists/cleanup/generation.rs). Physical removal is blocked, chunked search-on-add ([#67](https://github.com/Raudbjorn/hrrdarr/issues/67)); Trakt private lists refresh rotated tokens and resume per domain against an owned fake ([#71](https://github.com/Raudbjorn/hrrdarr/issues/71)) |
 | scn.007 | TV air dates and movie cinema/digital/physical calendar, Wanted filters, bulk actions, polled Activity | Both | N/A | 5 | Partial | `src/calendar.rs`; `src/wanted.rs`; `frontend/src/lib/ActivityPanel.svelte`; `frontend/tests/scn007-browser.mjs`; `tests/library_ui_fixture.rs::library_ui_fixture`; `tests/calendar_api.rs::movie_release_types_are_separate_all_day_entries`; `tests/wanted_api.rs::missing_and_cutoff_lists_classify_both_domains_without_writes`; `docs/activity-ui.md` | browser,ignored,integration | whole-scenario proof is an opt-in browser run (ignored fixture plus Playwright, undeclared until [#79](https://github.com/Raudbjorn/hrrdarr/issues/79)) and is not in the default suites; V5/saved Wanted filters absent |
 | scn.008 | Backup/restore to an isolated instance, secret redaction, safe external paths, full system/settings flows | Both | N/A | 5 | Partial | `src/backup/mod.rs`; `src/filesystem.rs`; `tests/backup_restore.rs::uploaded_backup_restores_into_an_isolated_binary_instance_on_restart`; `tests/runtime_logging.rs::runtime_provider_and_background_diagnostics_exclude_secret_values`; `tests/filesystem_api.rs::native_lookup_classification_and_both_media_inventories_use_only_scratch_paths`; `tests/backup_restore.rs::backup_folder_symlink_aliases_of_library_and_recycle_paths_are_refused`; `tests/backup_restore.rs::manifest_counts_import_list_credentials_and_refuses_a_failed_inventory` | integration | system/settings flows incomplete (no auth, logs, updates, restart, editable host settings) |
+
+[ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
+[pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
+[pr105]: https://github.com/Raudbjorn/hrrdarr/pull/105
+[i40]: https://github.com/Raudbjorn/hrrdarr/issues/40
+[i52]: https://github.com/Raudbjorn/hrrdarr/issues/52
+[i60]: https://github.com/Raudbjorn/hrrdarr/issues/60
+[i65]: https://github.com/Raudbjorn/hrrdarr/issues/65
+[i101]: https://github.com/Raudbjorn/hrrdarr/issues/101
+[i102]: https://github.com/Raudbjorn/hrrdarr/issues/102
+[i103]: https://github.com/Raudbjorn/hrrdarr/issues/103
+[i104]: https://github.com/Raudbjorn/hrrdarr/issues/104
+[i106]: https://github.com/Raudbjorn/hrrdarr/issues/106
+[i107]: https://github.com/Raudbjorn/hrrdarr/issues/107
+[i108]: https://github.com/Raudbjorn/hrrdarr/issues/108
+[i109]: https://github.com/Raudbjorn/hrrdarr/issues/109
+[i110]: https://github.com/Raudbjorn/hrrdarr/issues/110
+[i111]: https://github.com/Raudbjorn/hrrdarr/issues/111
+[i112]: https://github.com/Raudbjorn/hrrdarr/issues/112
+[i113]: https://github.com/Raudbjorn/hrrdarr/issues/113
+[i114]: https://github.com/Raudbjorn/hrrdarr/issues/114
+[i115]: https://github.com/Raudbjorn/hrrdarr/issues/115
+[i116]: https://github.com/Raudbjorn/hrrdarr/issues/116
+[i117]: https://github.com/Raudbjorn/hrrdarr/issues/117
+[i118]: https://github.com/Raudbjorn/hrrdarr/issues/118
+[i119]: https://github.com/Raudbjorn/hrrdarr/issues/119
+[i120]: https://github.com/Raudbjorn/hrrdarr/issues/120
+[i121]: https://github.com/Raudbjorn/hrrdarr/issues/121
+[i122]: https://github.com/Raudbjorn/hrrdarr/issues/122
+[i123]: https://github.com/Raudbjorn/hrrdarr/issues/123
+[i124]: https://github.com/Raudbjorn/hrrdarr/issues/124
+[i125]: https://github.com/Raudbjorn/hrrdarr/issues/125
+[i126]: https://github.com/Raudbjorn/hrrdarr/issues/126
+[i127]: https://github.com/Raudbjorn/hrrdarr/issues/127
+[i128]: https://github.com/Raudbjorn/hrrdarr/issues/128
+[i129]: https://github.com/Raudbjorn/hrrdarr/issues/129
+[i130]: https://github.com/Raudbjorn/hrrdarr/issues/130
+[i131]: https://github.com/Raudbjorn/hrrdarr/issues/131
+[i132]: https://github.com/Raudbjorn/hrrdarr/issues/132
+[i133]: https://github.com/Raudbjorn/hrrdarr/issues/133
+[i134]: https://github.com/Raudbjorn/hrrdarr/issues/134
+[i135]: https://github.com/Raudbjorn/hrrdarr/issues/135
+[i136]: https://github.com/Raudbjorn/hrrdarr/issues/136
+[i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
+[i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
+[i139]: https://github.com/Raudbjorn/hrrdarr/issues/139

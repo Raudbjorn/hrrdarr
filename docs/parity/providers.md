@@ -37,7 +37,7 @@ No download client has been validated against a live service.
 | dlc.008 | Hadouken download client | Both | S+R `src/NzbDrone.Core/Download/Clients/Hadouken/` | 6 | Partial | `src/providers/hadouken.rs`, `ProviderPanel.svelte` | `tests/hadouken_protocol.rs`, `tests/hadouken_automation.rs`, `tests/provider_snapshots.rs` | Scoped JSON-RPC submission, progress and reconciliation. Live daemon versions unverified. |
 | dlc.009 | NZBGet usenet client (JSON-RPC append by URL, queue/history, categories) | Both | S+R `src/NzbDrone.Core/Download/Clients/Nzbget/` | 6 | Partial | `src/providers/nzbget.rs`; `tests/nzbget_automation.rs::newznab_to_nzbget_grab_refresh_and_import_for_both_domains`; `tests/nzbget_protocol.rs`; `frontend/tests/nzbget-provider-browser.mjs`; `docs/nzbget-protocol.md` | integration,mock-http,browser | no live-service validation; URL add only (no NZB upload); no HistoryRedownload or snapshot import |
 | dlc.010 | NzbVortex usenet client | Both | S+R `src/NzbDrone.Core/Download/Clients/NzbVortex/` | 6 | Partial | `src/providers/nzbvortex.rs`, `ProviderPanel.svelte` | `tests/nzbvortex_protocol.rs`, `tests/nzbvortex_automation.rs`, `tests/provider_snapshots.rs` | Group-scoped NZB upload, priority, restart and cancellation. Live API variants and cancellation unverified. Group output roots unavailable. |
-| dlc.011 | Pneumatic (Kodi .strm) usenet client | Both | S+R `src/NzbDrone.Core/Download/Clients/Pneumatic/` | 6 | Partial | `src/providers/blackhole/pneumatic.rs`, `ProviderPanel.svelte`, migration 0117 | `tests/blackhole_automation.rs`, `tests/blackhole_protocol.rs`, `tests/provider_snapshots.rs` | [Receipt-backed NZB and STRM pairs](provider-config.md#pneumatic-tv-and-movies), no removal. Read-only verification of both files after an interrupted receipt rename. [Processing admission](../src/commands/processing.rs) skips completed handoffs on refresh and rejects manual import requests. The paired automation test repeats both paths after restart. Live Kodi and repair of incomplete pairs outstanding. |
+| dlc.011 | Pneumatic (Kodi .strm) usenet client | Both | S+R `src/NzbDrone.Core/Download/Clients/Pneumatic/` | 6 | Partial | `src/providers/blackhole/pneumatic.rs`, `ProviderPanel.svelte`, migration 0117 | `tests/blackhole_automation.rs`, `tests/blackhole_protocol.rs`, `tests/provider_snapshots.rs` | [Receipt-backed NZB and STRM pairs](provider-config.md#pneumatic-tv-and-movies), no removal. Read-only verification of both files after an interrupted receipt rename. [Processing admission](../../src/commands/processing.rs) skips completed handoffs on refresh and rejects manual import requests. The paired automation test repeats both paths after restart. Live Kodi and repair of incomplete pairs outstanding. |
 | dlc.012 | RQBit torrent client | Both | S+R `src/NzbDrone.Core/Download/Clients/RQBit/` | 6 | Partial | `src/providers/rqbit.rs`, `ProviderPanel.svelte` | `tests/rqbit_protocol.rs`, `tests/rqbit_automation.rs` | Version 8+, explicit POSIX root, category and hash ownership. Initial pause and priority overrides unavailable. Real service unverified. |
 | dlc.013 | rTorrent client over HTTP XML-RPC (label in custom1) | Both | S+R `src/NzbDrone.Core/Download/Clients/rTorrent/` | 6 | Partial | `src/providers/label_client/rtorrent.rs`; `tests/rtorrent_automation.rs::torznab_to_rtorrent_grab_refresh_and_import_for_both_domains`; `tests/rtorrent_protocol.rs::adds_magnet_and_torrent_per_domain_with_labels_priority_and_async_visibility`; `frontend/tests/rtorrent-provider-browser.mjs` | integration,mock-http,browser | no live-service validation; HTTP XML-RPC only (no direct SCGI); no seeding limits, per-label directory or health classifier |
 | dlc.014 | SABnzbd usenet client (addurl, queue/history, categories, API key) | Both | S+R `src/NzbDrone.Core/Download/Clients/Sabnzbd/` | 6 | Partial | `src/providers/sabnzbd.rs`; `tests/sabnzbd_automation.rs::newznab_to_sabnzbd_grab_refresh_and_import_for_both_domains`; `tests/sabnzbd_protocol.rs`; `frontend/tests/sabnzbd-provider-browser.mjs`; `docs/sabnzbd-protocol.md` | integration,mock-http,browser | no live-service validation; no files endpoint, imported categories, remote removal, user/password auth or snapshot import |
@@ -83,12 +83,12 @@ No notification provider has been validated against a live service.
 
 | ID | Item | Domain | Reference | Slice | Status | Evidence | Type | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| meta.001 | Plex metadata consumer (series metadata file for Plex matching) | TV | S `src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/` | 5 | Partial | [Explicit local export](../src/metadata_consumers/writer.rs) | [Loopback fixtures](../tests/metadata_consumers.rs) | Plex .plexmatch with optional local episode mappings. No automatic refresh, managed overwrite, rename tracking or live consumer verification. |
+| meta.001 | Plex metadata consumer (series metadata file for Plex matching) | TV | S `src/NzbDrone.Core/Extras/Metadata/Consumers/Plex/` | 5 | Partial | [Explicit local export](../../src/metadata_consumers/writer.rs) | [Loopback fixtures](../../tests/metadata_consumers.rs) | Plex .plexmatch with optional local episode mappings. No automatic refresh, managed overwrite, rename tracking or live consumer verification. |
 | meta.002 | Kometa metadata consumer | Movie | R `src/NzbDrone.Core/Extras/Metadata/Consumers/Kometa/` | 5 | Missing | none found; searched src/, migrations/, docs/ for nfo writers, roksbox, wdtv, kometa, metadata consumer | source | no metadata-file writer exists; rename only carries existing companion files (src/rename/fsops.rs); docs/slice-4-gate.md lists ExtraFiles api.038 Missing |
-| meta.003 | MediaBrowser (Emby) metadata consumer | Movie | R `src/NzbDrone.Core/Extras/Metadata/Consumers/MediaBrowser/` | 5 | Partial | [Explicit local export](../src/metadata_consumers/writer.rs) | [Loopback fixtures](../tests/metadata_consumers.rs) | MediaBrowser movie.xml with available catalog fields. No automatic refresh, managed overwrite, rename tracking or live consumer verification. |
-| meta.004 | Roksbox metadata and image files | Both | S+R `src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/` | 5 | Partial | [Native formats](../src/metadata_consumers/formats.rs) | [Loopback fixtures](../tests/metadata_consumers.rs) | Single-episode and movie XML sidecars. Artwork, automatic refresh, rename tracking, shared-file episode export and live consumer validation remain open. |
-| meta.005 | WDTV metadata and image files | Both | S+R `src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/` | 5 | Partial | [Native formats](../src/metadata_consumers/formats.rs) | [Loopback fixtures](../tests/metadata_consumers.rs) | Single-episode and movie XML sidecars. Artwork, automatic refresh, rename tracking, shared-file episode export and live consumer validation remain open. |
-| meta.006 | Kodi/XBMC NFO and artwork metadata files | Both | S+R `src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/` | 5 | Partial | [Native formats](../src/metadata_consumers/formats.rs) | [Loopback fixtures](../tests/metadata_consumers.rs) | Kodi series, episode and movie NFO. Artwork, automatic refresh, rename tracking, shared-file episode export and live consumer validation remain open. |
+| meta.003 | MediaBrowser (Emby) metadata consumer | Movie | R `src/NzbDrone.Core/Extras/Metadata/Consumers/MediaBrowser/` | 5 | Partial | [Explicit local export](../../src/metadata_consumers/writer.rs) | [Loopback fixtures](../../tests/metadata_consumers.rs) | MediaBrowser movie.xml with available catalog fields. No automatic refresh, managed overwrite, rename tracking or live consumer verification. |
+| meta.004 | Roksbox metadata and image files | Both | S+R `src/NzbDrone.Core/Extras/Metadata/Consumers/Roksbox/` | 5 | Partial | [Native formats](../../src/metadata_consumers/formats.rs) | [Loopback fixtures](../../tests/metadata_consumers.rs) | Single-episode and movie XML sidecars. Artwork, automatic refresh, rename tracking, shared-file episode export and live consumer validation remain open. |
+| meta.005 | WDTV metadata and image files | Both | S+R `src/NzbDrone.Core/Extras/Metadata/Consumers/Wdtv/` | 5 | Partial | [Native formats](../../src/metadata_consumers/formats.rs) | [Loopback fixtures](../../tests/metadata_consumers.rs) | Single-episode and movie XML sidecars. Artwork, automatic refresh, rename tracking, shared-file episode export and live consumer validation remain open. |
+| meta.006 | Kodi/XBMC NFO and artwork metadata files | Both | S+R `src/NzbDrone.Core/Extras/Metadata/Consumers/Xbmc/` | 5 | Partial | [Native formats](../../src/metadata_consumers/formats.rs) | [Loopback fixtures](../../tests/metadata_consumers.rs) | Kodi series, episode and movie NFO. Artwork, automatic refresh, rename tracking, shared-file episode export and live consumer validation remain open. |
 
 ## Import lists
 
@@ -110,3 +110,49 @@ No list provider has been validated against a live service.
 | lst.012 | StevenLu popular-movies list resolved through the metadata catalog | Movie | R `src/NzbDrone.Core/ImportLists/StevenLu/` | 5 | **Verified** | `src/import_lists/providers/stevenlu.rs`; `tests/import_lists_providers_a.rs::stevenlu_default_link_resolves_items_through_the_catalog`; `tests/import_lists_providers_a.rs::stevenlu_link_override_failure_classes_and_malformed_documents`; `docs/import-lists.md`; [CI 2bba378][ci-proof] | integration,mock-http | no live-service validation; IMDb ids resolved through a metadata catalog fixture |
 | lst.013 | TMDb lists: popular, top rated, upcoming, now playing, list, person, company, keyword | Movie | R `src/NzbDrone.Core/ImportLists/TMDb/` | 5 | Partial | `src/import_lists/providers/tmdb.rs`; `tests/import_lists_providers_a.rs::tmdb_list_types_use_their_endpoints_and_require_a_target_when_needed`; `tests/import_lists_providers_a.rs::tmdb_sync_adds_movies_and_records_years_from_release_dates`; `docs/import-lists.md`, `src/import_lists/providers/tmdb_scoped.rs`, `tests/import_lists_providers_a.rs::tmdb_account_lists_scope_enums_sorting_and_pagination_by_domain` | integration,mock-http | The account source checks domain-specific values, paging and creation through a loopback grant. Live verification remains open [#121][i121]. |
 | lst.014 | IMDb list import via the public CSV export of an ls list | Movie | R `src/NzbDrone.Core/ImportLists/RadarrList2/IMDb/` | 5 | **Verified** | `src/import_lists/providers/imdb.rs`; `tests/import_lists_providers_a.rs::imdb_export_csv_is_parsed_and_synced_with_quoting_bom_crlf_and_tv_rows_skipped`; `tests/import_lists_providers_a.rs::imdb_rejects_bad_list_ids_without_any_request_and_non_csv_documents`; `docs/import-lists.md`; [CI 2bba378][ci-proof] | integration,mock-http | no live-service validation; reads the public CSV export directly; docs warn IMDb may refuse it to non-browser clients (unobserved) |
+
+[ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
+[pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
+[pr105]: https://github.com/Raudbjorn/hrrdarr/pull/105
+[i40]: https://github.com/Raudbjorn/hrrdarr/issues/40
+[i52]: https://github.com/Raudbjorn/hrrdarr/issues/52
+[i60]: https://github.com/Raudbjorn/hrrdarr/issues/60
+[i65]: https://github.com/Raudbjorn/hrrdarr/issues/65
+[i101]: https://github.com/Raudbjorn/hrrdarr/issues/101
+[i102]: https://github.com/Raudbjorn/hrrdarr/issues/102
+[i103]: https://github.com/Raudbjorn/hrrdarr/issues/103
+[i104]: https://github.com/Raudbjorn/hrrdarr/issues/104
+[i106]: https://github.com/Raudbjorn/hrrdarr/issues/106
+[i107]: https://github.com/Raudbjorn/hrrdarr/issues/107
+[i108]: https://github.com/Raudbjorn/hrrdarr/issues/108
+[i109]: https://github.com/Raudbjorn/hrrdarr/issues/109
+[i110]: https://github.com/Raudbjorn/hrrdarr/issues/110
+[i111]: https://github.com/Raudbjorn/hrrdarr/issues/111
+[i112]: https://github.com/Raudbjorn/hrrdarr/issues/112
+[i113]: https://github.com/Raudbjorn/hrrdarr/issues/113
+[i114]: https://github.com/Raudbjorn/hrrdarr/issues/114
+[i115]: https://github.com/Raudbjorn/hrrdarr/issues/115
+[i116]: https://github.com/Raudbjorn/hrrdarr/issues/116
+[i117]: https://github.com/Raudbjorn/hrrdarr/issues/117
+[i118]: https://github.com/Raudbjorn/hrrdarr/issues/118
+[i119]: https://github.com/Raudbjorn/hrrdarr/issues/119
+[i120]: https://github.com/Raudbjorn/hrrdarr/issues/120
+[i121]: https://github.com/Raudbjorn/hrrdarr/issues/121
+[i122]: https://github.com/Raudbjorn/hrrdarr/issues/122
+[i123]: https://github.com/Raudbjorn/hrrdarr/issues/123
+[i124]: https://github.com/Raudbjorn/hrrdarr/issues/124
+[i125]: https://github.com/Raudbjorn/hrrdarr/issues/125
+[i126]: https://github.com/Raudbjorn/hrrdarr/issues/126
+[i127]: https://github.com/Raudbjorn/hrrdarr/issues/127
+[i128]: https://github.com/Raudbjorn/hrrdarr/issues/128
+[i129]: https://github.com/Raudbjorn/hrrdarr/issues/129
+[i130]: https://github.com/Raudbjorn/hrrdarr/issues/130
+[i131]: https://github.com/Raudbjorn/hrrdarr/issues/131
+[i132]: https://github.com/Raudbjorn/hrrdarr/issues/132
+[i133]: https://github.com/Raudbjorn/hrrdarr/issues/133
+[i134]: https://github.com/Raudbjorn/hrrdarr/issues/134
+[i135]: https://github.com/Raudbjorn/hrrdarr/issues/135
+[i136]: https://github.com/Raudbjorn/hrrdarr/issues/136
+[i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
+[i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
+[i139]: https://github.com/Raudbjorn/hrrdarr/issues/139

@@ -19,7 +19,7 @@ hrrdarr uses hash routes (`#/...`, see `docs/frontend-routes.md`); paths may dif
 | ui.009 | `/settings/customformats`: both-domain editor, presets, cloning, native/community JSON import/export, delete | Both | S+R `frontend/src/App/AppRoutes.tsx` | 5 | Partial | `frontend/src/lib/CustomFormatPanel.svelte`; `frontend/tests/custom-formats.test.mjs`::'community format roundtrips every supported implementation across explicit domains'; `frontend/tests/custom-formats-browser.mjs`; `docs/custom-formats.md` | unit,browser | Both domains have helper tests, but the browser checks native JSON and whole-format cloning only for movies. TV UI coverage is incomplete. |
 | ui.010 | Download client settings, combined with indexers in `/settings/providers` (not `/settings/downloadclients`) | Both | S+R `frontend/src/App/AppRoutes.tsx` | 1 | Partial | `frontend/src/lib/ProviderPanel.svelte`; `frontend/tests/provider-draft.test.mjs`::'explicit download choices require an enabled client in the requested scope'; `frontend/tests/client-selection-browser.mjs`; `frontend/tests/sabnzbd-provider-browser.mjs`; `tests/provider_draft_api.rs::draft_tests_preserve_state_bind_credentials_and_cover_all_providers` | unit,integration,browser | Explicit disabled or enabled save, independent of probe success. CDH controls live in Activity; no remote mapping editor here. |
 | ui.011 | `/settings/general`: host bind, allowed hosts, trusted networks and limits and application keys | Both | S+R `frontend/src/App/AppRoutes.tsx` | 1 | Partial | `frontend/src/lib/GeneralSettingsPanel.svelte`; `frontend/src/lib/general-settings.ts`; `frontend/tests/general-settings.test.mjs`::'default config shows defaults, no auth and filtering/forwarding disabled'; `docs/host-api.md` | unit,browser | `ApplicationKeys.svelte` handles installed API keys. `frontend/tests/installed-auth-browser.mjs` checks a single General heading, phone sign-out and keyboard navigation through confirmation and dismissal. Host edits, log level, branch and backups remain open. |
-| ui.012 | Import lists and exclusions at `/settings/lists` (upstream `/settings/importlists`) | Both | S+R `frontend/src/App/AppRoutes.tsx` | 5 | Partial | `frontend/tests/ux-recovery-browser.mjs` (selected tags during catalog failure and retry); `frontend/src/lib/ImportListsPanel.svelte`, [cleanup preview and consent](../frontend/src/lib/ListCleanup.svelte); `frontend/src/lib/import-list-draft.ts`; `frontend/tests/import-lists.test.mjs`::'monitor options and visible controls are domain scoped'; `frontend/tests/import-lists-browser.mjs`; `docs/import-lists.md`; `frontend/tests/import-lists.test.mjs`::'chunked search progress distinguishes pending, partial, admitted and blocked work' | unit,browser | Trakt authorization group browser-checked against the UI fixture's fake (`frontend/tests/import-lists-trakt-browser.mjs`, [#71](https://github.com/Raudbjorn/hrrdarr/issues/71)); some list kinds not built per docs/import-lists.md. Resume ([#70](https://github.com/Raudbjorn/hrrdarr/issues/70)) and search progress ([#67](https://github.com/Raudbjorn/hrrdarr/issues/67)) are unit-tested; not exercised by the browser test |
+| ui.012 | Import lists and exclusions at `/settings/lists` (upstream `/settings/importlists`) | Both | S+R `frontend/src/App/AppRoutes.tsx` | 5 | Partial | `frontend/tests/ux-recovery-browser.mjs` (selected tags during catalog failure and retry); `frontend/src/lib/ImportListsPanel.svelte`, [cleanup preview and consent](../../frontend/src/lib/ListCleanup.svelte); `frontend/src/lib/import-list-draft.ts`; `frontend/tests/import-lists.test.mjs`::'monitor options and visible controls are domain scoped'; `frontend/tests/import-lists-browser.mjs`; `docs/import-lists.md`; `frontend/tests/import-lists.test.mjs`::'chunked search progress distinguishes pending, partial, admitted and blocked work' | unit,browser | Trakt authorization group browser-checked against the UI fixture's fake (`frontend/tests/import-lists-trakt-browser.mjs`, [#71](https://github.com/Raudbjorn/hrrdarr/issues/71)); some list kinds not built per docs/import-lists.md. Resume ([#70](https://github.com/Raudbjorn/hrrdarr/issues/70)) and search progress ([#67](https://github.com/Raudbjorn/hrrdarr/issues/67)) are unit-tested; not exercised by the browser test |
 | ui.013 | Indexer settings, combined with download clients in `/settings/providers` (not `/settings/indexers`) | Both | S+R `frontend/src/App/AppRoutes.tsx` | 1 | Partial | `frontend/src/lib/ProviderPanel.svelte`; `frontend/tests/provider-draft.test.mjs`::'indexer draft retains false policies and bindings independently for each media scope'; `frontend/tests/indexer-binding-browser.mjs`; `frontend/tests/tracker-provider-browser.mjs`; `tests/provider_draft_api.rs::draft_tests_preserve_state_bind_credentials_and_cover_all_providers` | unit,integration,browser | Draft and saved probes are distinct from activation. Global indexer options and provider breadth remain incomplete. |
 | ui.014 | `/settings/mediamanagement` non-naming settings: revision policy, import policy, recycle bin | Both | S+R `frontend/src/App/AppRoutes.tsx` | 4 | Partial | `frontend/src/App.svelte`; `frontend/src/lib/RevisionPolicyPanel.svelte`; `frontend/src/lib/ImportPolicyPanel.svelte`; `frontend/src/lib/RecycleBinPanel.svelte`; `frontend/tests/import-policy.test.mjs`; `frontend/tests/recycle-bin.test.mjs`; `frontend/tests/revision-policy-browser.mjs` | unit,browser | gap: permissions, file-date and root-folder management tabs not found in this view (not re-verified in full) |
 | ui.015 | `/settings/metadata` (metadata consumer settings) | Both | S+R `frontend/src/App/AppRoutes.tsx` | 5 | Partial | `MetadataConsumers.svelte` | `frontend/tests/metadata-consumer-browser.mjs`, `frontend/tests/installed-automation-browser.mjs` | Explicit local export and preview. Artwork, automatic refresh and full writer options remain open. |
@@ -57,3 +57,49 @@ hrrdarr uses hash routes (`#/...`, see `docs/frontend-routes.md`); paths may dif
 | per.004 | One active worker owns the library; a second process cannot claim or orphan in-flight commands | Both | not recoverable (requirement from unpublished research) | 2 | Partial | `src/commands/worker.rs`; `tests/commands_api.rs::process_ownership_rejects_competitor_and_recovers_killed_reads_in_both_domains`; `tests/rss_commands/interruptions.rs`; `tests/sabnzbd_automation/ordering.rs`; `docs/download-refresh.md`; `src/recycle_bin/tests.rs::abandoned_startup_wait_keeps_committed_copy_cleanup_owned_in_both_domains` | unit,integration | Full contract unconfirmed. cooperative local ownership; hostile DB-file replacement not covered |
 | per.005 | Provider credentials and API keys never reach logs in plaintext; structured redaction | Both | not recoverable (requirement from unpublished research) | 1 | Partial | `src/providers/mod.rs`; `src/main.rs`; `tests/runtime_logging.rs::runtime_provider_and_background_diagnostics_exclude_secret_values`; `tests/startup_logging.rs::remote_failure_after_engine_preflight_never_logs_upstream_secrets`; `docs/secrets-logging.md` | integration,mock-http | Runtime and startup coverage includes application key status and incomplete OIDC configuration. See `tests/application_credentials.rs` and `tests/startup_logging.rs::invalid_environment_values_have_safe_phase_diagnostics`. Migration 0118 stores digests. External identity provider and proxy logging remain unverified. [#123][i123] |
 | per.006 | JSON predicates use structural extraction, not LIKE against one serialization format | Both | not recoverable (requirement from unpublished research) | 0 | Partial | `src/db/mod.rs`; `migrations/`; `tests/schema_migrations.rs::import_journal_upgrade_rollback_domain_history_and_reopen`; `tests/storage_engine.rs::engine_preflight_local_and_remote_rejection_before_migration` | integration | Full contract unconfirmed. regression covers import-journal predicates; not every JSON query in src/ re-audited |
+
+[ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
+[pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
+[pr105]: https://github.com/Raudbjorn/hrrdarr/pull/105
+[i40]: https://github.com/Raudbjorn/hrrdarr/issues/40
+[i52]: https://github.com/Raudbjorn/hrrdarr/issues/52
+[i60]: https://github.com/Raudbjorn/hrrdarr/issues/60
+[i65]: https://github.com/Raudbjorn/hrrdarr/issues/65
+[i101]: https://github.com/Raudbjorn/hrrdarr/issues/101
+[i102]: https://github.com/Raudbjorn/hrrdarr/issues/102
+[i103]: https://github.com/Raudbjorn/hrrdarr/issues/103
+[i104]: https://github.com/Raudbjorn/hrrdarr/issues/104
+[i106]: https://github.com/Raudbjorn/hrrdarr/issues/106
+[i107]: https://github.com/Raudbjorn/hrrdarr/issues/107
+[i108]: https://github.com/Raudbjorn/hrrdarr/issues/108
+[i109]: https://github.com/Raudbjorn/hrrdarr/issues/109
+[i110]: https://github.com/Raudbjorn/hrrdarr/issues/110
+[i111]: https://github.com/Raudbjorn/hrrdarr/issues/111
+[i112]: https://github.com/Raudbjorn/hrrdarr/issues/112
+[i113]: https://github.com/Raudbjorn/hrrdarr/issues/113
+[i114]: https://github.com/Raudbjorn/hrrdarr/issues/114
+[i115]: https://github.com/Raudbjorn/hrrdarr/issues/115
+[i116]: https://github.com/Raudbjorn/hrrdarr/issues/116
+[i117]: https://github.com/Raudbjorn/hrrdarr/issues/117
+[i118]: https://github.com/Raudbjorn/hrrdarr/issues/118
+[i119]: https://github.com/Raudbjorn/hrrdarr/issues/119
+[i120]: https://github.com/Raudbjorn/hrrdarr/issues/120
+[i121]: https://github.com/Raudbjorn/hrrdarr/issues/121
+[i122]: https://github.com/Raudbjorn/hrrdarr/issues/122
+[i123]: https://github.com/Raudbjorn/hrrdarr/issues/123
+[i124]: https://github.com/Raudbjorn/hrrdarr/issues/124
+[i125]: https://github.com/Raudbjorn/hrrdarr/issues/125
+[i126]: https://github.com/Raudbjorn/hrrdarr/issues/126
+[i127]: https://github.com/Raudbjorn/hrrdarr/issues/127
+[i128]: https://github.com/Raudbjorn/hrrdarr/issues/128
+[i129]: https://github.com/Raudbjorn/hrrdarr/issues/129
+[i130]: https://github.com/Raudbjorn/hrrdarr/issues/130
+[i131]: https://github.com/Raudbjorn/hrrdarr/issues/131
+[i132]: https://github.com/Raudbjorn/hrrdarr/issues/132
+[i133]: https://github.com/Raudbjorn/hrrdarr/issues/133
+[i134]: https://github.com/Raudbjorn/hrrdarr/issues/134
+[i135]: https://github.com/Raudbjorn/hrrdarr/issues/135
+[i136]: https://github.com/Raudbjorn/hrrdarr/issues/136
+[i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
+[i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
+[i139]: https://github.com/Raudbjorn/hrrdarr/issues/139

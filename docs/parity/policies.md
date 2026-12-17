@@ -27,7 +27,7 @@ Rows name upstream V3 controllers; they are judged on the equivalent native `/ap
 | api.017 | Log events plus app/update log file list, read, download and clear | Both | S `src/Sonarr.Api.V3/Logs/`; R `src/Radarr.Api.V3/Logs/` | 5 | Partial | `src/diagnostics.rs`, `src/v3/diagnostics.rs`, `tests/system_diagnostics.rs`, `docs/system-diagnostics.md` | source,integration | Bounded projections of selected transitions, no raw host logs. Independent event, application and updater clear actions. |
 | api.018 | Manual import of chosen files to episode or movie targets | Both | S `src/Sonarr.Api.V3/ManualImport/`; R `src/Radarr.Api.V3/ManualImport/` | 1 | Partial | `src/import/mod.rs`; `src/commands/manual_import.rs`; `tests/import_api.rs::initial_import_http_both_domains_modes_and_preservation`; `tests/manual_import_commands.rs::manual_import_commands_http` | source,integration | gap: no multi-episode selection or general manual replacement (docs/manual-import.md). Both V3 mounts reprocess selections across folders in `v3_contract::library::manual`. |
 | api.019 | Cached poster/cover image serving | Both | S `src/Sonarr.Api.V3/MediaCovers/`; R `src/Radarr.Api.V3/MediaCovers/` | 5 | Partial | `src/library/covers.rs`; `tests/library_artwork.rs::local_artwork_is_scoped_bounded_and_read_only`; [native contract](library-api.md#local-artwork) | source,integration | Current local title companions under configured domain roots, checked on each read. Managed cache population, refresh invalidation, discovery artwork and resized variants remain open in [#122][i122]. |
-| api.020 | Metadata consumer config (NFO/artwork writers), not scraping | Both | S `src/Sonarr.Api.V3/Metadata/`; R `src/Radarr.Api.V3/Metadata/` | 5 | Partial | [Scoped settings](../src/metadata_consumers/mod.rs) | [Native loopback fixtures](../tests/metadata_consumers.rs) | Disabled by default. Four consumers per domain. Provider-specific options and V3 writes incomplete. |
+| api.020 | Metadata consumer config (NFO/artwork writers), not scraping | Both | S `src/Sonarr.Api.V3/Metadata/`; R `src/Radarr.Api.V3/Metadata/` | 5 | Partial | [Scoped settings](../../src/metadata_consumers/mod.rs) | [Native loopback fixtures](../../tests/metadata_consumers.rs) | Disabled by default. Four consumers per domain. Provider-specific options and V3 writes incomplete. |
 | api.021 | Notification connections: CRUD, schema, test, test-all, event routing | Both | S `src/Sonarr.Api.V3/Notifications/`; R `src/Radarr.Api.V3/Notifications/` | 5 | Partial | `src/notifications/api.rs`; `src/notifications/dispatcher.rs`; `tests/notifications_api.rs::crud_redacts_secrets_and_validates_strictly`; `tests/notifications_api.rs::provider_protocols_against_fake_server` | source,integration,mock-http | TV import-complete now covers successful downloaded scans via `tests/downloaded_scan_commands.rs::settled_tv_scan_notifies_only_completed_members_once_after_restart`. Update and other TV import paths remain open; historical [#53](https://github.com/Raudbjorn/hrrdarr/issues/53), [#54](https://github.com/Raudbjorn/hrrdarr/issues/54), legacy audit closed not planned [#82](https://github.com/Raudbjorn/hrrdarr/issues/82) |
 | api.022 | Parse a release title and match it to library items | Both | S `src/Sonarr.Api.V3/Parse/`; R `src/Radarr.Api.V3/Parse/` | 3 | Partial | `src/parse.rs`; `tests/parse_api.rs::tv_route_parses_matches_series_and_episode_over_real_http`; `tests/parse_api.rs::movie_route_disambiguates_by_year_over_real_http` | source,integration | downgraded: no alias matching, daily/absolute TV not resolved, no custom-format fields, no path mode (docs/parse-api.md) |
 | api.023 | Quality profiles: CRUD and schema per domain | Both | S `src/Sonarr.Api.V3/Profiles/Quality/`; R `src/Radarr.Api.V3/Profiles/Quality/` | 3 | Partial | `src/quality_profiles.rs`; `tests/profile_policy.rs::native_policy_is_scoped_complete_and_atomic`; `tests/profile_policy.rs::profile_drafts_defaults_and_deletion_are_scoped_atomic_and_preserve_settings` | integration | Full contract unconfirmed. native routes, not V3 wire; fixture DBs only |
@@ -59,3 +59,49 @@ Rows name upstream V3 controllers; they are judged on the equivalent native `/ap
 | api.049 | Read-only movie alternative-title lookup | Movie | R `src/Radarr.Api.V3/Movies/AlternativeTitleController.cs` | 5 | Partial | `src/library.rs` · GET `/api/v1/movies/{id}/alternative-titles` · `MovieCreditsPanel.svelte` | `tests/library_api.rs`, `frontend/tests/movie-credits-browser.mjs` | Native movie lookup returns sorted stored aliases. Radarr V3 assigns persistent IDs per catalog title in `src/v3/library/alttitle.rs` and migration 0124. See `tests/v3_contract/system.rs` for replacement, restoration, the 64-title limit and TV separation. The remake matrix in `tests/release_decisions.rs` checks a shared localized alias, secondary years and conflicting IMDb and TMDb IDs in both search contexts. External client behavior remains open. |
 | api.050 | Movie discovery feed from lists/recommendations with bulk add | Movie | R `src/Radarr.Api.V3/ImportLists/ImportListMoviesController.cs` | 5 | Partial | `src/library/discovery.rs`, `src/v3/library/discovery.rs`, `tests/library_api.rs::movie_discovery_scopes_snapshots_and_commits_only_current_batches` | source,integration | Enabled list snapshots with TMDB IDs, IMDb IDs from the selected source for uncatalogued movies, deduplication, native add/exclude and V3 GET/POST. No external recommendations, popular/trending feeds or search on add. |
 | api.041 | Sonarr V5 API surface (operator-added wire scope) | TV | S `src/Sonarr.Api.V5/` | — | Missing | none found (no /api/v5 routes in src/; native /api/v1 only) | source | outside authoritative parity definition; no V5 wire routes or contract tests exist |
+
+[ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
+[pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
+[pr105]: https://github.com/Raudbjorn/hrrdarr/pull/105
+[i40]: https://github.com/Raudbjorn/hrrdarr/issues/40
+[i52]: https://github.com/Raudbjorn/hrrdarr/issues/52
+[i60]: https://github.com/Raudbjorn/hrrdarr/issues/60
+[i65]: https://github.com/Raudbjorn/hrrdarr/issues/65
+[i101]: https://github.com/Raudbjorn/hrrdarr/issues/101
+[i102]: https://github.com/Raudbjorn/hrrdarr/issues/102
+[i103]: https://github.com/Raudbjorn/hrrdarr/issues/103
+[i104]: https://github.com/Raudbjorn/hrrdarr/issues/104
+[i106]: https://github.com/Raudbjorn/hrrdarr/issues/106
+[i107]: https://github.com/Raudbjorn/hrrdarr/issues/107
+[i108]: https://github.com/Raudbjorn/hrrdarr/issues/108
+[i109]: https://github.com/Raudbjorn/hrrdarr/issues/109
+[i110]: https://github.com/Raudbjorn/hrrdarr/issues/110
+[i111]: https://github.com/Raudbjorn/hrrdarr/issues/111
+[i112]: https://github.com/Raudbjorn/hrrdarr/issues/112
+[i113]: https://github.com/Raudbjorn/hrrdarr/issues/113
+[i114]: https://github.com/Raudbjorn/hrrdarr/issues/114
+[i115]: https://github.com/Raudbjorn/hrrdarr/issues/115
+[i116]: https://github.com/Raudbjorn/hrrdarr/issues/116
+[i117]: https://github.com/Raudbjorn/hrrdarr/issues/117
+[i118]: https://github.com/Raudbjorn/hrrdarr/issues/118
+[i119]: https://github.com/Raudbjorn/hrrdarr/issues/119
+[i120]: https://github.com/Raudbjorn/hrrdarr/issues/120
+[i121]: https://github.com/Raudbjorn/hrrdarr/issues/121
+[i122]: https://github.com/Raudbjorn/hrrdarr/issues/122
+[i123]: https://github.com/Raudbjorn/hrrdarr/issues/123
+[i124]: https://github.com/Raudbjorn/hrrdarr/issues/124
+[i125]: https://github.com/Raudbjorn/hrrdarr/issues/125
+[i126]: https://github.com/Raudbjorn/hrrdarr/issues/126
+[i127]: https://github.com/Raudbjorn/hrrdarr/issues/127
+[i128]: https://github.com/Raudbjorn/hrrdarr/issues/128
+[i129]: https://github.com/Raudbjorn/hrrdarr/issues/129
+[i130]: https://github.com/Raudbjorn/hrrdarr/issues/130
+[i131]: https://github.com/Raudbjorn/hrrdarr/issues/131
+[i132]: https://github.com/Raudbjorn/hrrdarr/issues/132
+[i133]: https://github.com/Raudbjorn/hrrdarr/issues/133
+[i134]: https://github.com/Raudbjorn/hrrdarr/issues/134
+[i135]: https://github.com/Raudbjorn/hrrdarr/issues/135
+[i136]: https://github.com/Raudbjorn/hrrdarr/issues/136
+[i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
+[i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
+[i139]: https://github.com/Raudbjorn/hrrdarr/issues/139

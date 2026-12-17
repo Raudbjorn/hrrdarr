@@ -3,7 +3,7 @@
 
 These YAML files predate the single-source layout. They are **not** generated,
 not maintained, and not part of the agent contract. Edit
-`tools/agent-specs/agents/<name>.md` and run `python3 tools/agent-specs/sync.py`.
+`tools/agent-specs/agents/<name>.yaml` and run `python3 tools/agent-specs/sync.py`.
 
 Stale files kept for reference:
 
