@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type {LibrarySavedFilter, MediaDomain} from './api.generated';
-  import LibraryFilterEditor from './LibraryFilterEditor.svelte';
-  import {listSavedFilters} from './api';
+  import type {LibrarySavedFilter, MediaDomain} from '../../lib/api.generated';
+  import LibraryFilterEditor from '../../lib/LibraryFilterEditor.svelte';
+  import {listSavedFilters} from '../../lib/api';
 
   let {domain,active,disabled,onapply,statistics=false}: {
     statistics?:boolean;
