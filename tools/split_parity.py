@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs" / "parity-ledger.md"
@@ -48,9 +49,24 @@ def bucket_for(title: str) -> str:
     return "system"
 
 
+def rewrite_links(line: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        target = match.group(1)
+        if target.startswith("docs/"):
+            target = "../" + target.removeprefix("docs/")
+        elif target.startswith("../"):
+            target = "../../" + target.removeprefix("../")
+        elif target.startswith("#"):
+            target = "../parity-ledger.md" + target
+        return f"]({target})"
+
+    return re.sub(r"\]\(([^)]+)\)", replace, line)
+
+
 def main() -> None:
     lines = SOURCE.read_text(encoding="utf-8").splitlines()
     sections: dict[str, list[str]] = {bucket: [] for bucket in BUCKETS}
+    references = [line for line in lines if line.startswith("[") and "]: " in line]
     current = "system"
     title = "Ledger context"
     for line in lines:
@@ -71,7 +87,9 @@ def main() -> None:
                 "",
                 "Generated from [`../parity-ledger.md`](../parity-ledger.md). Edit the root ledger and rerun `python3 tools/split_parity.py`.",
                 "",
-                *body,
+                *(rewrite_links(line) for line in body),
+                "",
+                *references,
             ]
         ) + "\n"
         (OUT / f"{bucket}.md").write_text(text, encoding="utf-8")

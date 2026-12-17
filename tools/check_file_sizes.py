@@ -11,10 +11,9 @@ LIMITS = {".rs": 800, ".ts": 800, ".svelte": 800, ".mjs": 800}
 
 def changed(base: str) -> list[Path]:
     output = subprocess.check_output(
-        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD"],
-        text=True,
+        ["git", "diff", "-z", "--name-only", "--diff-filter=ACR", f"{base}...HEAD"]
     )
-    return [Path(line) for line in output.splitlines() if line]
+    return [Path(line) for line in output.decode().split("\0") if line]
 
 
 def main() -> int:

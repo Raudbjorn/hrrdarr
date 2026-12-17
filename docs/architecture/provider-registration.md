@@ -17,7 +17,8 @@ provider-only refactor.
 
 - Add a provider implementation to the Rust enum/registry and its protocol routing first.
 - Add focused TV and movie provider settings/selection tests.
-- Add a numbered migration only when storage shape or constraints must change.
+- Add a numbered migration for every new `provider_implementations` registry row; add trigger
+  changes in the same migration only when storage shape or constraints must change.
 - Never edit a published migration or silently widen a trigger.
 - Use `tools/check_migrations.py` to prevent new prefix collisions.
 

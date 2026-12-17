@@ -37,10 +37,16 @@ def main() -> int:
     by_prefix: dict[int, list[Path]] = {}
     for prefix, path in found:
         by_prefix.setdefault(prefix, []).append(path)
+    legacy_pair = {"0080_import_lists.sql", "0080_library_root_health.sql"}
     for prefix, paths in sorted(by_prefix.items()):
-        if len(paths) > 1 and prefix not in LEGACY_DUPLICATES:
-            names = ", ".join(path.name for path in paths)
-            print(f"duplicate migration prefix {prefix:04d}: {names}", file=sys.stderr)
+        names = {path.name for path in paths}
+        if len(paths) > 1 and names != legacy_pair:
+            listed = ", ".join(sorted(names))
+            print(f"duplicate migration prefix {prefix:04d}: {listed}", file=sys.stderr)
+            return 1
+        if prefix in LEGACY_DUPLICATES and names != legacy_pair:
+            listed = ", ".join(sorted(names))
+            print(f"unexpected 0080 legacy set: {listed}", file=sys.stderr)
             return 1
     if args.new_prefix is not None:
         highest = max((prefix for prefix, _ in found), default=0)
