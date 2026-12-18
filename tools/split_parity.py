@@ -52,7 +52,7 @@ def bucket_for(title: str) -> str:
 def rewrite_links(line: str) -> str:
     def replace(match: re.Match[str]) -> str:
         target = match.group(1)
-        if target.startswith(("http://", "https://")):
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target):
             return f"]({target})"
         if target.startswith("docs/"):
             target = "../" + target.removeprefix("docs/")
