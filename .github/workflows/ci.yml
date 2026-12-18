@@ -67,7 +67,19 @@ jobs:
       - name: Schema snapshot
         run: cargo run --locked --quiet --bin dump-schema | cmp - docs/architecture/schema.snapshot.sql
       - name: New-file size budget
-        run: python3 tools/check_file_sizes.py --base HEAD^1
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            size_base=HEAD^1
+          elif [ -n "${PUSH_BEFORE}" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            size_base="${PUSH_BEFORE}"
+          elif git rev-parse --verify -q HEAD^1 >/dev/null; then
+            size_base=HEAD^1
+          else
+            size_base=$(git mktree </dev/null)
+          fi
+          python3 tools/check_file_sizes.py --base "$size_base"
       - name: cargo check --locked (all targets)
         run: cargo check --locked --all-targets
       # libsql's `tls` feature once added a second, legacy rustls/webpki stack (#58,
