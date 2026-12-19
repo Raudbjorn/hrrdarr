@@ -793,54 +793,54 @@ pub enum FileResource {
 pub struct FilePatch {
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<FileQualityInput>",optional=nullable)]
-    pub quality: crate::library::Change<FileQualityInput>,
+    pub quality: crate::api::Change<FileQualityInput>,
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<Vec<i64>>",optional=nullable)]
-    pub languages: crate::library::Change<Vec<i64>>,
+    pub languages: crate::api::Change<Vec<i64>>,
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<String>",optional=nullable)]
-    pub release_group: crate::library::Change<String>,
+    pub release_group: crate::api::Change<String>,
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<String>",optional=nullable)]
-    pub edition: crate::library::Change<String>,
+    pub edition: crate::api::Change<String>,
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<i64>",optional=nullable)]
-    pub indexer_flags: crate::library::Change<i64>,
+    pub indexer_flags: crate::api::Change<i64>,
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<i64>",optional=nullable)]
-    pub release_type: crate::library::Change<i64>,
+    pub release_type: crate::api::Change<i64>,
     // This name is recognized solely to return the existing unsupported_field error.
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(skip)]
-    pub scene_name: crate::library::Change<JsonValue>,
+    pub scene_name: crate::api::Change<JsonValue>,
 }
 #[derive(serde::Deserialize, serde::Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]

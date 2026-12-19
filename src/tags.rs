@@ -423,7 +423,7 @@ async fn usage(c: &Connection, t: Tag) -> Result<Detail> {
         ));
     }
     let mut download_client_ids = Vec::new();
-    let mut rows = c.query(&format!("SELECT provider_id FROM download_client_tags WHERE tag_id=? AND media_type=? ORDER BY provider_id LIMIT {}", crate::providers::MAX_DOMAIN_CLIENTS + 1),params![t.id,names(t.media_type).0]).await?;
+    let mut rows = c.query(&format!("SELECT provider_id FROM download_client_tags WHERE tag_id=? AND media_type=? ORDER BY provider_id LIMIT {}", crate::api::MAX_DOMAIN_CLIENTS + 1),params![t.id,names(t.media_type).0]).await?;
     while let Some(row) = rows.next().await? {
         download_client_ids.push(uuid::Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| {
             Error(
@@ -433,7 +433,7 @@ async fn usage(c: &Connection, t: Tag) -> Result<Detail> {
             )
         })?);
     }
-    if download_client_ids.len() > crate::providers::MAX_DOMAIN_CLIENTS {
+    if download_client_ids.len() > crate::api::MAX_DOMAIN_CLIENTS {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
             "tag_reference_invariant",

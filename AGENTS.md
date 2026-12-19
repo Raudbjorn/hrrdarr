@@ -21,16 +21,17 @@ Research and upstream checkouts under `.do-not-commit/` are Git-ignored local re
 
 Use upstream trees only to establish requirements. Implement independently from protocol specifications, naming conventions and observed behavior; do not copy or translate upstream code, assets or schema documents. Pin Sonarr to `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` and Radarr to `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`. Source inspection establishes inventory, not runtime equivalence; Sonarr-specific findings do not automatically apply to Radarr.
 
-## Current implementation and blockers
+## Current implementation and architecture
 
-Baseline checked on 2026-09-24; inspect current code before relying on these observations:
+Snapshot checked on 2026-12-19; inspect [ARCHITECTURE.md](ARCHITECTURE.md), [docs/README.md](docs/README.md) and [docs/parity-ledger.md](docs/parity-ledger.md) for current module ownership and parity status:
 
-- [src/main.rs](src/main.rs) contains the Axum API, three-table initialization (`series`, `episodes`, `operations`), five routes, import execution and the Sonarr snapshot importer.
-- [frontend/src/App.svelte](frontend/src/App.svelte) lists series/episodes and creates import previews. The UI does not execute imports. Movie support and the automated search/download loop are still missing.
-- `import_execute` changes the filesystem and marks the operation complete without updating episode/file associations.
-- `migrate` stores `EpisodeFileId` as a path string and deletes destination series/episodes before inserting source rows, without a transaction. Use isolated copies for importer work; the current endpoint is not safe for existing libraries.
+- [src/main.rs](src/main.rs) handles CLI maintenance commands, host/auth/identity configuration, installed loopback UI serving, and mounts per-domain Axum sub-routers alongside three background workers (command worker, notification dispatcher, import-list sync).
+- [src/lib.rs](src/lib.rs) exposes the domain, automation, provider, persistence (`src/db/` with 137 SQL migrations under `migrations/`), native `/api/v1`, and V3 (`/sonarr`, `/radarr` under `src/v3/`) modules.
+- [src/api_contract.rs](src/api_contract.rs) and [src/bin/generate-api.rs](src/bin/generate-api.rs) deterministically generate [frontend/src/lib/api.generated.ts](frontend/src/lib/api.generated.ts) via `ts-rs` (`npm --prefix frontend run generate:api` / `check:api`).
+- [frontend/src/App.svelte](frontend/src/App.svelte) and `frontend/src/lib/` implement the Svelte 5 + TypeScript UI covering both TV and movie workflows, providers, activity/queue, calendar, wanted, settings, and system tools.
+- Remaining parity gaps, partial items and external blockers are tracked row-by-row in [docs/parity-ledger.md](docs/parity-ledger.md).
 
-Keep Rust/Axum, libSQL and Svelte/Vite. Read [Cargo.toml](Cargo.toml), [Cargo.lock](Cargo.lock) and [frontend/package.json](frontend/package.json) for actual dependencies. Planned modules and libraries in research or agent prompts are not installed infrastructure. Add modules and dependencies as delivered behavior needs them; pin the toolchain/frontend versions before establishing reproducible parity tests.
+Keep Rust/Axum, libSQL and Svelte/Vite. Read [Cargo.toml](Cargo.toml), [Cargo.lock](Cargo.lock), [rust-toolchain.toml](rust-toolchain.toml) and [frontend/package.json](frontend/package.json) for actual pinned dependencies and toolchain versions. Planned modules and libraries in research or agent prompts are not installed infrastructure. Add modules and dependencies only as delivered behavior needs them.
 
 ## Delivery order
 
@@ -77,13 +78,16 @@ Run checks appropriate to changed code, from the repository root:
 
 ```sh
 cargo fmt --check
-cargo check --locked
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets -- -D clippy::correctness
 cargo test --locked
+npm --prefix frontend run check
+npm --prefix frontend test
 npm --prefix frontend run build
 git diff --check
 ```
 
-Frontend dependencies must be installed before building. The current frontend has no test/type-check script; the Vite build does not establish either. Documentation-only changes need link/content checks and `git diff --check`, not application builds.
+Frontend dependencies must be installed (`npm --prefix frontend ci`) before running frontend checks or builds. `npm --prefix frontend run check` verifies both the generated Rust-to-TypeScript contract (`check:api`) and `svelte-check`; `npm --prefix frontend test` runs the Node unit tests; opt-in Playwright scripts live under `frontend/tests/`. Documentation-only changes need link/content checks and `git diff --check`, not application builds.
 
 For behavior changes, leave focused runnable regression evidence for the affected contract. At the corresponding slice gates, cover:
 

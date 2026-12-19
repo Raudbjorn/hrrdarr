@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod api;
 mod client_backoff;
+pub mod detectors;
 mod discovery;
 mod download_roots;
 mod engine;

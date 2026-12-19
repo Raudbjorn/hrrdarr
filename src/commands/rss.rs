@@ -453,11 +453,7 @@ pub(super) fn payload_context(id: Uuid, t: RssTarget) -> String {
     }
 }
 pub(crate) fn digest(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|v| format!("{v:02x}"))
-        .collect()
+    crate::api::sha256_hex(bytes)
 }
 fn singleton(target: &Option<ReleaseTarget>) -> bool {
     matches!(target, Some(ReleaseTarget::Movies { .. }))

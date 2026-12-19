@@ -583,16 +583,16 @@ pub struct EpisodeCover {
     pub cover_type: EpisodeCoverType,
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<String>",optional=nullable)]
-    pub url: crate::library::Change<String>,
+    pub url: crate::api::Change<String>,
     #[serde(
         default,
-        deserialize_with = "crate::library::change",
-        skip_serializing_if = "crate::library::Change::is_missing"
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
     )]
     #[ts(as="Option<String>",optional=nullable)]
-    pub remote_url: crate::library::Change<String>,
+    pub remote_url: crate::api::Change<String>,
 }

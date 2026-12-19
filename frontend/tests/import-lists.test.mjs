@@ -207,7 +207,9 @@ test('the panel and app wire the route without innerHTML',()=>{
   const panel=readFileSync(new URL('../src/lib/ImportListsPanel.svelte',import.meta.url),'utf8');
   const app=readFileSync(new URL('../src/App.svelte',import.meta.url),'utf8');
   assert.equal(/innerHTML|\{@html/.test(panel),false);
-  assert.match(app,/importListsVisited/);assert.match(app,/<ImportListsPanel \/>/);
+  // App.svelte replaced individual *Visited booleans with a typed `visited` map keyed by ViewId,
+  // preserving lazy mounting of ImportListsPanel on first visit.
+  assert.match(app,/visited\['import-lists'\]/);assert.match(app,/<ImportListsPanel \/>/);
   assert.match(panel,/Configured \(leave blank to keep\)/);
 });
 
