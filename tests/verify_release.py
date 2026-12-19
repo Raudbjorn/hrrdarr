@@ -57,6 +57,7 @@ SCENARIOS = {
         "sabnzbd_automation::failed_history_replays_once_and_only_authorized_domain_replaces",
     ],
     "scn.004": [
+        "commands_api::process_ownership_rejects_competitor_and_recovers_killed_reads_in_both_domains",
         "rss_commands::interruptions::killed_worker_owns_preparation_and_reconciles_both_sides_of_add",
         "download_processing::real_add_rss_owned_completed_downloads_import_both_domains_once",
         "commands_api::durable_refresh_preserves_domains_retries_cancellation_schedules_and_restart",
@@ -198,7 +199,7 @@ def observations(path: Path) -> dict:
             elif match := RUST_CASE.match(line):
                 case, status = match.groups()
                 if case in cases:
-                    cases[case] = status
+                    cases[case] = status if cases[case] == "missing" else "ambiguous"
                 if status == "ignored":
                     result.setdefault("ignored_tests", []).append(case)
             elif match := re.fullmatch(
@@ -359,7 +360,6 @@ def verify(mode: str, destination: Path) -> int:
             "HOME",
             "PATH",
             "LANG",
-            "TMPDIR",
             "CARGO_HOME",
             "CARGO_BUILD_JOBS",
             "RUSTUP_HOME",
@@ -370,6 +370,7 @@ def verify(mode: str, destination: Path) -> int:
         if k in os.environ
     }
     env.update(
+        TMPDIR=str(scratch),
         CARGO_INCREMENTAL="0",
         CARGO_PROFILE_DEV_DEBUG="0",
         CARGO_PROFILE_TEST_DEBUG="0",
@@ -410,6 +411,8 @@ def verify(mode: str, destination: Path) -> int:
             log = destination / f"{name}.log"
             start = time.monotonic()
             step_env = env.copy()
+            if name == "calendar-activity":
+                step_env["UI_SCREENSHOT_DIR"] = str(destination / "calendar-activity")
             if profile := installed_profile(name):
                 step_env["HRRDARR_TEST_BINARY"] = str(target / profile / TARGET)
             code = run(

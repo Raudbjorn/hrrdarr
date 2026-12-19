@@ -62,12 +62,16 @@ class ReportTests(unittest.TestCase):
                 f"test {cases[0]} ... ok\n"
                 f"test {cases[1]} ... ignored, opt in\n"
                 f"test {cases[2]} ... FAILED\n"
+                f"test {cases[4]} ... ignored, opt in\n"
+                f"test {cases[4]} ... ok\n"
                 "test unrelated ... ok\n"
             )
             rows = runner.observations(log)["scenarios"]
         self.assertEqual(
             list(rows["scn.001"].values())[:4], ["ok", "ignored", "FAILED", "missing"]
         )
+        # A second target cannot supply a pass for an ignored case with the same name.
+        self.assertEqual(rows["scn.001"][cases[4]], "ambiguous")
         self.assertEqual(set(rows["scn.008"].values()), {"missing"})
 
     def test_collects_failed_ignored_and_omitted_operations(self) -> None:
