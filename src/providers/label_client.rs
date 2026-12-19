@@ -90,6 +90,9 @@ pub(crate) struct WireInfo {
 }
 pub(crate) struct AddRequest<'a> {
     pub scope: &'a TorrentLabelScope,
+    /// The release's minimum seed ratio as a fraction (0.2 means 20%). Clients that can stop a
+    /// task at a ratio use it; clients that cannot ignore it.
+    pub ratio_limit: Option<f64>,
     pub source: &'a AddSource,
     pub hash: &'a str,
     pub label: &'a str,
@@ -155,6 +158,7 @@ pub(crate) trait Wire {
         _observed: &RawTorrent,
         _scope: &TorrentLabelScope,
         _first: bool,
+        _stop_ratio: Option<u32>,
     ) -> impl Future<Output = Result<()>> + Send {
         async { Err(QbitError::UnsupportedFeature) }
     }
@@ -542,6 +546,21 @@ pub async fn prepare(
     }
     // The Tribler REST contract accepts magnets only. Reject unsupported input
     // before fetching a release URL or journaling a potentially submitted add.
+    // Hadouken cannot configure a seed limit or a seed time; Freebox configures a
+    // stop ratio only. A release that demands more is refused here instead of being
+    // accepted and silently ignored.
+    if matches!(settings, ProviderSettings::Hadouken { .. })
+        && (options.ratio_limit.is_some()
+            || options.seeding_minutes.is_some()
+            || options.inactive_seeding_minutes.is_some())
+    {
+        return Err(QbitError::UnsupportedFeature);
+    }
+    if matches!(settings, ProviderSettings::Freebox { .. })
+        && (options.seeding_minutes.is_some() || options.inactive_seeding_minutes.is_some())
+    {
+        return Err(QbitError::UnsupportedFeature);
+    }
     if matches!(settings, ProviderSettings::Tribler { .. })
         && !matches!(&source, AddSource::Magnet(_))
     {
@@ -571,6 +590,10 @@ pub async fn prepare(
     );
     if matches!(settings, ProviderSettings::Freebox { .. }) {
         identity.freebox_first = Some(first);
+    }
+    if matches!(settings, ProviderSettings::Freebox { .. }) {
+        identity.freebox_first = Some(first);
+        identity.freebox_stop_ratio = super::freebox::stop_ratio(options.ratio_limit)?;
     }
     Ok(PreparedTorrent {
         identity,
@@ -615,7 +638,8 @@ pub(crate) async fn reconcile_with<W: Wire>(
         Some(observed) => {
             if matches!(settings, ProviderSettings::Freebox { .. }) {
                 let first = identity.freebox_first.ok_or(QbitError::MutationUnknown)?;
-                wire.recover_add(&observed, configured, first).await?;
+                wire.recover_add(&observed, configured, first, identity.freebox_stop_ratio)
+                    .await?;
             }
             Reconciliation::Observed { hash }
         }
@@ -700,6 +724,7 @@ async fn submit_inner<W: Wire>(
     let reply = wire
         .add(&AddRequest {
             scope: configured,
+            ratio_limit: prepared.options.ratio_limit,
             source: &source,
             hash: &hash,
             label: &configured.category,
@@ -903,6 +928,8 @@ pub(crate) async fn control_with<W: Wire>(
         .await
         .map_err(|error| match error {
             QbitError::UnsupportedFeature | QbitError::InvalidRequest => error,
+            // An ownership conflict is a verdict about this job, not an unknown mutation.
+            QbitError::ScopeConflict => error,
             QbitError::Http(
                 HttpError::Authentication
                 | HttpError::RateLimited { .. }

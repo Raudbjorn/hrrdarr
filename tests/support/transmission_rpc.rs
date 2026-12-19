@@ -67,10 +67,15 @@ fn b64(bytes: &[u8]) -> String {
     out
 }
 /// A valid single-directory v1 `.torrent` for the TV release and its info hash.
-fn tv_torrent() -> (Vec<u8>, String) {
+fn tv_torrent(vuze: bool) -> (Vec<u8>, String) {
     let name = title(true);
+    let (extra, piece) = if vuze {
+        ("d6:lengthi4e4:pathl8:info.nfoee", 2_097_152)
+    } else {
+        ("", 262_144)
+    };
     let info = format!(
-        "d5:filesld6:lengthi{FILE_BYTES}e4:pathl{}:{name}.mkveee4:name{}:{name}12:piece lengthi262144e6:pieces20:{}e",
+        "d5:filesld6:lengthi{FILE_BYTES}e4:pathl{}:{name}.mkvee{extra}e4:name{}:{name}12:piece lengthi{piece}e6:pieces20:{}e",
         name.len() + 4,
         name.len(),
         "b".repeat(20)
@@ -97,6 +102,7 @@ pub enum Client {
 #[derive(Default)]
 struct Remote {
     vuze: bool,
+    vuze_mutations: AtomicU64,
     imported_labels: bool,
     label_changes: Mutex<Vec<Value>>,
     removals: Mutex<Vec<Value>>,
@@ -146,7 +152,11 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
     let ok = |arguments: Value| {
         axum::Json(json!({"result":"success","arguments":arguments,"tag":tag})).into_response()
     };
-    match request["method"].as_str().unwrap() {
+    let method = request["method"].as_str().unwrap();
+    if s.vuze && !matches!(method, "session-get" | "torrent-get") {
+        s.vuze_mutations.fetch_add(1, Ordering::SeqCst);
+    }
+    match method {
         "session-get" => ok(
             json!({"rpc-version":17,"rpc-version-minimum":14,"version":"4.0.6 (owned)","download-dir":"/remote","dht-enabled":true,"download-queue-enabled":true}),
         ),
@@ -168,8 +178,8 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
                     t["leftUntilDone"] = json!(0);
                     t["percentDone"] = json!(1.0);
                     t["eta"] = json!(-1);
-                    t["files"][0]["bytesCompleted"] = json!(FILE_BYTES);
-                    t["fileStats"][0]["bytesCompleted"] = json!(FILE_BYTES);
+                    t["files"][0]["bytesCompleted"] = t["files"][0]["length"].clone();
+                    t["fileStats"][0]["bytesCompleted"] = t["files"][0]["length"].clone();
                 }
             }
             let ids = arguments["ids"].as_array().cloned();
@@ -185,7 +195,7 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
         }
         "torrent-add" => {
             s.adds.lock().unwrap().push(arguments.clone());
-            let (bytes, tv_hash) = tv_torrent();
+            let (bytes, tv_hash) = tv_torrent(s.vuze);
             let (hash, tv) = if let Some(metainfo) = arguments["metainfo"].as_str() {
                 assert_eq!(
                     metainfo,
@@ -224,14 +234,34 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
             let name = title(tv);
             let local = source_file(s, tv);
             std::fs::create_dir_all(local.parent().unwrap()).unwrap();
-            std::fs::write(local, vec![if tv { 1 } else { 2 }; FILE_BYTES]).unwrap();
+            std::fs::write(&local, vec![if tv { 1 } else { 2 }; FILE_BYTES]).unwrap();
             let id = s.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-            s.torrents.lock().unwrap().push(json!({"id":id,"hashString":hash,"name":name,"downloadDir":if s.vuze {format!("{dir}/{name}")} else {dir},"labels":arguments.get("labels").cloned().unwrap_or(json!([])),
+            let mut row = json!({"id":id,"hashString":hash,"name":name,"downloadDir":dir,"labels":arguments.get("labels").cloned().unwrap_or(json!([])),
                 "status":if arguments["paused"]==true {0} else {4},"totalSize":FILE_BYTES,"sizeWhenDone":FILE_BYTES,"leftUntilDone":FILE_BYTES/2,"percentDone":0.5,"metadataPercentComplete":1.0,
                 "isFinished":false,"isStalled":false,"eta":30,"error":0,"errorString":"","rateDownload":1024,"rateUpload":0,"uploadRatio":0.0,"secondsSeeding":0,"queuePosition":0,
                 "seedRatioLimit":2.0,"seedRatioMode":0,"seedIdleLimit":30,"seedIdleMode":0,
                 "files":[{"name":format!("{name}/{name}.mkv"),"length":FILE_BYTES,"bytesCompleted":FILE_BYTES/2}],
-                "fileStats":[{"bytesCompleted":FILE_BYTES/2,"wanted":true,"priority":0}]}));
+                "fileStats":[{"bytesCompleted":FILE_BYTES/2,"wanted":true,"priority":0}]});
+            if s.vuze && tv {
+                // A real two-file bundle in its own job folder. Only the main file
+                // repeats the folder prefix in the RPC file list.
+                std::fs::write(local.with_file_name("info.nfo"), b"info").unwrap();
+                row["downloadDir"] = json!(format!("{dir}/{name}"));
+                row["totalSize"] = json!(FILE_BYTES + 4);
+                row["sizeWhenDone"] = json!(FILE_BYTES + 4);
+                row["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"name":"info.nfo","length":4,"bytesCompleted":4}));
+                row["fileStats"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"wanted":true,"priority":0,"bytesCompleted":4}));
+            } else if s.vuze {
+                row["name"] = json!(format!("{name}.mkv"));
+                row["files"][0]["name"] = row["name"].clone();
+            }
+            s.torrents.lock().unwrap().push(row);
             if s.lose_add_response.load(Ordering::SeqCst) {
                 return StatusCode::BAD_GATEWAY.into_response();
             }
@@ -246,7 +276,7 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
             }
             ok(json!({}))
         }
-        "torrent-remove" if s.imported_labels => {
+        "torrent-remove" if s.imported_labels || s.vuze => {
             s.removals.lock().unwrap().push(arguments.clone());
             let mut torrents = s.torrents.lock().unwrap();
             if let Some(index) = torrents
@@ -255,9 +285,13 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
             {
                 let row = torrents.remove(index);
                 if arguments["delete-local-data"] == true {
-                    let tv = row["hashString"] == tv_torrent().1;
+                    let tv = row["hashString"] == tv_torrent(s.vuze).1;
                     assert!(tv || row["hashString"] == MOVIE_HASH);
-                    std::fs::remove_file(source_file(s, tv)).unwrap();
+                    let source = source_file(s, tv);
+                    if s.vuze && tv {
+                        std::fs::remove_file(source.with_file_name("info.nfo")).unwrap();
+                    }
+                    std::fs::remove_file(source).unwrap();
                 }
             }
             ok(json!({}))
@@ -269,7 +303,7 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
 }
 fn source_file(remote: &Remote, tv: bool) -> PathBuf {
     let name = title(tv);
-    remote
+    let root = remote
         .local_roots
         .lock()
         .unwrap()
@@ -277,9 +311,13 @@ fn source_file(remote: &Remote, tv: bool) -> PathBuf {
         .find(|(media, _)| media == if tv { "tv" } else { "movies" })
         .unwrap()
         .1
-        .join(if tv { "tv-hrrdarr" } else { "films" })
-        .join(name)
-        .join(format!("{name}.mkv"))
+        .join(if tv { "tv-hrrdarr" } else { "films" });
+    let folder = if remote.vuze && !tv {
+        root
+    } else {
+        root.join(name)
+    };
+    folder.join(format!("{name}.mkv"))
 }
 async fn remote(
     State(s): State<Arc<Remote>>,
@@ -311,7 +349,7 @@ async fn remote(
                 "webui.addTorrent"=>{
                     let tv=args[0]=="file";
                     let hash=if tv{
-                        let (torrent,hash)=tv_torrent();assert_eq!(args[1],b64(&torrent));hash
+                        let (torrent,hash)=tv_torrent(false);assert_eq!(args[1],b64(&torrent));hash
                     } else {
                         assert_eq!(args[0],"url");
                         assert!(args[1].as_str().unwrap().starts_with(&format!("magnet:?xt=urn:btih:{MOVIE_HASH}")));MOVIE_HASH.to_string()
@@ -349,7 +387,7 @@ async fn remote(
             assert_eq!(q["overwrite"],"false");
             let tv=q["is_url"]=="false";
             let hash=if tv {
-                let (torrent,hash)=tv_torrent();assert_eq!(body.as_ref(),torrent.as_slice());hash
+                let (torrent,hash)=tv_torrent(false);assert_eq!(body.as_ref(),torrent.as_slice());hash
             } else {
                 assert!(body.starts_with(format!("magnet:?xt=urn:btih:{MOVIE_HASH}").as_bytes()));MOVIE_HASH.to_string()
             };
@@ -375,7 +413,7 @@ async fn remote(
         }
         "/torrent/tv.torrent" => {
             assert_eq!(q.get("passkey").map(String::as_str), Some("PRIVATE_RSS_LOCATOR"));
-            tv_torrent().0.into_response()
+            tv_torrent(s.vuze).0.into_response()
         }
         "/" | "/api" => {
             if q.get("t").is_some_and(|t| t == "caps") {
@@ -505,6 +543,7 @@ async fn rpc_app(label: &str, client_kind: Client) -> App {
     let (router, client) = providers::router_with_refresh(db.clone(), Some(key));
     let router = router
         .merge(commands::router(db.clone()))
+        .merge(hrrdarr::import::router(db.clone()))
         .merge(hrrdarr::search::router(db.clone(), client.clone()))
         .merge(hrrdarr::library::router(db.clone()))
         .merge(hrrdarr::episodes::router(db.clone()))
@@ -649,52 +688,73 @@ async fn wait_count(db: &Database, sql: &str, expected: i64) {
     .unwrap_or_else(|_| panic!("did not observe {expected} matching rows: {sql}"));
 }
 
-async fn remove_imported(app: &App) {
-    let tv_hash = tv_torrent().1;
-    for (media, hash, category, action) in [
-        ("tv", tv_hash.as_str(), "tv-done", "remove_delete"),
-        ("movies", MOVIE_HASH, "films-done", "remove_keep"),
-    ] {
-        let provider_id = app.transmission["id"].as_str().unwrap();
-        let target = json!({"provider_id":provider_id,"media_type":media});
-        let revision = &app.transmission["revision"];
-        let (code, command) = request(
-            &app.base,
-            "POST",
-            "/api/v1/commands",
-            json!({"name":"refresh_downloads","target":target,"provider_revision":revision,"priority":"high"}),
-        )
-        .await;
-        assert_eq!(code, 202, "{command}");
-        let path = format!("/api/v1/queue?provider_id={provider_id}&media_type={media}");
-        let page = tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                let (code, page) = request(&app.base, "GET", &path, Value::Null).await;
-                assert_eq!(code, 200, "{page}");
-                if page["command_id"] == command["id"] {
-                    break page;
-                }
-                tokio::time::sleep(Duration::from_millis(40)).await;
+async fn fresh_queue(app: &App, media: &str) -> Value {
+    let provider_id = app.transmission["id"].as_str().unwrap();
+    let (code, command) = request(
+        &app.base,
+        "POST",
+        "/api/v1/commands",
+        json!({"name":"refresh_downloads","target":{"provider_id":provider_id,"media_type":media},
+            "provider_revision":app.transmission["revision"],"priority":"high"}),
+    )
+    .await;
+    assert_eq!(code, 202, "{command}");
+    let path = format!("/api/v1/queue?provider_id={provider_id}&media_type={media}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (code, page) = request(&app.base, "GET", &path, Value::Null).await;
+            assert_eq!(code, 200, "{page}");
+            if page["command_id"] == command["id"] {
+                break page;
             }
-        })
-        .await
-        .expect("fresh snapshot after relabel and worker restart");
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("fresh snapshot after worker restart")
+}
+
+async fn remove_imported(app: &App) {
+    let vuze = app.state.vuze;
+    let tv_hash = tv_torrent(vuze).1;
+    let [shows, films] = if vuze {
+        ["tv-hrrdarr", ""]
+    } else {
+        ["tv-done", "films-done"]
+    };
+    for (media, hash, category, action) in [
+        ("tv", tv_hash.as_str(), shows, "remove_delete"),
+        ("movies", MOVIE_HASH, films, "remove_keep"),
+    ] {
+        let target = json!({"provider_id":app.transmission["id"],"media_type":media});
+        let page = fresh_queue(app, media).await;
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{page}");
         assert_eq!(items[0]["download"]["hash"], hash);
         assert_eq!(items[0]["download"]["category"], category);
         assert_eq!(items[0]["processing"], "imported");
         let receipt = items[0]["receipt_id"].as_str().unwrap();
-        let (code, control) = request(
-            &app.base,
-            "POST",
-            &format!("/api/v1/queue/{receipt}/control"),
-            json!({"target":target,"provider_revision":revision,"command_id":page["command_id"],"action":action}),
-        )
-        .await;
+        let route = format!("/api/v1/queue/{receipt}/control");
+        let input = json!({"target":target,"provider_revision":app.transmission["revision"],
+            "command_id":page["command_id"],"action":action});
+        if vuze {
+            let actions = items[0]["client_actions"].as_array().unwrap();
+            assert!(actions.contains(&json!(action)));
+            assert!(!actions.contains(&json!("mark_imported")));
+            let mut wrong = input.clone();
+            wrong["target"]["media_type"] = json!(if media == "tv" { "movies" } else { "tv" });
+            assert_eq!(request(&app.base, "POST", &route, wrong).await.0, 409);
+            let mut label = input.clone();
+            label["action"] = json!("mark_imported");
+            assert_eq!(request(&app.base, "POST", &route, label).await.0, 409);
+        }
+        let (code, control) = request(&app.base, "POST", &route, input.clone()).await;
         assert_eq!(code, 200, "{control}");
         assert_eq!(control["status"], "pending");
         assert_eq!(control["action"], action);
+        if vuze {
+            assert_eq!(request(&app.base, "POST", &route, input).await.0, 409);
+        }
     }
     wait_count(
         &app.db,
@@ -707,6 +767,13 @@ async fn remove_imported(app: &App) {
     assert!(removals.contains(&json!({"ids":[tv_hash],"delete-local-data":true})));
     assert!(removals.contains(&json!({"ids":[MOVIE_HASH],"delete-local-data":false})));
     assert!(!source_file(&app.state, true).exists());
+    if vuze {
+        assert!(
+            !source_file(&app.state, true)
+                .with_file_name("info.nfo")
+                .exists()
+        );
+    }
     assert_eq!(
         std::fs::read(source_file(&app.state, false)).unwrap(),
         vec![2; FILE_BYTES]
@@ -719,8 +786,34 @@ async fn remove_imported(app: &App) {
     }
 }
 
+// Same movie basename and misleading labels, but a different hash in a sibling directory.
+fn vuze_neighbor(app: &App) -> Option<(PathBuf, Value)> {
+    if !app.state.vuze {
+        return None;
+    }
+    let name = format!("{}.mkv", title(false));
+    let file = app._scratch.0.join("source-movies/films-other").join(&name);
+    std::fs::create_dir(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"untouched").unwrap();
+    let row = json!({"id":99,"hashString":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "downloadDir":"/remote/films-other","name":name,"labels":["tv-hrrdarr","films"],
+        "status":6,"leftUntilDone":0,"sizeWhenDone":9,"percentDone":1.0,"eta":-1,
+        "files":[{"name":name,"length":9,"bytesCompleted":9}],
+        "fileStats":[{"wanted":true,"bytesCompleted":9}]});
+    app.state.torrents.lock().unwrap().push(row.clone());
+    Some((file, row))
+}
+
+fn check_neighbor(app: &App, neighbor: Option<(PathBuf, Value)>) {
+    if let Some((path, row)) = neighbor {
+        assert!(app.state.torrents.lock().unwrap().contains(&row));
+        assert_eq!(std::fs::read(path).unwrap(), b"untouched");
+    }
+}
+
 pub async fn mixed_import(client_kind: Client) {
     let app = rpc_app("flow", client_kind).await;
+    let neighbor = vuze_neighbor(&app);
     let base = &app.base.clone();
     let id = app.transmission["id"].as_str().unwrap().to_owned();
     // The saved Test performs the session handshake and validates both placements.
@@ -830,11 +923,11 @@ pub async fn mixed_import(client_kind: Client) {
         .await;
         let changes = app.state.label_changes.lock().unwrap();
         assert_eq!(changes.len(), 2);
-        assert!(changes.contains(&json!({"ids":[tv_torrent().1],"labels":["tv-done"]})));
+        assert!(changes.contains(&json!({"ids":[tv_torrent(false).1],"labels":["tv-done"]})));
         assert!(changes.contains(&json!({"ids":[MOVIE_HASH],"labels":["films-done"]})));
     }
     // Queue projection per domain shows only its own torrent, completed, by info hash.
-    let tv_hash = tv_torrent().1;
+    let tv_hash = tv_torrent(app.state.vuze).1;
     for (media, hash, category) in [
         ("tv", tv_hash.as_str(), "tv-hrrdarr"),
         (
@@ -899,7 +992,7 @@ pub async fn mixed_import(client_kind: Client) {
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    if app.state.imported_labels {
+    if app.state.imported_labels || app.state.vuze {
         remove_imported(&app).await;
     } else {
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -926,18 +1019,131 @@ pub async fn mixed_import(client_kind: Client) {
         2,
         "repeated RSS must not resubmit downloads"
     );
-    if app.state.imported_labels {
-        assert_eq!(app.state.label_changes.lock().unwrap().len(), 2);
+    if app.state.imported_labels || app.state.vuze {
+        let changes = if app.state.vuze { 0 } else { 2 };
+        assert_eq!(app.state.label_changes.lock().unwrap().len(), changes);
         assert_eq!(app.state.removals.lock().unwrap().len(), 2);
     }
+    check_neighbor(&app, neighbor);
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
     );
 }
 
+async fn import_reconciled_vuze_movie(app: &App, receipt: &Value) {
+    // Presence is not consent: no automation may adopt the uncertain transfer.
+    let page = fresh_queue(app, "movies").await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(page["items"][0]["download"]["hash"], MOVIE_HASH);
+    assert_eq!(page["items"][0]["download"]["completed"], true);
+    assert_eq!(page["items"][0]["client_actions"], json!([]));
+    assert_eq!(receipt["target"]["movie_id"], 1);
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        0
+    );
+    let id = receipt["id"].as_str().unwrap();
+    let (code, error) = request(
+        &app.base,
+        "POST",
+        &format!("/api/v1/queue/{id}/control"),
+        json!({"target":page["target"],"provider_revision":page["provider_revision"],
+            "command_id":page["command_id"],"action":"remove_delete"}),
+    )
+    .await;
+    assert_eq!(code, 409, "{error}");
+    let claim = app
+        .db
+        .connect()
+        .await
+        .unwrap()
+        .query(
+            "SELECT hash FROM rss_hash_claims WHERE candidate_id=?",
+            [id],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let hash: String = claim.get(0).unwrap();
+    assert_eq!(hash, MOVIE_HASH);
+
+    // The operator verifies the claimed job, previews the configured mapping and
+    // authorizes a copy. Neither the receipt nor the hash claim is edited.
+    let client = providers::http::HttpClient::new().unwrap();
+    let op = client.operation(uuid::Uuid::new_v4()).unwrap();
+    let settings = serde_json::from_value(app.transmission["settings"].clone()).unwrap();
+    let credentials = providers::Credentials::UsernamePassword {
+        username: USER.into(),
+        password: PASSWORD.into(),
+    };
+    let details = providers::transmission::details(
+        &op,
+        &settings,
+        Some(&credentials),
+        &hrrdarr::db::MediaTarget::Movie(1),
+        &hash,
+    )
+    .await
+    .unwrap();
+    assert!(details.item.completed);
+    assert_eq!(details.files.len(), 1);
+    let remote = format!("{}/{}", details.save_path, details.files[0].name);
+    let provider = app.transmission["id"].as_str().unwrap();
+    let (code, mapping) = request(
+        &app.base,
+        "POST",
+        &format!("/api/v1/providers/{provider}/path-preview"),
+        json!({"media_type":"movies","remote_path":remote}),
+    )
+    .await;
+    assert_eq!(code, 200, "{mapping}");
+    assert_eq!(mapping["provider_revision"], app.transmission["revision"]);
+    let source = source_file(&app.state, false);
+    assert_eq!(mapping["resolution"]["output"], json!(source));
+    let destination = app.roots[1].join(format!("{}.mkv", title(false)));
+    let (code, preview) = request(
+        &app.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"movie","id":1},"source":mapping["resolution"]["output"],
+               "mode":"copy","destination":destination}),
+    )
+    .await;
+    assert_eq!(code, 202, "{preview}");
+    let path = format!(
+        "/api/v1/imports/{}/execute",
+        preview["id"].as_str().unwrap()
+    );
+    for _ in 0..2 {
+        let (code, result) = request(&app.base, "POST", &path, Value::Null).await;
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result["status"], "complete");
+        assert_eq!(result["id"], preview["id"]);
+    }
+    assert_eq!(std::fs::read(destination).unwrap(), vec![2; FILE_BYTES]);
+    assert_eq!(std::fs::read(source).unwrap(), vec![2; FILE_BYTES]);
+    assert_eq!(
+        count(
+            &app.db,
+            "SELECT count(*) FROM import_history h JOIN movie_files m ON m.id=h.movie_file_id
+            WHERE h.media_type='movie' AND h.movie_id=1 AND m.movie_id=1 AND h.episode_id IS NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM episode_files").await,
+        0
+    );
+}
+
 pub async fn lost_response(client_kind: Client) {
     let app = rpc_app("lost", client_kind).await;
+    let neighbor = vuze_neighbor(&app);
     let base = &app.base;
     app.state.lose_add_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.transmission, "movies")).await;
@@ -948,7 +1154,7 @@ pub async fn lost_response(client_kind: Client) {
             .unwrap();
     // Stop between the uncertain add and its due observation. The restarted worker gets
     // only the durable receipt; a new torrent-add is never authorized by the lost reply.
-    let runtime = if client_kind == Client::Transmission {
+    let runtime = if matches!(client_kind, Client::Transmission | Client::Vuze) {
         wait_count(
             &app.db,
             "SELECT count(*) FROM rss_candidates WHERE status='reconciling'",
@@ -999,7 +1205,22 @@ pub async fn lost_response(client_kind: Client) {
         1,
         "retry after a lost response must not double-submit"
     );
+    if app.state.vuze {
+        import_reconciled_vuze_movie(&app, &receipt).await;
+    }
     runtime.shutdown().await;
+    if app.state.vuze {
+        assert_eq!(app.state.vuze_mutations.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            count(&app.db, "SELECT count(*) FROM import_history").await,
+            1
+        );
+        assert_eq!(
+            count(&app.db, "SELECT count(*) FROM rss_candidates WHERE status='needs_attention' AND error_code='presence_unconfirmed'").await,
+            1
+        );
+        check_neighbor(&app, neighbor);
+    }
 }
 
 pub async fn provider_configuration(client_kind: Client) {
@@ -1038,6 +1259,27 @@ pub async fn provider_configuration(client_kind: Client) {
     ] {
         let (code, v) = create(placement(tv, movies), login.clone()).await;
         assert_eq!(code, 400, "{v}");
+    }
+    if vuze {
+        for (media, field, value) in [
+            ("tv", "imported_category", json!("shows-done")),
+            ("movies", "imported_category", json!("movies-done")),
+            ("tv", "labels", json!(["shows"])),
+        ] {
+            let mut invalid = rpc_settings(&origin, client_kind);
+            invalid[media][field] = value;
+            let (code, error) = create(invalid.clone(), login.clone()).await;
+            assert_eq!(code, 400, "{error}");
+            let (code, error) = request(
+                base,
+                "POST",
+                "/api/v1/providers/test-draft",
+                json!({"source":null,"config":{"name":"draft","enabled":false,"priority":1,
+                    "settings":invalid,"credentials":login}}),
+            )
+            .await;
+            assert_eq!(code, 400, "{error}");
+        }
     }
     // Transmission authenticates with HTTP basic credentials only.
     let (code, v) = create(
@@ -1208,7 +1450,7 @@ pub async fn cross_protocol(client_kind: Client) {
     match client_kind {
         Client::Rqbit => assert_eq!(
             adds[0]["output_folder"],
-            format!("/remote/tv-hrrdarr/{}", tv_torrent().1)
+            format!("/remote/tv-hrrdarr/{}", tv_torrent(false).1)
         ),
         // The Hadouken list response encodes label and save path in positional fields.
         Client::Hadouken => {

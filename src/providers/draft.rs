@@ -33,11 +33,22 @@ pub(super) struct Prepared {
 }
 async fn prepare(context: &Context, input: &mut ProviderDraftInput) -> Result<Prepared> {
     validate(&input.config)?;
+    let settings = &input.config.settings;
+    if let ProviderSettings::Torznab { tv, movies, .. }
+    | ProviderSettings::Newznab { tv, movies, .. } = settings
+        && (tv.as_ref().is_some_and(|s| s.download_client_id.is_some())
+            || movies
+                .as_ref()
+                .is_some_and(|s| s.download_client_id.is_some()))
+    {
+        let conn = context.db.connect().await?;
+        validate_client_bindings(&conn, settings).await?;
+    }
     resolve(
         context,
         input.source,
-        input.config.settings.implementation(),
-        input.config.settings.endpoint(),
+        settings.implementation(),
+        settings.endpoint(),
         &mut input.config.credentials,
     )
     .await
@@ -140,7 +151,7 @@ async fn execute_inner(
         .as_ref()
         .map_err(|e| http_error(*e).0)?;
     // The source lane retains saved-provider concurrency/cooldown. New drafts use internal IDs only and remain globally bounded.
-    let operation = transport
+    let mut operation = transport
         .operation(
             prepared
                 .source
@@ -148,6 +159,10 @@ async fn execute_inner(
                 .map_or_else(Uuid::new_v4, |provider| provider.id),
         )
         .map_err(|e| http_error(e).0)?;
+    // A multi-request probe may outlive its source. Fence the next send, not just the result.
+    if let Some(provider) = &prepared.source {
+        operation.guard_revision(&context.db, provider, None);
+    }
     let work = async {
         let result = probe(&operation, &input.config.settings, &prepared.credentials).await;
         // Revision checks apply to completed protocol failures as well as successes; no observation is written.

@@ -15,12 +15,17 @@ pub(super) fn native_kind(implementation: &str) -> Option<&'static str> {
         "Deluge" => "deluge",
         "TorrentDownloadStation" => "downloadstation",
         "Flood" => "flood",
+        "TorrentFreeboxDownload" => "freebox",
+        "Hadouken" => "hadouken",
         "Nzbget" => "nzbget",
         "QBittorrent" => "qbittorrent",
+        "RQBit" => "rqbit",
         "RTorrent" => "rtorrent",
         "Sabnzbd" => "sabnzbd",
         "Transmission" => "transmission",
+        "TriblerDownloadClient" => "tribler",
         "UTorrent" => "utorrent",
+        "Vuze" => "vuze",
         _ => return None,
     })
 }
@@ -69,17 +74,24 @@ fn client_url(
         "deluge" => 8112,
         "downloadstation" => 5000,
         "flood" => 3000,
+        "freebox" => 443,
+        "hadouken" => 7070,
         "nzbget" => 6789,
-        "transmission" => 9091,
+        "transmission" | "vuze" => 9091,
+        "tribler" => 20100,
         _ => 8080,
     };
-    let host = if kind == "downloadstation" {
-        "127.0.0.1"
-    } else {
-        "localhost"
+    let host = match kind {
+        "downloadstation" => "127.0.0.1",
+        "freebox" => "mafreebox.freebox.fr",
+        _ => "localhost",
     };
     used.extend(["host", "port", "useSsl"]);
-    let base = base_url(settings, host, port, false)?;
+    // Freebox defaults to TLS. Do not redirect an explicitly insecure source to a guessed origin.
+    if kind == "freebox" && settings.contains_key("useSsl") && !flag(settings, "useSsl")? {
+        return Ok(None);
+    }
+    let base = base_url(settings, host, port, kind == "freebox")?;
     let path = match kind {
         "aria2" => {
             // The pinned XML-RPC mount (/rpc by default) is not a JSON-RPC endpoint. In
@@ -92,11 +104,23 @@ fn client_url(
             path
         }
         "downloadstation" => "",
+        "freebox" => {
+            used.push("apiUrl");
+            if settings.contains_key("apiUrl") {
+                let Some(path) = string(settings, "apiUrl")?.filter(|v| !v.trim().is_empty())
+                else {
+                    return Ok(None);
+                };
+                path
+            } else {
+                "/api/v1/"
+            }
+        }
         _ => {
             used.push("urlBase");
             let default = match kind {
                 "rtorrent" => "/RPC2",
-                "transmission" => "/transmission",
+                "transmission" | "vuze" => "/transmission",
                 _ => "",
             };
             if settings.contains_key("urlBase") {
@@ -117,7 +141,7 @@ fn client_url(
     } else {
         endpoint(&base, path)?
     };
-    if kind == "transmission" || kind == "utorrent" {
+    if matches!(kind, "transmission" | "utorrent" | "vuze" | "freebox") {
         url.truncate(url.trim_end_matches('/').len());
     }
     if kind == "utorrent" {
@@ -142,7 +166,7 @@ fn credentials(
     let key = match kind {
         "deluge" => Some("password"),
         "aria2" => Some("secretToken"),
-        "qbittorrent" | "sabnzbd" => Some("apiKey"),
+        "qbittorrent" | "sabnzbd" | "tribler" => Some("apiKey"),
         _ => None,
     };
     let api_key = if let Some(key) = key {
@@ -151,11 +175,16 @@ fn credentials(
     } else {
         None
     };
-    if matches!(kind, "aria2" | "deluge") {
+    if matches!(kind, "aria2" | "deluge" | "tribler") {
         return Ok(api_key.map(|api_key| Credentials::ApiKey { api_key }));
     }
-    let username = nonempty(string(settings, "username")?);
-    let password = nonempty(string(settings, "password")?);
+    let (user_key, password_key) = if kind == "freebox" {
+        ("appId", "appToken")
+    } else {
+        ("username", "password")
+    };
+    let username = nonempty(string(settings, user_key)?);
+    let password = nonempty(string(settings, password_key)?);
     if let Some(api_key) = api_key {
         if username.is_none() && password.is_none() {
             used.extend(["username", "password"]);
@@ -165,7 +194,11 @@ fn credentials(
         // SAB uses the key instead of the account pair; leave inactive fields in the report.
         return Ok(Some(Credentials::ApiKey { api_key }));
     }
-    used.extend(["username", "password"]);
+    if matches!(kind, "freebox" | "hadouken" | "vuze") && username.is_some() != password.is_some() {
+        // Leave the unmatched field unconsumed so an optional login cannot become anonymous.
+        return Ok(None);
+    }
+    used.extend([user_key, password_key]);
     match (username, password) {
         (Some(username), Some(password)) => {
             Ok(Some(Credentials::UsernamePassword { username, password }))
@@ -234,19 +267,40 @@ pub(super) fn read(
     tv: bool,
     used: &mut Vec<&'static str>,
 ) -> Result<Option<(ProviderSettings, Option<Credentials>)>> {
+    // Neither pinned RQbitSettings contract names a root or category. A URL alone cannot
+    // authorize a native <root>/<category>/<hash> tree. Leave any bound indexer unresolved.
+    if kind == "rqbit" || (kind == "tribler" && !tv) {
+        return Ok(None);
+    }
     let Some(endpoint) = client_url(kind, settings, used)? else {
         return Ok(None);
     };
     let credentials = credentials(kind, settings, used)?;
     if (credentials.is_none()
-        && matches!(kind, "deluge" | "downloadstation" | "utorrent" | "sabnzbd"))
+        && matches!(
+            kind,
+            "deluge"
+                | "downloadstation"
+                | "utorrent"
+                | "sabnzbd"
+                | "hadouken"
+                | "freebox"
+                | "tribler"
+        ))
         || credentials.as_ref().is_some_and(|value| !value.valid(kind))
+        || (matches!(kind, "hadouken" | "vuze")
+            && matches!(&credentials, Some(Credentials::UsernamePassword { username, .. }) if username.contains(':')))
     {
         return Ok(None);
     }
     // A masked secret is not an authorization, and an unrecognized credential form may never
     // turn into unauthenticated access. No secret value or unknown key name enters the report.
-    for key in ["apiKey", "secretToken", "username", "password"] {
+    let secret_fields: &[&str] = if kind == "freebox" {
+        &["appId", "appToken"]
+    } else {
+        &["apiKey", "secretToken", "username", "password"]
+    };
+    for &key in secret_fields {
         if let Some(value) = string(settings, key)?.filter(|v| !v.is_empty())
             && (value == "********" || (!used.contains(&key) && credentials.is_none()))
         {
@@ -382,7 +436,52 @@ pub(super) fn read(
                 movies,
             }
         }
-        "transmission" => {
+        "freebox" | "tribler" => {
+            let (label_key, directory_key) = if kind == "freebox" {
+                ("category", "destinationDirectory")
+            } else {
+                ("tvCategory", "tvDirectory")
+            };
+            used.extend([label_key, directory_key]);
+            let directory = nonempty(string(settings, directory_key)?);
+            let category = match (nonempty(string(settings, label_key)?), &directory) {
+                (Some(category), None) => category,
+                // Native explicit-directory mode uses a fixed internal scope name, not a subfolder.
+                (None, Some(_)) => kind.to_owned(),
+                _ => return Ok(None),
+            };
+            let mut scope = TorrentLabelScope {
+                category,
+                ..Default::default()
+            };
+            if kind == "freebox" {
+                used.extend(["recentPriority", "olderPriority", "addPaused"]);
+                scope.recent_priority = queue("recentPriority")?;
+                scope.older_priority = queue("olderPriority")?;
+                scope.add_paused = flag(settings, "addPaused")?;
+                let (tv, movies) = scopes(tv, scope);
+                ProviderSettings::Freebox {
+                    endpoint,
+                    directory,
+                    tv,
+                    movies,
+                }
+            } else {
+                used.extend(["anonymityLevel", "safeSeeding"]);
+                let anonymity_level =
+                    i32::try_from(number(settings, "anonymityLevel", 1)?).map_err(|_| INVALID)?;
+                ProviderSettings::Tribler {
+                    endpoint,
+                    tv: Some(scope),
+                    movies: None,
+                    anonymity_level,
+                    safe_seeding: !settings.contains_key("safeSeeding")
+                        || flag(settings, "safeSeeding")?,
+                    directory,
+                }
+            }
+        }
+        "transmission" | "vuze" => {
             used.extend([category, imported, directory, recent, older, "addPaused"]);
             let placement = if let Some(path) = nonempty(string(settings, directory)?) {
                 if string(settings, category)?.is_some_and(|c| !c.is_empty()) {
@@ -390,8 +489,9 @@ pub(super) fn read(
                 }
                 TorrentPlacement::Directory { directory: path }
             } else {
+                // Vuze's plugin has no labels; absent placement is daemon-wide, not a default.
                 TorrentPlacement::Category {
-                    category: category_or(default_label)?,
+                    category: category_or(if kind == "vuze" { "" } else { default_label })?,
                 }
             };
             let scope = TransmissionScope {
@@ -403,14 +503,36 @@ pub(super) fn read(
                 tags: None,
             };
             let (tv, movies) = scopes(tv, scope);
-            ProviderSettings::Transmission {
-                endpoint,
-                tv,
-                movies,
+            if kind == "vuze" {
+                ProviderSettings::Vuze {
+                    endpoint,
+                    tv,
+                    movies,
+                }
+            } else {
+                ProviderSettings::Transmission {
+                    endpoint,
+                    tv,
+                    movies,
+                }
             }
         }
         _ => {
             let scope = match kind {
+                "hadouken" => {
+                    used.push("category");
+                    let category = if settings.contains_key("category") {
+                        string(settings, "category")?.unwrap_or_default()
+                    } else if tv {
+                        "sonarr-tv"
+                    } else {
+                        "radarr"
+                    };
+                    TorrentLabelScope {
+                        category: category.to_owned(),
+                        ..Default::default()
+                    }
+                }
                 "aria2" => {
                     used.push("directory");
                     // Only a single named subfolder is representable. Do not use the basename of
@@ -515,6 +637,14 @@ pub(super) fn read(
             ProviderSettings::from_label_parts(kind, endpoint, tv, movies).ok_or(INVALID)?
         }
     };
+    // An unrecognized login, destination or policy must not disappear from an executable client.
+    if matches!(kind, "freebox" | "hadouken" | "tribler" | "vuze")
+        && settings
+            .iter()
+            .any(|(key, value)| !used.contains(&key.as_str()) && !value.is_null() && value != "")
+    {
+        return Ok(None);
+    }
     // An ordinary unknown option is reported separately. A recognized ownership or add-state
     // field belonging to another client or application must not be replaced with a default.
     for key in [

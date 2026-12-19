@@ -2505,6 +2505,10 @@ pub struct SubmissionIdentity {
     // The release age that selected queue placement is unavailable after dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) freebox_first: Option<bool>,
+    // The stop ratio the release asked for, as a whole percent. A recovery needs it because
+    // the client's own task configuration is the only place it can be applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) freebox_stop_ratio: Option<u32>,
 }
 impl SubmissionIdentity {
     pub fn target(&self) -> &MediaTarget {
@@ -2536,6 +2540,7 @@ impl SubmissionIdentity {
             settings_fingerprint,
             payload_sha256,
             freebox_first: None,
+            freebox_stop_ratio: None,
         }
     }
     fn validate(&self, settings: &ProviderSettings) -> Result<MediaDomain> {
@@ -2692,6 +2697,7 @@ pub async fn prepare(
         settings_fingerprint: settings_fingerprint(settings)?,
         payload_sha256: digest_hex(&ring::digest::SHA256, payload),
         freebox_first: None,
+        freebox_stop_ratio: None,
     };
     Ok(PreparedDownload {
         identity,

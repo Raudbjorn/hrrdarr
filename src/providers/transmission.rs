@@ -951,6 +951,10 @@ pub async fn prepare(
 ) -> Result<PreparedTorrent> {
     let domain = target_domain(&target)?;
     scope(settings, domain)?;
+    // Vuze has no labels. A direct label intent would be silently dropped, so refuse it.
+    if matches!(settings, ProviderSettings::Vuze { .. }) && !options.tags.is_empty() {
+        return Err(QbitError::UnsupportedFeature);
+    }
     if options
         .ratio_limit
         .is_some_and(|n| !n.is_finite() || n > MAX_RATIO || (n < 0.0 && n != -1.0 && n != -2.0))
@@ -1250,7 +1254,7 @@ pub async fn details(
         .await?
         .ok_or(QbitError::NotFound)?;
     let item = item(&rpc, &torrent, domain, category)?;
-    let save_path = text(&torrent, "downloadDir", 4096)?.to_owned();
+    let mut save_path = text(&torrent, "downloadDir", 4096)?.to_owned();
     validate_remote_path(&save_path)?;
     if !rooted(&save_path) {
         return Err(QbitError::InvalidResponse);
@@ -1287,17 +1291,7 @@ pub async fn details(
             // The private import path keeps the original remote name: the receipt evaluation and
             // the source-file lookup join it to `save_path`. Redaction belongs to the public
             // projections, exactly as in the qBittorrent client.
-            name: if rpc.vuze {
-                super::vuze::relative_file(
-                    &save_path,
-                    text(&torrent, "name", 1024)?,
-                    name,
-                    files.len(),
-                )?
-                .to_owned()
-            } else {
-                name.to_owned()
-            },
+            name: name.to_owned(),
             size_bytes: length,
             progress: if length == 0 {
                 1.0
@@ -1306,6 +1300,14 @@ pub async fn details(
             },
             priority: u8::from(wanted),
         });
+    }
+    if rpc.vuze {
+        super::vuze::normalize_output(
+            &mut save_path,
+            text(&torrent, "name", 1024)?,
+            &mut result,
+            &owners.get(domain)?.directory,
+        )?;
     }
     Ok(TransmissionDetails {
         item,

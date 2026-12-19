@@ -341,3 +341,345 @@ async fn unsupported_ownership_and_credentials_stay_archived_with_bound_indexers
     }
     Ok(())
 }
+
+// The sole Torznab indexer prefers source client 1. A rejected client must never silently
+// convert that binding into permission to use any other client.
+async fn torrent_archive(
+    path: &Path,
+    app: Application,
+    rows: Vec<(&str, &str, Value)>,
+) -> Result<Vec<u8>, Error> {
+    fixture(path, app, false).await;
+    let db = libsql::Builder::new_local(path).build().await?;
+    let c = db.connect()?;
+    c.execute_batch(
+        "DELETE FROM Indexers WHERE Id != 1; DELETE FROM DownloadClients;
+         ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 1;
+         CREATE TABLE Tags(Id INTEGER, Label TEXT); INSERT INTO Tags VALUES(7,'restricted');
+         ALTER TABLE DownloadClients ADD COLUMN Tags TEXT DEFAULT '[7]'",
+    )
+    .await?;
+    for (position, (implementation, contract, settings)) in rows.into_iter().enumerate() {
+        c.execute(
+            "INSERT INTO DownloadClients(Id,Name,Implementation,ConfigContract,Settings,Priority,Enable)
+             VALUES(?1,?2,?2,?3,?4,3,1)",
+            params![position as i64 + 1, implementation, contract, settings.to_string()],
+        )
+        .await?;
+    }
+    drop(c);
+    drop(db);
+    Ok(std::fs::read(path)?)
+}
+
+#[tokio::test]
+async fn torrent_exports_keep_each_app_placement_tags_and_sealed_access_on_replay()
+-> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"45".repeat(32)).unwrap();
+    let db = Arc::new(destination(&scratch.0.join("shared.db")).await);
+    let conn = db.connect().await?;
+    let mut api = hrrdarr::providers::router(db.clone(), None);
+    for (app, media, other) in [
+        (Application::Sonarr, "tv", "movies"),
+        (Application::Radarr, "movies", "tv"),
+    ] {
+        let tv = media == "tv";
+        let mut freebox = json!({"appId":"PRIVATE_APP","appToken":"PRIVATE_TOKEN",
+            "recentPriority":1,"olderPriority":0,"addPaused":true});
+        let mut vuze = json!({"username":"PRIVATE_USER","password":"PRIVATE_PASSWORD",
+            "addPaused":true,"urlBase":"/rpc-proxy/"});
+        if tv {
+            freebox["category"] = json!("series");
+            vuze["tvCategory"] = json!("shows");
+            vuze["recentTvPriority"] = json!(1);
+        } else {
+            freebox["destinationDirectory"] = json!("/volume/films");
+            freebox["host"] = json!("box.example");
+            freebox["port"] = json!(8443);
+            freebox["apiUrl"] = json!("/box/v1/");
+            vuze["movieDirectory"] = json!("/volume/movies");
+            vuze["olderMoviePriority"] = json!(1);
+        }
+        let mut clients = vec![
+            ("TorrentFreeboxDownload", "FreeboxDownloadSettings", freebox),
+            ("Vuze", "TransmissionSettings", vuze),
+            (
+                "Hadouken",
+                "HadoukenSettings",
+                json!({"username":"PRIVATE_HD","password":"PRIVATE_PASS"}),
+            ),
+            (
+                "TorrentBlackhole",
+                "TorrentBlackholeSettings",
+                json!({
+                    "torrentFolder":format!("/fictional/in/{media}"),
+                    "watchFolder":format!("/fictional/out/{media}"),
+                    "readOnly":true,"saveMagnetFiles":true,"magnetFileExtension":".magnet"
+                }),
+            ),
+        ];
+        if tv {
+            clients.push(("TriblerDownloadClient", "TriblerDownloadSettings", json!({
+                "apiKey":"PRIVATE_TRIBLER","tvCategory":"series","anonymityLevel":0,"safeSeeding":false
+            })));
+        }
+        let expected = clients.len();
+        let path = scratch.0.join(format!("{media}.db"));
+        let bytes = torrent_archive(&path, app, clients).await?;
+        for replay in [false, true] {
+            let report =
+                snapshots::import_with_providers(&db, app, bytes.clone(), false, Some(&key))
+                    .await?;
+            if !report.provider_conflicts.is_empty() {
+                // Vuze's Sonarr and Radarr layouts are distinct source authorities. Do not
+                // silently merge them into one destination client; preserve the conflict report.
+                assert!(!report.applied);
+                assert!(report.provider_conflicts.iter().any(|c| c.source_id == 2));
+                assert!(!serde_json::to_string(&report)?.contains("PRIVATE_"));
+                return Ok(());
+            }
+            assert!(report.applied, "{report:?}");
+            assert!(!serde_json::to_string(&report)?.contains("PRIVATE_"));
+            assert!(
+                !report
+                    .unsupported
+                    .iter()
+                    .any(|u| u.table == "DownloadClients"
+                        && u.columns.iter().any(|c| c.starts_with("Settings")))
+            );
+            if replay {
+                assert_eq!(report.mapped, 0);
+            }
+        }
+        if matches!(app, Application::Radarr) {
+            continue;
+        }
+        let response = api
+            .call(
+                Request::get(format!("/api/v1/providers?media_type={media}")).body(Body::empty())?,
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert!(!String::from_utf8_lossy(&body).contains("PRIVATE_"));
+        let page: Value = serde_json::from_slice(&body)?;
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected + 1);
+        for item in items {
+            assert_eq!(item["enabled"], false);
+            assert_eq!(item["test_status"], "never_tested");
+            assert!(item["settings"][other].is_null());
+            let kind = item["settings"]["implementation"].as_str().unwrap();
+            if kind != "torznab" {
+                assert_eq!(item["settings"][media]["tags"].as_array().unwrap().len(), 1);
+                assert_eq!(item["has_credentials"], kind != "torrentblackhole");
+            }
+        }
+        let client = |kind: &str| {
+            items
+                .iter()
+                .find(|p| p["settings"]["implementation"] == kind)
+                .unwrap()
+        };
+        let box_client = client("freebox");
+        assert_eq!(
+            client("torznab")["settings"][media]["download_client_id"],
+            box_client["id"]
+        );
+        let settings = &box_client["settings"];
+        assert_eq!(
+            settings["endpoint"],
+            if tv {
+                "https://mafreebox.freebox.fr:443/api/v1"
+            } else {
+                "https://box.example:8443/box/v1"
+            }
+        );
+        assert_eq!(
+            settings[media]["category"],
+            if tv { "series" } else { "freebox" }
+        );
+        assert_eq!(
+            settings["directory"],
+            if tv {
+                Value::Null
+            } else {
+                json!("/volume/films")
+            }
+        );
+        assert_eq!(settings[media]["recent_priority"], "first");
+        assert_eq!(settings[media]["older_priority"], "last");
+        assert_eq!(settings[media]["add_paused"], true);
+        let vuze = &client("vuze")["settings"];
+        assert_eq!(vuze["endpoint"], "http://localhost:9091/rpc-proxy");
+        assert_eq!(
+            vuze[media]["placement"],
+            if tv {
+                json!({"strategy":"category","category":"shows"})
+            } else {
+                json!({"strategy":"directory","directory":"/volume/movies"})
+            }
+        );
+        assert_eq!(vuze[media]["add_paused"], true);
+        assert_eq!(
+            vuze[media][if tv {
+                "recent_priority"
+            } else {
+                "older_priority"
+            }],
+            "first"
+        );
+        let hadouken = &client("hadouken")["settings"];
+        assert_eq!(hadouken["endpoint"], "http://localhost:7070");
+        assert_eq!(
+            hadouken[media]["category"],
+            if tv { "sonarr-tv" } else { "radarr" }
+        );
+        assert_eq!(
+            client("torrentblackhole")["settings"]["save_magnet_files"],
+            true
+        );
+        if tv {
+            let tribler = &client("tribler")["settings"];
+            assert_eq!(tribler["endpoint"], "http://localhost:20100");
+            assert_eq!(tribler["anonymity_level"], 0);
+            assert_eq!(tribler["safe_seeding"], false);
+        }
+        assert_eq!(
+            scalar(
+                &conn,
+                &format!(
+                    "SELECT count(*) FROM providers p JOIN provider_scopes s ON p.id=s.provider_id
+             WHERE s.media_type='{media}' AND typeof(p.credentials)='blob'
+             AND instr(p.credentials,cast('PRIVATE_' AS BLOB))=0"
+                )
+            )
+            .await,
+            expected as i64
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unscoped_torrent_exports_do_not_gain_authority_or_release_indexer_preferences()
+-> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    for (app, media) in [(Application::Sonarr, "tv"), (Application::Radarr, "movies")] {
+        let mut clients = vec![
+            // The pinned RQbitSettings has a server URL but no explicit output root or category.
+            (
+                "RQBit",
+                "RQbitSettings",
+                json!({"host":"localhost","port":3030,"urlBase":"/"}),
+            ),
+            ("Vuze", "TransmissionSettings", json!({})),
+            (
+                "Hadouken",
+                "HadoukenSettings",
+                json!({"username":"PRIVATE_USER","password":"********"}),
+            ),
+            (
+                "Hadouken",
+                "HadoukenSettings",
+                json!({"apiKey":"PRIVATE_KEY"}),
+            ),
+            ("Hadouken", "HadoukenSettings", json!({"category":""})),
+            (
+                "TriblerDownloadClient",
+                "TriblerDownloadSettings",
+                json!({"apiKey":"********","tvCategory":"series"}),
+            ),
+            (
+                "TriblerDownloadClient",
+                "TriblerDownloadSettings",
+                json!({"apiKey":"PRIVATE_KEY","tvDirectory":"/out","tvCategory":"series"}),
+            ),
+            (
+                "TorrentBlackhole",
+                "TorrentBlackholeSettings",
+                json!({"torrentFolder":"/in/series","watchFolder":"/out/movies"}),
+            ),
+            (
+                "TorrentBlackhole",
+                "TorrentBlackholeSettings",
+                json!({"torrentFolder":"/in/series","watchFolder":"/out/series","readOnly":false}),
+            ),
+            (
+                "TorrentBlackhole",
+                "TorrentBlackholeSettings",
+                json!({"torrentFolder":"/in/series","watchFolder":"/out/series","magnetFileExtension":".other"}),
+            ),
+        ];
+        if media == "movies" {
+            clients.push((
+                "TriblerDownloadClient",
+                "TriblerDownloadSettings",
+                json!({"apiKey":"PRIVATE_KEY","tvCategory":"series"}),
+            ));
+        }
+        let (category, directory, imported) = if media == "tv" {
+            ("tvCategory", "tvDirectory", "tvImportedCategory")
+        } else {
+            ("movieCategory", "movieDirectory", "movieImportedCategory")
+        };
+        for settings in [
+            json!({(category):"shows",(directory):"/out"}),
+            json!({(category):"shows",(imported):"done"}),
+            json!({(category):"shows","username":"PRIVATE_USER","password":"********"}),
+        ] {
+            clients.push(("Vuze", "TransmissionSettings", settings));
+        }
+        for settings in [
+            json!({"appId":"PRIVATE_APP","appToken":"PRIVATE_TOKEN"}),
+            json!({"appId":"PRIVATE_APP","appToken":"PRIVATE_TOKEN","category":"shows","destinationDirectory":"/out"}),
+            json!({"appId":"PRIVATE_APP","appToken":"PRIVATE_TOKEN","category":"shows","useSsl":false}),
+            json!({"appId":"PRIVATE_APP","appToken":"********","category":"shows"}),
+            json!({"appId":"PRIVATE_APP","appToken":"PRIVATE_TOKEN","category":"shows","urlBase":"/other"}),
+        ] {
+            clients.push((
+                "TorrentFreeboxDownload",
+                "FreeboxDownloadSettings",
+                settings,
+            ));
+        }
+        let expected = clients.len();
+        let path = scratch.0.join(format!("{media}.db"));
+        let bytes = torrent_archive(&path, app, clients).await?;
+        let db = destination(&scratch.0.join(format!("{media}-dest.db"))).await;
+        let report = snapshots::import_with_providers(&db, app, bytes, false, None).await?;
+        assert!(report.applied);
+        assert!(!serde_json::to_string(&report)?.contains("PRIVATE_"));
+        assert_eq!(
+            report
+                .unsupported
+                .iter()
+                .filter(|u| u.table == "DownloadClients")
+                .count(),
+            expected
+        );
+        assert!(report.unsupported.iter().any(|u| {
+            u.columns
+                .iter()
+                .any(|c| c.contains("RQBit") && c.contains("root"))
+        }));
+        assert_eq!(
+            serde_json::to_value(&report.provider_conflicts)?,
+            json!([{"table":"Indexers","source_id":1,"reason":"client_unmapped","candidates":0,"blocking":false}])
+        );
+        let conn = db.connect().await?;
+        assert_eq!(scalar(&conn, "SELECT count(*) FROM providers").await, 0);
+        assert_eq!(
+            scalar(
+                &conn,
+                "SELECT count(*) FROM snapshot_records WHERE source_table='DownloadClients'"
+            )
+            .await,
+            expected as i64
+        );
+    }
+    Ok(())
+}

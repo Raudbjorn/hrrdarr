@@ -1,87 +1,235 @@
 //! Owned v8 loopback fixture. Each domain must reject its sibling's hash, a
 //! foreign folder with the same suffix, and a path change between reads.
-use axum::{
-    Json, Router,
-    http::{Method, Uri},
-};
+use super::rqbit_rpc::{Scratch, start, torrent};
 use hrrdarr::{
     api::MediaDomain,
     db::MediaTarget,
     providers::{
-        ProviderSettings,
-        http::HttpClient,
-        label_client::{control, details, refresh_pages, test_connection},
-        qbittorrent::{Control, QbitError},
+        Credentials, ProviderSettings,
+        http::{HttpClient, HttpError},
+        label_client::{
+            control, details, prepare, reconcile, refresh_pages, submit, test_connection,
+        },
+        qbittorrent::{
+            AddOutcome, AddSource, Control, DownloadStatus, QbitError, QbitOptions, Reconciliation,
+        },
     },
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::fs;
 use uuid::Uuid;
 
-#[derive(Default)]
-struct Fixture {
-    torrents: Vec<Value>,
-    changed_detail: bool,
-    ignore_start: bool,
-    removals: Vec<String>,
-    version: String,
+fn settings(endpoint: &str) -> Value {
+    json!({"implementation":"rqbit","endpoint":endpoint,"download_root":"/remote",
+        "tv":{"category":"series"},"movies":{"category":"films"}})
+}
+
+fn magnet(hash: &str) -> AddSource {
+    AddSource::Magnet(format!("magnet:?xt=urn:btih:{hash}"))
+}
+
+#[tokio::test]
+async fn invalid_roots_versions_and_denied_access_never_mutate() {
+    let (origin, state, _server) = start().await;
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let config: ProviderSettings = serde_json::from_value(settings(&origin)).unwrap();
+    for root in [
+        "",
+        "/",
+        "/remote/",
+        "/remote//nested",
+        "/remote/../other",
+        "/remote/./other",
+        "remote",
+        "C:\\remote",
+        "/remote\\movies",
+        "/remote:files",
+    ] {
+        let mut bad = settings(&origin);
+        bad["download_root"] = json!(root);
+        let bad: ProviderSettings = serde_json::from_value(bad).unwrap();
+        assert_eq!(
+            test_connection(&op, &bad, None).await.unwrap_err().error,
+            QbitError::InvalidRequest,
+            "{root}"
+        );
+    }
+
+    let hash = "a".repeat(40);
+    state
+        .lock()
+        .unwrap()
+        .torrents
+        .push(torrent(&hash, "films", "Movie", 8));
+    for (version, error) in [
+        ("7.99.99", QbitError::UnsupportedVersion),
+        ("8.0.0-rc.1", QbitError::UnsupportedVersion),
+        ("8.0", QbitError::InvalidResponse),
+        ("vv8.0.0", QbitError::InvalidResponse),
+        ("8.0.0+", QbitError::InvalidResponse),
+        ("8.1.0-fake/version", QbitError::InvalidResponse),
+    ] {
+        state.lock().unwrap().version = version.into();
+        let prepared = prepare(
+            &op,
+            &config,
+            MediaTarget::Episode(7),
+            magnet(&"b".repeat(40)),
+            true,
+            QbitOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            submit(&op, &config, None, prepared).await,
+            Err(error),
+            "{version}"
+        );
+        assert_eq!(
+            control(
+                &op,
+                &config,
+                None,
+                &MediaTarget::Movie(7),
+                &hash,
+                Control::Remove { delete_files: true },
+            )
+            .await,
+            Err(error),
+            "{version}"
+        );
+    }
+    state.lock().unwrap().version = "v8.0.0+build.1".into();
+    state.lock().unwrap().authorization = Some("Basic dXNlcjpwYXNz".into());
+    assert_eq!(
+        test_connection(&op, &config, None).await.unwrap_err().error,
+        QbitError::Http(HttpError::Authentication)
+    );
+    let login = Credentials::UsernamePassword {
+        username: "user".into(),
+        password: "pass".into(),
+    };
+    let tested = test_connection(&op, &config, Some(&login)).await.unwrap();
+    assert_eq!(tested.client_version, "v8.0.0+build.1");
+    let state = state.lock().unwrap();
+    assert!(state.adds.is_empty());
+    assert!(state.controls.is_empty());
+}
+
+#[tokio::test]
+async fn raw_file_and_lost_magnet_are_owned_by_exact_folder_and_hash() {
+    let (origin, state, _server) = start().await;
+    let config: ProviderSettings = serde_json::from_value(settings(&origin)).unwrap();
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let info =
+        b"d6:lengthi8e4:name10:Harbor.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+    let hash: String = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, info)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let bytes = [
+        b"d8:announce17:http://t.invalid/4:info".as_slice(),
+        info,
+        b"e",
+    ]
+    .concat();
+    let file = AddSource::Torrent {
+        filename: "Harbor.torrent".into(),
+        bytes: bytes.clone(),
+    };
+    let movie = prepare(
+        &op,
+        &config,
+        MediaTarget::Movie(7),
+        file,
+        false,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    let foreign = json!({"info_hash":"d".repeat(40),"output_folder":""});
+    state.lock().unwrap().torrents.push(foreign.clone());
+    state.lock().unwrap().next_add = Some(torrent(&hash, "films", "Harbor", 8));
+    assert_eq!(
+        submit(&op, &config, None, movie).await.unwrap(),
+        AddOutcome::Observed { hash: hash.clone() }
+    );
+    let tv_hash = "c".repeat(40);
+    let tv = prepare(
+        &op,
+        &config,
+        MediaTarget::Episode(7),
+        magnet(&tv_hash),
+        true,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    let identity = serde_json::from_value(serde_json::to_value(tv.identity()).unwrap()).unwrap();
+    state.lock().unwrap().next_add = Some(torrent(&tv_hash, "series", "Harbor", 8));
+    state.lock().unwrap().lose_add = true;
+    assert_eq!(
+        submit(&op, &config, None, tv).await,
+        Err(QbitError::MutationUnknown)
+    );
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    assert_eq!(
+        reconcile(&op, &config, None, &identity).await.unwrap(),
+        Reconciliation::Observed {
+            hash: tv_hash.clone()
+        }
+    );
+    for (target, expected) in [
+        (
+            MediaTarget::Episode(7),
+            Ok(AddOutcome::AlreadyPresent {
+                hash: tv_hash.clone(),
+            }),
+        ),
+        (MediaTarget::Movie(7), Err(QbitError::ScopeConflict)),
+    ] {
+        let replay = prepare(
+            &op,
+            &config,
+            target,
+            magnet(&tv_hash),
+            true,
+            QbitOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(submit(&op, &config, None, replay).await, expected);
+    }
+    let state = state.lock().unwrap();
+    assert_eq!(
+        state.adds,
+        [
+            (
+                format!("/remote/films/{hash}"),
+                "false".into(),
+                bytes.into()
+            ),
+            (
+                format!("/remote/series/{tv_hash}"),
+                "true".into(),
+                format!("magnet:?xt=urn:btih:{tv_hash}").into()
+            ),
+        ]
+    );
+    assert_eq!(state.torrents[0], foreign);
+    assert!(state.controls.is_empty());
 }
 
 #[tokio::test]
 async fn version_paths_and_removal_are_checked_for_both_domains() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}/rq", listener.local_addr().unwrap());
-    let settings = json!({"implementation":"rqbit","endpoint":origin,"download_root":"/remote","tv":{"category":"series"},"movies":{"category":"films"}});
+    let (origin, state, _server) = start().await;
+    let scratch = Scratch::new();
+    let settings = settings(&origin);
     let config: ProviderSettings = serde_json::from_value(settings.clone()).unwrap();
-    let state = Arc::new(Mutex::new(Fixture {
-        version: "7.9.9".into(),
-        ..Default::default()
-    }));
-    let shared = state.clone();
-    let router = Router::new().fallback(move |method: Method, uri: Uri| {
-        let state = shared.clone();
-        async move {
-            let mut state = state.lock().unwrap();
-            let path = uri.path().strip_prefix("/rq/").unwrap();
-            match path {
-                "" => Json(json!({"version":state.version})),
-                "torrents" => {
-                    assert_eq!(uri.query(), Some("with_stats=true"));
-                    Json(json!({"torrents":state.torrents}))
-                }
-                path => {
-                    let action = path.strip_prefix("torrents/").unwrap();
-                    if method == Method::GET {
-                        let mut item = state
-                            .torrents
-                            .iter()
-                            .find(|v| v["info_hash"] == action)
-                            .unwrap()
-                            .clone();
-                        if state.changed_detail {
-                            item["output_folder"] = json!("/foreign")
-                        }
-                        Json(item)
-                    } else {
-                        assert_eq!(method, Method::POST);
-                        let (hash, verb) = action.split_once('/').unwrap();
-                        match verb {
-                            "pause" => state.torrents[0]["stats"]["state"] = json!("paused"),
-                            "start" if state.ignore_start => {}
-                            "start" => state.torrents[0]["stats"]["state"] = json!("live"),
-                            "forget" | "delete" => {
-                                state.removals.push(verb.to_owned());
-                                state.torrents.retain(|t| t["info_hash"] != hash);
-                            }
-                            _ => panic!("unexpected RQBit action"),
-                        }
-                        Json(json!({}))
-                    }
-                }
-            }
-        }
-    });
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    state.lock().unwrap().version = "7.9.9".into();
     let client = HttpClient::new().unwrap();
     let op = client.operation(Uuid::new_v4()).unwrap();
     assert_eq!(
@@ -121,37 +269,73 @@ async fn version_paths_and_removal_are_checked_for_both_domains() {
             ("category", json!("..")),
             ("add_paused", json!(true)),
             ("recent_priority", json!("first")),
+            ("older_priority", json!("first")),
+            ("seed_ratio_percent", json!(200)),
+            ("imported_category", json!("done")),
         ] {
             let mut bad = settings.clone();
             bad[key][field] = value;
             let bad: ProviderSettings = serde_json::from_value(bad).unwrap();
             assert!(test_connection(&op, &bad, None).await.is_err());
         }
-        let item = json!({"info_hash":hash,"output_folder":format!("/other/{folder}/{hash}"),"name":"Harbor","stats":{"state":"live","finished":true,"total_bytes":8,"progress_bytes":8,"file_progress":[8]},"files":[{"name":"Harbor.mkv","length":8,"included":true}]});
-        state.lock().unwrap().torrents = vec![item];
-        assert!(
-            refresh_pages(&op, &config, None, domain)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            control(
-                &op,
-                &config,
-                None,
-                &target,
-                &hash,
-                Control::Remove { delete_files: true }
-            )
-            .await,
-            Err(QbitError::ScopeConflict)
-        );
+        let source = scratch.0.join(&hash);
+        fs::write(&source, b"download").unwrap();
+        let unrelated = torrent(&"d".repeat(40), "other", "Keep", 8);
+        {
+            let mut remote = state.lock().unwrap();
+            remote.files.insert(hash.clone(), source.clone());
+            remote.torrents = vec![torrent(&hash, folder, "Harbor", 8), unrelated.clone()];
+            remote.controls.clear();
+        }
+        for wrong in [
+            format!("/other/{folder}/{hash}"),
+            format!("/remote/{folder}/{}", "d".repeat(40)),
+            format!("/remote/{folder}/../{hash}"),
+        ] {
+            state.lock().unwrap().torrents[0]["output_folder"] = json!(wrong);
+            assert!(
+                refresh_pages(&op, &config, None, domain)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                control(
+                    &op,
+                    &config,
+                    None,
+                    &target,
+                    &hash,
+                    Control::Remove { delete_files: true }
+                )
+                .await,
+                Err(QbitError::ScopeConflict)
+            );
+        }
         state.lock().unwrap().torrents[0]["output_folder"] =
             json!(format!("/remote/{folder}/{hash}"));
         let page = refresh_pages(&op, &config, None, domain).await.unwrap();
         assert_eq!(page.len(), 1);
         assert!(page[0].completed);
+        assert_eq!(page[0].hash, hash);
+        assert_eq!(page[0].category, folder);
+        assert_eq!(page[0].ratio, 2.);
+        assert_eq!(page[0].upload_bytes_per_second, 262_144);
+        assert_eq!(page[0].seeding_seconds, None);
+        for unsupported in [
+            Control::Priority { first: true },
+            Control::ShareLimits {
+                ratio: 1.,
+                seeding_minutes: 15,
+                inactive_seeding_minutes: None,
+            },
+        ] {
+            assert_eq!(
+                control(&op, &config, None, &target, &hash, unsupported).await,
+                Err(QbitError::UnsupportedFeature)
+            );
+        }
+        assert!(state.lock().unwrap().controls.is_empty());
         // A finished torrent remains importable while paused, but a no-op resume must fail.
         control(&op, &config, None, &target, &hash, Control::Pause)
             .await
@@ -185,6 +369,18 @@ async fn version_paths_and_removal_are_checked_for_both_domains() {
             details(&op, &config, None, &target, &hash).await,
             Err(QbitError::ScopeConflict)
         ));
+        assert_eq!(
+            control(
+                &op,
+                &config,
+                None,
+                &target,
+                &hash,
+                Control::Remove { delete_files: true }
+            )
+            .await,
+            Err(QbitError::ScopeConflict)
+        );
         state.lock().unwrap().changed_detail = false;
         control(
             &op,
@@ -198,7 +394,55 @@ async fn version_paths_and_removal_are_checked_for_both_domains() {
         )
         .await
         .unwrap();
+        let remote = state.lock().unwrap();
+        assert_eq!(
+            remote.controls,
+            [
+                "pause",
+                "start",
+                "start",
+                if delete { "delete" } else { "forget" }
+            ]
+            .map(|verb| (hash.clone(), verb.to_owned()))
+        );
+        assert_eq!(remote.torrents, [unrelated]);
+        if delete {
+            assert!(!source.try_exists().unwrap());
+        } else {
+            assert_eq!(fs::read(source).unwrap(), b"download");
+        }
     }
-    assert_eq!(state.lock().unwrap().removals, ["forget", "delete"]);
-    server.abort();
+}
+
+#[tokio::test]
+async fn unfinished_full_progress_never_imports_and_live_stats_preserve_units() {
+    let (origin, state, _server) = start().await;
+    let config: ProviderSettings = serde_json::from_value(settings(&origin)).unwrap();
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let mut row = torrent(&"a".repeat(40), "films", "Harbor", 8);
+    row["stats"]["finished"] = json!(false);
+    row["stats"]["state"] = json!("paused");
+    state.lock().unwrap().torrents.push(row);
+    let page = refresh_pages(&op, &config, None, MediaDomain::Movies)
+        .await
+        .unwrap();
+    assert!(!page[0].completed);
+    {
+        let mut remote = state.lock().unwrap();
+        let stats = &mut remote.torrents[0]["stats"];
+        stats["progress_bytes"] = json!(4);
+        stats["uploaded_bytes"] = json!(1);
+        stats["state"] = json!("live");
+        stats["live"] =
+            json!({"download_speed":{"mbps":0.5},"time_remaining":{"duration":{"secs":12}}});
+    }
+    let page = refresh_pages(&op, &config, None, MediaDomain::Movies)
+        .await
+        .unwrap();
+    assert_eq!(page[0].status, DownloadStatus::Downloading);
+    assert_eq!(page[0].download_bytes_per_second, 524_288);
+    assert_eq!(page[0].remaining_bytes, Some(4));
+    assert_eq!(page[0].eta_seconds, Some(12));
+    assert_eq!(page[0].ratio, 0.25);
 }

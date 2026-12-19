@@ -573,13 +573,8 @@ pub(super) fn read(
                 client.is_some()
                     || matches!(
                         implementation,
-                        "NzbVortex"
-                            | "Hadouken"
-                            | "TorrentBlackhole"
-                            | "UsenetBlackhole"
-                            | "Pneumatic"
+                        "NzbVortex" | "TorrentBlackhole" | "UsenetBlackhole" | "Pneumatic"
                     )
-                    || (tv && implementation == "TriblerDownloadClient")
             };
             if !supported {
                 unsupported.push(Unsupported {
@@ -600,6 +595,9 @@ pub(super) fn read(
             let contract = match implementation {
                 "TriblerDownloadClient" => "TriblerDownload",
                 "TorrentDownloadStation" => "DownloadStation",
+                "TorrentFreeboxDownload" => "FreeboxDownload",
+                "RQBit" => "RQbit",
+                "Vuze" => "Transmission",
                 other => other,
             };
             if row.get("ConfigContract").is_some_and(|v| {
@@ -676,13 +674,19 @@ pub(super) fn read(
                 configuration
             } else if let Some(kind) = client {
                 let Some(configuration) = clients::read(kind, settings, tv, &mut used)? else {
+                    let reason = match kind {
+                        "rqbit" => {
+                            "Settings (RQBit lacks an explicit output root and category; client not reconstructed)"
+                        }
+                        "tribler" if !tv => "Settings (TV-only Tribler; client not reconstructed)",
+                        _ => {
+                            "Settings (unsupported client configuration; client not reconstructed)"
+                        }
+                    };
                     unsupported.push(Unsupported {
                         table: table_name.into(),
                         rows: 1,
-                        columns: vec![
-                            "Settings (unsupported client configuration; client not reconstructed)"
-                                .into(),
-                        ],
+                        columns: vec![reason.into()],
                     });
                     continue;
                 };
@@ -697,13 +701,18 @@ pub(super) fn read(
                 } else {
                     "nzbFolder"
                 };
-                let handoff = string(settings, key)?.ok_or(INVALID)?;
                 let watch_key = if implementation == "Pneumatic" {
                     "strmFolder"
                 } else {
                     "watchFolder"
                 };
-                let watch = string(settings, watch_key)?.ok_or(INVALID)?;
+                let folder = |key| match string(settings, key)? {
+                    Some(path) => Ok(path),
+                    None if torrent => Ok(""),
+                    None => Err(INVALID),
+                };
+                let handoff = folder(key)?;
+                let watch = folder(watch_key)?;
                 let split = |path: &str| {
                     path.rsplit_once('/')
                         .map(|(parent, leaf)| (parent.to_owned(), leaf.to_owned()))
@@ -732,7 +741,10 @@ pub(super) fn read(
                     unsupported.push(Unsupported {
                         table: table_name.into(),
                         rows: 1,
-                        columns: vec!["Settings (incompatible watch folders)".into()],
+                        columns: vec![
+                            "Settings (incompatible watch folders; client not reconstructed)"
+                                .into(),
+                        ],
                     });
                     continue;
                 };
@@ -743,19 +755,18 @@ pub(super) fn read(
                 };
                 let (tv, movies) = (tv.then(|| scope.clone()), (!tv).then_some(scope));
                 let config = if torrent {
+                    used.extend(["saveMagnetFiles", "magnetFileExtension", "readOnly"]);
                     if string(settings, "magnetFileExtension")?
                         .is_some_and(|v| !matches!(v, ".magnet" | "magnet"))
+                        || (settings.contains_key("readOnly") && !flag(settings, "readOnly")?)
+                        || settings.keys().any(|k| !used.contains(&k.as_str()))
                     {
                         unsupported.push(Unsupported {
                             table: table_name.into(),
                             rows: 1,
-                            columns: vec!["Settings (unsupported magnet extension)".into()],
+                            columns: vec!["Settings (unsupported torrent watch-folder options; client not reconstructed)".into()],
                         });
                         continue;
-                    }
-                    used.extend(["saveMagnetFiles", "magnetFileExtension"]);
-                    if flag(settings, "readOnly")? {
-                        used.push("readOnly");
                     }
                     ProviderSettings::TorrentBlackhole {
                         handoff_folder,
@@ -781,132 +792,40 @@ pub(super) fn read(
                 };
                 (config, None)
             } else {
-                used.push("apiKey");
-                let vortex = implementation == "NzbVortex";
-                let hadouken = implementation == "Hadouken";
-                let tribler = implementation == "TriblerDownloadClient";
-                if tribler {
-                    used.extend([
-                        "host",
-                        "port",
-                        "urlBase",
-                        "useSsl",
-                        "tvCategory",
-                        "tvDirectory",
-                        "safeSeeding",
-                        "anonymityLevel",
-                    ]);
-                } else if hadouken {
-                    used = vec![
-                        "host", "port", "urlBase", "useSsl", "category", "username", "password",
-                    ];
-                } else {
-                    used.extend(["host", "port", "urlBase", "tvCategory"]);
-                }
-                let port = if vortex {
-                    4321
-                } else if tribler {
-                    20100
-                } else {
-                    7070
-                };
-                let base = clients::base_url(settings, "localhost", port, vortex)?;
+                used.extend(["apiKey", "host", "port", "urlBase", "tvCategory"]);
+                let base = clients::base_url(settings, "localhost", 4321, true)?;
                 let url = endpoint(&base, string(settings, "urlBase")?.unwrap_or(""))?;
-                if tribler {
-                    let directory = nonempty(string(settings, "tvDirectory")?);
-                    let category = nonempty(string(settings, "tvCategory")?);
-                    if category.is_none() && directory.is_none() {
-                        // A daemon-wide watch cannot establish ownership of TV downloads.
-                        unsupported.push(Unsupported {
-                            table: table_name.into(),
-                            rows: 1,
-                            columns: vec!["Settings (unscoped Tribler)".into()],
-                        });
-                        continue;
-                    }
-                    if category.is_some() && directory.is_some() {
-                        return Err(INVALID);
-                    }
-                    let anonymity_level = i32::try_from(number(settings, "anonymityLevel", 1)?)
-                        .ok()
-                        .filter(|h| *h >= 0)
-                        .ok_or(INVALID)?;
-                    let safe_seeding =
-                        !settings.contains_key("safeSeeding") || flag(settings, "safeSeeding")?;
-                    let scope = crate::providers::TorrentLabelScope {
-                        category: category.unwrap_or_else(|| "tribler".into()),
-                        ..Default::default()
-                    };
-                    let api_key = nonempty(string(settings, "apiKey")?).ok_or(INVALID)?;
-                    (
-                        ProviderSettings::Tribler {
-                            endpoint: url,
-                            tv: Some(scope),
-                            movies: None,
-                            anonymity_level,
-                            safe_seeding,
-                            directory,
-                        },
-                        Some(Credentials::ApiKey { api_key }),
-                    )
-                } else if hadouken {
-                    let scope = crate::providers::TorrentLabelScope {
-                        category: string(settings, "category")?
-                            .unwrap_or(if tv { "sonarr-tv" } else { "radarr" })
-                            .into(),
-                        ..Default::default()
-                    };
-                    let credentials = match (
-                        nonempty(string(settings, "username")?),
-                        nonempty(string(settings, "password")?),
-                    ) {
-                        (Some(username), Some(password)) => {
-                            Some(Credentials::UsernamePassword { username, password })
-                        }
-                        (None, None) => None,
-                        _ => return Err(INVALID),
-                    };
-                    (
-                        ProviderSettings::Hadouken {
-                            endpoint: url,
-                            tv: tv.then(|| scope.clone()),
-                            movies: (!tv).then_some(scope),
-                        },
-                        credentials,
-                    )
+                // Both pinned NZBVortex contracts store the group as tvCategory, including Radarr.
+                let (recent, older, default_group) = if tv {
+                    ("recentTvPriority", "olderTvPriority", "TV Shows")
                 } else {
-                    // Both pinned contracts store the group as tvCategory, including Radarr.
-                    let (recent, older, default_group) = if tv {
-                        ("recentTvPriority", "olderTvPriority", "TV Shows")
-                    } else {
-                        ("recentMoviePriority", "olderMoviePriority", "Movies")
-                    };
-                    used.extend([recent, older]);
-                    let priority = |key: &str| match number(settings, key, 0)? {
-                        -1 => Ok(UsenetPriority::Low),
-                        0 => Ok(UsenetPriority::Normal),
-                        1 => Ok(UsenetPriority::High),
-                        _ => Err(INVALID),
-                    };
-                    let scope = UsenetScope {
-                        category: string(settings, "tvCategory")?
-                            .unwrap_or(default_group)
-                            .to_owned(),
-                        recent_priority: priority(recent)?,
-                        older_priority: priority(older)?,
-                        ..Default::default()
-                    };
-                    let config = ProviderSettings::NzbVortex {
-                        endpoint: url,
-                        tv: tv.then(|| scope.clone()),
-                        movies: (!tv).then_some(scope),
-                    };
-                    (
-                        config,
-                        nonempty(string(settings, "apiKey")?)
-                            .map(|api_key| Credentials::ApiKey { api_key }),
-                    )
-                }
+                    ("recentMoviePriority", "olderMoviePriority", "Movies")
+                };
+                used.extend([recent, older]);
+                let priority = |key: &str| match number(settings, key, 0)? {
+                    -1 => Ok(UsenetPriority::Low),
+                    0 => Ok(UsenetPriority::Normal),
+                    1 => Ok(UsenetPriority::High),
+                    _ => Err(INVALID),
+                };
+                let scope = UsenetScope {
+                    category: string(settings, "tvCategory")?
+                        .unwrap_or(default_group)
+                        .to_owned(),
+                    recent_priority: priority(recent)?,
+                    older_priority: priority(older)?,
+                    ..Default::default()
+                };
+                let config = ProviderSettings::NzbVortex {
+                    endpoint: url,
+                    tv: tv.then(|| scope.clone()),
+                    movies: (!tv).then_some(scope),
+                };
+                (
+                    config,
+                    nonempty(string(settings, "apiKey")?)
+                        .map(|api_key| Credentials::ApiKey { api_key }),
+                )
             };
             let tags = source_tags(row)?;
             if table_name == "Indexers" && tags.len() > MAX_SCOPE_TAGS {

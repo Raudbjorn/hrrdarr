@@ -39,12 +39,17 @@ fn text<'a>(row: &'a Value, field: &str) -> Result<&'a str> {
 fn decode(value: &str) -> Result<String> {
     String::from_utf8(STANDARD.decode(value).map_err(|_| BAD)?).map_err(|_| BAD)
 }
+fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
 fn id(row: &Value) -> Result<u64> {
-    row["id"]
-        .as_u64()
-        .or_else(|| row["id"].as_str()?.parse().ok())
-        .filter(|n| *n > 0)
-        .ok_or(BAD)
+    number(&row["id"]).filter(|n| *n > 0).ok_or(BAD)
+}
+pub(super) fn stop_ratio(ratio: Option<f64>) -> Result<Option<u32>> {
+    if ratio.is_some_and(|r| !(0.0..=1_000_000.0).contains(&r)) {
+        return Err(QbitError::InvalidRequest);
+    }
+    Ok(ratio.map(|r| (r * 100.0).round() as u32))
 }
 fn progress(row: &Value) -> Result<(u64, u64)> {
     let size = row["size"].as_u64().ok_or(BAD)?;
@@ -64,6 +69,13 @@ fn progress(row: &Value) -> Result<(u64, u64)> {
     Ok((size, done))
 }
 
+#[derive(Clone, Copy)]
+struct Task {
+    id: u64,
+    first: bool,
+    stop_ratio: Option<u64>,
+}
+
 pub(crate) struct FreeboxWire<'o, 'a> {
     op: &'o HttpOperation<'a>,
     base: String,
@@ -72,7 +84,10 @@ pub(crate) struct FreeboxWire<'o, 'a> {
     session: String,
     directory: Option<String>,
     root: String,
-    ids: BTreeMap<String, (u64, bool)>,
+    tasks: BTreeMap<String, Task>,
+    // The engine reads the hash back after add and control. Tie that read to
+    // the precise Freebox task and any requested front-of-queue placement.
+    readback: Option<(u64, bool)>,
 }
 impl<'o, 'a> FreeboxWire<'o, 'a> {
     pub(crate) fn new(
@@ -101,7 +116,8 @@ impl<'o, 'a> FreeboxWire<'o, 'a> {
             session: String::new(),
             directory: directory.map(str::to_owned),
             root: String::new(),
-            ids: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            readback: None,
         })
     }
     async fn request(&self, path: &str, body: Body) -> Result<Value> {
@@ -122,15 +138,27 @@ impl<'o, 'a> FreeboxWire<'o, 'a> {
         let mut envelope: Value = serde_json::from_slice(&response.body).map_err(|_| BAD)?;
         match envelope["success"].as_bool() {
             Some(true) => Ok(envelope["result"].take()),
-            Some(false)
-                if matches!(
-                    envelope["error_code"].as_str(),
-                    Some("auth_required" | "invalid_token" | "insufficient_rights" | "denied")
-                ) =>
-            {
-                Err(HttpError::Authentication.into())
-            }
-            Some(false) => Err(QbitError::Rejected),
+            Some(false) => Err(match envelope["error_code"].as_str() {
+                Some(
+                    "auth_required"
+                    | "invalid_token"
+                    | "pending_token"
+                    | "insufficient_rights"
+                    | "denied"
+                    | "denied_from_external_ip"
+                    | "apps_denied"
+                    | "new_apps_denied",
+                ) => HttpError::Authentication.into(),
+                Some("ratelimited") => HttpError::RateLimited {
+                    retry_after_seconds: None,
+                }
+                .into(),
+                Some("invalid_api_version") => QbitError::UnsupportedVersion,
+                Some("invalid_priority" | "not_implemented" | "invalid_operation") => {
+                    QbitError::UnsupportedFeature
+                }
+                _ => QbitError::Rejected,
+            }),
             _ => Err(BAD),
         }
     }
@@ -171,7 +199,7 @@ impl<'o, 'a> FreeboxWire<'o, 'a> {
             "queued" | "starting" | "retry" => RawState::Queued,
             "checking" | "repairing" | "extracting" => RawState::Checking,
             "downloading" => RawState::Downloading,
-            "stopped" => RawState::Paused,
+            "stopped" | "stopping" => RawState::Paused,
             "done" | "seeding" => RawState::Seeding,
             "error" => RawState::Error,
             _ => RawState::Unknown,
@@ -192,11 +220,8 @@ impl<'o, 'a> FreeboxWire<'o, 'a> {
             seeding_seconds: None,
         })
     }
-    fn task(&self, hash: &str) -> Result<u64> {
-        self.ids
-            .get(hash)
-            .map(|&(id, _)| id)
-            .ok_or(QbitError::NotFound)
+    fn task(&self, hash: &str) -> Result<Task> {
+        self.tasks.get(hash).copied().ok_or(QbitError::NotFound)
     }
     async fn configure(
         &mut self,
@@ -204,35 +229,40 @@ impl<'o, 'a> FreeboxWire<'o, 'a> {
         directory: &str,
         paused: bool,
         first: bool,
+        ratio: Option<u32>,
     ) -> Result<()> {
         if observed.save_path != directory {
             return Err(QbitError::ScopeConflict);
         }
-        let &(task, at_front) = self.ids.get(&observed.hash).ok_or(QbitError::NotFound)?;
-        let mut patch = json!({});
+        let task = self.task(&observed.hash)?;
+        let mut patch = serde_json::Map::new();
         if paused && observed.state != RawState::Paused {
-            patch["status"] = json!("stopped");
+            patch.insert("status".into(), json!("stopped"));
         }
-        if first && !at_front {
-            patch["queue_pos"] = json!(1);
+        if first && !task.first {
+            patch.insert("queue_pos".into(), json!(1));
         }
-        if patch == json!({}) {
+        if let Some(percent) = ratio
+            && task.stop_ratio != Some(u64::from(percent))
+        {
+            patch.insert("stop_ratio".into(), json!(percent));
+        }
+        if patch.is_empty() {
             return Ok(());
         }
         self.request(
-            &format!("downloads/{task}"),
-            Body::JsonPut(patch.to_string().into_bytes()),
+            &format!("downloads/{}", task.id),
+            Body::JsonPut(Value::Object(patch).to_string().into_bytes()),
         )
-        .await
-        .map_err(|_| QbitError::MutationUnknown)?;
+        .await?;
+        self.readback = Some((task.id, first));
         let after = self
             .get(&observed.hash)
             .await?
             .ok_or(QbitError::MutationUnknown)?;
         if after.save_path != directory
-            || self.task(&after.hash)? != task
             || paused && after.state != RawState::Paused
-            || first && !self.ids.get(&after.hash).is_some_and(|&(_, first)| first)
+            || ratio.is_some() && self.task(&after.hash)?.stop_ratio != ratio.map(u64::from)
         {
             return Err(QbitError::MutationUnknown);
         }
@@ -269,9 +299,34 @@ impl Wire for FreeboxWire<'_, '_> {
                     ),
                 )
                 .await?;
-            self.session = text(&response, "session_token")?.into();
-            if response["permissions"]["downloader"] == false {
+            // Freebox need not echo the app ID. If it does, it must match the
+            // credential used for the challenge, not another authorized app.
+            let app_matches = |v: &Value| {
+                v.get("app_id")
+                    .is_none_or(|id| id.as_str() == Some(self.app.as_str()))
+            };
+            if response["permissions"]["downloader"] != true
+                || !app_matches(&response)
+                || response.get("logged_in").is_some_and(|v| v != true)
+            {
                 return Err(HttpError::Authentication.into());
+            }
+            let token = text(&response, "session_token").map_err(|_| HttpError::Authentication)?;
+            if !token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(HttpError::Authentication.into());
+            }
+            self.session = token.into();
+            let login = self.request("login", Body::Empty).await;
+            if !login.as_ref().is_ok_and(|v| {
+                v["logged_in"] == true
+                    && app_matches(v)
+                    && v.get("permissions")
+                        .and_then(|p| p.get("downloader"))
+                        .is_none_or(|allowed| allowed == true)
+            }) {
+                // Never log out a token whose ownership was not verified.
+                self.session.clear();
+                return Err(login.err().unwrap_or(HttpError::Authentication.into()));
             }
             self.root = if let Some(directory) = &self.directory {
                 directory.clone()
@@ -290,6 +345,13 @@ impl Wire for FreeboxWire<'_, '_> {
             default_dir: self.root.clone(),
             labels_supported: true,
         })
+    }
+    fn output_root(&self, mut root: String, scope: &TorrentLabelScope) -> String {
+        if self.directory.is_none() {
+            root.push('/');
+            root.push_str(&scope.category);
+        }
+        root
     }
     async fn finish(&mut self) {
         if !self.session.is_empty() {
@@ -315,7 +377,7 @@ impl Wire for FreeboxWire<'_, '_> {
             .ok_or(BAD)?;
         let mut tasks = Vec::new();
         let mut ids = BTreeSet::new();
-        self.ids.clear();
+        self.tasks.clear();
         for row in rows {
             let task = id(row)?;
             if !ids.insert(task) {
@@ -325,11 +387,12 @@ impl Wire for FreeboxWire<'_, '_> {
                 continue;
             }
             let torrent = self.torrent(row)?;
-            if self
-                .ids
-                .insert(torrent.hash.clone(), (task, row["queue_pos"] == 1))
-                .is_some()
-            {
+            let task = Task {
+                id: task,
+                first: number(&row["queue_pos"]) == Some(1),
+                stop_ratio: number(&row["stop_ratio"]),
+            };
+            if self.tasks.insert(torrent.hash.clone(), task).is_some() {
                 return Err(BAD);
             }
             tasks.push(torrent);
@@ -337,10 +400,19 @@ impl Wire for FreeboxWire<'_, '_> {
         Ok(tasks)
     }
     async fn get(&mut self, hash: &str) -> Result<Option<RawTorrent>> {
-        Ok(self.list(None).await?.into_iter().find(|t| t.hash == hash))
+        let items = self.list(None).await?;
+        if let Some((id, first)) = self.readback.take()
+            && !self
+                .tasks
+                .get(hash)
+                .is_some_and(|t| t.id == id && (!first || t.first))
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(items.into_iter().find(|t| t.hash == hash))
     }
     async fn files(&mut self, hash: &str) -> Result<Vec<RawFile>> {
-        let task = self.task(hash)?;
+        let task = self.task(hash)?.id;
         let result = self
             .request(&format!("downloads/{task}/files"), Body::Empty)
             .await?;
@@ -374,6 +446,7 @@ impl Wire for FreeboxWire<'_, '_> {
     }
     async fn add(&mut self, r: &AddRequest<'_>) -> Result<AddReply> {
         let directory = self.destination(r.label)?;
+        let ratio = stop_ratio(r.ratio_limit)?;
         let mut fields = vec![("download_dir".into(), STANDARD.encode(&directory))];
         let body = match r.source {
             AddSource::Magnet(uri) => {
@@ -389,14 +462,11 @@ impl Wire for FreeboxWire<'_, '_> {
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         };
         let reply = self.request("downloads/add", body).await?;
-        let task = id(&reply)?;
-        if r.paused || r.first {
+        self.readback = Some((id(&reply)?, false));
+        if r.paused || r.first || ratio.is_some() {
             // Never apply settings solely on the strength of the add receipt.
             let observed = self.get(r.hash).await?.ok_or(QbitError::MutationUnknown)?;
-            if self.task(r.hash)? != task {
-                return Err(QbitError::MutationUnknown);
-            }
-            self.configure(&observed, &directory, r.paused, r.first)
+            self.configure(&observed, &directory, r.paused, r.first, ratio)
                 .await?;
         }
         Ok(AddReply::Added)
@@ -406,13 +476,14 @@ impl Wire for FreeboxWire<'_, '_> {
         observed: &RawTorrent,
         scope: &TorrentLabelScope,
         first: bool,
+        stop_ratio: Option<u32>,
     ) -> Result<()> {
         let directory = self.destination(&scope.category)?;
-        self.configure(observed, &directory, scope.add_paused, first)
+        self.configure(observed, &directory, scope.add_paused, first, stop_ratio)
             .await
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
-        let task = self.task(hash)?;
+        let task = self.task(hash)?.id;
         let mut path = format!("downloads/{task}");
         let patch = match action {
             Control::Pause => json!({"status":"stopped"}),
@@ -430,6 +501,7 @@ impl Wire for FreeboxWire<'_, '_> {
         };
         self.request(&path, Body::JsonPut(patch.to_string().into_bytes()))
             .await?;
+        self.readback = Some((task, matches!(action, Control::Priority { first: true })));
         Ok(())
     }
 }

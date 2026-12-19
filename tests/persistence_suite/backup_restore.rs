@@ -1876,10 +1876,18 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         // now adds the SQL that removes its own objects here.
         let previous_bounds;
         let previous_ownership;
+        let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
             "indexer_release_options" => "DROP TABLE indexer_release_options; DROP TABLE indexer_options; ALTER TABLE series DROP COLUMN imdb_id;",
             "client_controls" => "DROP TRIGGER client_control_after_import; DROP TABLE client_controls; DROP TABLE download_scope_options;",
+            "client_identity_facts" => {
+                let selection = include_str!("../../migrations/0052_download_client_selection.sql");
+                let start = selection.find("CREATE TRIGGER rss_identity_closed").unwrap();
+                let end = selection[start..].find(" END;").unwrap() + start + 5;
+                previous_identity = format!("DROP TRIGGER rss_identity_closed; {}", &selection[start..end]);
+                &previous_identity
+            }
             "unissued_legacy_grab" => {
                 let selection = include_str!("../../migrations/0052_download_client_selection.sql");
                 let retained = &selection[selection.find("DROP TRIGGER rss_hash_retained;").unwrap()..];

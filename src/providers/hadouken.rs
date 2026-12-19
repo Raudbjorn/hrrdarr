@@ -12,7 +12,7 @@ use super::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, QbitError>;
-const PER_MILLE: u64 = 1000;
+const PER_MILLE: f64 = 1000.0;
 const STARTED: u64 = 1;
 const CHECKING: u64 = 2;
 const ERROR: u64 = 16;
@@ -39,10 +39,25 @@ fn row(v: &Value) -> Result<RawTorrent> {
     } else {
         number(&v[3])?
     };
-    let progress = number(&v[4])?;
-    if progress > PER_MILLE || !valid_hash(&hash) {
+    let progress = v[4]
+        .as_f64()
+        .filter(|n| (0.0..=PER_MILLE).contains(n))
+        .ok_or(QbitError::InvalidResponse)?;
+    if !valid_hash(&hash) {
         return Err(QbitError::InvalidResponse);
     }
+    // The lifetime counters include retransfers. Use them for the share
+    // ratio, never to decide whether all wanted bytes are present.
+    let ratio = match v[5].as_u64() {
+        Some(received) if received > 0 => number(&v[6])? as f64 / received as f64,
+        _ => 0.0,
+    };
+    let downloaded_bytes = if progress == PER_MILLE {
+        size_bytes
+    } else {
+        // Rounding a fractional progress value must not manufacture completion.
+        ((size_bytes as f64 * progress / PER_MILLE) as u64).min(size_bytes.saturating_sub(1))
+    };
     let state = if flags & ERROR != 0 || !field(&v[21])?.is_empty() {
         RawState::Error
     } else if flags & CHECKING != 0 {
@@ -66,12 +81,12 @@ fn row(v: &Value) -> Result<RawTorrent> {
         label: field(&v[11])?.into(),
         save_path: field(&v[26])?.into(),
         size_bytes,
-        downloaded_bytes: ((size_bytes as u128 * progress as u128) / PER_MILLE as u128) as u64,
+        downloaded_bytes,
         state,
         download_rate: number(&v[9])?,
         upload_rate: number(&v[8])?,
         eta_seconds: v[10].as_u64(),
-        ratio: v[7].as_u64().unwrap_or(0) as f64 / PER_MILLE as f64,
+        ratio,
         seeding_seconds: None,
     })
 }
@@ -139,7 +154,11 @@ impl<'o, 'a> HadoukenWire<'o, 'a> {
             return Err(QbitError::InvalidResponse);
         }
         if !value["error"].is_null() {
-            return Err(QbitError::Rejected);
+            return Err(if value["error"]["code"] == -32601 {
+                QbitError::UnsupportedFeature
+            } else {
+                QbitError::Rejected
+            });
         }
         value
             .get_mut("result")
@@ -148,10 +167,13 @@ impl<'o, 'a> HadoukenWire<'o, 'a> {
     }
     async fn perform(&mut self, hash: &str, action: &str) -> Result<()> {
         let reply = self.rpc("webui.perform", json!([action, [hash]])).await?;
-        if !reply.is_null() && reply != true {
-            return Err(QbitError::Rejected);
+        // Pause, resume and removal also have an observable postcondition.
+        // The queue position does not: a null result cannot prove it changed.
+        match reply {
+            Value::Bool(true) => Ok(()),
+            Value::Null if !matches!(action, "queuetop" | "queuebottom") => Ok(()),
+            _ => Err(QbitError::Rejected),
         }
-        Ok(())
     }
 }
 impl Wire for HadoukenWire<'_, '_> {
@@ -163,15 +185,16 @@ impl Wire for HadoukenWire<'_, '_> {
     async fn connect(&mut self) -> Result<WireInfo> {
         let info = self.rpc("core.getSystemInfo", json!([])).await?;
         let version = field(&info["versions"]["hadouken"])?;
-        let parts: Vec<u32> = version
-            .split('.')
-            .map(str::parse)
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|_| QbitError::InvalidResponse)?;
-        if !(2..=4).contains(&parts.len()) {
+        let mut parts = version.split('.').map(str::parse::<u32>);
+        let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+            return Err(QbitError::InvalidResponse);
+        };
+        if !version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            || parts.enumerate().any(|(i, n)| i >= 2 || n.is_err())
+        {
             return Err(QbitError::InvalidResponse);
         }
-        if (parts[0], parts[1]) < (5, 1) {
+        if (major, minor) < (5, 1) {
             return Err(QbitError::UnsupportedVersion);
         }
         let config = self.rpc("webui.getSettings", json!([])).await?;
@@ -247,7 +270,10 @@ impl Wire for HadoukenWire<'_, '_> {
                 json!([kind,data,{"label":r.label,"paused":r.paused}]),
             )
             .await?;
-        if !field(&reply)?.eq_ignore_ascii_case(r.hash) {
+        // URL submission has no required return hash. An explicit null success
+        // still needs the shared post-add hash, label and pause-state readback.
+        // Files must echo the hash; a missing RPC response is never success.
+        if !(kind == "url" && reply.is_null()) && !field(&reply)?.eq_ignore_ascii_case(r.hash) {
             return Err(QbitError::MutationUnknown);
         }
         if r.first {

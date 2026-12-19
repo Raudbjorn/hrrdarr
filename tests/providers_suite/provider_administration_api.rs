@@ -195,9 +195,6 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
             .await;
             assert_eq!(code, 200);
             let templates = schema["templates"].as_array().unwrap();
-            // Reasoning: download clients are qBittorrent, SABnzbd (dlc.014), NZBGet (dlc.009) and
-            // Torrent and Usenet Blackhole, Transmission (dlc.015), path-only Vuze, Usenet Download Station, NZBVortex, RQBit, Freebox (dlc.007), Hadouken, TV-only Tribler, paired-output Pneumatic, Deluge (dlc.004), rTorrent (dlc.013), uTorrent (dlc.017), Aria2 (dlc.002), Flood (dlc.006) and DownloadStation (dlc.005); indexers are Torznab, Newznab, the 0068 torrentrss feed and the nine 0090 trackers (indexer breadth).
-            assert_eq!(templates.len(), if kind == "indexer" { 12 } else { 20 });
             assert_eq!(
                 templates
                     .iter()
@@ -242,6 +239,9 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                         "usenetblackhole",
                         "pneumatic",
                     ]
+                    .into_iter()
+                    .filter(|name| domain == "tv" || *name != "tribler")
+                    .collect::<Vec<_>>()
                 }
             );
             for t in templates {
@@ -340,6 +340,48 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                     _ => json!(["tv", "movies"]),
                 };
                 assert_eq!(t["supported_media"], expected_media);
+                if kind == "download_client" {
+                    assert!(expected_media.as_array().unwrap().contains(&json!(domain)));
+                    assert_eq!(t["presets"], json!([]));
+                    let defaults = &t["defaults"];
+                    match t["implementation"].as_str().unwrap() {
+                        "torrentblackhole" => {
+                            assert_eq!(defaults["save_magnet_files"], false);
+                            assert_eq!(defaults["grace_seconds"], 30);
+                        }
+                        "tribler" => {
+                            assert_eq!(defaults["endpoint_hint"], "http://tribler.example:20100");
+                            assert_eq!(defaults["anonymity_level"], 1);
+                            assert_eq!(defaults["safe_seeding"], true);
+                            assert!(defaults.get("movie_category").is_none());
+                        }
+                        "hadouken" => {
+                            assert_eq!(defaults["endpoint_hint"], "http://hadouken.example:7070");
+                            assert_eq!(defaults["tv_category"], "sonarr-tv");
+                            assert_eq!(defaults["movie_category"], "radarr");
+                        }
+                        "rqbit" => {
+                            assert_eq!(defaults["endpoint_hint"], "http://rqbit.example:3030");
+                            assert!(defaults.get("download_root").is_none());
+                        }
+                        "freebox" => {
+                            assert_eq!(
+                                defaults["endpoint_hint"],
+                                "https://mafreebox.freebox.fr:443/api/v1"
+                            );
+                            assert_eq!(defaults["recent_priority"], "last");
+                            assert_eq!(defaults["older_priority"], "last");
+                        }
+                        "vuze" => {
+                            assert_eq!(
+                                defaults["endpoint_hint"],
+                                "http://vuze.example:9091/transmission"
+                            );
+                            assert!(defaults.get("imported_category").is_none());
+                        }
+                        _ => {}
+                    }
+                }
                 assert!(t.get("endpoint").is_none());
                 assert!(!t.to_string().contains(PRIVATE));
             }

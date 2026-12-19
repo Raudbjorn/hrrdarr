@@ -176,7 +176,7 @@ impl RefreshClient {
             ProviderSettings::Qbittorrent { .. } => {
                 qbittorrent::control(&op, settings, credentials, target, expected, action).await
             }
-            ProviderSettings::Transmission { .. } => {
+            ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. } => {
                 transmission::control(&op, settings, credentials, target, expected, action).await
             }
             ProviderSettings::Sabnzbd { .. } => {
@@ -1048,6 +1048,22 @@ impl RefreshClient {
                 false,
             )));
         }
+        // Tribler accepts magnets only. Refuse other release input before any fetch or
+        // journal, so the terminal reason stays a rejected target and not a client failure.
+        if matches!(provider.settings, ProviderSettings::Tribler { .. })
+            && !matches!(
+                &source,
+                download::ReleaseSource::Torrent {
+                    source: qbittorrent::AddSource::Magnet(_),
+                    ..
+                }
+            )
+        {
+            return Err(PreparationError::release(RefreshError::new(
+                "unsupported_target",
+                false,
+            )));
+        }
         if let ProviderSettings::Qbittorrent {
             tv: Some(scope), ..
         } = &provider.settings
@@ -1071,7 +1087,6 @@ impl RefreshClient {
             // Tribler accepts only magnets and must reject a URL before any fetch.
             if let Some(owner) = owner
                 && let download::ReleaseSource::Torrent { source, .. } = &mut source
-                && !matches!(provider.settings, ProviderSettings::Tribler { .. })
             {
                 self.prepare_indexer_torrent(transport, owner, &target, source)
                     .await?;
@@ -2160,28 +2175,35 @@ async fn read_configuration(
         credentials,
     ))
 }
+/// An indexer may only name a download client that serves the same media domain. The check is a
+/// configuration fact: a later disabled or removed client stays a stored preference that health
+/// reports, and a protocol mismatch is stored too, because selection rejects it at dispatch.
+pub(crate) async fn validate_client_bindings(
+    conn: &Connection,
+    settings: &ProviderSettings,
+) -> Result<()> {
+    let (tv, movies) = match settings {
+        ProviderSettings::Torznab { tv, movies, .. }
+        | ProviderSettings::Newznab { tv, movies, .. } => (tv, movies),
+        _ => return Ok(()),
+    };
+    for (domain, client) in [
+        ("tv", tv.as_ref().and_then(|s| s.download_client_id)),
+        ("movies", movies.as_ref().and_then(|s| s.download_client_id)),
+    ] {
+        if let Some(client) = client
+            && conn.query("SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=?", params![client.to_string(), domain]).await?.next().await?.is_none()
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
 async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) -> Result<()> {
     let implementation = settings.implementation();
     let encode = |v: &[u32]| serde_json::to_string(v).map_err(|_| bad());
-    if let ProviderSettings::Torznab { tv, movies, .. }
-    | ProviderSettings::Newznab { tv, movies, .. } = settings
-    {
-        for (domain, client) in [
-            ("tv", tv.as_ref().and_then(|s| s.download_client_id)),
-            ("movies", movies.as_ref().and_then(|s| s.download_client_id)),
-        ] {
-            if let Some(client) = client {
-                // Existence and native domain are configuration facts at write time; a later
-                // disabled or removed client stays a stored preference that health reports.
-                // A protocol mismatch is likewise stored, not erased (the IndexerDownloadClient
-                // health check, like the references', checks presence only); selection rejects
-                // it at dispatch as `protocol_mismatch`.
-                if conn.query("SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=?", params![client.to_string(), domain]).await?.next().await?.is_none() {
-                    return Err(bad());
-                }
-            }
-        }
-    }
+    validate_client_bindings(conn, settings).await?;
     let mut retained_tags = std::collections::BTreeMap::new();
     let client_tags: [(&str, Option<&Option<Vec<i64>>>); 2] = match settings {
         ProviderSettings::Qbittorrent { tv, movies, .. } => [
@@ -3916,6 +3938,8 @@ pub(crate) async fn import_configuration(
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::Hadouken { tv, movies, .. }
     | ProviderSettings::Aria2 { tv, movies, .. }
+    | ProviderSettings::Freebox { tv, movies, .. }
+    | ProviderSettings::Rqbit { tv, movies, .. }
     | ProviderSettings::Deluge { tv, movies, .. }
     | ProviderSettings::Flood { tv, movies, .. }
     | ProviderSettings::Rtorrent { tv, movies, .. }

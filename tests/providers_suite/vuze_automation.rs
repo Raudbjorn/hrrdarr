@@ -2,17 +2,17 @@
 mod rpc;
 
 #[tokio::test]
-async fn torznab_to_vuze_grab_refresh_and_import_for_both_domains() {
+async fn vuze_maps_a_tv_bundle_and_a_movie_file_then_removes_only_the_selected_data() {
     rpc::mixed_import(rpc::Client::Vuze).await;
 }
 
 #[tokio::test]
-async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
+async fn vuze_lost_add_survives_restart_and_one_explicit_mapped_import_without_replay() {
     rpc::lost_response(rpc::Client::Vuze).await;
 }
 
 #[tokio::test]
-async fn provider_api_validates_and_tests_vuze_configuration() {
+async fn vuze_draft_and_saved_settings_refuse_labels_and_imported_categories() {
     rpc::provider_configuration(rpc::Client::Vuze).await;
 }
 
