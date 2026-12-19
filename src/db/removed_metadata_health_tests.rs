@@ -159,13 +159,19 @@ async fn removed_health_fresh_library_mutations_are_scoped_and_transactional() -
     mutate(&c, "UPDATE movies SET metadata_id=102 WHERE id=1", 0, 1).await?;
     mutate(&c, "UPDATE movies SET metadata_id=102 WHERE id=1", 0, 0).await?;
     mutate(&c, "UPDATE movies SET metadata_id=101 WHERE id=1", 0, 1).await?;
-    mutate(&c, "UPDATE movies SET id=2 WHERE id=1", 0, 1).await?;
-    mutate(&c, "UPDATE series SET id=2 WHERE id=1", 1, 0).await?;
+    // 0139 pins the series ID. Exercise both ID triggers without committing
+    // an orphaned schedule or stale move identities from 0134.
+    let tx = c.transaction().await?;
+    tx.execute("DELETE FROM scene_refresh_schedules WHERE series_id=1", ())
+        .await?;
+    mutate(&tx, "UPDATE movies SET id=2 WHERE id=1", 0, 1).await?;
+    mutate(&tx, "UPDATE series SET id=2 WHERE id=1", 1, 0).await?;
+    tx.rollback().await?;
     // Existing observation remains a visible stale result; no mutation publishes OK.
     c.execute("UPDATE health_checks SET observed_generation=generation,observed_epoch='00000000-0000-0000-0000-000000000000',checked_at=1,severity=3,reason='previous',message='Previous observation',wiki_url='https://example.invalid/health',pending_reasons=3,due_at=1 WHERE check_key='removed_metadata'",()).await?;
     mutate(
         &c,
-        "UPDATE series SET title='Changed after observation' WHERE id=2",
+        "UPDATE series SET title='Changed after observation' WHERE id=1",
         1,
         0,
     )
@@ -181,7 +187,7 @@ async fn removed_health_fresh_library_mutations_are_scoped_and_transactional() -
     let before = health(&c).await?;
     let library_before=rows(&c,"SELECT id,title,status FROM series UNION ALL SELECT id,title,status FROM movie_metadata ORDER BY id").await?;
     let tx = c.transaction().await?;
-    tx.execute("UPDATE series SET status='ended' WHERE id=2", ())
+    tx.execute("UPDATE series SET status='ended' WHERE id=1", ())
         .await?;
     tx.execute(
         "UPDATE movie_metadata SET status='released' WHERE id=101",
@@ -199,7 +205,7 @@ async fn removed_health_fresh_library_mutations_are_scoped_and_transactional() -
     tx.rollback().await?;
     assert_eq!(health(&c).await?, before);
     assert_eq!(rows(&c,"SELECT id,title,status FROM series UNION ALL SELECT id,title,status FROM movie_metadata ORDER BY id").await?,library_before);
-    mutate(&c, "DELETE FROM movies WHERE id=2", 0, 1).await?;
+    mutate(&c, "DELETE FROM movies WHERE id=1", 0, 1).await?;
     mutate(
         &c,
         "UPDATE movie_metadata SET title='Now orphan again' WHERE id=101",
@@ -207,7 +213,7 @@ async fn removed_health_fresh_library_mutations_are_scoped_and_transactional() -
         0,
     )
     .await?;
-    mutate(&c, "DELETE FROM series WHERE id=2", 1, 0).await?;
+    mutate(&c, "DELETE FROM series WHERE id=1", 1, 0).await?;
     mutate(
         &c,
         "INSERT INTO series(id,title,path,status)VALUES(3,'Not removed','/fixture/other',NULL)",
@@ -451,10 +457,12 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
             row.push(language);
         }
     }
-    // 0113 appends nullable certification after 0101's language reorder. A schema45
-    // movie has no certification and must stay unknown until refreshed.
-    for row in &mut upgraded[4] {
-        row.push(Value::Null);
+    // After 0101's reorder, 0113 appends movie certification and 0144 appends
+    // series IMDb ID. Both stay unknown until a catalog refresh.
+    for index in [4, 0] {
+        for row in &mut upgraded[index] {
+            row.push(Value::Null);
+        }
     }
     // Reasoning: 0079 wanted_last_search appends a NULL native_last_search_at to episodes [2] and
     // movies [5]; every predecessor column value stays exact.

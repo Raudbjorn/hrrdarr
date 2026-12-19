@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs a command with HRRDARR_CASEFOLD_DIR set to an empty casefold directory on a private,
 # disposable tmpfs (issue #49 real-mount evidence). Nothing outside the command is touched:
-#   tests/support/with-casefold-dir.sh cargo test --locked --test rename_commands \
-#       real_casefold -- --ignored --test-threads=1 --nocapture
+#   tests/support/with-casefold-dir.sh cargo test --locked --test commands_suite \
+#       rename_commands::real_casefold -- --ignored --test-threads=1 --nocapture
 # Needs unprivileged user namespaces, Linux >= 6.13 (tmpfs `casefold`) and chattr. The mount lives
 # in a private mount namespace that disappears with the command; no root and no host mount.
 # Build first (cargo test --no-run) if you do not want the compiler to run inside the namespace.

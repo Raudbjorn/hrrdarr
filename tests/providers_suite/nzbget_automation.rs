@@ -820,12 +820,18 @@ async fn nzbget_failed_par_replays_once_and_imports_distinct_alternates() {
         assert_eq!(code, 200, "{v}");
     }
     refresh_both(&app).await;
-    for _ in 0..64 {
-        driver.step().await.unwrap();
-        if count(&app.db, "SELECT count(*) FROM import_history").await == 2 {
-            break;
+    // A worker step can start an asynchronous transfer or defer a busy import.
+    // Wait for both receipts to settle before checking the exact history and bytes.
+    let imported = "SELECT count(*) FROM download_processing WHERE status='imported'";
+    tokio::time::timeout(hang(30), async {
+        while count(&app.db, imported).await < 2 {
+            if !driver.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
-    }
+    })
+    .await
+    .expect("both NZBGet replacements must finish importing");
     assert_eq!(
         count(
             &app.db,

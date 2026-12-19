@@ -713,17 +713,25 @@ async fn cleanup_command_removes_only_expired_files_inside_the_bin() {
 
 async fn recycle_check(app: &App, scope: &str, generation_after: i64) -> (Value, Vec<Value>) {
     tokio::time::timeout(Duration::from_secs(30), async {
+        // Later registrations can push recycle_bin past the first page. Poll
+        // its page so the check and issue always come from the same snapshot.
+        let mut offset = 0;
         loop {
             let snapshot = app
-                .get(&format!("/api/v1/health?scope={scope}&limit=16"))
+                .get(&format!("/api/v1/health?scope={scope}&offset={offset}"))
                 .await;
-            let check = snapshot["checks"]
-                .as_array()
-                .unwrap()
+            let checks = snapshot["checks"].as_array().unwrap();
+            let Some(check) = checks
                 .iter()
                 .find(|c| c["identity"]["check_key"] == "recycle_bin")
-                .cloned()
-                .unwrap();
+            else {
+                offset += checks.len();
+                assert!(
+                    !checks.is_empty() && offset < snapshot["total"].as_u64().unwrap() as usize,
+                    "no recycle_bin check for {scope}"
+                );
+                continue;
+            };
             if check["evaluation"] == "current"
                 && check["observed_generation"].as_i64().unwrap() >= generation_after
             {
@@ -734,7 +742,7 @@ async fn recycle_check(app: &App, scope: &str, generation_after: i64) -> (Value,
                     .filter(|i| i["identity"]["check_key"] == "recycle_bin")
                     .cloned()
                     .collect();
-                return (check, issues);
+                return (check.clone(), issues);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

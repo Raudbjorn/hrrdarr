@@ -69,6 +69,7 @@ pub(super) fn start(path: &Path, origin: &str, sab: bool) -> tokio::process::Chi
         .arg("--exact")
         .arg(format!("{module}::owned_worker_child"))
         .arg("--nocapture")
+        .stdout(std::process::Stdio::null())
         .env(DB, path)
         .env(ORIGIN, format!("{origin}/"))
         .env_remove(SAB)

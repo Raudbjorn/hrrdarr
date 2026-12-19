@@ -113,6 +113,7 @@ async fn killed_mid_write_leaves_only_a_complete_claim_and_never_republishes() {
         .arg(format!(
             "{name}::killed_mid_write_leaves_only_a_complete_claim_and_never_republishes"
         ))
+        .stdout(std::process::Stdio::null())
         .env(CHILD, job.to_string())
         .status()
         .unwrap();

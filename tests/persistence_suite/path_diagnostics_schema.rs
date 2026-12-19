@@ -61,16 +61,16 @@ async fn data_queries(c: &Connection) -> Result<Vec<(String, String)>, Error> {
         }
         let filter = match name.as_str() {
             "schema_migrations" => " WHERE version<=52",
-            // Reasoning: 0060 recycle_bin identities postdate this predecessor like 0053's own rows.
-            // Reasoning: 0080 registers root_folder, collection_root_folder and mount_read_only after this predecessor; they are excluded like other later registrations.
-            "health_checks" => {
-                " WHERE check_key NOT IN ('remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only')"
-            }
+            // 0053 adds remote_path_mapping to the schema 52 registry.
+            "health_checks" => concat!(
+                include_str!("../support/health_checks_53.sql"),
+                " AND check_key != 'remote_path_mapping'"
+            ),
             _ => "",
         };
         out.push((
             name,
-            format!("SELECT {} FROM {table}{filter}", projection.join(",")),
+            format!("SELECT {} FROM {table} {filter}", projection.join(",")),
         ));
     }
     Ok(out)

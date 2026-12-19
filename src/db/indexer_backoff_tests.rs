@@ -201,6 +201,10 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                 let mut expected = expected.clone();
                 for row in &mut expected {
                     row.push(libsql::Value::Null);
+                    // 0144 leaves the series IMDb ID unknown until a catalog refresh.
+                    if *table == "series" {
+                        row.push(libsql::Value::Null);
+                    }
                 }
                 assert_eq!(actual, expected);
             } else {
