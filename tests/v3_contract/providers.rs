@@ -752,6 +752,31 @@ async fn check(tv: bool) -> Result<(), Error> {
             .find(|r| r["name"] == name)
             .unwrap()["id"];
         let bulk = format!("{url}/bulk");
+        // Indexer bulk cannot toggle enable, and a bulk DELETE never carries
+        // enable/priority. Both reject before any member is changed.
+        if route == "indexer" {
+            write(client.put(&bulk), json!({"ids":[id],"enable":true}), 400).await;
+        }
+        for extra in [json!({"enable":true}), json!({"priority":5})] {
+            let mut body = json!({"ids":[id]});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(
+                client
+                    .delete(&bulk)
+                    .header("content-type", "application/json")
+                    .body(body.to_string())
+                    .send()
+                    .await?
+                    .status(),
+                400
+            );
+        }
+        assert_eq!(
+            response(&client, &format!("{url}/{id}"), 200).await["priority"],
+            4
+        );
         write(
             client.put(&bulk),
             json!({"ids":[id,shared["id"]],"priority":9}),
