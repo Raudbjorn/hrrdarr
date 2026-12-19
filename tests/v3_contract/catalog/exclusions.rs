@@ -46,6 +46,29 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
         assert_eq!(http.delete(&foreign).send().await?.status(), 404);
         response(&http, &format!("{base}?media_type=tv"), 400).await;
         response(&http, &format!("{base}/paged?pageSize=0"), 400).await;
+        // Sorting accepts only this domain's keys and the two directions; a
+        // sibling key or an unknown direction is rejected before any read.
+        response(&http, &format!("{base}/paged?sortDirection=sideways"), 400).await;
+        response(&http, &format!("{base}/paged?sortKey=bogus"), 400).await;
+        let foreign_keys: &[&str] = if key == "title" {
+            &["movieTitle", "tmdbId", "movieYear"]
+        } else {
+            &["title", "tvdbId"]
+        };
+        for bad_key in foreign_keys {
+            response(&http, &format!("{base}/paged?sortKey={bad_key}"), 400).await;
+        }
+        let own_key = if key == "title" {
+            "tvdbId"
+        } else {
+            "movieYear"
+        };
+        response(
+            &http,
+            &format!("{base}/paged?sortKey={own_key}&sortDirection=descending"),
+            200,
+        )
+        .await;
         let mut mismatch = own.clone();
         mismatch["id"] = other["id"].clone();
         write(http.put(&detail), mismatch, 400).await;
