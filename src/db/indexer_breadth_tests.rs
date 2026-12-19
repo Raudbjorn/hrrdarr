@@ -800,7 +800,8 @@ async fn early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_s
                 .await?,
                 1
             );
-            assert_eq!(count(&c, "SELECT count(*) FROM notification_deliveries WHERE id=1 AND media_type='movies' AND state='pending' AND sent_parts='[\"part1\"]'").await?, 1);
+            // 0129 must not treat the historical retry as evidence of an outage.
+            assert_eq!(count(&c, "SELECT count(*) FROM notification_deliveries WHERE id=1 AND media_type='movies' AND state='pending' AND attempts=1 AND sent_parts='[\"part1\"]' AND outage_revision IS NULL").await?, 1);
             assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='completed_download_handling' AND checked_at=555").await?, 1);
             assert_eq!(
                 count(

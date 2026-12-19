@@ -1276,8 +1276,13 @@ fn owner_child(
     reject: bool,
 ) -> tokio::process::Child {
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    // libtest omits the crate name but retains the consolidated suite's module.
+    let (_, module) = module_path!().split_once("::").unwrap();
     command
-        .args(["--exact", "command_owner_child", "--nocapture"])
+        .arg("--exact")
+        .arg(format!("{module}::command_owner_child"))
+        .arg("--nocapture")
+        .stdout(std::process::Stdio::null())
         .env("HRRDARR_COMMAND_OWNER_DB", db)
         .env("HRRDARR_COMMAND_OWNER_READY", ready)
         .kill_on_drop(true);

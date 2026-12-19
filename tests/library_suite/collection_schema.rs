@@ -182,10 +182,11 @@ async fn upgrade76_preserves_both_domains_unknowns_and_multiple_memberships() ->
     )
     .await;
     let mut before = preserved(&c).await;
-    // 0079 appends nullable last-search timestamps; every predecessor field must stay exact.
+    // 0079 appends nullable last-search times and 0144 appends the unknown series IMDb ID.
+    const SERIES_ROWS: usize = 0;
     const EPISODE_ROWS: usize = 2;
     const MOVIE_ROWS: usize = 5;
-    for index in [EPISODE_ROWS, MOVIE_ROWS] {
+    for index in [SERIES_ROWS, EPISODE_ROWS, MOVIE_ROWS] {
         for row in &mut before[index] {
             row.push_str("|Null");
         }

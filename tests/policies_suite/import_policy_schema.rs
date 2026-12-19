@@ -222,13 +222,16 @@ async fn schema56_actual55_rollback_backup_reopen_and_constraints() -> Result<()
         defaults,
         dump(&c, "SELECT * FROM import_policies ORDER BY media_type").await?
     );
-    // Reasoning: 0060 registers recycle_bin identities after 0056; every predecessor row stays exact.
+    // Compare all schema 55 observations without later health registrations.
     assert_eq!(
         health,
         dump(
             &c,
-            // Reasoning: 0080 registers root_folder, collection_root_folder and mount_read_only after this predecessor; they are excluded like other later registrations.
-            "SELECT * FROM health_checks WHERE check_key NOT IN ('recycle_bin','root_folder','collection_root_folder','mount_read_only') ORDER BY check_key,scope"
+            concat!(
+                "SELECT * FROM health_checks ",
+                include_str!("../support/health_checks_53.sql"),
+                " ORDER BY check_key,scope"
+            )
         )
         .await?
     );

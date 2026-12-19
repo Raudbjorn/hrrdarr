@@ -82,6 +82,9 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     assert.deepEqual(await get(own, prefix + '/api/v3/system/routes/duplicate'), {});
     assert.deepEqual(await get(own, prefix + '/api'), { current: 'v3', deprecated: [] });
     assert.deepEqual(await get(own, prefix + '/ping'), { status: 'OK' });
+    const siblingBase = [];
+    for (const path of ['/api', '/ping']) siblingBase.push((await other(prefix + path)).status);
+    assert.deepEqual(siblingBase, [401, 401]);
     assert.ok(advertised.delete('GET /api'));
     assert.ok(advertised.delete('GET /ping'));
     const feed = '/feed/v3/calendar/' + app.name + '.ics';
@@ -158,11 +161,12 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
         assert.equal(typeof value.id, 'number');
       } else assert.ok(Array.isArray(value));
     }
-    // Keep the actual gaps machine-readable. No URLs, request bodies or keys.
+    // Retain operation templates only. Never log actual request URLs, bodies or keys.
     const missing = [...expected].filter((op) => !allowed.has(op)).sort();
     console.log('Installed inventory ' + JSON.stringify({
       application: app.name, expected: expected.size, mounted: allowed.size,
-      siblingDenied: allowed.size, reads, missing, base: ['api', 'ping'],
+      bindings: [...allowed].sort(), siblingDenied: allowed.size, reads, missing,
+      base: ['api', 'ping'], siblingBase,
       feed: calendar.status, siblingFeed: siblingFeed.status,
     }));
   }

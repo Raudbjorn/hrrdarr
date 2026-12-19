@@ -873,6 +873,7 @@ fn publishing_survives_process_exit_without_cleanup() {
                 "--exact",
                 "db::draft_conversion_tests::publishing_survives_process_exit_without_cleanup",
             ])
+            .stdout(std::process::Stdio::null())
             .env(CHILD_STAGE, stage)
             .env(CHILD_DIRECTORY, &files.0)
             .status()

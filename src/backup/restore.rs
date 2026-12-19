@@ -1107,6 +1107,7 @@ mod tests {
                     "backup::restore::tests::restore_lock_child_process",
                     "--nocapture",
                 ])
+                .stdout(std::process::Stdio::null())
                 .env("HRRDARR_TEST_RESTORE_LOCK_DIR", &fixture.0)
                 .spawn()
                 .unwrap(),

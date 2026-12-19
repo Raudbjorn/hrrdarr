@@ -128,6 +128,10 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             if matches!(*table, "series" | "episodes" | "movies" | "movie_metadata") {
                 for row in &mut expected {
                     row.push(libsql::Value::Null);
+                    // 0144 leaves the series IMDb ID unknown until a catalog refresh.
+                    if *table == "series" {
+                        row.push(libsql::Value::Null);
+                    }
                 }
             }
             assert_eq!(
