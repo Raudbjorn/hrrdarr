@@ -84,22 +84,42 @@ impl Owner {
     fn actions(&self, item: &DownloadItem) -> Vec<ClientControlAction> {
         use ClientControlAction::*;
         let kind = self.implementation.as_str();
-        if item.domain != self.media()
-            || item.hash != self.hash
-            || !matches!(
-                kind,
-                "qbittorrent"
-                    | "transmission"
-                    | "sabnzbd"
-                    | "nzbget"
-                    | "deluge"
-                    | "aria2"
-                    | "downloadstation"
-                    | "flood"
-                    | "rtorrent"
-                    | "utorrent"
-            )
-        {
+        // Each client owns its own control surface: Tribler can only forget a download,
+        // and the peers that cannot delete remote data refuse that action.
+        const REMOVABLE: [&str; 15] = [
+            "qbittorrent",
+            "transmission",
+            "vuze",
+            "sabnzbd",
+            "nzbget",
+            "deluge",
+            "aria2",
+            "downloadstation",
+            "flood",
+            "rtorrent",
+            "utorrent",
+            "rqbit",
+            "freebox",
+            "hadouken",
+            "tribler",
+        ];
+        const PAUSABLE: [&str; 14] = [
+            "qbittorrent",
+            "transmission",
+            "vuze",
+            "sabnzbd",
+            "nzbget",
+            "deluge",
+            "aria2",
+            "downloadstation",
+            "flood",
+            "rtorrent",
+            "utorrent",
+            "rqbit",
+            "freebox",
+            "hadouken",
+        ];
+        if item.domain != self.media() || item.hash != self.hash || !REMOVABLE.contains(&kind) {
             return vec![];
         }
         let failed = item.status == DownloadStatus::Failed;
@@ -134,7 +154,7 @@ impl Owner {
             }
             return actions;
         }
-        if !item.completed && !self.imported {
+        if !item.completed && !self.imported && PAUSABLE.contains(&kind) {
             match item.status {
                 DownloadStatus::Paused => return vec![Resume],
                 DownloadStatus::Downloading | DownloadStatus::Queued | DownloadStatus::Stalled => {

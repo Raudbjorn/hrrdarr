@@ -1,5 +1,5 @@
 //! The Kodi pointer is the publication boundary. A durable claim prevents
-//! duplicate handoffs even when one of the two renames is interrupted.
+//! duplicate handoffs even when one of the two publications is interrupted.
 use super::*;
 use crate::search::parser::{self, Numbering};
 
@@ -29,32 +29,6 @@ pub(super) fn digest(payload: &[u8], title: Option<&str>) -> String {
     }
 }
 
-fn read_private(dir: &File, name: &str, max: u64) -> Result<Vec<u8>> {
-    let file: File = fs::openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(io)?
-    .into();
-    let stat = file.metadata().map_err(io)?;
-    if !stat.is_file()
-        || stat.nlink() != 1
-        || stat.len() > max
-        || stat.mode() & 0o077 != 0
-        || stat.uid() != rustix::process::geteuid().as_raw()
-    {
-        return Err(Error::ScopeConflict);
-    }
-    let mut data = Vec::new();
-    file.take(max + 1).read_to_end(&mut data).map_err(io)?;
-    if data.len() as u64 != stat.len() {
-        return Err(Error::Unstable);
-    }
-    Ok(data)
-}
-
 impl OpenFolders {
     fn pointer(&self, id: &str, title: &str) -> String {
         let params = url::form_urlencoded::Serializer::new(String::new())
@@ -66,32 +40,15 @@ impl OpenFolders {
         format!("plugin://plugin.program.pneumatic/?{params}")
     }
 
-    pub(super) fn stage_pointer(&self, id: &str, title: &str) -> Result<(String, File)> {
-        let name = format!(".hrrdarr-{}.partial", Uuid::new_v4());
-        let staged = create(&self.watch, &name, self.pointer(id, title).as_bytes())?;
-        Ok((name, staged))
-    }
-    pub(super) fn publish_pointer(&self, id: &str, name: &str, file: File) -> Result<()> {
-        let current = fs::statat(&self.watch, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-        if current.st_ino != file.metadata().map_err(io)?.ino() {
-            return Err(Error::ScopeConflict);
-        }
-        fs::renameat_with(
-            &self.watch,
-            name,
-            &self.watch,
-            format!("{id}.strm").as_str(),
-            RenameFlags::NOREPLACE,
-        )
-        .map_err(io)?;
-        self.watch.sync_all().map_err(io)
+    pub(super) fn stage_pointer(&self, id: &str, title: &str) -> Result<File> {
+        stage(anonymous(&self.watch)?, self.pointer(id, title).as_bytes())
     }
     pub(super) fn verify_pair(
         &self,
         id: &str,
         identity: &SubmissionIdentity,
     ) -> Result<(String, u64)> {
-        let bytes = read_private(&self.watch, &format!("{id}.strm"), MAX_POINTER_BYTES)?;
+        let bytes = read_private(&self.watch, &format!("{id}.strm"), MAX_POINTER_BYTES, None)?;
         let link = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidResponse)?;
         let parsed = url::Url::parse(link).map_err(|_| Error::InvalidResponse)?;
         let title = parsed
@@ -107,6 +64,7 @@ impl OpenFolders {
             &self.handoff,
             &format!("{id}.nzb"),
             super::super::http::MAX_BODY_BYTES as u64,
+            None,
         )?;
         if digest(&payload, Some(&title)) != identity.payload_sha256() {
             return Err(Error::ScopeConflict);

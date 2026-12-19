@@ -11,9 +11,9 @@ use std::{
     time::Duration,
 };
 
-struct Sandbox(PathBuf);
+pub(super) struct Sandbox(pub(super) PathBuf);
 impl Sandbox {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path =
             std::env::temp_dir().join(format!("hrrdarr-provider-api-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
@@ -25,7 +25,12 @@ impl Drop for Sandbox {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
-async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, Value) {
+pub(super) async fn request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, Value) {
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
@@ -61,7 +66,7 @@ async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16
     .await
     .unwrap()
 }
-async fn serve(
+pub(super) async fn serve(
     db: Arc<Database>,
     key: Option<Arc<providers::CredentialKey>>,
 ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
@@ -182,7 +187,7 @@ fn config(name: &str, endpoint: &str, implementation: &str) -> Value {
     };
     json!({"name":name,"enabled":true,"priority":1,"settings":settings,"credentials":{"kind":"api_key","api_key":PRIVATE}})
 }
-async fn create(address: SocketAddr, input: &Value) -> Value {
+pub(super) async fn create(address: SocketAddr, input: &Value) -> Value {
     let (code, body) = request(address, "POST", "/api/v1/providers", &input.to_string()).await;
     assert_eq!(code, 201, "{body}");
     body
@@ -200,7 +205,7 @@ async fn snapshot(address: SocketAddr, conn: &libsql::Connection) -> Value {
     }
     json!({"page":page,"ciphertext":ciphertext})
 }
-fn draft(config: Value, source: Option<&Value>) -> Value {
+pub(super) fn draft(config: Value, source: Option<&Value>) -> Value {
     json!({"source":source.map(|p|json!({"id":p["id"],"revision":p["revision"]})),"config":config})
 }
 #[tokio::test]
@@ -492,6 +497,7 @@ async fn draft_tests_preserve_state_bind_credentials_and_cover_all_providers() -
         .0,
         429
     );
+    let sent_before_edit = state.calls.lock().unwrap().len();
     let mut edit = input.clone();
     edit["revision"] = provider["revision"].clone();
     edit["name"] = json!("changed while testing");
@@ -512,6 +518,11 @@ async fn draft_tests_preserve_state_bind_credentials_and_cover_all_providers() -
         .unwrap()
         .unwrap();
     assert_eq!(code, 409);
+    assert_eq!(
+        state.calls.lock().unwrap().len(),
+        sent_before_edit,
+        "A bound draft must not keep sending the old credential after an edit"
+    );
     state.blocked.store(false, Ordering::SeqCst);
     let (_, after) = request(
         address,
@@ -587,5 +598,54 @@ async fn draft_tests_preserve_state_bind_credentials_and_cover_all_providers() -
     let _ = keyless_server.await;
     let _ = upstream.await;
     let _ = other_server.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn movie_binding_to_tribler_is_rejected_before_an_indexer_probe() -> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let key = Arc::new(providers::CredentialKey::from_hex(&"12".repeat(32)).unwrap());
+    let (address, server) = serve(db, Some(key)).await;
+    let state = Arc::new(Remote::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .fallback(remote)
+        .with_state(state.clone());
+    let upstream = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = create(
+        address,
+        &json!({"name":"Series","enabled":false,"priority":1,
+            "settings":{"implementation":"tribler","endpoint":endpoint,
+                "tv":{"category":"shows"},"movies":null},
+            "credentials":{"kind":"api_key","api_key":PRIVATE}}),
+    )
+    .await;
+    let mut indexer = config("Bound", &format!("{endpoint}/indexer"), "torznab");
+    indexer["settings"]["movies"]["download_client_id"] = client["id"].clone();
+    for (path, input) in [
+        ("/api/v1/providers/test-draft", draft(indexer.clone(), None)),
+        ("/api/v1/providers", indexer.clone()),
+    ] {
+        let (code, error) = request(address, "POST", path, &input.to_string()).await;
+        assert_eq!(code, 400, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_provider_config");
+        assert!(!error.to_string().contains(PRIVATE));
+    }
+    assert!(state.calls.lock().unwrap().is_empty());
+    indexer["settings"]["movies"] = Value::Null;
+    indexer["settings"]["tv"]["download_client_id"] = client["id"].clone();
+    let (code, result) = request(
+        address,
+        "POST",
+        "/api/v1/providers/test-draft",
+        &draft(indexer, None).to_string(),
+    )
+    .await;
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(result["result"]["domains"], json!(["tv"]));
+    server.abort();
+    upstream.abort();
     Ok(())
 }

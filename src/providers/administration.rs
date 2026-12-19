@@ -192,8 +192,19 @@ pub enum ProviderDefaults {
         older_priority: TorrentQueuePriority,
         add_paused: bool,
         tags: Vec<i64>,
-        // Suggested endpoint shape; the API path `/json` is appended to it.
         endpoint_hint: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tv_category: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        movie_category: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        anonymity_level: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        safe_seeding: Option<bool>,
     },
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -339,6 +350,32 @@ fn tracker_template(kind: TrackerKind) -> ProviderTemplate {
             tv: scope(MediaDomain::Tv),
             movies: scope(MediaDomain::Movies),
             endpoint_hint: endpoint_hint.into(),
+        },
+    }
+}
+fn label_template(implementation: ProviderImplementation, endpoint_hint: &str) -> ProviderTemplate {
+    let tv_only = matches!(implementation, ProviderImplementation::Tribler);
+    let hadouken = matches!(implementation, ProviderImplementation::Hadouken);
+    ProviderTemplate {
+        implementation,
+        presets: vec![],
+        supported_media: if tv_only {
+            vec![MediaDomain::Tv]
+        } else {
+            vec![MediaDomain::Tv, MediaDomain::Movies]
+        },
+        enabled: false,
+        priority: 1,
+        defaults: ProviderDefaults::LabelTorrentClient {
+            recent_priority: TorrentQueuePriority::Last,
+            older_priority: TorrentQueuePriority::Last,
+            add_paused: false,
+            tags: vec![],
+            endpoint_hint: endpoint_hint.into(),
+            tv_category: hadouken.then(|| "sonarr-tv".into()),
+            movie_category: hadouken.then(|| "radarr".into()),
+            anonymity_level: tv_only.then(tribler::default_hops),
+            safe_seeding: tv_only.then(tribler::default_safe_seeding),
         },
     }
 }
@@ -630,147 +667,37 @@ pub(crate) async fn schema(
                     endpoint_hint: "http://vuze.example:9091/transmission".into(),
                 },
             },
-            // The label has no safe default on a shared client; the user names each domain's label.
-            ProviderTemplate {
-                implementation: ProviderImplementation::Deluge,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://deluge.example:8112".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Rtorrent,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://rtorrent.example/RPC2".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Utorrent,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://utorrent.example:8080/gui".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Aria2,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://aria2.example:6800/jsonrpc".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Flood,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://flood.example:3000".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Downloadstation,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "https://nas.example:5001".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Rqbit,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://rqbit.example:3030".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Freebox,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "https://mafreebox.freebox.fr:443/api/v1".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Hadouken,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv, MediaDomain::Movies],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://hadouken.example:7070".into(),
-                },
-            },
-            ProviderTemplate {
-                implementation: ProviderImplementation::Tribler,
-                presets: vec![],
-                supported_media: vec![MediaDomain::Tv],
-                enabled: false,
-                priority: 1,
-                defaults: ProviderDefaults::LabelTorrentClient {
-                    recent_priority: TorrentQueuePriority::Last,
-                    older_priority: TorrentQueuePriority::Last,
-                    add_paused: false,
-                    tags: vec![],
-                    endpoint_hint: "http://tribler.example:20100".into(),
-                },
-            },
+            label_template(ProviderImplementation::Deluge, "http://deluge.example:8112"),
+            label_template(
+                ProviderImplementation::Rtorrent,
+                "http://rtorrent.example/RPC2",
+            ),
+            label_template(
+                ProviderImplementation::Utorrent,
+                "http://utorrent.example:8080/gui",
+            ),
+            label_template(
+                ProviderImplementation::Aria2,
+                "http://aria2.example:6800/jsonrpc",
+            ),
+            label_template(ProviderImplementation::Flood, "http://flood.example:3000"),
+            label_template(
+                ProviderImplementation::Downloadstation,
+                "https://nas.example:5001",
+            ),
+            label_template(ProviderImplementation::Rqbit, "http://rqbit.example:3030"),
+            label_template(
+                ProviderImplementation::Freebox,
+                "https://mafreebox.freebox.fr:443/api/v1",
+            ),
+            label_template(
+                ProviderImplementation::Hadouken,
+                "http://hadouken.example:7070",
+            ),
+            label_template(
+                ProviderImplementation::Tribler,
+                "http://tribler.example:20100",
+            ),
             ProviderTemplate {
                 implementation: ProviderImplementation::TorrentBlackhole,
                 presets: vec![],
@@ -807,7 +734,10 @@ pub(crate) async fn schema(
                     grace_seconds: 0,
                 },
             },
-        ],
+        ]
+        .into_iter()
+        .filter(|template| template.supported_media.contains(&filter.media_type))
+        .collect(),
     };
     bounded(ProviderSchema { templates })
 }

@@ -13,11 +13,11 @@ use super::{
 };
 use crate::{api::MediaDomain, db::MediaTarget};
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{Read, Write},
-    os::unix::fs::MetadataExt,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::Path,
     time::{Duration, Instant},
 };
@@ -200,12 +200,12 @@ pub async fn test(settings: &ProviderSettings) -> Result<FolderTest> {
             let paths = folder(settings, domain)?;
             blocking(move || {
                 let dirs = paths.open(Uuid::nil())?;
+                // Probe the same anonymous staging support as dispatch without
+                // ever exposing a test file to the downloader.
                 if dirs.paths.pneumatic {
-                    fs::accessat(&dirs.watch, ".", fs::Access::WRITE_OK, AtFlags::empty())
-                        .map_err(io)?;
+                    anonymous(&dirs.watch)?;
                 }
-                fs::accessat(&dirs.handoff, ".", fs::Access::WRITE_OK, AtFlags::empty())
-                    .map_err(io)?;
+                anonymous(&dirs.handoff)?;
                 Ok(())
             })
             .await?;
@@ -339,47 +339,138 @@ fn exists(dir: &File, name: &str) -> Result<bool> {
         Err(e) => Err(io(e)),
     }
 }
-fn create(dir: &File, name: &str, data: &[u8]) -> Result<File> {
-    let mut file: File = fs::openat(
+// No pathname exists during a write. Even a process kill or short write
+// releases the unfinished inode without relying on Rust cleanup.
+fn anonymous(dir: &File) -> Result<File> {
+    fs::openat(
         dir,
-        name,
-        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_bits_truncate(0o600),
+        ".",
+        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
     )
-    .map_err(io)?
-    .into();
+    .map(File::from)
+    .map_err(io)
+}
+
+fn stage(mut file: File, data: &[u8]) -> Result<File> {
     file.write_all(data).map_err(io)?;
     file.sync_all().map_err(io)?;
     Ok(file)
 }
+
+fn install(dir: &File, name: &str, file: File) -> Result<()> {
+    // linkat never replaces a competing entry, including a dangling symlink.
+    let source = format!("/proc/self/fd/{}", file.as_raw_fd());
+    fs::linkat(fs::CWD, source.as_str(), dir, name, AtFlags::SYMLINK_FOLLOW).map_err(
+        |e| match e {
+            rustix::io::Errno::EXIST => Error::ScopeConflict,
+            _ => io(e),
+        },
+    )?;
+    dir.sync_all().map_err(io)
+}
+
+fn read_private(dir: &File, name: &str, max: u64, expected: Option<(u64, u64)>) -> Result<Vec<u8>> {
+    let file: File = fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io)?
+    .into();
+    let stat = file.metadata().map_err(io)?;
+    if !stat.is_file()
+        || stat.nlink() != 1
+        || stat.len() > max
+        || stat.mode() & 0o077 != 0
+        || stat.uid() != rustix::process::geteuid().as_raw()
+        || expected.is_some_and(|id| id != (stat.dev(), stat.ino()))
+    {
+        return Err(Error::ScopeConflict);
+    }
+    let mut data = Vec::with_capacity(stat.len() as usize);
+    file.take(max + 1).read_to_end(&mut data).map_err(io)?;
+    if data.len() as u64 != stat.len() {
+        return Err(Error::Unstable);
+    }
+    Ok(data)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    identity: SubmissionIdentity,
+    extension: String,
+    device: u64,
+    inode: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Marker {
+    Bound(Claim),
+    // Existing finalized receipts predate the staged-inode witness.
+    Legacy(SubmissionIdentity),
+}
+
 impl OpenFolders {
+    fn check_locations(&self) -> Result<()> {
+        for (path, pinned) in [
+            (&self.paths.handoff, &self.handoff),
+            (&self.paths.watch, &self.watch),
+        ] {
+            let current = crate::import::directory_io(Path::new(path)).map_err(io)?;
+            let now = current.metadata().map_err(io)?;
+            let old = pinned.metadata().map_err(io)?;
+            if (now.dev(), now.ino()) != (old.dev(), old.ino())
+                || now.uid() != rustix::process::geteuid().as_raw()
+                || now.mode() & 0o022 != 0
+            {
+                return Err(Error::ScopeConflict);
+            }
+        }
+        Ok(())
+    }
+
     fn receipt(&self, id: &str) -> Result<SubmissionIdentity> {
         let mut name = format!(".hrrdarr-{id}.receipt");
-        // Reconciliation is read-only. After both physical files landed, a
-        // crash can leave a claim instead of a finalized receipt. Every
-        // Pneumatic reader must also validate both artifacts against it.
-        if self.paths.pneumatic && !exists(&self.handoff, &name)? {
+        let pending = !exists(&self.handoff, &name)?;
+        if pending {
             name = format!(".hrrdarr-{id}.claim");
+            if !exists(&self.handoff, &name)? {
+                return Err(Error::NotFound);
+            }
         }
-        let file: File = fs::openat(
-            &self.handoff,
-            name.as_str(),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io)?
-        .into();
-        let meta = file.metadata().map_err(io)?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.len() > MAX_RECEIPT_BYTES
-            || meta.mode() & 0o077 != 0
-            || meta.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(Error::ScopeConflict);
-        }
-        let receipt: SubmissionIdentity = serde_json::from_reader(file.take(MAX_RECEIPT_BYTES + 1))
-            .map_err(|_| Error::InvalidResponse)?;
+        let data = read_private(&self.handoff, &name, MAX_RECEIPT_BYTES, None)?;
+        let marker: Marker = serde_json::from_slice(&data).map_err(|_| Error::InvalidResponse)?;
+        let receipt = match marker {
+            Marker::Bound(claim) => {
+                // A kill between link and receipt rename leaves a claim. A
+                // matching filename alone (or a copy of the bytes) is not proof.
+                if pending && !self.paths.pneumatic {
+                    if !matches!(claim.extension.as_str(), "torrent" | "magnet" | "nzb") {
+                        return Err(Error::ScopeConflict);
+                    }
+                    let dest = format!("{id}.{}", claim.extension);
+                    if !exists(&self.handoff, &dest)? {
+                        return Err(Error::NotFound);
+                    }
+                    let payload = read_private(
+                        &self.handoff,
+                        &dest,
+                        super::http::MAX_BODY_BYTES as u64,
+                        Some((claim.device, claim.inode)),
+                    )?;
+                    if hash(&payload) != claim.identity.payload_sha256() {
+                        return Err(Error::ScopeConflict);
+                    }
+                }
+                claim.identity
+            }
+            Marker::Legacy(_) if pending && !self.paths.pneumatic => return Err(Error::NotFound),
+            Marker::Legacy(identity) => identity,
+        };
         if receipt.settings_fingerprint() != self.fingerprint
             || token(&receipt)? != id
             || qb::target_domain(receipt.target())? != self.paths.domain
@@ -422,46 +513,56 @@ impl OpenFolders {
         if prepared.extension == "magnet" && !self.paths.magnets {
             return Err(Error::ScopeConflict);
         }
+        if exists(dir, &claim)? {
+            return Err(Error::ScopeConflict);
+        }
         if (self.paths.pneumatic && exists(&self.watch, &format!("{id}.strm"))?)
-            || exists(dir, &claim)?
             || exists(dir, &dest)?
             || exists(&self.watch, id)?
         {
-            return Err(Error::ScopeConflict);
+            return Ok(AddOutcome::AlreadyPresent {
+                hash: id.to_owned(),
+            });
         }
-        // The consumer can pick up a payload immediately. Check the receipt
-        // again after reserving this name, before publishing any bytes.
-        // The durable claim prevents a second publication even if the daemon
-        // consumes the final file and a crash precedes receipt finalization.
-        let encoded = serde_json::to_vec(&prepared.identity).map_err(io)?;
-        create(dir, &claim, &encoded)?;
+        // Reserve the actual inode before writing its bytes. A durable claim
+        // blocks replay even if the daemon collects the job before we return.
+        let file = anonymous(dir)?;
+        let stat = file.metadata().map_err(io)?;
+        let record = Claim {
+            identity: prepared.identity,
+            extension: prepared.extension.to_owned(),
+            device: stat.dev(),
+            inode: stat.ino(),
+        };
+        let id = token(&record.identity)?;
+        let encoded = serde_json::to_vec(&record).map_err(io)?;
+        install(dir, &claim, stage(anonymous(dir)?, &encoded)?)?;
         if exists(dir, &receipt)? {
             return Err(Error::ScopeConflict);
         }
-        dir.sync_all().map_err(io)?;
-        let temporary = format!(".hrrdarr-{}.partial", Uuid::new_v4());
-        let staged = create(dir, &temporary, &prepared.payload)?;
+        let staged = stage(file, &prepared.payload)?;
         let pointer = prepared
             .title
             .as_deref()
             .map(|title| self.stage_pointer(id, title))
             .transpose()?;
-        let stat = fs::statat(dir, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-        if stat.st_ino != staged.metadata().map_err(io)?.ino() {
-            return Err(Error::ScopeConflict);
+        self.check_locations()?;
+        if exists(&self.watch, id)? {
+            return Ok(AddOutcome::AlreadyPresent {
+                hash: id.to_owned(),
+            });
         }
-        fs::renameat_with(
-            dir,
-            temporary.as_str(),
-            dir,
-            dest.as_str(),
-            RenameFlags::NOREPLACE,
-        )
-        .map_err(io)?;
-        dir.sync_all().map_err(io)?;
-        if let Some((name, file)) = pointer {
-            self.publish_pointer(id, &name, file)?;
-            self.verify_pair(id, &prepared.identity)?;
+        match install(dir, &dest, staged) {
+            Err(Error::ScopeConflict) => {
+                return Ok(AddOutcome::AlreadyPresent {
+                    hash: id.to_owned(),
+                });
+            }
+            result => result?,
+        }
+        if let Some(file) = pointer {
+            install(&self.watch, &format!("{id}.strm"), file)?;
+            self.verify_pair(id, &record.identity)?;
         }
         fs::renameat_with(
             dir,
@@ -472,6 +573,7 @@ impl OpenFolders {
         )
         .map_err(io)?;
         dir.sync_all().map_err(io)?;
+        self.check_locations()?;
         Ok(AddOutcome::Observed {
             hash: id.to_owned(),
         })
@@ -504,7 +606,10 @@ pub(super) async fn reconcile(
     let expected = serde_json::to_vec(identity).map_err(io)?;
     blocking(move || {
         let dirs = paths.open(provider)?;
-        let recorded = dirs.receipt(&id)?;
+        let recorded = match dirs.receipt(&id) {
+            Err(Error::NotFound) => return Ok(Reconciliation::NotObserved),
+            result => result?,
+        };
         if dirs.paths.pneumatic {
             dirs.verify_pair(&id, &recorded)?;
         }
@@ -678,9 +783,8 @@ pub(super) async fn refresh(
             };
             let id = if let Some(id) = stem.strip_suffix(".receipt") {
                 id
-            } else if let Some(id) = stem.strip_suffix(".claim").filter(|_| dirs.paths.pneumatic) {
-                // A partially staged handoff must never be reported complete.
-                if !exists(&dirs.watch, &format!("{id}.strm"))?
+            } else if let Some(id) = stem.strip_suffix(".claim") {
+                if (dirs.paths.pneumatic && !exists(&dirs.watch, &format!("{id}.strm"))?)
                     || exists(&dirs.handoff, &format!(".hrrdarr-{id}.receipt"))?
                 {
                     continue;
@@ -692,7 +796,10 @@ pub(super) async fn refresh(
             if items.len() >= MAX_OUTPUTS {
                 return Err(Error::Unstable);
             }
-            dirs.receipt(id)?;
+            match dirs.receipt(id) {
+                Err(Error::NotFound) if name.ends_with(".claim") => continue,
+                result => result?,
+            };
             items.push(
                 dirs.inspect(id, &mut remaining, chrono::Utc::now().timestamp())?
                     .item,
@@ -726,6 +833,10 @@ pub async fn query(
             .collect(),
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/watch_folder_interrupt.rs"]
+mod interruption;
 
 #[cfg(test)]
 mod tests {

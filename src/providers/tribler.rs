@@ -106,13 +106,24 @@ impl<'o, 'a> TriblerWire<'o, 'a> {
                 .filter(|s| super::valid_torrent_label(s) && !matches!(*s, "." | ".."))
                 .unwrap_or("")
         };
-        let (size_bytes, downloaded_bytes) = bytes(v)?;
-        let state = match text(v, "status")? {
+        let status = text(v, "status")?;
+        // A magnet can have a known hash and destination before metadata gives
+        // it a size. Keep it in the ownership lookup so it cannot be added twice.
+        let (size_bytes, downloaded_bytes) =
+            if status == "METADATA" && (v["size"].is_null() || v["size"] == 0) {
+                (0, 0)
+            } else {
+                bytes(v)?
+            };
+        let state = match status {
+            // A daemon error overrides even a nominally completed state. Never
+            // project the daemon's free text, which can contain private URLs.
+            _ if !v["error"].is_null() && v["error"] != "" => RawState::Error,
             "WAITING4HASHCHECK" | "HASHCHECKING" => RawState::Checking,
             "METADATA" => RawState::Metadata,
             "DOWNLOADING" => RawState::Downloading,
             "CIRCUITS" | "EXIT_NODES" | "ALLOCATING_DISKSPACE" | "LOADING" => RawState::Queued,
-            "STOPPED_ON_ERROR" => RawState::Error,
+            "STOPPED_ON_ERROR" => RawState::Failed,
             "SEEDING" => RawState::Seeding,
             "STOPPED" => RawState::Paused,
             _ => RawState::Unknown,

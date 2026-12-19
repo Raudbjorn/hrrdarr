@@ -67,7 +67,7 @@ impl IntoResponse for Error {
 impl From<libsql::Error> for Error {
     fn from(error: libsql::Error) -> Self {
         eprintln!(
-            "event=command_storage_error kind={:?}",
+            "event=command_storage_error kind={:?} detail={error}",
             std::mem::discriminant(&error)
         );
         Self(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error")

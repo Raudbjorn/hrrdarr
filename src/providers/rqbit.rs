@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 type Result<T> = std::result::Result<T, QbitError>;
-const MIN_MAJOR: u32 = 8;
+const MIN_VERSION: (u32, u32, u32) = (8, 0, 0);
 const MIB: f64 = 1_048_576.0;
 
 pub(super) fn valid_root(root: &str) -> bool {
@@ -33,6 +33,45 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .filter(|v| !v.is_empty() && v.len() <= 4096 && !v.chars().any(char::is_control))
         .ok_or(QbitError::InvalidResponse)
+}
+
+fn check_version(version: &str) -> Result<()> {
+    let invalid = QbitError::InvalidResponse;
+    if version.len() > 64 {
+        return Err(invalid);
+    }
+    let qualifier = |s: &str| {
+        s.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    };
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let release = match version.split_once('+') {
+        Some((core, build)) if qualifier(build) => core,
+        Some(_) => return Err(invalid),
+        None => version,
+    };
+    let (core, prerelease) = match release.split_once('-') {
+        Some((core, tag)) if qualifier(tag) => (core, true),
+        Some(_) => return Err(invalid),
+        None => (release, false),
+    };
+    let mut parts = core.split('.');
+    let mut component = || {
+        let part = parts.next().ok_or(invalid)?;
+        if part.len() > 1 && part.starts_with('0') {
+            return Err(invalid);
+        }
+        part.parse::<u32>().map_err(|_| invalid)
+    };
+    let parsed = (component()?, component()?, component()?);
+    if parts.next().is_some() {
+        return Err(invalid);
+    }
+    if parsed < MIN_VERSION || parsed == MIN_VERSION && prerelease {
+        return Err(QbitError::UnsupportedVersion);
+    }
+    Ok(())
 }
 
 fn hash(value: &Value) -> Result<String> {
@@ -115,20 +154,15 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         }
         serde_json::from_slice(&response.body).map_err(|_| QbitError::InvalidResponse)
     }
-    fn row(&self, v: &Value) -> Result<RawTorrent> {
-        let hash = hash(v)?;
-        let folder = text(v, "output_folder")?;
-        let label = folder
-            .strip_prefix(&self.root)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .and_then(|rest| rest.split_once('/'))
-            .filter(|(category, tail)| {
-                super::valid_torrent_label(category)
-                    && !matches!(*category, "." | "..")
-                    && *tail == hash
-            })
-            .map(|(category, _)| category.to_owned())
-            .unwrap_or_default();
+    fn category<'v>(&self, folder: &'v str, hash: &str) -> Option<&'v str> {
+        let (category, tail) = folder
+            .strip_prefix(&self.root)?
+            .strip_prefix('/')?
+            .split_once('/')?;
+        (tail == hash && super::valid_torrent_label(category) && !matches!(category, "." | ".."))
+            .then_some(category)
+    }
+    fn row(v: &Value, hash: String, folder: &str, label: &str) -> Result<RawTorrent> {
         let stats = &v["stats"];
         let size = number(stats, "total_bytes")?;
         let downloaded = number(stats, "progress_bytes")?;
@@ -157,14 +191,18 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         Ok(RawTorrent {
             hash,
             name,
-            label,
+            label: label.to_owned(),
             save_path: folder.to_owned(),
             size_bytes: size,
             downloaded_bytes: downloaded,
             state,
             download_rate: speed("download_speed"),
             upload_rate: speed("upload_speed"),
-            eta_seconds: None,
+            eta_seconds: if state == RawState::Downloading {
+                stats["live"]["time_remaining"]["duration"]["secs"].as_u64()
+            } else {
+                None
+            },
             ratio: if downloaded == 0 {
                 0.
             } else {
@@ -173,7 +211,11 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
             seeding_seconds: None,
         })
     }
-    async fn scan(&mut self, selected: Option<&str>) -> Result<Vec<RawTorrent>> {
+    async fn scan(
+        &mut self,
+        label: Option<&str>,
+        selected: Option<&str>,
+    ) -> Result<Vec<RawTorrent>> {
         self.selected = None;
         let list = self
             .call(
@@ -189,11 +231,27 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for v in rows {
-            let item = self.row(v)?;
-            if !seen.insert(item.hash.clone()) {
+            let id = hash(v)?;
+            if selected.is_some_and(|expected| id != expected) {
+                continue;
+            }
+            if !seen.insert(id.clone()) {
                 return Err(QbitError::InvalidResponse);
             }
-            if selected == Some(item.hash.as_str()) {
+            // Foreign jobs have no authority here, even if they lack usable metadata.
+            // An exact hash lookup must still distinguish conflict from absence.
+            let folder = v["output_folder"].as_str().unwrap_or_default();
+            let Some(category) = self.category(folder, &id) else {
+                if selected.is_some() {
+                    return Err(QbitError::ScopeConflict);
+                }
+                continue;
+            };
+            if label.is_some_and(|expected| category != expected) {
+                continue;
+            }
+            let item = Self::row(v, id, folder, category)?;
+            if selected.is_some() {
                 self.selected = Some((
                     item.hash.clone(),
                     item.save_path.clone(),
@@ -204,52 +262,7 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         }
         Ok(out)
     }
-}
-impl Wire for RqbitWire<'_, '_> {
-    fn redact(&self, mut value: String) -> String {
-        if let Some((u, p)) = &self.credentials {
-            for secret in [u, p].into_iter().filter(|s| !s.is_empty()) {
-                value = value.replace(secret.as_str(), "[redacted]");
-            }
-        }
-        value
-    }
-    async fn connect(&mut self) -> Result<WireInfo> {
-        let response = self.call("/", &[], HttpRequestBody::Empty).await?;
-        let version = text(&response, "version")?;
-        let core = version
-            .trim_start_matches('v')
-            .split(['-', '+'])
-            .next()
-            .unwrap_or("");
-        let parts: Vec<u32> = core
-            .split('.')
-            .map(str::parse)
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|_| QbitError::InvalidResponse)?;
-        if parts.len() != 3 || version.len() > 64 {
-            return Err(QbitError::InvalidResponse);
-        }
-        if parts[0] < MIN_MAJOR {
-            return Err(QbitError::UnsupportedVersion);
-        }
-        Ok(WireInfo {
-            version: version.to_owned(),
-            default_dir: self.root.clone(),
-            labels_supported: true,
-        })
-    }
-    async fn list(&mut self, _label: Option<&str>) -> Result<Vec<RawTorrent>> {
-        self.scan(None).await
-    }
-    async fn get(&mut self, expected: &str) -> Result<Option<RawTorrent>> {
-        Ok(self
-            .scan(Some(expected))
-            .await?
-            .into_iter()
-            .find(|t| t.hash == expected))
-    }
-    async fn files(&mut self, expected: &str) -> Result<Vec<RawFile>> {
+    async fn selected_details(&mut self, expected: &str) -> Result<(Value, Value)> {
         let (id, folder, progress) = self.selected.take().ok_or(QbitError::ScopeConflict)?;
         if id != expected {
             return Err(QbitError::ScopeConflict);
@@ -264,6 +277,36 @@ impl Wire for RqbitWire<'_, '_> {
         if hash(&details)? != expected || text(&details, "output_folder")? != folder {
             return Err(QbitError::ScopeConflict);
         }
+        Ok((details, progress))
+    }
+}
+impl Wire for RqbitWire<'_, '_> {
+    fn redact(&self, mut value: String) -> String {
+        if let Some((u, p)) = &self.credentials {
+            for secret in [u, p].into_iter().filter(|s| !s.is_empty()) {
+                value = value.replace(secret.as_str(), "[redacted]");
+            }
+        }
+        value
+    }
+    async fn connect(&mut self) -> Result<WireInfo> {
+        let response = self.call("/", &[], HttpRequestBody::Empty).await?;
+        let version = text(&response, "version")?;
+        check_version(version)?;
+        Ok(WireInfo {
+            version: version.to_owned(),
+            default_dir: self.root.clone(),
+            labels_supported: true,
+        })
+    }
+    async fn list(&mut self, label: Option<&str>) -> Result<Vec<RawTorrent>> {
+        self.scan(label, None).await
+    }
+    async fn get(&mut self, expected: &str) -> Result<Option<RawTorrent>> {
+        Ok(self.scan(None, Some(expected)).await?.pop())
+    }
+    async fn files(&mut self, expected: &str) -> Result<Vec<RawFile>> {
+        let (details, progress) = self.selected_details(expected).await?;
         let files = details["files"]
             .as_array()
             .filter(|v| !v.is_empty() && v.len() <= MAX_FILES)
@@ -331,12 +374,18 @@ impl Wire for RqbitWire<'_, '_> {
             } => "forget",
             _ => return Err(QbitError::UnsupportedFeature),
         };
+        // A job may have been replaced or moved since the queue was listed.
+        self.selected_details(hash).await?;
         self.call(
             &format!("/torrents/{hash}/{endpoint}"),
             &[],
             HttpRequestBody::TorrentPost(Vec::new()),
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            QbitError::ScopeConflict => QbitError::MutationUnknown,
+            other => other,
+        })?;
         Ok(())
     }
 }
