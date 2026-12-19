@@ -30,6 +30,11 @@ NATIVE_FLOOR = {"TV": 272, "Movie": 276}
 # must stay distinguishable from a passing test in another target.
 SCENARIOS = {
     "scn.001": [
+        "db::convert_tests::full_history_converts_populated_state_without_touching_the_source",
+        "db::indexer_breadth_tests::early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_state_and_races",
+        "db::removed_metadata_health_tests::removed_health_real45_upgrade_backup_late_failure_reopen",
+        "db::indexer_policy_tests::indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry",
+        "db::indexer_backoff_tests::indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state",
         "schema_migrations::fresh_relations_enforce_domain_ownership_and_catalog_membership",
         "schema_migrations::prototype_upgrade_preserves_data_backups_restore_and_rerun_is_noop",
         "schema_migrations::each_migration_ddl_and_writes_rollback_on_failure",

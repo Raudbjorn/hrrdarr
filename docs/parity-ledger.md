@@ -543,8 +543,8 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | fnd.004 | Locked frontend install in CI | 0 | Partial | Partial | `frontend/package-lock.json` | [#106][i106] |
 | fnd.005 | Frontend type checks and unit tests | 0 | Verified | Verified | `frontend/package.json` | [#106][i106] |
 | fnd.006 | Embedded libSQL migration capabilities | 0 | Verified | Verified | `tests/libsql_capabilities.rs` | [#106][i106] |
-| fnd.007 | Series, season, episode and file relationships | 0 | Partial | — | `tv/series` | [#107][i107] |
-| fnd.008 | Movie, catalog, file and collection relationships | 0 | — | Partial | `movies` and PR #32 member conversion in `src/db/indexer_breadth_tests.rs::early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_state_and_races` (unit) and `tests/premerge_conversion_cli.rs::operator_converts_once_and_never_overwrites` (integration) | [#107][i107] |
+| fnd.007 | Series, season, episode and file relationships | 0 | Partial | — | `tv/series`, historical series IMDb defaults in `src/db/removed_metadata_health_tests.rs::removed_health_real45_upgrade_backup_late_failure_reopen`, `src/db/indexer_policy_tests.rs::indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry` and `src/db/indexer_backoff_tests.rs::indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state` | [#107][i107] |
+| fnd.008 | Movie, catalog, file and collection relationships | 0 | — | Partial | `movies` and PR #32 member and pending delivery conversion (unknown outage revision) in `src/db/indexer_breadth_tests.rs::early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_state_and_races` (unit) and `tests/persistence_suite/premerge_conversion_cli.rs::operator_converts_once_and_never_overwrites` (integration) | [#107][i107] |
 | fnd.009 | Media targets on shared operations | 0 | Partial | Partial | `commands`, `tests/cdh_default_flow.rs`, `tests/rss_commands.rs::observed_receipts_allow_fresh_rss_and_replay_then_recover_across_pages`, `tests/search_commands.rs::retained_selections_and_observed_hashes_leave_search_and_grab_capacity` | [#108][i108] |
 | fnd.010 | Snapshot import and collision handling | 0–1 | Partial | Partial | `migrations` | [#107][i107] |
 | fnd.011 | Preserve existing data on failed migration | 1 | Partial | — | `migrations` | [#107][i107] |
@@ -620,7 +620,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | per.006 | Structural JSON predicates | 0 | Partial | Partial | `tests/schema_migrations.rs` | [#107][i107] |
 | sys.001 | Host and identity settings | 1 | Partial | Partial | `config/host`, `auth/status`, `auth/basic`, `auth/oidc`, `auth/oidc/callback` | [#123][i123] |
 | sys.002 | Installed UI and API on one origin | 5 | Partial | Partial | `src/main.rs::with_web_ui` · [installed journeys](library-ui.md#installed-loopback-journeys) | [#109][i109] |
-| scn.001 | Fresh install, upgrade and both snapshot orders | 0–1 | Partial | Partial | `migrations` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.001 | Fresh install, upgrade and both snapshot orders | 0–1 | Partial | Partial | `migrations`, converted move identities and disabled scene schedules in `src/db/convert_tests.rs::full_history_converts_populated_state_without_touching_the_source` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
 | scn.002 | Numbering, remakes, availability and user search | 3 | Partial | Partial | `{domain}/parse`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
 | scn.003 | RSS, search, decisions and failure replacement | 3 | Partial | Partial | `rss/commands`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
 | scn.004 | Shared client with concurrent TV and movie jobs | 2, 4 | Partial | Partial | `download-processing` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |

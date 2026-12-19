@@ -309,6 +309,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "series" => &["imdb_id"],
             // 0113 cannot infer a historical movie certification.
             "movie_metadata" => &["certification"],
+            // Early PR #32 deliveries predate 0129 and cannot prove an outage.
+            "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
             "rss_candidates" => &["queue_grab_requested"],
             "search_commands" => &["dispatch_completed_at"],
@@ -770,6 +772,13 @@ async fn convert_in(
     for table in &straight {
         copy_straight(&tx, table).await?;
     }
+    // 0134 and 0139 ran on an empty destination and their insert triggers are suspended.
+    tx.execute_batch(
+        "INSERT INTO main.library_move_incarnations(media_type,owner_id)
+             SELECT 'tv',id FROM main.series UNION ALL SELECT 'movies',id FROM main.movies;
+         INSERT INTO main.scene_refresh_schedules(series_id) SELECT id FROM main.series;",
+    )
+    .await?;
     let (mapped, pending) = match lineage {
         SourceLineage::Premerge => {
             let mapped = copy_collections(&tx).await?;
