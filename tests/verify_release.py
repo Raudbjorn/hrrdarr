@@ -12,6 +12,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,7 @@ FILES = "Installed files "
 RUST_RESULTS = re.compile(
     r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;"
 )
+RUST_CASE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b")
 TARGET = "hrrdarr"
 # December ledger at efae14d. Additions remain visible, losses require review.
 NATIVE_FLOOR = {"TV": 272, "Movie": 276}
@@ -193,7 +195,7 @@ def observations(path: Path) -> dict:
                     ("passed", "failed", "ignored"), match.groups()
                 ):
                     result[label] = result.get(label, 0) + int(count)
-            elif match := re.match(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b", line):
+            elif match := RUST_CASE.match(line):
                 case, status = match.groups()
                 if case in cases:
                     cases[case] = status
@@ -237,37 +239,51 @@ def complete_inventory(rows: list[dict]) -> bool:
     )
 
 
+def native_rows(ledger: str) -> Iterator[tuple[str, str, str, dict[int, str]]]:
+    """Use December assessments and retain the cited historical row for shared IDs."""
+    historical = {}
+    section = "historical"
+    for number, line in enumerate(ledger.splitlines(), 1):
+        if line.startswith("## December native checks"):
+            section = "shared"
+        elif line.startswith("## December client contract crosswalk"):
+            section = "client"
+        elif line.startswith("## December domain crosswalks"):
+            section = "domain"
+        elif line.startswith("## Deferred work:"):
+            break
+        if section == "client" or not re.match(r"^\| [a-z]+\.\d+ \|", line):
+            continue
+        fields = [value.strip() for value in line.split("|")]
+        key = fields[1]
+        if section == "historical":
+            historical[key] = (number, line)
+            continue
+        sources = {number: line}
+        if section == "shared" and key in historical:
+            sources.update([historical[key]])
+        domains = (
+            {"TV": fields[4], "Movie": fields[5]}
+            if section == "shared"
+            else {fields[3]: fields[6]}
+        )
+        for domain, status in domains.items():
+            if status != "—":
+                yield domain, key, status, sources
+
+
 def native_register(ledger: str) -> dict[str, dict[str, str]]:
     """Keep pre-existing claims distinct from actual test observations."""
-    native = ledger.split("## December native checks\n")[1].split(
-        "## December client contract crosswalk\n"
-    )[0]
-    details = ledger.split("## December domain crosswalks\n")[1].split(
-        "## Deferred work:"
-    )[0]
     rows: dict[str, dict[str, str]] = {"TV": {}, "Movie": {}}
-    for section, shared in ((native, True), (details, False)):
-        for line in section.splitlines():
-            if not re.match(r"^\| [a-z]+\.\d+ \|", line):
-                continue
-            fields = [value.strip() for value in line.split("|")]
-            key = fields[1]
-            statuses = (
-                {"TV": fields[4], "Movie": fields[5]}
-                if shared
-                else {fields[3]: fields[6]}
-            )
-            for domain, status in statuses.items():
-                if status == "—":
-                    continue
-                if key in rows[domain] or status not in {
-                    "Verified",
-                    "Missing",
-                    "Blocked",
-                    "Partial",
-                }:
-                    raise ValueError(f"Unexpected ledger entry for {domain} {key}")
-                rows[domain][key] = status
+    for domain, key, status, _ in native_rows(ledger):
+        if key in rows[domain] or status not in {
+            "Verified",
+            "Missing",
+            "Blocked",
+            "Partial",
+        }:
+            raise ValueError(f"Unexpected ledger entry for {domain} {key}")
+        rows[domain][key] = status
     # The matrix must not silently lose an entire domain or scenario group.
     for domain, inventory in rows.items():
         if len(inventory) < NATIVE_FLOOR[domain] or any(
@@ -275,6 +291,26 @@ def native_register(ledger: str) -> dict[str, dict[str, str]]:
         ):
             raise ValueError(f"Incomplete native ledger for {domain}")
     return rows
+
+
+def native_evidence(ledger: str, log: Path) -> dict:
+    """Link each assessment to its source and named integration checks, never infer coverage."""
+    observed = {}
+    with log.open(encoding="utf8", errors="replace") as source:
+        for line in source:
+            if match := RUST_CASE.match(line.strip()):
+                name, status = match.groups()
+                observed[name] = status if name not in observed else "ambiguous"
+
+    evidence = {"TV": {}, "Movie": {}}
+    for domain, key, _, sources in native_rows(ledger):
+        checks = {}
+        for row in sources.values():
+            for module, test in re.findall(r"`tests/(?:\w+/)*(\w+)\.rs::(\w+)`", row):
+                name = f"{module}::{test}"
+                checks[name] = observed.get(name, "unmatched")
+        evidence[domain][key] = {"ledger_lines": list(sources), "cited_tests": checks}
+    return evidence
 
 
 def verify(mode: str, destination: Path) -> int:
@@ -364,7 +400,8 @@ def verify(mode: str, destination: Path) -> int:
         ledger_path.write_bytes((work / "docs/parity-ledger.md").read_bytes())
         report["artifacts"]["ledger"] = digest(ledger_path)
         report["artifacts"]["migrations"] = {
-            p.name: digest(p) for p in sorted((work / "migrations").glob("*.sql"))
+            str(p.relative_to(work / "migrations")): digest(p)
+            for p in sorted((work / "migrations").rglob("*.sql"))
         }
         target = work / "target"
         env["CARGO_TARGET_DIR"] = str(target)
@@ -399,6 +436,7 @@ def verify(mode: str, destination: Path) -> int:
                     if p.is_file()
                 }
             if name == "rust":
+                report["native_evidence"] = native_evidence(ledger, log)
                 failed |= any(
                     status != "ok"
                     for cases in row["scenarios"].values()

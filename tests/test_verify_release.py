@@ -11,8 +11,13 @@ import verify_release as runner
 class ReportTests(unittest.TestCase):
     def test_navigation_checks_use_the_binary_built_for_each_profile(self) -> None:
         # An unassigned release step would silently exercise target/debug/hrrdarr.
-        for steps, profile in [(runner.INSTALLED, "debug"), (runner.RELEASE, "release")]:
-            checks = [name for name, cmd in steps if "installed-navigation-browser" in cmd]
+        for steps, profile in [
+            (runner.INSTALLED, "debug"),
+            (runner.RELEASE, "release"),
+        ]:
+            checks = [
+                name for name, cmd in steps if "installed-navigation-browser" in cmd
+            ]
             self.assertEqual(len(checks), 1)
             self.assertEqual(runner.installed_profile(checks[0]), profile)
 
@@ -29,6 +34,25 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             runner.native_register(ledger.replace("| scn.008 |", "| omitted |"))
 
+    def test_reconciles_cited_checks_without_promoting_or_crossing_domains(
+        self,
+    ) -> None:
+        ledger = (runner.ROOT / "docs/parity-ledger.md").read_text()
+        check = "import_api::initial_import_http_both_domains_modes_and_preservation"
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "rust.log"
+            log.write_text(f"test {check} ... ok\n")
+            evidence = runner.native_evidence(ledger, log)
+        lines = ledger.splitlines()
+        for domain, statuses in runner.native_register(ledger).items():
+            self.assertEqual(set(evidence[domain]), set(statuses))
+            for key, entry in evidence[domain].items():
+                for number in entry["ledger_lines"]:
+                    self.assertTrue(lines[number - 1].startswith(f"| {key} |"))
+        self.assertEqual(evidence["TV"]["fnd.001"]["cited_tests"][check], "ok")
+        self.assertNotIn("fnd.001", evidence["Movie"])
+        self.assertIn("unmatched", evidence["TV"]["fnd.002"]["cited_tests"].values())
+
     def test_missing_ignored_and_failed_scenario_checks_are_distinct(self) -> None:
         self.assertEqual(set(runner.SCENARIOS), {f"scn.{n:03}" for n in range(1, 9)})
         cases = runner.SCENARIOS["scn.001"]
@@ -41,7 +65,9 @@ class ReportTests(unittest.TestCase):
                 "test unrelated ... ok\n"
             )
             rows = runner.observations(log)["scenarios"]
-        self.assertEqual(list(rows["scn.001"].values())[:4], ["ok", "ignored", "FAILED", "missing"])
+        self.assertEqual(
+            list(rows["scn.001"].values())[:4], ["ok", "ignored", "FAILED", "missing"]
+        )
         self.assertEqual(set(rows["scn.008"].values()), {"missing"})
 
     def test_collects_failed_ignored_and_omitted_operations(self) -> None:

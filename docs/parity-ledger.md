@@ -631,11 +631,16 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 
 ### Installed release evidence
 
-The [release matrix](release-verification.md#scenario-matrix) maps all eight scenarios to separate TV, movie and shared checks. The [runner](../tests/verify_release.py) exports one commit to an isolated build directory. It preserves each native assessment separately from the tests run on that commit. All eight December scenarios remain Partial for [#139][i139].
+The [release matrix](release-verification.md#scenario-matrix) maps `scn.001` through `scn.008` to application and native checks for [#139][i139]. The [runner](../tests/verify_release.py) archives a single revision, keeps both native assessments and their evidence, and reports the observed results separately. An absent, ignored or failing required test fails the run.
 
-- For `scn.003`, `scn.004` and `scn.007`, both [debug installation journeys](../frontend/tests/installed-automation-browser.mjs) passed with synthetic TV and movie files, a shared qBittorrent fixture and separate categories and mappings. Both modes checked lost browser replies, exactly one submission per target, restart, History, byte preservation and [native versus scoped client readback](../frontend/tests/installed-clients.mjs). The peer completed both downloads while the process was stopped.
-- For `scn.008`, an [installed session](../frontend/tests/installed-session-browser.mjs) verified the native and both prefixed keys, persisted preferences, restart, offline account reset and revocation. On the pre-integration #134 base, Sonarr advertised and mounted **122/226** and Radarr **118/228** V3 operations. The sibling key was denied on each. Each application passed 16 selected reads plus base API and ping. Both calendar feeds returned 404. The report names the 104 TV and 110 movie operations missing on that build. These counts describe that fixture run only. The current [installed inventory](../frontend/tests/installed-clients.mjs) requires HTTP 200 with a complete feed for the owning key and 401 for the sibling key. [Report tests](../tests/test_verify_release.py) keep incomplete permission evidence visible.
-- Run the matrix again on the integrated revision. Neither inventory checks nor temporary-client results prove all fields, mutation outcomes, backup restoration, provider equivalence or all release scenarios.
+On 2026-12-19 the debug installation at [358c5c8](https://github.com/Raudbjorn/hrrdarr/commit/358c5c8991d8dc4fe6039f2297dc6217344f0fbd) served the production frontend and both client prefixes from the same process. The [session](../frontend/tests/installed-session-browser.mjs) exercised administrator setup, persistent preferences, restart, backup facades, recovery and key revocation. [Keyboard navigation](../frontend/tests/installed-navigation-browser.mjs) passed at 1280 and 390 pixels and 200% native zoom.
+
+| Application | V3 method bindings | Sibling key denied | Selected authorized reads | Base API and ping | Calendar feed, own / sibling |
+| --- | --- | --- | --- | --- | --- |
+| Sonarr | 226/226 | 226 | 29 | 200 / 401 for each | 200 / 401 |
+| Radarr | 228/228 | 228 | 29 | 200 / 401 for each | 200 / 401 |
+
+The [client fixture](../frontend/tests/installed-clients.mjs) checks the advertised templates and HTTP allowed methods. The [inventory tests](../tests/v3_contract/main.rs) compare the manifest to the two pinned operation sets. Both checks leave field, validation, mutation and provider semantics to their separate contract rows. All eight scenarios remain Partial pending release evidence.
 
 ## December client contract crosswalk
 
