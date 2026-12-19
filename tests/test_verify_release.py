@@ -1,6 +1,7 @@
 """Checks for report parsing and the distinction between inventory and behavior."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,25 @@ import verify_release as runner
 
 
 class ReportTests(unittest.TestCase):
+    def test_serial_child_diagnostics_do_not_split_a_rust_result(self) -> None:
+        case = runner.SCENARIOS["scn.004"][0]
+        script = (
+            f"print('test {case} ... ', end='', flush=True);"
+            "import sys; print('child ready', file=sys.stderr, flush=True);"
+            "print('ok')"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "rust.log"
+            code = runner.run([sys.executable, "-c", script], root, log, {}, 10)
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                runner.observations(log)["scenarios"]["scn.004"][case], "ok"
+            )
+            self.assertEqual(
+                (root / "rust.stderr.log").read_text().strip(), "child ready"
+            )
+
     def test_navigation_checks_use_the_binary_built_for_each_profile(self) -> None:
         # An unassigned release step would silently exercise target/debug/hrrdarr.
         for steps, profile in [

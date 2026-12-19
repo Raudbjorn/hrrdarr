@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -164,14 +165,21 @@ def capture(*command: str) -> str:
 def run(
     command: list[str], cwd: Path, log: Path, env: dict[str, str], timeout: int
 ) -> int:
+    # With one test thread, child diagnostics can split libtest's name and result.
+    errors = (
+        log.with_suffix(".stderr.log").open("xb")
+        if log.name == "rust.log"
+        else nullcontext(subprocess.STDOUT)
+    )
     with (
+        errors as stderr,
         log.open("xb") as output,
         subprocess.Popen(
             command,
             cwd=cwd,
             env=env,
             stdout=output,
-            stderr=subprocess.STDOUT,
+            stderr=stderr,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         ) as process,

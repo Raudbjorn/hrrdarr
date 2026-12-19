@@ -22,7 +22,7 @@ Use Playwright’s managed Chromium install for native zoom. A headless shell ov
 RUST_TEST_THREADS=1 uv run --no-project tests/verify_release.py full "$proof/full"
 ```
 
-Inspect `report.json` and the per-command logs together. The report records the revision, tool versions, binary and asset hashes, elapsed times, exit codes, observed Rust/frontend counts, ignored Rust cases and available per-application results. `native_ledger` preserves the assessment of every applicable ID by domain at that revision. Test counts never promote those entries. A failed step or a missing, ambiguous, ignored or failing required scenario test returns 1. A successful full run returns 2 while client inventory, native assessments or cross-device prerequisites still have gaps. An installed run can return 0 with recorded gaps. Always review the complete matrix before making a parity claim.
+Inspect `report.json` and the per-command logs together. The runner separates Rust test output in `rust.log` from compiler and child diagnostics in `rust.stderr.log` so a worker cannot interrupt a serial result line. The report records the revision, tool versions, binary and asset hashes, elapsed times, exit codes, observed Rust/frontend counts, ignored Rust cases and available per-application results. `native_ledger` preserves the assessment of every applicable ID by domain at that revision. Test counts never promote those entries. A failed step or a missing, ambiguous, ignored or failing required scenario test returns 1. A successful full run returns 2 while client inventory, native assessments or cross-device prerequisites still have gaps. An installed run can return 0 with recorded gaps. Always review the complete matrix before making a parity claim.
 
 ### Inspecting the evidence
 
