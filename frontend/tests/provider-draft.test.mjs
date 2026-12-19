@@ -52,7 +52,10 @@ test('unknown creation adoption compares all submitted public settings without e
 
 test('indexer draft retains false policies and bindings independently for each media scope',()=>{
  const tv={enable_rss:false,enable_automatic_search:true,enable_interactive_search:false,download_client_id:'tv-client',categories:[5000],anime_categories:[5070],anime_standard_format_search:true};
- const movies={enable_rss:true,enable_automatic_search:false,enable_interactive_search:true,download_client_id:'movie-client',categories:[2000],remove_year:true};
+ const movies={enable_rss:true,enable_automatic_search:false,enable_interactive_search:true,download_client_id:'movie-client',categories:[2000],remove_year:true,minimum_seeders:0,required_flags:[1,128]};
+ assert.equal(indexerOptions(movies).minimum_seeders,0);
+ assert.equal(indexerOptions({...tv,minimum_seeders:4}).minimum_seeders,4);
+ assert.match(scopeSummary({enabled:true,settings:{implementation:'torznab',tv,movies}},'movies'),/Freeleech.*Scene/);
  for(const scope of [tv,movies]){
   assert.deepEqual({...scope,...indexerOptions(scope)},scope);
   assert.deepEqual({...scope,...indexerOptions(scope),download_client_id:null},{...scope,download_client_id:null});
@@ -216,7 +219,10 @@ test('Download Station is a torrent download client for both domains',()=>{
 test('tracker table mirrors the server: domains, search capability, protocol and indexer membership',()=>{
  assert.deepEqual(Object.keys(TRACKERS).sort(),['broadcasthenet','fanzub','filelist','hdbits','iptorrents','nyaa','passthepopcorn','torrentleech','torrentpotato']);
  assert.deepEqual(Object.entries(TRACKERS).filter(([,i])=>!i.searchable).map(([k])=>k).sort(),['iptorrents','torrentleech']);
- assert.deepEqual(Object.entries(TRACKERS).filter(([,i])=>i.categorised).map(([k])=>k).sort(),['filelist','hdbits']);
+ for(const [kind,info] of Object.entries(TRACKERS)){
+  const draft=trackerDraft({categories:[1]},info);
+  assert.equal('scope' in trackerScope(draft,info,info.tv?'tv':'movies'),['filelist','hdbits'].includes(kind),kind);
+ }
  for(const [kind,tv,movies] of [['broadcasthenet',true,false],['fanzub',true,false],['torrentleech',true,false],['passthepopcorn',false,true],['torrentpotato',false,true],['nyaa',true,true]])assert.deepEqual([TRACKERS[kind].tv,TRACKERS[kind].movies],[tv,movies],kind);
  assert.equal(protocolOf('fanzub'),'usenet');
  assert.equal(protocolOf('nyaa'),'torrent');
@@ -246,23 +252,58 @@ test('tracker scopes resolve the operation policy for the shared RSS and search 
 test('generic RSS sends only feed scope keys, never tracker search, category or binding fields',()=>{
  const draft=trackerDraft({enable_rss:false,minimum_seeders:0},FEED_INFO);
  assert.equal(draft.interactive,false);assert.equal(draft.automatic,false);
- assert.deepEqual(feedScope({...draft,automatic:true,interactive:true,categories:'2'}),{scope:{enable_rss:false,minimum_seeders:0}});
- assert.deepEqual(feedScope({...draft,rss:true,minimum:''}),{scope:{enable_rss:true,minimum_seeders:null}});
- assert.deepEqual(feedScope({...draft,minimum:'1000000'}),{scope:{enable_rss:false,minimum_seeders:1000000}});
+ // Old API drafts accepted missing sizes. New templates opt out explicitly.
+ assert.deepEqual(feedScope({...draft,automatic:true,interactive:true,categories:'2'}),{scope:{enable_rss:false,minimum_seeders:0,allow_zero_size:true}});
+ assert.deepEqual(feedScope({...draft,rss:true,minimum:''}),{scope:{enable_rss:true,minimum_seeders:null,allow_zero_size:true}});
+ assert.deepEqual(feedScope({...draft,minimum:'1000000'}),{scope:{enable_rss:false,minimum_seeders:1000000,allow_zero_size:true}});
+ const fresh=trackerDraft(null,FEED_INFO,{allow_zero_size:false});
+ assert.equal(feedScope(fresh).scope.allow_zero_size,false);
+ const edited=trackerDraft({allow_zero_size:false},FEED_INFO,{allow_zero_size:true});
+ assert.equal(feedScope(edited).scope.allow_zero_size,false);
  for(const minimum of ['-1','1000001','1.5'])assert.ok('problem' in feedScope({...draft,minimum}));
  assert.deepEqual(trackerCredentials(FEED_INFO,{cookie:'uid=7',tvParameters:'kind=tv',movieParameters:'kind=films'}),{credentials:{kind:'feed',cookie:'uid=7',tv_parameters:[{name:'kind',value:'tv'}],movie_parameters:[{name:'kind',value:'films'}]}});
  assert.equal(eligibleInteractiveIndexer({enabled:true,settings:{implementation:'torrentrss',tv:{enable_rss:true},movies:null}},'tv'),false);
 });
 test('tracker drafts validate scopes before anything is sent',()=>{
  const hdbits=TRACKERS.hdbits,nyaa=TRACKERS.nyaa,ipt=TRACKERS.iptorrents;
- const draft=(over={})=>({rss:true,automatic:true,interactive:true,minimum:'',categories:'',...over});
- assert.deepEqual(trackerScope(draft({minimum:'5',categories:'2, 7'}),hdbits),{scope:{enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,minimum_seeders:5,categories:[2,7]}});
- for(const bad of [{minimum:'-1'},{minimum:'1000001'},{minimum:'x'},{categories:'0'},{categories:'1000001'},{categories:'1,1'},{categories:'a'}])assert.ok('problem' in trackerScope(draft(bad),hdbits),JSON.stringify(bad));
- assert.ok('problem' in trackerScope(draft({categories:'1'}),nyaa),'categories only where the tracker has them');
+ const draft=(over={})=>({...trackerDraft(null,hdbits),...over});
+ assert.deepEqual(trackerScope(draft({minimum:'5',categories:'2, 7'}),hdbits,'tv'),{scope:{enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,minimum_seeders:5,categories:[2,7]}});
+ for(const bad of [{minimum:'-1'},{minimum:'1000001'},{minimum:'x'},{categories:'0'},{categories:'1000001'},{categories:'1,1'},{categories:'a'}])assert.ok('problem' in trackerScope(draft(bad),hdbits,'tv'),JSON.stringify(bad));
+ assert.ok('problem' in trackerScope(draft({categories:'1'}),nyaa,'tv'),'categories only where the tracker has them');
  // An RSS-only tracker can never send a search flag, whatever the draft says.
- assert.deepEqual(trackerScope(draft(),ipt),{scope:{enable_rss:true,enable_automatic_search:false,enable_interactive_search:false,minimum_seeders:null,categories:[]}});
- assert.deepEqual(trackerDraft(null,ipt),{rss:true,automatic:false,interactive:false,minimum:'',categories:''});
- assert.deepEqual(trackerDraft({enable_rss:false,enable_automatic_search:false,enable_interactive_search:true,minimum_seeders:3,categories:[21,23]},TRACKERS.filelist),{rss:false,automatic:false,interactive:true,minimum:'3',categories:'21, 23'});
+ assert.deepEqual(trackerScope(draft(),ipt,'tv'),{scope:{enable_rss:true,enable_automatic_search:false,enable_interactive_search:false,minimum_seeders:null,categories:[]}});
+ assert.equal(trackerDraft(null,ipt).automatic,false);
+ assert.equal(trackerDraft(null,ipt).interactive,false);
+});
+test('tracker-specific filters survive edits without crossing media or provider boundaries',()=>{
+ const hd=TRACKERS.hdbits,filelist=TRACKERS.filelist;
+ const defaults={categories:[2,3],codecs:[1,5],mediums:[3,6]};
+ for(const domain of ['tv','movies']){
+  const scope=trackerScope(trackerDraft(null,hd,defaults),hd,domain).scope;
+  assert.deepEqual(scope.categories,[2,3]);
+  assert.deepEqual(scope.codecs,[1,5]);
+  assert.deepEqual(scope.mediums,[3,6]);
+  const edit=trackerDraft(scope,hd);
+  edit.mediums=[];
+  const saved=trackerScope(edit,hd,domain).scope;
+  assert.deepEqual(saved.codecs,[1,5]);assert.ok(!('mediums' in saved));
+  assert.ok(!('allow_zero_size' in saved));
+ }
+ const categories={enable_rss:false,enable_automatic_search:false,enable_interactive_search:true,minimum_seeders:3,categories:[21,23],anime_categories:[24,15]};
+ const tv=trackerDraft(categories,filelist);
+ assert.equal(tv.categories,'21, 23');
+ assert.deepEqual(trackerScope(tv,filelist,'tv').scope,categories);
+ assert.deepEqual(trackerScope({...tv,categories:''},filelist,'tv').scope.anime_categories,[24,15]);
+ assert.ok(!('anime_categories' in trackerScope(tv,filelist,'movies').scope));
+ const limit=Array.from({length:64},(_,i)=>i+1).join(',');
+ assert.equal(trackerScope({...tv,animeCategories:limit},filelist,'tv').scope.anime_categories.length,64);
+ for(const bad of ['0','2,2','1,,2','1000001',limit+',65'])assert.ok('problem' in trackerScope({...tv,animeCategories:bad},filelist,'tv'));
+ for(const info of [TRACKERS.nyaa,TRACKERS.fanzub]){
+  const draft=trackerDraft({anime_standard_format_search:true},info);
+  assert.equal(trackerScope(draft,info,'tv').scope.anime_standard_format_search,true);
+  assert.ok(!('anime_standard_format_search' in trackerScope(draft,info,'movies').scope));
+  assert.ok(!('anime_standard_format_search' in trackerScope(draft,hd,'tv').scope));
+ }
 });
 
 test('tracker credentials are built from write-only fields only',()=>{
@@ -272,6 +313,9 @@ test('tracker credentials are built from write-only fields only',()=>{
  assert.ok('problem' in trackerCredentials(TRACKERS.broadcasthenet,secrets()));
  assert.deepEqual(trackerCredentials(TRACKERS.filelist,secrets({username:'u',password:'p'})),{credentials:{kind:'username_password',username:'u',password:'p'}});
  assert.ok('problem' in trackerCredentials(TRACKERS.hdbits,secrets({username:'u'})));
+ assert.ok('problem' in trackerCredentials(TRACKERS.hdbits,secrets({password:'key'})));
+ assert.ok('problem' in trackerCredentials(TRACKERS.torrentpotato,secrets({username:'u',password:'  '})));
+ assert.deepEqual(trackerCredentials(TRACKERS.torrentpotato,secrets({password:' key '})),{credentials:{kind:'username_password',username:'',password:'key'}});
  assert.deepEqual(trackerCredentials(TRACKERS.iptorrents,secrets({cookie:'uid=7',tvParameters:'u=7\ntp=abc\n48'})),{credentials:{kind:'feed',cookie:'uid=7',tv_parameters:[{name:'u',value:'7'},{name:'tp',value:'abc'},{name:'48',value:''}],movie_parameters:[]}});
  assert.deepEqual(trackerCredentials(TRACKERS.nyaa,secrets()),{credentials:null});
  assert.ok('problem' in trackerCredentials(TRACKERS.nyaa,secrets({tvParameters:'bad name=1'})));

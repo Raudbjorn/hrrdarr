@@ -286,10 +286,65 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 .map_err(native_error)?;
         }
         Section::Indexers => {
+            use crate::providers::indexer_options;
+            let mut options = indexer_options::read(c, domain)
+                .await
+                .map_err(native_error)?;
+            let before = v.len();
+            options.minimum_age_minutes = field(v, "minimumAge", options.minimum_age_minutes)?;
+            options.retention_days = field(v, "retention", options.retention_days)?;
+            options.maximum_size_mib = field(v, "maximumSize", options.maximum_size_mib)?;
+            if !app.is_tv() {
+                options.prefer_indexer_flags =
+                    field(v, "preferIndexerFlags", options.prefer_indexer_flags)?;
+                options.allow_hardcoded_subs =
+                    field(v, "allowHardcodedSubs", options.allow_hardcoded_subs)?;
+                options.whitelisted_hardcoded_subs = field(
+                    v,
+                    "whitelistedHardcodedSubs",
+                    options.whitelisted_hardcoded_subs,
+                )?;
+                if v.contains_key("availabilityDelay") {
+                    let days: i32 = field(v, "availabilityDelay", 0)?;
+                    if !(-365..=365).contains(&days) {
+                        return Err(invalid());
+                    }
+                    let old = crate::delay_profiles::catalog(c, domain)
+                        .await
+                        .map_err(native_error)?;
+                    if days != old.availability_delay_days.unwrap_or(0) {
+                        if old.availability_delay_days.is_none() {
+                            crate::delay_profiles::write_legacy(
+                                c,
+                                domain,
+                                &crate::search::ReleasePolicy {
+                                    torrent_delay_minutes: 0,
+                                    usenet_delay_minutes: 0,
+                                    availability_delay_days: days,
+                                },
+                            )
+                            .await
+                            .map_err(native_error)?;
+                        } else {
+                            c.execute("UPDATE release_delay_policies SET availability_delay_days=? WHERE media_type='movies'",[days]).await?;
+                            crate::delay_profiles::bump(c, domain, old.revision, true, true)
+                                .await
+                                .map_err(native_error)?;
+                        }
+                    }
+                }
+            }
+            if v.len() != before {
+                indexer_options::save(c, domain, &mut options)
+                    .await
+                    .map_err(native_error)?;
+            }
             // Only active schedules participate. Never bind, reactivate or replace a provider.
-            let minutes = v
-                .remove("rssSyncInterval")
-                .and_then(|n| n.as_i64())
+            let Some(raw) = v.remove("rssSyncInterval") else {
+                return Ok(());
+            };
+            let minutes = raw
+                .as_i64()
                 .filter(|n| (0..=1440).contains(n))
                 .ok_or_else(invalid)?;
             let seconds = minutes * 60;

@@ -134,7 +134,7 @@ See [episode API](episode-api.md) for date, numbering, cover-field and replay ru
 
 ## Optional provider reconstruction
 
-`import_providers=true` explicitly reconstructs **Torznab, Newznab and qBittorrent**
+`import_providers=true` explicitly reconstructs supported indexer and download-client
 configuration while importing the same supported Sonarr/Radarr snapshot versions.
 The default is `false`, which preserves the previous archival-only behavior and
 requires no provider key. `dry_run` still defaults to `true`.
@@ -147,11 +147,13 @@ binds to an existing exact match leaves that provider unchanged, including its e
 state and test observations. Review unsupported
 fields before enabling them through the native provider API. The importer never
 contacts an indexer/client, starts a session, submits a download, resumes a job or
-imports external queue/test state. Source enable flags, indexer automation policies,
-tags, seed criteria and cleanup policies remain archived and explicitly reported
-as unsupported. Unknown provider implementations remain entirely archival.
+imports external queue/test state. Activation, seed criteria and cleanup policies remain
+archived rather than applied. Indexer operation switches and mapped tags stay domain-scoped.
+Unknown provider implementations remain entirely archival.
 Unknown JSON property names are reported through a static settings marker rather
 than echoing potentially private names or values.
+
+Generic RSS, Nyaa, IPTorrents, FileList, HDBits and the domain-specific trackers use their own settings and credentials. Feed query values and cookies go into sealed credentials, not the public endpoint. A source path that may contain a passkey, an unsupported flag or a binding the target cannot represent is reported instead of creating a less restricted provider. See [indexer contracts](indexer-breadth.md).
 
 Mapped configuration includes names/priorities; indexer endpoint/API path,
 media-specific categories, anime-format/movie-year flags and additional parameters;
@@ -179,7 +181,7 @@ DownloadClients IDs remain distinct, as do TV/movie imports. Existing archived
 snapshots can be replayed with the option to add these mappings.
 
 A provider *matches* a source row exactly when its name, priority, every reconstructed
-setting and its credential content are equal. Enabled state, test observations and
+setting, mapped indexer tags and credential content are equal. Enabled state, test observations and
 revision are local operation, not configuration, and never prevent a match. Plain-field
 and credential-presence differences are decided without the key. The key is used only
 to compare the credentials of an otherwise equal candidate, and a wrong key there fails

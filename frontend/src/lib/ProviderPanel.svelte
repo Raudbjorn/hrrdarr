@@ -1,17 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import RemotePathMappings from './RemotePathMappings.svelte';
+  import IndexerOptionsPanel from './IndexerOptionsPanel.svelte';
   import DownloadFailures from './DownloadFailures.svelte';
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentLabelScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,protocolOf,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
   let {relatedWrite='idle',tagVersions={tv:0,movies:0},onwrite=()=>{},onchange=()=>{}}:{relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;onwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
-  let mappingWrite=$state<SettingsWriteState>('idle');
-  $effect(()=>onwrite(busy?'busy':uncertain?'uncertain':mappingWrite));
+  let mappingWrite=$state<SettingsWriteState>('idle'),optionsWrite=$state<SettingsWriteState>('idle');
+  $effect(()=>onwrite(busy?'busy':uncertain?'uncertain':mappingWrite!=='idle'?mappingWrite:optionsWrite));
   function discard(){return !busy&&relatedWrite==='idle'&&(!dirty||window.confirm('Discard unsaved provider changes?'));}
   let pendingCreation=$state<PendingProvider|null>(null);
   let page: ApiPage<Provider> | null = $state(null), templates: ProviderTemplate[] = $state([]), selected: Provider | null = $state(null);
@@ -24,6 +25,7 @@
   let backoff=$state<string[]>([]),checkingBackoff=$state(false);
   let tv = $state(true), movies = $state(false), tvCategories = $state(''), animeCategories = $state(''), movieCategories = $state(''), tvCategory = $state(''), movieCategory = $state('');
   let tvOptions=$state(indexerOptions(null)), movieOptions=$state(indexerOptions(null));
+  let standardAnime=$state(false),removeYear=$state(false),movieFlags=$state<number[]>([]);
   const usenetPriorities:{value:UsenetPriority;label:string}[]=[{value:'default',label:'Client default'},{value:'paused',label:'Paused'},{value:'low',label:'Low'},{value:'normal',label:'Normal'},{value:'high',label:'High'},{value:'force',label:'Force'}];
   let usenetPriority=$state<Record<MediaDomain,{recent:UsenetPriority;older:UsenetPriority}>>({tv:{recent:'default',older:'default'},movies:{recent:'default',older:'default'}});
   // NZBGet: a category and NZBGet's own job priority scale per domain, plus add-paused.
@@ -35,7 +37,7 @@
   // Trackers (indexer breadth): per-domain RSS/search policy, minimum seeders and tracker-native category ids, plus a
   // write-only credential shape that depends on the tracker (feed bundle, API key or account pair).
   const tracker=$derived(implementation==='torrentrss'?FEED_INFO:isTrackerImplementation(implementation)?TRACKERS[implementation]:null);
-  let trk=$state<Record<MediaDomain,TrackerDraft>>({tv:{rss:true,automatic:true,interactive:true,minimum:'',categories:''},movies:{rss:true,automatic:true,interactive:true,minimum:'',categories:''}});
+  let trk=$state<Record<MediaDomain,TrackerDraft>>({tv:trackerDraft(null,FEED_INFO),movies:trackerDraft(null,FEED_INFO)});
   let trkSecrets=$state<TrackerSecrets>({apiKey:'',username:'',password:'',cookie:'',tvParameters:'',movieParameters:''});
   function fillTracker(scopes:{tv:TrackerScope|null;movies:TrackerScope|null}|null,kind:TrackerImplementation|'torrentrss'){
     const info=kind==='torrentrss'?FEED_INFO:TRACKERS[kind];
@@ -75,7 +77,8 @@
   let credentialAction = $state('preserve'), credentialKind = $state<'api_key' | 'username_password'>('api_key'), apiKey = $state(''), username = $state(''), password = $state('');
   let loading = $state(false), busy = $state(false), dirty = $state(false), confirmingDelete = $state(false), conflict = $state(false), uncertain = $state(false);
   let error = $state(''), notice = $state(''), testResult: ProviderTestResult | ProviderDraftResult | null = $state(null);
-  const locked=$derived(busy||uncertain||relatedWrite!=='idle'||mappingWrite!=='idle');
+  const providerLocked=$derived(busy||uncertain||relatedWrite!=='idle');
+  const locked=$derived(providerLocked||mappingWrite!=='idle'||optionsWrite!=='idle');
   const cannotSubmit=$derived(locked||loading||conflict||!template||(isClient&&(!tagLoaded||tagLoading||tagsStale||!!tagError)));
   let alive = true, selectionVersion = 0, listVersion = 0;
   function clearSecrets() { apiKey = ''; username = ''; password = ''; trkSecrets={apiKey:'',username:'',password:'',cookie:'',tvParameters:'',movieParameters:''}; }
@@ -83,6 +86,8 @@
     pendingCreation=null;selected = item; editing = true; confirmingDelete = false; conflict = false; uncertain = false; error = ''; notice = ''; testResult = null; clearSecrets(); credentialAction = 'preserve';
     bindingError='';backoff=[];checkingBackoff=false;
     if (item) {
+      const movieScope=item.settings.movies;
+      movieFlags=movieScope&&'required_flags' in movieScope?movieScope.required_flags??[]:[];
       if(item.settings.implementation==='tribler'){
         triblerHops=item.settings.anonymity_level;
         triblerSafe=item.settings.safe_seeding;
@@ -99,7 +104,11 @@
       else if ((item.settings.implementation === 'torrentblackhole' || item.settings.implementation === 'usenetblackhole' || item.settings.implementation === 'pneumatic' || item.settings.implementation === 'sabnzbd' || item.settings.implementation === 'nzbvortex' || item.settings.implementation === 'usenetdownloadstation')) {const tvScope=item.settings.tv, movieScope=item.settings.movies;tvTags=[...(tvScope?.tags??[])];movieTags=[...(movieScope?.tags??[])];tvCategory = tvScope?.category ?? ''; movieCategory = movieScope?.category ?? ''; usenetPriority={tv:{recent:tvScope?.recent_priority??'default',older:tvScope?.older_priority??'default'},movies:{recent:movieScope?.recent_priority??'default',older:movieScope?.older_priority??'default'}}; tvCategories = ''; animeCategories = ''; movieCategories = '';}
       else if (item.settings.implementation === 'qbittorrent') {tvTags=[...(item.settings.tv?.tags??[])];movieTags=[...(item.settings.movies?.tags??[])];tvCategory = item.settings.tv?.category ?? ''; movieCategory = item.settings.movies?.category ?? ''; tvCategories = ''; animeCategories = ''; movieCategories = '';}
       else if (isTrackerImplementation(item.settings.implementation)||item.settings.implementation==='torrentrss') {fillTracker(item.settings as {tv:TrackerScope|null;movies:TrackerScope|null},item.settings.implementation);tvCategories = ''; animeCategories = ''; movieCategories = ''; tvCategory = ''; movieCategory = '';}
-      else if (item.settings.implementation === 'torznab' || item.settings.implementation === 'newznab') {tvOptions=indexerOptions(item.settings.tv);movieOptions=indexerOptions(item.settings.movies);tvCategories = item.settings.tv?.categories.join(', ') ?? ''; animeCategories = item.settings.tv?.anime_categories.join(', ') ?? ''; movieCategories = item.settings.movies?.categories.join(', ') ?? ''; tvCategory = ''; movieCategory = '';}
+      else if (item.settings.implementation === 'torznab' || item.settings.implementation === 'newznab') {
+        tvOptions=indexerOptions(item.settings.tv);movieOptions=indexerOptions(item.settings.movies);
+        standardAnime=item.settings.tv?.anime_standard_format_search??false;removeYear=item.settings.movies?.remove_year??false;
+        tvCategories = item.settings.tv?.categories.join(', ') ?? ''; animeCategories = item.settings.tv?.anime_categories.join(', ') ?? ''; movieCategories = item.settings.movies?.categories.join(', ') ?? ''; tvCategory = ''; movieCategory = '';
+      }
     } else {name = ''; endpoint = ''; tv = true; movies = false; tvCategory = ''; movieCategory = ''; tvDirectory=''; movieDirectory=''; defaults();}
     credentialKind = implementation === 'qbittorrent' || (implementation === 'transmission' || implementation === 'vuze') || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || (implementation === 'downloadstation' || implementation === 'usenetdownloadstation' || implementation === 'freebox' || implementation === 'hadouken' || implementation === 'rqbit') ? 'username_password' : 'api_key';
     dirty = !item;
@@ -117,14 +126,16 @@
     freeboxDirectory='';
     if(implementation==='freebox' && !endpoint)endpoint=current?.defaults.kind==='label_torrent_client'?current.defaults.endpoint_hint:'https://mafreebox.freebox.fr:443/api/v1';
     rqRoot='';watchFolder='';saveMagnets=false;txHost='';txPort=TRANSMISSION_DEFAULT_PORT;txSsl=false;txUrlBase=TRANSMISSION_DEFAULT_URL_BASE;
-    tvOptions=indexerOptions(current?.defaults.kind==='indexer'?current.defaults.tv:null);
-    movieOptions=indexerOptions(current?.defaults.kind==='indexer'?current.defaults.movies:null);
+    const indexer=current?.defaults.kind==='indexer'?current.defaults:null;
+    tvOptions=indexerOptions(indexer?.tv);movieOptions=indexerOptions(indexer?.movies);
+    standardAnime=indexer?.tv.anime_standard_format_search??false;removeYear=indexer?.movies.remove_year??false;
+    movieFlags=(current?.defaults.kind==='tracker'||current?.defaults.kind==='feed'?current.defaults:indexer)?.movies.required_flags??[];
     if(implementation==='tribler'){tv=true;movies=false;triblerDirectory='';triblerHops=1;triblerSafe=true;}
     priority = current?.priority ?? 1;bindingError='';
     if(isTrackerImplementation(implementation)||implementation==='torrentrss'){const info=implementation==='torrentrss'?FEED_INFO:TRACKERS[implementation];fillTracker(null,implementation);tv=info.tv;movies=!info.tv&&info.movies;}
-    tvCategories = current?.defaults.kind === 'indexer' ? current.defaults.tv.categories.join(', ') : '';
-    animeCategories = current?.defaults.kind === 'indexer' ? current.defaults.tv.anime_categories.join(', ') : '';
-    movieCategories = current?.defaults.kind === 'indexer' ? current.defaults.movies.categories.join(', ') : '';
+    tvCategories=indexer?.tv.categories.join(', ')??'';
+    animeCategories=indexer?.tv.anime_categories.join(', ')??'';
+    movieCategories=indexer?.movies.categories.join(', ')??'';
   }
   function changeImplementation() {clearSecrets(); credentialKind = implementation === 'qbittorrent' || (implementation === 'transmission' || implementation === 'vuze') || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || (implementation === 'downloadstation' || implementation === 'usenetdownloadstation' || implementation === 'freebox' || implementation === 'hadouken' || implementation === 'rqbit') ? 'username_password' : 'api_key'; credentialAction = 'preserve'; defaults(); dirty = true;}
   async function loadSchema(){
@@ -244,6 +255,7 @@
   function input(enabled:boolean): ProviderInput | null {
     if (!tv && !movies) {error = 'Enable at least one media scope.'; return null;}
     let settings: ProviderSettings;
+    const required_flags=movieFlags.length?movieFlags:undefined;
     let trackerCreds:ProviderInput['credentials']|undefined;
     if (implementation==='torrentblackhole'||implementation==='usenetblackhole'||implementation==='pneumatic') {
       const scope=(category:string,tags:number[])=>({category,tags,recent_priority:'default' as const,older_priority:'default' as const});
@@ -252,10 +264,11 @@
     } else if (isTrackerImplementation(implementation)||implementation==='torrentrss') {
       const info=implementation==='torrentrss'?FEED_INFO:TRACKERS[implementation];
       if ((tv&&!info.tv)||(movies&&!info.movies)) {error = `${info.label} does not serve that media scope.`; return null;}
-      const build=(draft:TrackerDraft)=>implementation==='torrentrss'?feedScope(draft):trackerScope(draft,info);
-      const tvScope=tv?build(trk.tv):null, movieScope=movies?build(trk.movies):null;
-      for (const result of [tvScope,movieScope]) if (result && 'problem' in result) {error = result.problem; return null;}
-      settings = {implementation, endpoint, tv:tvScope&&'scope' in tvScope?tvScope.scope:null, movies:movieScope&&'scope' in movieScope?movieScope.scope:null} as ProviderSettings;
+      const build=(domain:MediaDomain)=>implementation==='torrentrss'?feedScope(trk[domain]):trackerScope(trk[domain],info,domain);
+      const tvScope=tv?build('tv'):null, movieScope=movies?build('movies'):null;
+      if(tvScope&&'problem' in tvScope){error=`TV: ${tvScope.problem}`;return null;}
+      if(movieScope&&'problem' in movieScope){error=`Movie: ${movieScope.problem}`;return null;}
+      settings = {implementation, endpoint, tv:tvScope?.scope??null, movies:movieScope?{...movieScope.scope,required_flags}:null} as ProviderSettings;
       if(credentialAction==='replace'){
         const result=trackerCredentials(info,trkSecrets,{tv,movies});
         if('problem' in result){error=result.problem;return null;}
@@ -327,7 +340,9 @@
       const saved = selected && (selected.settings.implementation === 'torznab' || selected.settings.implementation === 'newznab') ? selected.settings : null;
       const defaults = template?.defaults.kind === 'indexer' ? template.defaults : null;
       if ((!saved?.tv && tv || !saved?.movies && movies) && !defaults) {error = 'Provider defaults are unavailable. Reload provider settings.'; return null;}
-      settings = {implementation, endpoint, tv:tv ? {...(saved?.tv ?? defaults!.tv), ...tvOptions, categories:tvIds!, anime_categories:animeIds!} : null, movies:movies ? {...(saved?.movies ?? defaults!.movies), ...movieOptions, categories:movieIds!} : null};
+      settings = {implementation, endpoint,
+        tv:tv ? {...(saved?.tv ?? defaults!.tv), ...tvOptions, categories:tvIds!, anime_categories:animeIds!, anime_standard_format_search:standardAnime} : null,
+        movies:movies ? {...(saved?.movies ?? defaults!.movies), ...movieOptions, categories:movieIds!, remove_year:removeYear, required_flags} : null};
     }
     if (selected?.has_credentials && 'endpoint' in selected.settings && endpoint !== selected.settings.endpoint && credentialAction === 'preserve') {error = 'The endpoint changed. Explicitly replace or clear credentials before testing or saving to another destination.'; return null;}
     return {name, enabled, priority, settings, ...(credentialAction === 'clear' ? {credentials:null} : credentialAction === 'replace' ? {credentials:trackerCreds !== undefined ? trackerCreds : (implementation === 'qbittorrent' && credentialKind === 'username_password') || (implementation === 'transmission' || implementation === 'vuze') || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || (implementation === 'downloadstation' || implementation === 'usenetdownloadstation' || implementation === 'freebox' || implementation === 'hadouken' || implementation === 'rqbit') ? {kind:'username_password' as const,username,password} : {kind:'api_key' as const,api_key:apiKey}} : {})};
@@ -449,7 +464,8 @@
   <div class="heading"><div><h1 id="providers-heading">Providers</h1><p>Configure indexers and download clients for TV, movies or both.</p></div><button class="primary" disabled={locked || loading || !templates.length} onclick={() => {if(!discard())return;++selectionVersion; implementation = templates.find(t=>t.implementation==='torznab')?.implementation??templates[0].implementation; fill(null);}}>New provider</button></div>
   {#if schemaError}<p class="error" role="alert">Provider types unavailable: {schemaError}</p><button disabled={schemaLoading||busy} onclick={loadSchema}>Retry provider types</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
-  <RemotePathMappings locked={busy||uncertain||relatedWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
+  <IndexerOptionsPanel locked={providerLocked||mappingWrite!=='idle'} onwrite={state=>optionsWrite=state}/>
+  <RemotePathMappings locked={providerLocked||optionsWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
   <div class="providers-workspace">
     <aside aria-label="Saved providers">
       <button disabled={loading||busy} onclick={() => load(page?.offset??0,true)}>Refresh providers</button>
@@ -535,10 +551,25 @@
             {#if bindingError}<p class="error" role="alert">{bindingError}</p>{/if}
             <label class="check"><input type="checkbox" bind:checked={tv} disabled={implementation==='tribler'||(!!tracker&&!tracker.tv)} />TV scope</label>
             {#if tv}{#if tracker}<TrackerScopeFields label="TV" info={tracker} bind:draft={trk.tv} />{:else if isClient}{#if isTransmission}<label>TV placement<select bind:value={placement.tv}><option value="category">Category subfolder and label</option><option value="directory">Download directory</option></select></label>{#if placement.tv==='category'}<label>TV download category<input bind:value={tvCategory} required maxlength="64" /></label>{:else}<label>TV download directory<input bind:value={tvDirectory} required maxlength="1024" placeholder="/downloads/tv" /></label>{/if}<label>TV recent priority<select bind:value={torrentPriority.tv.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={torrentPriority.tv.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.tv} />TV add paused</label>{:else if (implementation!=='tribler'||!triblerDirectory) && (implementation!=='freebox'||!freeboxDirectory)}<label>TV download category<input bind:value={tvCategory} required maxlength="64" /></label>{/if}{#if isLabel && implementation!=='rqbit' && implementation!=='tribler'}<label>TV recent priority<select bind:value={torrentPriority.tv.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={torrentPriority.tv.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.tv} />TV add paused</label>{/if}{#if isNzbget}<label>TV recent priority<select bind:value={nzbgetPriority.tv.recent}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={nzbgetPriority.tv.older}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.tv} />TV add paused</label>{/if}{#if implementation === 'sabnzbd' || implementation === 'nzbvortex'}<label>TV recent priority<select bind:value={usenetPriority.tv.recent}>{#each usenetPriorities.filter(p=>implementation!=='nzbvortex'||['low','normal','high','default'].includes(p.value)) as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>TV older priority<select bind:value={usenetPriority.tv.older}>{#each usenetPriorities.filter(p=>implementation!=='nzbvortex'||['low','normal','high','default'].includes(p.value)) as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>{/if}<label>TV client eligibility tags<select multiple bind:value={tvTags} disabled={tagLoading||tagsStale||!tagLoaded}>{#each clientTags.tv as tag(tag.id)}<option value={tag.id}>{tag.label}</option>{/each}{#each tvTags.filter(id=>!clientTags.tv.some(tag=>tag.id===id)) as id(id)}<option value={id}>Unavailable tag {id}</option>{/each}</select></label>{:else}<label>TV categories<input bind:value={tvCategories} placeholder="5000" /></label><label>Anime categories<input bind:value={animeCategories} placeholder="5070" /></label><label class="check"><input type="checkbox" bind:checked={tvOptions.enable_rss} />TV RSS</label><label class="check"><input type="checkbox" bind:checked={tvOptions.enable_automatic_search} />TV automatic search</label><label class="check"><input type="checkbox" bind:checked={tvOptions.enable_interactive_search} />TV interactive search</label>
+              <label class="check"><input type="checkbox" bind:checked={standardAnime} />TV search anime by season and episode</label>
+              {#if implementation==='torznab'}<label>TV minimum seeders<input type="number" min="0" max="1000000" step="1" bind:value={tvOptions.minimum_seeders} placeholder="none" /></label>{/if}
               {@render binding('tv',tvOptions)}{/if}{/if}
             <label class="check"><input type="checkbox" bind:checked={movies} disabled={implementation==='tribler'||(!!tracker&&!tracker.movies)} />Movie scope</label>
             {#if movies}{#if tracker}<TrackerScopeFields label="Movie" info={tracker} bind:draft={trk.movies} />{:else if isClient}{#if isTransmission}<label>Movie placement<select bind:value={placement.movies}><option value="category">Category subfolder and label</option><option value="directory">Download directory</option></select></label>{#if placement.movies==='category'}<label>Movie download category<input bind:value={movieCategory} required maxlength="64" /></label>{:else}<label>Movie download directory<input bind:value={movieDirectory} required maxlength="1024" placeholder="/downloads/movies" /></label>{/if}<label>Movie recent priority<select bind:value={torrentPriority.movies.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={torrentPriority.movies.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.movies} />Movie add paused</label>{:else if implementation!=='freebox'||!freeboxDirectory}<label>Movie download category<input bind:value={movieCategory} required maxlength="64" /></label>{/if}{#if isLabel && implementation!=='rqbit' && implementation!=='tribler'}<label>Movie recent priority<select bind:value={torrentPriority.movies.recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={torrentPriority.movies.older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.movies} />Movie add paused</label>{/if}{#if isNzbget}<label>Movie recent priority<select bind:value={nzbgetPriority.movies.recent}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={nzbgetPriority.movies.older}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label class="check"><input type="checkbox" bind:checked={addPaused.movies} />Movie add paused</label>{/if}{#if implementation === 'sabnzbd' || implementation === 'nzbvortex'}<label>Movie recent priority<select bind:value={usenetPriority.movies.recent}>{#each usenetPriorities.filter(p=>implementation!=='nzbvortex'||['low','normal','high','default'].includes(p.value)) as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label><label>Movie older priority<select bind:value={usenetPriority.movies.older}>{#each usenetPriorities.filter(p=>implementation!=='nzbvortex'||['low','normal','high','default'].includes(p.value)) as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>{/if}<label>Movie client eligibility tags<select multiple bind:value={movieTags} disabled={tagLoading||tagsStale||!tagLoaded}>{#each clientTags.movies as tag(tag.id)}<option value={tag.id}>{tag.label}</option>{/each}{#each movieTags.filter(id=>!clientTags.movies.some(tag=>tag.id===id)) as id(id)}<option value={id}>Unavailable tag {id}</option>{/each}</select></label>{:else}<label>Movie categories<input bind:value={movieCategories} required placeholder="2000" /></label><label class="check"><input type="checkbox" bind:checked={movieOptions.enable_rss} />Movie RSS</label><label class="check"><input type="checkbox" bind:checked={movieOptions.enable_automatic_search} />Movie automatic search</label><label class="check"><input type="checkbox" bind:checked={movieOptions.enable_interactive_search} />Movie interactive search</label>
+              <label class="check"><input type="checkbox" bind:checked={removeYear} />Remove the year from movie title searches</label>
+              {#if implementation==='torznab'}<label>Movie minimum seeders<input type="number" min="0" max="1000000" step="1" bind:value={movieOptions.minimum_seeders} placeholder="none" /></label>{/if}
               {@render binding('movies',movieOptions)}{/if}{/if}
+            {#if movies&&!isClient&&protocolOf(implementation)==='torrent'}
+              <fieldset>
+                <legend>Movie required flags</legend>
+                <p>A release needs at least one selected flag. Leave all unchecked to accept any flags.</p>
+                <div class="flag-options">
+                  {#each MOVIE_FLAGS as [value,label] (value)}
+                    <label class="check"><input type="checkbox" {value} bind:group={movieFlags} />{label}</label>
+                  {/each}
+                </div>
+              </fieldset>
+            {/if}
             {#if isClient}<button type="button" disabled={locked||tagLoading} onclick={loadClientTags}>Reload client tag choices</button>{#if tagLoading}<p role="status">Loading client tags…</p>{/if}{#if tagError}<p role="alert">{tagError}</p>{/if}{#if tagsStale&&tagLoaded}<p role="alert">Tag choices changed. Reload and review client tags.</p>{/if}<p>Default selection prefers clients whose eligibility tags match the series or movie. Untagged clients are used when no tagged client matches. These tags do not add labels to remote downloads.</p>{/if}
             <p>{implementation==='pneumatic'?'Use separate lowercase TV and movie categories. Full TV seasons and removal are unsupported.':isBlackhole ? 'Use separate lowercase categories. Configure the downloader to put files in a subfolder named after the handoff filename without its extension. Files must remain unchanged for 30 seconds.' : tracker ? 'Each media scope keeps its own RSS and search policy. Search flags default on only for trackers that have a search API.' : implementation==='rqbit' ? 'Use distinct lowercase category names for TV and movies. RQBit 8 or later is required.' : isLabel ? 'Use distinct labels for TV and movies (lowercase letters, digits, dots, underscores and hyphens). A label is created in Deluge on the first grab if it does not exist yet; rTorrent stores it in d.custom1 as ruTorrent does, uTorrent in its own label list, Aria2 downloads each label into a subfolder of its download directory, Flood uses a tag, and Download Station a destination folder (queue placement is applied by neither Flood nor Download Station). First moves new torrents to the top of the queue; recent priority applies to recently aired episodes and recently released movies.' : implementation === 'vuze' ? 'Vuze uses directory ownership only. Choose separate category subfolders or non-overlapping absolute directories for TV and movies.' : implementation === 'transmission' ? 'Give TV and movies distinct categories (a subfolder of the Transmission download directory, also applied as a label on Transmission 4.0 and later) or distinct, non-nested absolute download directories on the Transmission host. First moves new torrents to the top of the queue; recent priority applies to recently aired episodes and recently released movies.' : implementation === 'nzbget' ? 'Use distinct NZBGet categories for TV and movies; each must already exist in NZBGet. Jobs are added by URL with the category and priority above; recent priority applies to episodes and movies released recently, older priority otherwise. Jobs added paused must be resumed in NZBGet.' : implementation === 'usenetdownloadstation' ? 'Choose distinct lowercase subfolders for TV and movies. Use letters, digits, dots, underscores and hyphens. Download Station creates a folder for each NZB under the default destination.' : implementation === 'nzbvortex' ? 'Use distinct NZBVortex groups for TV and movies. The usual group names are TV Shows and Movies.' : implementation === 'sabnzbd' ? 'Use distinct SABnzbd categories for TV and movies; each must already exist in SABnzbd with job folders enabled and sorting disabled. Recent priority applies to episodes and movies released recently; older priority applies otherwise.' : implementation === 'qbittorrent'  ? 'Use distinct, non-overlapping categories for TV and movies. Existing imported categories, priorities and download options are preserved.' : 'Enter the numeric category IDs advertised by your indexer, separated by commas. Use provider-list pages to browse client choices. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.'} Disabling a scope removes its saved settings.</p>
           </fieldset>
@@ -613,6 +644,7 @@
 </section>
 <style>
   .providers-workspace{overflow-wrap:anywhere}
+  .flag-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(12rem,100%),1fr));gap:.6rem 1rem}
   .providers-workspace aside,.providers-workspace form,.providers-workspace label,.providers-workspace select,.providers-workspace input{min-width:0}
   .providers-workspace form,fieldset{grid-template-columns:minmax(0,1fr)}
   .providers-workspace :global(textarea){max-width:100%}

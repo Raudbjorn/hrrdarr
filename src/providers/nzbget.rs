@@ -1177,6 +1177,7 @@ async fn submit_inner(
     };
     operation.ensure_active()?;
     *add_started = true;
+    operation.arm_add();
     let result = rpc
         .call(
             "append",
@@ -1214,6 +1215,7 @@ async fn submit_inner(
             .ok_or(QbitError::MutationUnknown)?,
         _ => return Err(QbitError::MutationUnknown),
     };
+    operation.confirming_add();
     // Postcondition: the returned job exists in this domain's category.
     let groups = rpc.groups().await.map_err(|_| QbitError::MutationUnknown)?;
     let history = rpc

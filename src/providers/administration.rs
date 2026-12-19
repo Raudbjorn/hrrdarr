@@ -263,6 +263,7 @@ fn preset_scope(media: MediaDomain, finder: bool) -> PresetScope {
                 },
                 anime_categories: vec![],
                 anime_standard_format_search: false,
+                minimum_seeders: None,
             },
         },
         MediaDomain::Movies => PresetScope::Movies {
@@ -277,6 +278,8 @@ fn preset_scope(media: MediaDomain, finder: bool) -> PresetScope {
                     vec![2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060]
                 },
                 remove_year: false,
+                minimum_seeders: None,
+                required_flags: vec![],
             },
         },
     }
@@ -299,10 +302,15 @@ fn tracker_template(kind: TrackerKind) -> ProviderTemplate {
         enable_automatic_search: Some(kind.searchable()),
         enable_interactive_search: Some(kind.searchable()),
         minimum_seeders: None,
+        required_flags: vec![],
+        anime_categories: vec![],
+        anime_standard_format_search: false,
+        codecs: vec![],
+        mediums: vec![],
         categories: match (kind, media) {
             (TrackerKind::Filelist, MediaDomain::Tv) => vec![21, 23, 27],
             (TrackerKind::Filelist, MediaDomain::Movies) => vec![1, 4, 6, 19],
-            (TrackerKind::Hdbits, MediaDomain::Tv) => vec![2],
+            (TrackerKind::Hdbits, MediaDomain::Tv) => vec![2, 3],
             (TrackerKind::Hdbits, MediaDomain::Movies) => vec![1],
             _ => vec![],
         },
@@ -484,6 +492,7 @@ pub(crate) async fn schema(
                     categories: vec![],
                     anime_categories: vec![],
                     anime_standard_format_search: false,
+                    minimum_seeders: None,
                 },
                 movies: MovieIndexerScope {
                     enable_rss: true,
@@ -492,6 +501,8 @@ pub(crate) async fn schema(
                     download_client_id: None,
                     categories: vec![],
                     remove_year: false,
+                    minimum_seeders: None,
+                    required_flags: vec![],
                 },
             },
         })
@@ -505,10 +516,14 @@ pub(crate) async fn schema(
                 tv: FeedScope {
                     enable_rss: true,
                     minimum_seeders: None,
+                    allow_zero_size: false,
+                    required_flags: vec![],
                 },
                 movies: FeedScope {
                     enable_rss: true,
                     minimum_seeders: None,
+                    allow_zero_size: false,
+                    required_flags: vec![],
                 },
             },
         }))
@@ -886,7 +901,7 @@ async fn selected(
 }
 /// The storage trigger bounds indexer scope tags at 64 per provider and domain; a bulk edit
 /// rejects the overflow itself so a client mistake never surfaces as a failed transaction.
-const MAX_SCOPE_TAGS: usize = 64;
+pub(crate) const MAX_SCOPE_TAGS: usize = 64;
 /// Tag modes apply to the selection's own domain and kind: indexers keep `provider_scope_tags`
 /// and download clients keep `download_client_tags`. Both tables forbid updates, so every
 /// accepted mode rewrites the provider's rows for that one domain.

@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -63,14 +63,7 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
     let status = response.status().as_u16();
     let text = response.text().await.unwrap();
     assert!(
-        ![
-            "PRIVATE_RSS_GUID",
-            "PRIVATE_RSS_LOCATOR",
-            "PRIVATE_COOKIE",
-            "PRIVATE_PASSKEY"
-        ]
-        .iter()
-        .any(|secret| text.contains(secret)),
+        !text.contains("PRIVATE_"),
         "private feed facts cannot enter API responses"
     );
     (
@@ -126,11 +119,14 @@ fn target(indexer: &Value, client: &Value, media: &str) -> Value {
     json!({"media_type":media,"indexer_id":indexer["id"],"indexer_revision":indexer["revision"],"client_id":client["id"],"client_revision":client["revision"]})
 }
 async fn enqueue(base: &str, target: Value) -> Value {
+    enqueue_at(base, target, "normal").await
+}
+async fn enqueue_at(base: &str, target: Value, priority: &str) -> Value {
     let (code, v) = request(
         base,
         "POST",
         "/api/v1/rss/commands",
-        json!({"target":target,"priority":"normal"}),
+        json!({"target":target,"priority":priority}),
     )
     .await;
     assert_eq!(code, 202, "{v}");
@@ -146,7 +142,14 @@ struct Remote {
     items: Mutex<Vec<Value>>,
     adds: Mutex<Vec<String>>,
     feed_requests: Mutex<Vec<(String, Option<String>)>>,
-    torrent_requests: Mutex<Vec<(String, Option<String>)>>,
+    torrent_requests: AtomicUsize,
+    login_requests: AtomicUsize,
+    presence_requests: AtomicUsize,
+    add_requests: AtomicUsize,
+    redirected: AtomicBool,
+    leaked_to_client: AtomicBool,
+    started: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
     feed_mode: AtomicU8,
     endpoint: Mutex<String>,
 }
@@ -162,6 +165,14 @@ const SEEDERS: u8 = 8;
 const RATE_LIMITED: u8 = 9;
 const ENCLOSURE_ONLY: u8 = 10;
 const LARGE: u8 = 11;
+const ZERO_SIZE: u8 = 12;
+const MISSING_SIZE: u8 = 13;
+const DESCRIBED_SIZE: u8 = 14;
+const REDIRECT_TORRENT: u8 = 15;
+const HOLD_TORRENT: u8 = 16;
+const THROTTLE_TORRENT: u8 = 17;
+const TWO_ENCLOSURES: u8 = 18;
+const LOCATOR: &str = "/torrent?passkey=PRIVATE_RSS_LOCATOR;sig=x%2fy%2Bz";
 const TORRENT_FILE: &str =
     "d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
 // SHA-1 of the exact bencoded info dictionary served above.
@@ -173,15 +184,36 @@ fn feed_xml(kind: &str, mode: u8, endpoint: &str) -> String {
     } else {
         ("Harbor.2020.1080p.WEB-DL", MOVIE)
     };
-    let magnet = if mode == ENCLOSURE_ONLY {
+    let magnet = if matches!(
+        mode,
+        ENCLOSURE_ONLY | REDIRECT_TORRENT | HOLD_TORRENT | THROTTLE_TORRENT | TWO_ENCLOSURES
+    ) {
         String::new()
     } else {
         format!("<torrent:magnetURI>magnet:?xt=urn:btih:{hash}</torrent:magnetURI>")
     };
+    let length = match mode {
+        ZERO_SIZE | DESCRIBED_SIZE => r#"length="0""#,
+        MISSING_SIZE => "",
+        _ => r#"length="1073741824""#,
+    };
+    let description = if mode == DESCRIBED_SIZE {
+        "<description>Size: 1.5 GiB</description>"
+    } else {
+        ""
+    };
+    let endpoint = if mode == REDIRECT_TORRENT {
+        ""
+    } else {
+        endpoint
+    };
     let good = format!(
-        r#"<item><title>{title}</title><guid>PRIVATE_RSS_GUID-{kind}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><enclosure url="{endpoint}/torrent?passkey=PRIVATE_RSS_LOCATOR" length="1073741824" type="application/x-bittorrent"/>{magnet}<torrent:seeds>12</torrent:seeds></item>"#
+        r#"<item><title>{title}</title><guid>PRIVATE_RSS_GUID-{kind}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><enclosure url="{endpoint}{LOCATOR}" {length} type="application/x-bittorrent"/>{magnet}{description}<torrent:seeds>12</torrent:seeds></item>"#
     );
     let extra = match mode {
+        TWO_ENCLOSURES => format!(
+            r#"<item><title>Harbor.S01E02.1080p.WEB-DL</title><guid>PRIVATE_RSS_GUID-next</guid><pubDate>2024-01-01</pubDate><enclosure url="{endpoint}{LOCATOR}" length="1073741824" type="application/x-bittorrent"/><torrent:seeds>12</torrent:seeds></item>"#
+        ),
         MALFORMED_ITEM => {
             r#"<item><guid>PRIVATE_RSS_GUID-untitled</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>https://t.example/x</link></item><item><title>Dated.Ago</title><pubDate>2 hours ago</pubDate><link>https://t.example/y</link></item>"#.to_string()
         }
@@ -189,6 +221,8 @@ fn feed_xml(kind: &str, mode: u8, endpoint: &str) -> String {
     };
     let body = match mode {
         EMPTY => String::new(),
+        // A check of only the first item must not pass a mixed feed in strict mode.
+        ZERO_SIZE => format!(r#"<item><title>Sized</title><pubDate>2024-01-01</pubDate><link>/signed</link><size>1 GiB</size></item>{good}"#),
         // More than one local page (100) of valid items in a single document.
         LARGE => (0..150).map(|i| format!(r#"<item><title>Large.{i}.S01E01.1080p</title><guid>g-large-{i}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>https://t.example/large/{i}</link></item>"#)).collect(),
         SEEDERS => r#"<item><title>High.Seeds.S01E01.1080p</title><guid>g-high</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>https://t.example/1</link><torrent:seeds>10</torrent:seeds></item><item><title>Low.Seeds.S01E01.1080p</title><guid>g-low</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>https://t.example/2</link><torrent:seeds>1</torrent:seeds></item><item><title>Unknown.Seeds.S01E01.1080p</title><guid>g-unknown</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>https://t.example/3</link></item>"#.to_string(),
@@ -239,6 +273,70 @@ async fn remote(
             mode => feed_xml(kind, mode, &endpoint).into_response(),
         };
     }
+    let ptp = uri.path() == "/torrents.php";
+    let authorized_ptp = || {
+        headers.get("apiuser").and_then(|h| h.to_str().ok()) == Some("PRIVATE_PTP_USER")
+            && headers.get("apikey").and_then(|h| h.to_str().ok()) == Some("PRIVATE_PTP_KEY")
+            && !headers.contains_key("cookie")
+    };
+    // Listing and download both use torrents.php; distinguish the actual actions.
+    if ptp && q.get("action").is_some_and(|v| v == "advanced") {
+        if !authorized_ptp() || uri.to_string().contains("PRIVATE_") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        // Header-authenticated results need neither AuthKey nor PassKey in the response.
+        return axum::Json(json!({"TotalResults":"1","Page":"1","Movies":[{
+            "GroupId":"50","Title":"Harbor","Year":"2020","Torrents":[{
+                "Id":"71","ReleaseName":"Harbor.2020.1080p.WEB-DL","Size":"1073741824",
+                "UploadTime":"2024-01-01 12:00:00","Seeders":"20","Leechers":"1","GoldenPopcorn":true
+            }]
+        }]}))
+        .into_response();
+    }
+    if uri.path() == "/torrent" || ptp {
+        s.torrent_requests.fetch_add(1, Ordering::SeqCst);
+        let authorized = if ptp {
+            authorized_ptp() && uri.query() == Some("action=download&id=71")
+        } else {
+            headers.get("cookie").and_then(|h| h.to_str().ok()) == Some(COOKIE)
+                && !headers.contains_key("apiuser")
+                && !headers.contains_key("apikey")
+                && uri.to_string() == LOCATOR
+        };
+        if !authorized || method != Method::GET {
+            return (StatusCode::FORBIDDEN, "denied PRIVATE_COOKIE").into_response();
+        }
+        match s.feed_mode.load(Ordering::SeqCst) {
+            REDIRECT_TORRENT => {
+                s.redirected.store(true, Ordering::SeqCst);
+                let location = format!("{}{LOCATOR}", s.endpoint.lock().unwrap());
+                return (StatusCode::FOUND, [("location", location)], "").into_response();
+            }
+            HOLD_TORRENT => {
+                s.started.notify_one();
+                s.resume.notified().await;
+            }
+            THROTTLE_TORRENT => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "120")],
+                    "PRIVATE_COOKIE",
+                )
+                    .into_response();
+            }
+            _ => {}
+        }
+        return TORRENT_FILE.as_bytes().to_vec().into_response();
+    }
+    if headers.contains_key("cookie")
+        || headers.contains_key("apiuser")
+        || headers.contains_key("apikey")
+        || uri.to_string().contains("PRIVATE_")
+        || String::from_utf8_lossy(&body).contains("PRIVATE_")
+    {
+        s.leaked_to_client.store(true, Ordering::SeqCst);
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if uri.path().ends_with("webapiVersion") {
         return "2.8.4".into_response();
     }
@@ -269,17 +367,6 @@ async fn remote(
             .cloned()
             .collect::<Vec<_>>();
         return axum::Json(items).into_response();
-    }
-    if uri.path() == "/torrent" {
-        // The .torrent download is fetched by the download client's transport, not by the feed's.
-        s.torrent_requests.lock().unwrap().push((
-            uri.to_string(),
-            headers
-                .get("cookie")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
-        ));
-        return TORRENT_FILE.as_bytes().to_vec().into_response();
     }
     if uri.path().ends_with("torrents/add") {
         assert_eq!(method, Method::POST);
@@ -402,11 +489,11 @@ async fn configuration_contract_search_flags_and_secret_handling() {
     assert_eq!(created["settings"]["implementation"], "torrentrss");
     assert_eq!(
         created["settings"]["tv"],
-        json!({"enable_rss":true,"minimum_seeders":5})
+        json!({"enable_rss":true,"minimum_seeders":5,"allow_zero_size":true})
     );
     assert_eq!(
         created["settings"]["movies"],
-        json!({"enable_rss":true,"minimum_seeders":null})
+        json!({"enable_rss":true,"minimum_seeders":null,"allow_zero_size":true})
     );
     assert_eq!(created["has_credentials"], true);
     // Search flags and a client binding do not exist for feeds: they are rejected, not ignored.
@@ -418,6 +505,7 @@ async fn configuration_contract_search_flags_and_secret_handling() {
         json!({"enable_rss":true,"minimum_seeders":-1}),
         json!({"enable_rss":true,"minimum_seeders":1000001}),
         json!({"enable_rss":true,"minimum_seeders":"5"}),
+        json!({"enable_rss":true,"allow_zero_size":"true"}),
         json!({"enable_rss":"yes"}),
     ] {
         let (code, error) = request(
@@ -444,7 +532,7 @@ async fn configuration_contract_search_flags_and_secret_handling() {
     assert_eq!(code, 201, "{defaults}");
     assert_eq!(
         defaults["settings"]["tv"],
-        json!({"enable_rss":true,"minimum_seeders":null})
+        json!({"enable_rss":true,"minimum_seeders":null,"allow_zero_size":true})
     );
     assert_eq!(defaults["settings"]["movies"]["enable_rss"], false);
     // Scope presence is the domain opt-in: at least one is required; boundaries are inclusive.
@@ -669,7 +757,7 @@ async fn configuration_contract_search_flags_and_secret_handling() {
     assert_eq!(template["defaults"]["kind"], "feed");
     assert_eq!(
         template["defaults"]["tv"],
-        json!({"enable_rss":true,"minimum_seeders":null})
+        json!({"enable_rss":true,"minimum_seeders":null,"allow_zero_size":false})
     );
 }
 
@@ -949,6 +1037,61 @@ async fn search_route_answers_rss_only_and_honours_the_minimum_seeders() {
 }
 
 #[tokio::test]
+async fn zero_or_unreported_size_requires_the_selected_scope_to_allow_it() {
+    let (_scratch, _db, state, remote_base, _remote, base, _server, _client) = harness().await;
+    for (strict, lenient) in [("tv", "movies"), ("movies", "tv")] {
+        let mut body = feed_body(&remote_base, Some(scope(None)), Some(scope(None)));
+        body["settings"][strict]["allow_zero_size"] = json!(false);
+        body["settings"][lenient]["allow_zero_size"] = json!(true);
+        let (code, feed) = request(&base, "POST", "/api/v1/providers", body).await;
+        assert_eq!(code, 201, "{feed}");
+        let path = format!("/api/v1/providers/{}", feed["id"].as_str().unwrap());
+        for mode in [ZERO_SIZE, MISSING_SIZE] {
+            state.feed_mode.store(mode, Ordering::SeqCst);
+            let (code, error) = request(&base, "POST", &format!("{path}/test"), Value::Null).await;
+            assert_eq!(code, 502, "{error}");
+            assert_eq!(error["error"]["code"], "invalid_response");
+            for (media, expected) in [(strict, 502), (lenient, 200)] {
+                let (code, result) = request(
+                    &base,
+                    "POST",
+                    &format!("{path}/search"),
+                    json!({"kind":"rss","media_type":media}),
+                )
+                .await;
+                assert_eq!(code, expected, "{result}");
+                if expected == 200 {
+                    let count = if mode == ZERO_SIZE { 2 } else { 1 };
+                    assert_eq!(result["page"]["total"], count);
+                    let items = result["page"]["items"].as_array().unwrap();
+                    let unsized_title = if media == "tv" {
+                        "Harbor.S01E01.1080p.WEB-DL"
+                    } else {
+                        "Harbor.2020.1080p.WEB-DL"
+                    };
+                    let unknown = items.iter().find(|i| i["title"] == unsized_title).unwrap();
+                    assert_eq!(unknown.get("size_bytes"), Some(&Value::Null));
+                    if mode == ZERO_SIZE {
+                        let sized = items.iter().find(|i| i["title"] == "Sized").unwrap();
+                        assert_eq!(sized["size_bytes"], 1_073_741_824);
+                    }
+                }
+            }
+        }
+        state.feed_mode.store(DESCRIBED_SIZE, Ordering::SeqCst);
+        let (code, result) = request(
+            &base,
+            "POST",
+            &format!("{path}/search"),
+            json!({"kind":"rss","media_type":strict}),
+        )
+        .await;
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result["page"]["items"][0]["size_bytes"], 1_610_612_736);
+    }
+}
+
+#[tokio::test]
 async fn rss_sync_grabs_both_domains_with_colliding_ids_and_replay_does_not_duplicate() {
     let (scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
     seed(&db).await;
@@ -1156,38 +1299,543 @@ async fn health_detectors_tolerate_feeds_next_to_clients() {
     assert_eq!(feed_hits(&state), hits, "health checks never poll a feed");
 }
 
-#[tokio::test]
-async fn enclosure_only_item_is_downloaded_by_the_client_transport_and_grabbed_once() {
-    let (scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
+async fn private_indexer(base: &str, remote: &str, implementation: &str) -> Value {
+    let mut body = feed_body(remote, Some(scope(None)), Some(scope(None)));
+    body["settings"]["implementation"] = json!(implementation);
+    if implementation == "passthepopcorn" {
+        body["settings"]["tv"] = Value::Null;
+        body["settings"]["endpoint"] = json!(format!("{remote}/torrents.php"));
+        // The flag must survive private capture, re-evaluation and preparation.
+        body["settings"]["movies"]["required_flags"] = json!([8]);
+        body["credentials"] = json!({"kind":"username_password",
+            "username":"PRIVATE_PTP_USER","password":"PRIVATE_PTP_KEY"});
+    }
+    let (code, provider) = request(base, "POST", "/api/v1/providers", body).await;
+    assert_eq!(code, 201, "{provider}");
+    provider
+}
+
+async fn private_grab(implementation: &str, media: &str) {
+    let (_scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
     seed(&db).await;
-    let _keep = &scratch;
     state.feed_mode.store(ENCLOSURE_ONLY, Ordering::SeqCst);
-    let feed = create_feed(&base, &remote_base, Some(scope(None)), None).await;
-    let download = create_client(&base, &remote_base).await;
-    let runtime = commands::start(db.clone(), client).await.unwrap();
-    for _ in 0..2 {
-        let command = enqueue(&base, target(&feed, &download, "tv")).await;
+    // The same HTTP origin may host more than one account. Never select by host alone.
+    let mut other = feed_body(&remote_base, Some(scope(None)), Some(scope(None)));
+    other["name"] = json!("other account");
+    other["credentials"]["cookie"] = json!("pass=PRIVATE_OTHER");
+    assert_eq!(
+        request(&base, "POST", "/api/v1/providers", other).await.0,
+        201
+    );
+    let feed = private_indexer(&base, &remote_base, implementation).await;
+    let client_state = Arc::new(Remote::default());
+    let (client_base, _client_server) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(client_state.clone()),
+    )
+    .await;
+    let download = create_client(&base, &client_base).await;
+    let selection = if implementation == "iptorrents" {
+        json!({"media_type":media,"indexer_id":feed["id"],"indexer_revision":feed["revision"],
+               "client_selection":{"kind":"default"}})
+    } else {
+        target(&feed, &download, media)
+    };
+    // Run the handoff before startup probes can consume a client or indexer lane.
+    let command = enqueue_at(&base, selection, "high").await;
+    let runtime = commands::start(db, client).await.unwrap();
+    let done = until(&base, &command["id"]).await;
+    assert_eq!(done["observed"], 1, "{implementation} {media}: {done}");
+    assert_eq!(client_state.items.lock().unwrap()[0]["category"], media);
+    // First fetch journals the metainfo identity; the second must match just before dispatch.
+    assert_eq!(state.torrent_requests.load(Ordering::SeqCst), 2);
+    if implementation == "torrentrss" && media == "tv" {
+        let replay = enqueue(&base, target(&feed, &download, media)).await;
+        assert_eq!(until(&base, &replay["id"]).await["status"], "succeeded");
+        assert_eq!(state.torrent_requests.load(Ordering::SeqCst), 2);
+    }
+    assert!(state.adds.lock().unwrap().is_empty());
+    assert_eq!(client_state.torrent_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(client_state.adds.lock().unwrap().as_slice(), [FILE_HASH]);
+    assert!(!client_state.leaked_to_client.load(Ordering::SeqCst));
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn cookie_only_enclosures_reach_the_client_as_bytes_in_both_domains() {
+    for implementation in ["torrentrss", "iptorrents"] {
+        for media in ["tv", "movies"] {
+            private_grab(implementation, media).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn ptp_authenticates_download_by_header_without_a_query_secret() {
+    private_grab("passthepopcorn", "movies").await;
+}
+
+#[tokio::test]
+async fn private_downloads_reject_foreign_origins_and_redirects_without_forwarding() {
+    for (implementation, mode, media) in [
+        ("torrentrss", ENCLOSURE_ONLY, "tv"),
+        ("iptorrents", ENCLOSURE_ONLY, "movies"),
+        ("torrentrss", REDIRECT_TORRENT, "movies"),
+        ("iptorrents", REDIRECT_TORRENT, "tv"),
+        ("passthepopcorn", REDIRECT_TORRENT, "movies"),
+    ] {
+        let (_scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
+        seed(&db).await;
+        let foreign = Arc::new(Remote::default());
+        let (foreign_base, _foreign_server) = serve(
+            axum::Router::new()
+                .fallback(remote)
+                .with_state(foreign.clone()),
+        )
+        .await;
+        *state.endpoint.lock().unwrap() = foreign_base;
+        state.feed_mode.store(mode, Ordering::SeqCst);
+        let feed = private_indexer(&base, &remote_base, implementation).await;
+        let download = create_client(&base, &remote_base).await;
+        let runtime = commands::start(db, client).await.unwrap();
+        let command = enqueue(&base, target(&feed, &download, media)).await;
         let done = until(&base, &command["id"]).await;
-        assert_eq!(done["status"], "succeeded", "{done}");
+        assert_eq!(done["rejected"], 1, "{implementation} {mode}: {done}");
+        let (_, receipts) = request(
+            &base,
+            "GET",
+            &format!(
+                "/api/v1/rss/candidates?command_id={}",
+                command["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        let redirect = mode == REDIRECT_TORRENT;
+        let expected = if redirect {
+            "refresh_failed"
+        } else {
+            "invalid_release"
+        };
+        assert_eq!(receipts["items"][0]["error_code"], expected, "{receipts}");
+        assert_eq!(state.redirected.load(Ordering::SeqCst), redirect);
+        assert_eq!(foreign.torrent_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            state.torrent_requests.load(Ordering::SeqCst),
+            usize::from(redirect)
+        );
+        assert!(state.adds.lock().unwrap().is_empty());
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn in_flight_cookie_rotation_prevents_revalidation_or_submission_under_the_new_account() {
+    let (_scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
+    seed(&db).await;
+    state.feed_mode.store(HOLD_TORRENT, Ordering::SeqCst);
+    let feed = private_indexer(&base, &remote_base, "torrentrss").await;
+    let download = create_client(&base, &remote_base).await;
+    let runtime = commands::start(db, client).await.unwrap();
+    let command = enqueue(&base, target(&feed, &download, "tv")).await;
+    tokio::time::timeout(Duration::from_secs(18), state.started.notified())
+        .await
+        .expect("authenticated torrent fetch");
+    let mut update = feed_body(&remote_base, Some(scope(None)), Some(scope(None)));
+    update["revision"] = feed["revision"].clone();
+    update["credentials"]["cookie"] = json!("pass=PRIVATE_ROTATED");
+    let (code, _) = request(
+        &base,
+        "PUT",
+        &format!("/api/v1/providers/{}", feed["id"].as_str().unwrap()),
+        update,
+    )
+    .await;
+    assert_eq!(code, 200);
+    state.resume.notify_one();
+    let done = until(&base, &command["id"]).await;
+    assert_eq!(done["rejected"], 1, "{done}");
+    assert_eq!(state.torrent_requests.load(Ordering::SeqCst), 1);
+    assert!(state.adds.lock().unwrap().is_empty());
+    runtime.shutdown().await;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pause {
+    Login,
+    LastPresenceCheck,
+    AddAccepted,
+}
+
+// Hold one successful response *after* the dispatch journal was committed. The final
+// collision check precedes the add; the next presence check confirms the accepted add.
+async fn login_client(
+    State((state, db, pause)): State<(Arc<Remote>, Arc<Database>, Pause)>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    mut headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if uri.path() == "/api/v2/auth/login" {
+        if method != Method::POST || body.as_ref() != b"username=client&password=fixture" {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        // A startup health check can authenticate in the one-second gap after
+        // preparation. Hold and count only logins during the journaled submission.
+        let c = db.connect().await.unwrap();
+        let submitting = c
+            .query("SELECT 1 FROM rss_candidates WHERE status='submitting'", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .is_some();
+        if submitting
+            && state.login_requests.fetch_add(1, Ordering::SeqCst) == 0
+            && pause == Pause::Login
+        {
+            state.started.notify_one();
+            state.resume.notified().await;
+        }
+        return ([("set-cookie", "SID=client-session; HttpOnly")], "Ok.").into_response();
+    }
+    let hold = if uri.path() == "/api/v2/torrents/add" {
+        // Count even a request that would be rejected, not just accepted additions.
+        state.add_requests.fetch_add(1, Ordering::SeqCst) == 0 && pause == Pause::AddAccepted
+    } else if uri.path() == "/api/v2/torrents/info"
+        && state.login_requests.load(Ordering::SeqCst) > 0
+    {
+        state.presence_requests.fetch_add(1, Ordering::SeqCst) == 1
+            && pause == Pause::LastPresenceCheck
+    } else {
+        false
+    };
+    if headers.get("cookie").and_then(|v| v.to_str().ok()) != Some("SID=client-session") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    headers.remove("cookie");
+    let response = remote(
+        State(state.clone()),
+        method,
+        OriginalUri(uri),
+        headers,
+        body,
+    )
+    .await;
+    if hold {
+        state.started.notify_one();
+        state.resume.notified().await;
+    }
+    response
+}
+
+#[tokio::test]
+async fn client_disable_or_indexer_edit_during_login_fences_the_add_without_retry() {
+    // The unchanged case proves that the same challenge and session permit a real add.
+    dispatch_cases(&[
+        ("none", Pause::Login, false),
+        ("client", Pause::Login, false),
+        ("indexer", Pause::Login, false),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn indexer_change_before_add_releases_hashes_without_reconciliation() {
+    dispatch_cases(&[
+        ("indexer", Pause::LastPresenceCheck, false),
+        ("indexer", Pause::LastPresenceCheck, true),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn indexer_change_after_add_allows_confirmation_on_the_unchanged_client() {
+    dispatch_cases(&[("indexer", Pause::AddAccepted, false)]).await;
+}
+
+#[tokio::test]
+async fn local_failure_of_the_add_fence_defers_the_same_explicit_attempt() {
+    dispatch_cases(&[("storage", Pause::LastPresenceCheck, false)]).await;
+}
+
+async fn dispatch_cases(cases: &[(&str, Pause, bool)]) {
+    for &(change, pause, legacy) in cases {
+        let (_scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
+        seed(&db).await;
+        state.feed_mode.store(ENCLOSURE_ONLY, Ordering::SeqCst);
+        let feed = private_indexer(&base, &remote_base, "torrentrss").await;
+        let peer = Arc::new(Remote::default());
+        let (client_base, _client_server) =
+            serve(axum::Router::new().fallback(login_client).with_state((
+                peer.clone(),
+                db.clone(),
+                pause,
+            )))
+            .await;
+        let download = create_client(&base, &client_base).await;
+        let client_path = format!("/api/v1/providers/{}", download["id"].as_str().unwrap());
+        let (code, download) = request(
+            &base,
+            "PUT",
+            &client_path,
+            json!({"revision":download["revision"],"name":"client","enabled":true,"priority":1,
+                "settings":download["settings"],"credentials":{"kind":"username_password",
+                "username":"client","password":"fixture"}}),
+        )
+        .await;
+        assert_eq!(code, 200, "{download}");
+        // A scheduled refresh must not be mistaken for the submission login.
+        db.connect()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600",
+                (),
+            )
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        if change == "storage" {
+            // A real SQLite read fault, enabled only for the indexer at the add boundary.
+            // The client-only revision lookup after the failed dispatch must still work.
+            c.execute_batch(
+                "CREATE TABLE failed_revision(provider_id TEXT PRIMARY KEY);
+                 ALTER TABLE providers RENAME TO provider_source;
+                 CREATE VIEW providers AS SELECT id,implementation,name,enabled,priority,
+                   CASE WHEN id IN (SELECT provider_id FROM failed_revision)
+                        THEN abs(-9223372036854775808) ELSE revision END AS revision,
+                   settings_version,endpoint,credentials FROM provider_source;",
+            )
+            .await
+            .unwrap();
+        }
+        // Start the high-priority command before background polling.
+        let selection = if legacy {
+            target(&feed, &download, "tv")
+        } else {
+            json!({"media_type":"tv","indexer_id":feed["id"],"indexer_revision":feed["revision"],
+                "client_selection":{"kind":"explicit","provider_id":download["id"],
+                "provider_revision":download["revision"]}})
+        };
+        let command = enqueue_at(&base, selection, "high").await;
+        let runtime = commands::start(db, client).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(18), peer.started.notified())
+            .await
+            .unwrap_or_else(|_| panic!("qBittorrent {pause:?} barrier"));
+        let path = format!(
+            "/api/v1/rss/candidates?command_id={}",
+            command["id"].as_str().unwrap()
+        );
+        let (_, active) = request(&base, "GET", &path, Value::Null).await;
+        assert_eq!(active["items"][0]["status"], "submitting", "{active}");
+        let candidate_id = active["items"][0]["id"].as_str().unwrap();
+        let claim = "SELECT hash FROM rss_hash_claims WHERE candidate_id=?";
+        assert_eq!(
+            c.query(claim, [candidate_id])
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            FILE_HASH
+        );
+        if pause == Pause::AddAccepted {
+            assert_eq!(peer.adds.lock().unwrap().as_slice(), [FILE_HASH]);
+        } else {
+            assert_eq!(peer.add_requests.load(Ordering::SeqCst), 0);
+        }
+        if change == "storage" {
+            c.execute(
+                "INSERT INTO failed_revision VALUES(?)",
+                [feed["id"].as_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        } else if change == "client" {
+            let (code, disabled) = request(
+                &base,
+                "PUT",
+                &client_path,
+                json!({"revision":download["revision"],"name":"client","enabled":false,
+                    "priority":1,"settings":download["settings"]}),
+            )
+            .await;
+            assert_eq!(code, 200, "{disabled}");
+            assert_eq!(disabled["enabled"], false);
+        } else if change == "indexer" {
+            let mut update = feed_body(&remote_base, Some(scope(None)), Some(scope(None)));
+            update["revision"] = feed["revision"].clone();
+            update["credentials"]["cookie"] = json!("pass=PRIVATE_ROTATED");
+            let (code, edited) = request(
+                &base,
+                "PUT",
+                &format!("/api/v1/providers/{}", feed["id"].as_str().unwrap()),
+                update,
+            )
+            .await;
+            assert_eq!(code, 200, "{edited}");
+            assert_ne!(edited["revision"], feed["revision"]);
+        }
+        peer.resume.notify_one();
+        let done = until(&base, &command["id"]).await;
+        let (_, settled) = request(&base, "GET", &path, Value::Null).await;
+        let receipt = &settled["items"][0];
+        assert_eq!(receipt["id"], active["items"][0]["id"]);
+        assert_eq!(
+            receipt["client_attempts"].as_array().unwrap().len(),
+            usize::from(!legacy)
+        );
+        assert_eq!(peer.login_requests.load(Ordering::SeqCst), 1);
+        let expected = usize::from(change == "none" || pause == Pause::AddAccepted);
+        assert_eq!(
+            peer.add_requests.load(Ordering::SeqCst),
+            expected,
+            "{change}"
+        );
+        assert_eq!(done["observed"], expected, "{change}: {done} {receipt}");
+        assert_eq!(peer.adds.lock().unwrap().len(), expected);
+        if pause == Pause::AddAccepted {
+            assert!(peer.presence_requests.load(Ordering::SeqCst) > 2);
+            assert_eq!(receipt["status"], "observed");
+            assert_eq!(receipt["client_attempts"][0]["state"], "observed");
+        }
+        if pause == Pause::LastPresenceCheck {
+            assert_eq!(receipt["attempts"], 0, "no reconciliation: {receipt}");
+            assert!(
+                c.query(claim, [candidate_id])
+                    .await
+                    .unwrap()
+                    .next()
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "an unissued add must release its claim"
+            );
+            if change == "storage" {
+                assert_eq!(receipt["status"], "pending", "{receipt}");
+                assert_eq!(receipt["error_code"], "local_storage_retry");
+                assert_eq!(receipt["client_attempts"][0]["state"], "prepared");
+                assert_eq!(
+                    receipt["client_attempts"][0]["error_code"],
+                    "local_storage_retry"
+                );
+                assert_eq!(receipt["source"]["client_id"], download["id"]);
+            } else {
+                assert_eq!(receipt["status"], "rejected", "{receipt}");
+                assert_eq!(receipt["error_code"], "provider_changed");
+                assert!(receipt["not_before"].is_null());
+                if !legacy {
+                    assert_eq!(
+                        receipt["client_attempts"][0]["state"],
+                        "definitely_not_submitted"
+                    );
+                }
+            }
+        }
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn throttled_ipt_download_cools_only_the_originating_indexer_scope() {
+    let (_scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
+    seed(&db).await;
+    state.feed_mode.store(THROTTLE_TORRENT, Ordering::SeqCst);
+    let feed = private_indexer(&base, &remote_base, "iptorrents").await;
+    let download = create_client(&base, &remote_base).await;
+    let runtime = commands::start(db, client).await.unwrap();
+    let command = enqueue(&base, target(&feed, &download, "tv")).await;
+    assert_eq!(until(&base, &command["id"]).await["rejected"], 1);
+    let search = format!("/api/v1/providers/{}/search", feed["id"].as_str().unwrap());
+    for (media, status) in [("tv", 429), ("movies", 200)] {
+        let (code, result) = request(
+            &base,
+            "POST",
+            &search,
+            json!({"kind":"rss","media_type":media}),
+        )
+        .await;
+        assert_eq!(code, status, "{result}");
     }
     assert_eq!(
-        state.adds.lock().unwrap().as_slice(),
-        [FILE_HASH],
-        "the .torrent bytes were uploaded exactly once across a replay"
+        feed_hits(&state),
+        2,
+        "the throttled TV scope stays off the wire"
     );
-    // The download link keeps its private query, but it is fetched by the client's lane without the
-    // feed cookie: cookie-only download links are a documented limitation of this slice.
-    let seen = state.torrent_requests.lock().unwrap();
-    // Reasoning: the existing grab pipeline prepares a candidate twice (once to journal the submission identity,
-    // once immediately before submitting); the replay command fetched nothing, so two requests in total.
-    assert_eq!(seen.len(), 2, "{seen:?}");
-    assert!(
-        seen.iter()
-            .all(|(uri, _)| uri.contains("passkey=PRIVATE_RSS_LOCATOR"))
-    );
-    assert!(seen.iter().all(|(_, cookie)| cookie.is_none()));
-    drop(seen);
+    assert_eq!(state.torrent_requests.load(Ordering::SeqCst), 1);
+    assert!(state.adds.lock().unwrap().is_empty());
     runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_locator_throttle_is_cleared_by_a_successful_fetch_without_another_feed_poll() {
+    let (_scratch, db, state, remote_base, _remote, base, _server, client) = harness().await;
+    seed(&db).await;
+    state.feed_mode.store(TWO_ENCLOSURES, Ordering::SeqCst);
+    let feed = private_indexer(&base, &remote_base, "iptorrents").await;
+    let download = create_client(&base, &remote_base).await;
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)
+             VALUES(2,1,1,2,'Second',45,'2020-01-02 00:00:00');
+         UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600;",
+    )
+    .await
+    .unwrap();
+    let command = enqueue_at(&base, target(&feed, &download, "tv"), "high").await;
+    let driver = commands::start_driven(db, client).await.unwrap();
+    // Capture two eligible episodes before the throttle. Polling the feed again would
+    // clear the tracker history itself and mask a missing success observation here.
+    assert!(driver.step().await.unwrap());
+    assert_eq!(feed_hits(&state), 1);
+    state.feed_mode.store(THROTTLE_TORRENT, Ordering::SeqCst);
+    assert!(driver.step().await.unwrap());
+    assert_eq!(state.torrent_requests.load(Ordering::SeqCst), 1);
+    let provider_id = feed["id"].as_str().unwrap();
+    assert_eq!(
+        c.execute(
+            "UPDATE indexer_status SET disabled_until=last_failure_at,next_health_at=NULL
+             WHERE provider_id=? AND media_type='tv' AND failure_count=1
+               AND disabled_until-last_failure_at=120",
+            [provider_id],
+        )
+        .await
+        .unwrap(),
+        1,
+        "expire only the cooldown produced by the throttled locator"
+    );
+    state.feed_mode.store(ENCLOSURE_ONLY, Ordering::SeqCst);
+    let command_id = command["id"].as_str().unwrap();
+    let due = "UPDATE rss_commands SET next_attempt_at=0 WHERE id=? AND status='running'";
+    assert_eq!(c.execute(due, [command_id]).await.unwrap(), 1);
+    assert!(driver.step().await.unwrap());
+    assert_eq!(feed_hits(&state), 1);
+    assert_eq!(state.torrent_requests.load(Ordering::SeqCst), 2);
+    assert!(state.adds.lock().unwrap().is_empty());
+    assert!(
+        c.query(
+            "SELECT 1 FROM indexer_status WHERE provider_id=? AND media_type='tv'",
+            [provider_id],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_none(),
+        "a validated locator must clear the previous failure count"
+    );
+    assert_eq!(c.execute(due, [command_id]).await.unwrap(), 1);
+    assert!(driver.step().await.unwrap());
+    assert_eq!(state.adds.lock().unwrap().as_slice(), [FILE_HASH]);
+    assert_eq!(state.torrent_requests.load(Ordering::SeqCst), 3);
+    assert_eq!(feed_hits(&state), 1);
 }
 
 #[tokio::test]

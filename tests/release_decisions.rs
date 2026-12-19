@@ -283,6 +283,125 @@ async fn both_domain_decisions_and_real_search_consumer() {
     .unwrap();
     assert_eq!(decision.target, Some(ReleaseTarget::Movies { movie_id: 1 }));
     assert_eq!(decision.custom_formats.unwrap().score, 30);
+    // Movie indexer flags are alternatives, not an all-of mask. Explicit search
+    // bypasses availability but not the configured flags or known low seeder count.
+    c.execute("INSERT INTO indexer_release_options(provider_id,media_type,implementation,required_flags,minimum_seeders) VALUES(?,'movies','torznab','[1,128]',3)",[fixture_indexer_id.to_string()]).await.unwrap();
+    for (free, scene, seeders, denied) in [
+        (false, false, Some(3), Some("required_indexer_flags")),
+        (true, false, Some(2), Some("not_enough_seeders")),
+        (true, false, Some(3), None),
+        (false, true, None, None),
+    ] {
+        let mut item = release("Safe.Harbor.Directors.Cut.2025.1080p.WEB-DL", false);
+        item.facts.torrent.as_mut().unwrap().download_volume_factor = free.then_some(0.0);
+        item.facts.scene = Some(scene);
+        item.metadata.seeders = seeders;
+        for context in [SearchContext::Rss, SearchContext::UserSearch] {
+            let d = search::evaluate(
+                &c,
+                MediaDomain::Movies,
+                fixture_indexer_id,
+                &item,
+                context,
+                1790253000,
+            )
+            .await
+            .unwrap();
+            for reason in ["required_indexer_flags", "not_enough_seeders"] {
+                assert_eq!(
+                    d.reasons.iter().any(|r| r == reason),
+                    denied == Some(reason),
+                    "{:?}",
+                    d.reasons
+                );
+            }
+            if context == SearchContext::UserSearch && denied.is_none() {
+                assert_eq!(d.disposition, Disposition::Accept, "{:?}", d.reasons);
+            }
+        }
+    }
+    c.execute(
+        "DELETE FROM indexer_release_options WHERE provider_id=?",
+        [fixture_indexer_id.to_string()],
+    )
+    .await
+    .unwrap();
+    // The global size ceiling applies to both protocols. Age and retention
+    // constrain Usenet only and use minutes and completed days, respectively.
+    c.execute_batch("UPDATE indexer_options SET maximum_size_mib=1024, minimum_age_minutes=10, retention_days=3 WHERE media_type='movies'").await.unwrap();
+    let published = 1790251200;
+    for (torrent, age, size, rejection) in [
+        (true, 1, 1024, None),
+        (false, 599, 1024, Some("release_too_new")),
+        (false, 600, 1024, None),
+        (false, 4 * 86400 - 1, 1024, None),
+        (false, 4 * 86400, 1024, Some("release_beyond_retention")),
+        (true, 4 * 86400, 1025, Some("release_above_maximum_size")),
+    ] {
+        let mut item = release("Safe.Harbor.Directors.Cut.2025.1080p.WEB-DL", false);
+        if !torrent {
+            item.facts.torrent = None;
+        }
+        item.metadata.size_bytes = Some(size * 1024 * 1024);
+        let d = search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            fixture_indexer_id,
+            &item,
+            SearchContext::UserSearch,
+            published + age,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            d.reasons,
+            rejection.into_iter().collect::<Vec<_>>(),
+            "age {age} torrent {torrent}"
+        );
+    }
+    c.execute_batch("UPDATE indexer_options SET maximum_size_mib=0, minimum_age_minutes=0, retention_days=0 WHERE media_type='movies'").await.unwrap();
+    for (marker, denied) in [
+        ("KORSUB", true),
+        ("HC", true),
+        ("SUBBED", true),
+        ("SoftSubs", false),
+        ("MultiSubs", false),
+        ("HorribleSubs", false),
+    ] {
+        let item = release(&format!("Safe.Harbor.2025.1080p.WEB-DL.{marker}"), false);
+        let d = search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            fixture_indexer_id,
+            &item,
+            SearchContext::UserSearch,
+            1790253000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            d.reasons.iter().any(|r| r == "hardcoded_subtitles"),
+            denied,
+            "{marker}: {:?}",
+            d.reasons
+        );
+    }
+    c.execute("UPDATE indexer_options SET whitelisted_hardcoded_subs='eng, kor' WHERE media_type='movies'",()).await.unwrap();
+    let item = release("Safe.Harbor.2025.1080p.WEB-DL.KORSUB", false);
+    assert_eq!(
+        search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            fixture_indexer_id,
+            &item,
+            SearchContext::UserSearch,
+            1790253000
+        )
+        .await
+        .unwrap()
+        .disposition,
+        Disposition::Accept
+    );
     let pending = search::evaluate(
         &c,
         MediaDomain::Movies,

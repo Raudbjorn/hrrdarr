@@ -226,6 +226,7 @@ pub fn render() -> String {
         crate::root_folders::RootFolder,
         crate::api::ApiPage<crate::root_folders::RootFolder>,
         crate::providers::indexer::IndexerSearch,
+        crate::providers::indexer_options::IndexerOptions,
         crate::providers::ProviderSearchResult,
         crate::providers::ProviderTestResult,
         crate::providers::ProviderDownloadResult,

@@ -7,7 +7,7 @@ import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generate
 import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
-import type { ProviderDraftInput, ProviderDraftResult } from './api.generated';
+import type { IndexerOptions, ProviderDraftInput, ProviderDraftResult } from './api.generated';
 import type { FilesystemType, LibraryBulk, LibraryEditor, LibraryQuery, LibraryUpdate, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
@@ -354,6 +354,20 @@ export const reconcileManualImports = (operationIds: string[]) => validManualImp
 export const listProviders = (offset = 0) => request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}`, undefined, undefined, true);
 export const listQueueClients = (offset: number) => request<ApiPage<Provider>>(`/api/v1/providers?enabled_clients=true&limit=4&offset=${offset}`, undefined, undefined, true);
 export const getProviderSchema = (media: MediaDomain, kind: ProviderKind) => request<ProviderSchema>(`/api/v1/providers/schema?${new URLSearchParams({media_type: media, kind})}`, undefined, undefined, true);
+async function indexerOptions(media: MediaDomain, input?: IndexerOptions): Promise<Result<IndexerOptions>> {
+  const result = await request<IndexerOptions>(`/api/v1/${media}/config/indexer`, input, input ? 'PUT' : undefined, true);
+  if (!result.ok) return result;
+  const value = result.data;
+  if (!value || !Number.isSafeInteger(value.revision) || value.revision < 0 || (input && value.revision !== input.revision + 1) ||
+      ![value.minimum_age_minutes, value.retention_days, value.maximum_size_mib].every(n => Number.isInteger(n) && n >= 0 && n <= 2147483647) ||
+      typeof value.prefer_indexer_flags !== 'boolean' || typeof value.allow_hardcoded_subs !== 'boolean' || typeof value.whitelisted_hardcoded_subs !== 'string' ||
+      (media === 'tv' && (value.prefer_indexer_flags || value.allow_hardcoded_subs || value.whitelisted_hardcoded_subs))) {
+    return {ok:false, error:'Invalid indexer options. Reload to try again.'};
+  }
+  return result;
+}
+export const getIndexerOptions = (media: MediaDomain) => indexerOptions(media);
+export const saveIndexerOptions = (media: MediaDomain, input: IndexerOptions) => indexerOptions(media, input);
 // Downloaded-folder scan (phase A discovery): one POST authorizes bounded discovery of exactly one
 // named file or folder. Nothing here retries; a lost response is reconciled by GET with the SAME id.
 const scanId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);

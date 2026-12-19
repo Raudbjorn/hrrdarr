@@ -315,13 +315,22 @@ async fn search_schema26_upgrade_rollback_transfer_origin_and_retention() -> Res
         .await?,
         2
     );
-    assert!(
-        c.execute(
-            "INSERT INTO rss_candidate_episodes VALUES(?,1,2)",
-            [tvcandidate.clone()]
-        )
+    // A pack may add the other episode first. Preparing it without the
+    // requested episode must still fail even if its representative matches.
+    c.execute(
+        "INSERT INTO rss_candidate_episodes VALUES(?,1,2)",
+        [tvcandidate.clone()],
+    )
+    .await?;
+    let mut other: serde_json::Value = serde_json::from_str(&identity("tv", &[&"c".repeat(40)]))?;
+    other["target"]["id"] = serde_json::json!(2);
+    let err = prepare(&c, &tvcandidate, other.to_string())
         .await
-        .is_err()
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("episode differs from requested search target"),
+        "{err}"
     );
     c.execute(
         "INSERT INTO rss_candidate_episodes VALUES(?,1,1)",

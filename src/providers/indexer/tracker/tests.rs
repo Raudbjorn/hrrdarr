@@ -1,5 +1,5 @@
 //! Parser and request-shape tests for the tracker indexers. The fixtures follow each tracker's
-//! documented response format as remembered while implementing; no real tracker was contacted.
+//! public protocol and use synthetic data; no real tracker was contacted.
 use super::*;
 use crate::providers::TrackerScope;
 
@@ -10,6 +10,11 @@ fn scope(categories: Vec<u32>) -> TrackerScope {
         enable_interactive_search: Some(true),
         minimum_seeders: None,
         categories,
+        anime_categories: vec![],
+        codecs: vec![],
+        mediums: vec![],
+        anime_standard_format_search: false,
+        required_flags: vec![],
     }
 }
 fn rss(domain: MediaDomain) -> IndexerSearch {
@@ -76,35 +81,88 @@ fn query_text_is_cleaned_and_numbered() {
     assert!(query_text(&"x".repeat(QUERY_BYTES + 1)).is_err());
 }
 
+fn btn_requests(request: &IndexerSearch) -> Result<Vec<Value>> {
+    let tv = scope(vec![]);
+    let t = Target {
+        kind: TrackerKind::Broadcasthenet,
+        endpoint: "https://btn.example/",
+        scope: &tv,
+        domain: MediaDomain::Tv,
+    };
+    Ok(queries(&t, request)?
+        .into_iter()
+        .map(|(_, query)| match query {
+            Query::Btn(criteria) => criteria,
+            _ => panic!("expected a BTN request"),
+        })
+        .collect())
+}
+
 #[test]
 fn btn_criteria_prefer_ids_and_encode_numbering() {
-    assert_eq!(btn_criteria(&rss(MediaDomain::Tv)).unwrap(), json!({}));
     assert_eq!(
-        btn_criteria(&episode()).unwrap(),
-        json!({"tvdb":4242,"name":"S02E05","category":"Episode"})
+        btn_requests(&rss(MediaDomain::Tv)).unwrap(),
+        [json!({"age":"<=86400"})]
     );
-    let season: IndexerSearch = serde_json::from_value(
-        json!({"kind":"tv","title":"Show","numbering":{"kind":"season","season":3}}),
-    )
-    .unwrap();
     assert_eq!(
-        btn_criteria(&season).unwrap(),
-        json!({"series":"Show","name":"Season 3","category":"Season"})
+        btn_requests(&episode()).unwrap(),
+        [json!({"tvdb":4242,"name":"S02%E%05%","category":"Episode"})]
     );
+    for kind in ["season", "anime_season"] {
+        let season: IndexerSearch = serde_json::from_value(
+            json!({"kind":"tv","title":"Show","numbering":{"kind":kind,"season":3}}),
+        )
+        .unwrap();
+        assert_eq!(
+            btn_requests(&season).unwrap(),
+            [
+                json!({"series":"Show","name":"Season 3%","category":"Season"}),
+                json!({"series":"Show","name":"S03E%","category":"Episode"})
+            ]
+        );
+    }
     let daily: IndexerSearch = serde_json::from_value(json!({"kind":"tv","title":"Late Night","rage_id":9,"numbering":{"kind":"daily","date":"2024-05-01"}})).unwrap();
     assert_eq!(
-        btn_criteria(&daily).unwrap(),
-        json!({"tvrage":9,"name":"2024.05.01","category":"Episode"})
+        btn_requests(&daily).unwrap(),
+        [json!({"tvrage":9,"name":"2024.05.01","category":"Episode"})]
     );
-    // No absolute numbering exists: the series alone is searched.
+    // Without standard numbering BTN can only search for the series.
     assert_eq!(
-        btn_criteria(&anime()).unwrap(),
-        json!({"series":"Some Anime"})
+        btn_requests(&anime()).unwrap(),
+        [json!({"series":"Some Anime"})]
     );
     assert!(matches!(
-        btn_criteria(&movie()),
+        btn_requests(&movie()),
         Err(IndexerError::Unsupported)
     ));
+}
+
+#[test]
+fn btn_episode_patterns_distinguish_anime_and_three_digit_numbers() {
+    for (number, regular, anime) in [
+        (1, "S02%E%01%", "S02E%01"),
+        (99, "S02%E%99%", "S02E%99"),
+        (100, "S02%E100%", "S02E100"),
+    ] {
+        let search = |numbering: Value| {
+            let request = serde_json::from_value(json!({
+                "kind":"tv","title":"Harbor","tvdb_id":19,"rage_id":28,"numbering":numbering
+            }))
+            .unwrap();
+            btn_requests(&request).unwrap()
+        };
+        assert_eq!(
+            search(json!({"kind":"episode","season":2,"episode":number})),
+            [json!({"tvdb":19,"name":regular,"category":"Episode"})]
+        );
+        assert_eq!(
+            search(json!({"kind":"anime","absolute_episode":250,"season":2,"episode":number})),
+            [
+                json!({"tvdb":19,"name":anime,"category":"Episode"}),
+                json!({"tvdb":19,"name":"Season 2%","category":"Season"})
+            ]
+        );
+    }
 }
 
 #[test]
@@ -196,7 +254,13 @@ fn filelist_request_shapes() {
         scope: &tv,
         domain: MediaDomain::Tv,
     };
-    let latest = filelist_params(&t, &rss(MediaDomain::Tv)).unwrap();
+    let params = |target: &Target<'_>, request: &IndexerSearch| {
+        let (_, Query::Filelist(params)) = queries(target, request).unwrap().remove(0) else {
+            panic!("expected FileList request")
+        };
+        params
+    };
+    let latest = params(&t, &rss(MediaDomain::Tv));
     assert_eq!(
         latest,
         vec![
@@ -204,10 +268,7 @@ fn filelist_request_shapes() {
             ("category".to_string(), "21,23,27".to_string())
         ]
     );
-    let search: BTreeMap<_, _> = filelist_params(&t, &episode())
-        .unwrap()
-        .into_iter()
-        .collect();
+    let search: BTreeMap<_, _> = params(&t, &episode()).into_iter().collect();
     assert_eq!(search["action"], "search-torrents");
     assert_eq!(search["type"], "name");
     assert_eq!(search["query"], "Show Reborn");
@@ -222,16 +283,14 @@ fn filelist_request_shapes() {
         scope: &movies,
         domain: MediaDomain::Movies,
     };
-    let by_id: BTreeMap<_, _> = filelist_params(&t, &movie()).unwrap().into_iter().collect();
+    let by_id: BTreeMap<_, _> = params(&t, &movie()).into_iter().collect();
     assert_eq!(
         (by_id["type"].as_str(), by_id["query"].as_str()),
         ("imdb", "tt0123456")
     );
-    assert!(!by_id.contains_key("category"));
-    let by_name: BTreeMap<_, _> = filelist_params(&t, &titled_movie())
-        .unwrap()
-        .into_iter()
-        .collect();
+    // An empty scope uses the configured domain's defaults, never an unfiltered feed.
+    assert_eq!(by_id["category"], "1,4,6,19");
+    let by_name: BTreeMap<_, _> = params(&t, &titled_movie()).into_iter().collect();
     assert_eq!(
         (by_name["type"].as_str(), by_name["query"].as_str()),
         ("name", "Harbor Lights 2020")
@@ -252,6 +311,7 @@ fn filelist_response_converts_romanian_local_time() {
         body.as_bytes(),
         MediaDomain::Movies,
         "https://filelist.example",
+        "PRIVATE_PASSKEY",
     )
     .unwrap();
     assert_eq!((items.len(), warnings.len()), (2, 1));
@@ -280,9 +340,20 @@ fn filelist_response_converts_romanian_local_time() {
     );
     let denied = json!({"error":"Invalid credentials"}).to_string();
     assert!(matches!(
-        parse_filelist(denied.as_bytes(), MediaDomain::Movies, "https://x"),
+        parse_filelist(denied.as_bytes(), MediaDomain::Movies, "https://x", "k"),
         Err(IndexerError::Authentication)
     ));
+}
+
+#[test]
+fn filelist_builds_the_private_locator_when_the_api_supplies_only_an_id() {
+    let body = br#"[{"id":12,"name":"Harbor.2024","upload_date":"2024-02-13 00:00:00"}]"#;
+    let (items, _) =
+        parse_filelist(body, MediaDomain::Movies, "https://filelist.example", "a&b").unwrap();
+    assert_eq!(
+        items[0].download_url,
+        "https://filelist.example/download.php?id=12&passkey=a%26b"
+    );
 }
 
 #[test]
@@ -304,12 +375,35 @@ fn bucharest_time_follows_the_european_summer_time_rules() {
         bucharest_date("2024-10-27 12:00:00").unwrap(),
         "2024-10-27T10:00:00Z"
     );
+    // The local clock skips [03:00, 04:00) in spring and repeats it in autumn.
+    assert_eq!(
+        bucharest_date("2024-03-31 02:59:59").unwrap(),
+        "2024-03-31T00:59:59Z"
+    );
+    assert!(bucharest_date("2024-03-31 03:00:00").is_err());
+    assert_eq!(
+        bucharest_date("2024-03-31 04:00:00").unwrap(),
+        "2024-03-31T01:00:00Z"
+    );
+    assert_eq!(
+        bucharest_date("2024-10-27 03:59:59").unwrap(),
+        "2024-10-27T00:59:59Z"
+    );
+    assert_eq!(
+        bucharest_date("2024-10-27 04:00:00").unwrap(),
+        "2024-10-27T02:00:00Z"
+    );
+    // An explicit UTC offset disambiguates the second occurrence of the hour.
+    assert_eq!(
+        bucharest_date("2024-10-27T03:59:59+02:00").unwrap(),
+        "2024-10-27T01:59:59Z"
+    );
     assert!(bucharest_date("yesterday").is_err());
 }
 
 #[test]
 fn hdbits_request_body_uses_ids_then_text() {
-    let tv = scope(vec![2]);
+    let tv = scope(vec![]);
     let t = Target {
         kind: TrackerKind::Hdbits,
         endpoint: "https://hdb.example/api/torrents",
@@ -321,15 +415,21 @@ fn hdbits_request_body_uses_ids_then_text() {
         password: Some("PRIVATE_PASSKEY"),
         ..IndexerAccess::default()
     };
-    let latest = hdbits_body(&t, &access, &rss(MediaDomain::Tv), 40).unwrap();
+    let body = |target: &Target<'_>, request: &IndexerSearch| {
+        let (_, Query::Hdbits(filter)) = queries(target, request).unwrap().remove(0) else {
+            panic!("expected HDBits request")
+        };
+        hdbits_body(target, &access, filter).unwrap()
+    };
+    let latest = body(&t, &rss(MediaDomain::Tv));
     assert_eq!(
         latest,
-        json!({"username":"alice","passkey":"PRIVATE_PASSKEY","limit":40,"category":[2]})
+        json!({"username":"alice","passkey":"PRIVATE_PASSKEY","limit":100,"category":[2,3],"codec":[],"medium":[]})
     );
-    let search = hdbits_body(&t, &access, &episode(), 100).unwrap();
+    let search = body(&t, &episode());
     assert_eq!(search["tvdb"], json!({"id":4242,"season":2,"episode":5}));
     assert!(search.get("search").is_none());
-    let by_text = hdbits_body(&t, &access, &anime(), 100).unwrap();
+    let by_text = body(&t, &anime());
     assert_eq!(by_text["search"], "Some Anime 07");
     let movies = scope(vec![1]);
     let t = Target {
@@ -338,16 +438,10 @@ fn hdbits_request_body_uses_ids_then_text() {
         scope: &movies,
         domain: MediaDomain::Movies,
     };
-    assert_eq!(
-        hdbits_body(&t, &access, &movie(), 100).unwrap()["imdb"],
-        json!({"id":123456})
-    );
-    assert_eq!(
-        hdbits_body(&t, &access, &titled_movie(), 100).unwrap()["search"],
-        "Harbor Lights 2020"
-    );
+    assert_eq!(body(&t, &movie())["imdb"], json!({"id":123456}));
+    assert_eq!(body(&t, &titled_movie())["search"], "Harbor Lights 2020");
     assert!(matches!(
-        hdbits_body(&t, &IndexerAccess::default(), &movie(), 100),
+        hdbits_body(&t, &IndexerAccess::default(), json!({})),
         Err(IndexerError::Authentication)
     ));
 }
@@ -415,11 +509,22 @@ fn hdbits_response_status_and_rows() {
 
 #[test]
 fn ptp_request_and_response() {
-    let params: BTreeMap<_, _> = ptp_params(&movie()).unwrap().into_iter().collect();
+    let movies = scope(vec![]);
+    let t = Target {
+        kind: TrackerKind::Passthepopcorn,
+        endpoint: "https://ptp.example/torrents.php",
+        scope: &movies,
+        domain: MediaDomain::Movies,
+    };
+    let (_, Query::Ptp(params)) = queries(&t, &movie()).unwrap().remove(0) else {
+        panic!("expected PTP request")
+    };
+    let params: BTreeMap<_, _> = params.into_iter().collect();
     assert_eq!(params["searchstr"], "tt0123456");
     assert_eq!(params["json"], "noredirect");
+    assert!(!params.contains_key("year"));
     assert!(matches!(
-        ptp_params(&episode()),
+        queries(&t, &episode()),
         Err(IndexerError::Unsupported)
     ));
     let body = json!({"TotalResults":"2","Page":"1","AuthKey":"PRIVATE_AUTHKEY","PassKey":"PRIVATE_PASSKEY","Movies":[
@@ -440,6 +545,8 @@ fn ptp_request_and_response() {
         "https://ptp.example/torrents.php?action=download&id=555&authkey=PRIVATE_AUTHKEY&torrent_pass=PRIVATE_PASSKEY"
     );
     assert_eq!(items[0].facts.scene, Some(true));
+    assert_eq!(items[0].attributes["goldenpopcorn"], ["0"]);
+    assert_eq!(items[0].attributes["checked"], ["1"]);
     assert_eq!(
         items[0]
             .facts
@@ -462,9 +569,90 @@ fn ptp_request_and_response() {
             .0
             .is_empty()
     );
-    // A document with torrents but no keys cannot build downloads: every row fails.
-    let keyless = json!({"Movies":[{"GroupId":"1","Title":"T","Torrents":[{"Id":"1","UploadTime":"2024-01-01 00:00:00","ReleaseName":"x"}]}]}).to_string();
-    assert!(parse_ptp(keyless.as_bytes(), MediaDomain::Movies, "https://x").is_err());
+    // Header-authenticated PTP responses need not include per-download keys.
+    let keyless = json!({"Movies":[{"GroupId":"1","Title":"T","Torrents":[
+        {"Id":"1","UploadTime":"2024-01-01 00:00:00","ReleaseName":"x","GoldenPopcorn":true,
+         "Checked":false,"FreeleechType":"HALF LEECH"},
+        {"Id":"2","UploadTime":"2024-01-02 00:00:00","ReleaseName":"y","FreeleechType":"Neutral Leech"}
+    ]}]}).to_string();
+    let (items, _) = parse_ptp(keyless.as_bytes(), MediaDomain::Movies, "https://x").unwrap();
+    assert_eq!(
+        items[0].download_url,
+        "https://x/torrents.php?action=download&id=1"
+    );
+    assert_eq!(items[0].attributes["goldenpopcorn"], ["1"]);
+    assert_eq!(items[0].attributes["checked"], ["0"]);
+    assert_eq!(
+        items[0]
+            .facts
+            .torrent
+            .as_ref()
+            .unwrap()
+            .download_volume_factor,
+        Some(0.5)
+    );
+    assert_eq!(
+        items[1]
+            .facts
+            .torrent
+            .as_ref()
+            .unwrap()
+            .download_volume_factor,
+        Some(0.0)
+    );
+}
+
+#[test]
+fn hdbits_and_ptp_reject_extra_rows_before_filtering() {
+    let rows: Vec<_> = (0..100)
+        .map(|id| json!({"id":id+1,"utadded":1704067200,"name":"Harbor"}))
+        .collect();
+    let mut response = json!({"status":0,"data":rows});
+    for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+        let (items, _) = parse_hdbits(
+            response.to_string().as_bytes(),
+            domain,
+            "https://hdb.example",
+            "k",
+        )
+        .unwrap();
+        assert_eq!(items.len(), 100);
+    }
+    response["data"].as_array_mut().unwrap().push(json!({}));
+    assert!(matches!(
+        parse_hdbits(
+            response.to_string().as_bytes(),
+            MediaDomain::Movies,
+            "https://hdb.example",
+            "k"
+        ),
+        Err(IndexerError::InvalidResponse)
+    ));
+    // The response counts torrents, not movie groups; invalid or duplicate rows also consume the cap.
+    let groups: Vec<_> = (0..2).map(|group| {
+        let torrents: Vec<_> = (1..=25).map(|id| json!({"Id":group*25+id,"ReleaseName":"Harbor","UploadTime":"2024-02-20 00:00:00"})).collect();
+        json!({"GroupId":group+1,"Torrents":torrents})
+    }).collect();
+    let mut response = json!({"Movies":groups});
+    let (items, _) = parse_ptp(
+        response.to_string().as_bytes(),
+        MediaDomain::Movies,
+        "https://ptp.example",
+    )
+    .unwrap();
+    assert_eq!(items.len(), 50);
+    response["Movies"][1]["Torrents"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({}));
+    assert!(matches!(
+        parse_ptp(
+            response.to_string().as_bytes(),
+            MediaDomain::Movies,
+            "https://ptp.example"
+        ),
+        Err(IndexerError::InvalidResponse)
+    ));
 }
 
 #[test]
@@ -475,7 +663,8 @@ fn torrentpotato_response_uses_megabytes() {
         {"release_name":"No.Link","torrent_id":"2","size":1,"publish_date":"2024-01-01T10:30:00Z"}],"total_results":2}).to_string();
     let (items, warnings) = parse_potato(body.as_bytes(), MediaDomain::Movies).unwrap();
     assert_eq!((items.len(), warnings.len()), (1, 1));
-    assert_eq!(items[0].metadata.size_bytes, Some(1400 * 1024 * 1024));
+    // TorrentPotato reports decimal MB, not MiB.
+    assert_eq!(items[0].metadata.size_bytes, Some(1_400_000_000));
     assert_eq!(items[0].metadata.published_at, "2024-01-01T10:30:00Z");
     assert_eq!(
         items[0].facts.info_url.as_deref(),
@@ -507,9 +696,10 @@ fn fanzub_feed_yields_usenet_releases() {
         <pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><enclosure url="https://fanzub.example/cover.jpg" length="123" type="image/jpeg"/><enclosure url="https://fanzub.example/nzb/771.nzb?x=1" length="367001600" type="application/x-nzb"/></item>
       <item><title>No Enclosure</title><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate></item>
       <item><title>Torrent Only</title><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><enclosure url="https://fanzub.example/t.torrent" type="application/x-bittorrent" length="5"/></item>
+      <item><title>Artwork Only</title><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><enclosure url="/cover.png" type="image/png" length="123"/></item>
     </channel></rss>"#;
     let (items, warnings) = parse_nzb_feed(xml, &base, MediaDomain::Tv).unwrap();
-    assert_eq!((items.len(), warnings.len()), (1, 2));
+    assert_eq!((items.len(), warnings.len()), (1, 3));
     let item = &items[0];
     assert_eq!(item.metadata.size_bytes, Some(367_001_600));
     assert_eq!(item.metadata.categories, vec![TV_ANIME]);
@@ -522,13 +712,30 @@ fn fanzub_feed_yields_usenet_releases() {
     let (fallback_items, _) = parse_nzb_feed(&fallback, &base, MediaDomain::Tv).unwrap();
     assert_eq!(
         fallback_items[0].download_url,
-        "https://fanzub.example/cover.jpg"
+        "https://fanzub.example/nzb/771.nzb?x=1"
     );
-    assert_eq!(fallback_items[0].metadata.size_bytes, Some(123));
+    assert_eq!(fallback_items[0].metadata.size_bytes, Some(367_001_600));
     assert_eq!(
         item.facts.info_url.as_deref(),
         Some("https://fanzub.example/browse/771")
     );
+}
+
+#[test]
+fn fanzub_prefers_explicit_nzb_types_over_generic_enclosures() {
+    let base = url::Url::parse("https://fanzub.example/rss").unwrap();
+    for mime in ["application/nzb", "application/x-nzb"] {
+        let xml = format!(
+            r#"<rss><channel><item><title>Harbor - 07</title>
+            <pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate>
+            <enclosure url="/generic" type="application/octet-stream" length="42"/>
+            <enclosure url="/episode.nzb" type="{mime}" length="1024"/>
+            </item></channel></rss>"#
+        );
+        let (items, _) = parse_nzb_feed(&xml, &base, MediaDomain::Tv).unwrap();
+        assert_eq!(items[0].download_url, "https://fanzub.example/episode.nzb");
+        assert_eq!(items[0].metadata.size_bytes, Some(1024));
+    }
 }
 
 #[test]
@@ -743,6 +950,8 @@ fn tracker_public_selectors_do_not_disable_secret_redaction() {
     for (kind, name, value, public) in [
         (Some(TrackerKind::Nyaa), "f", "0", true),
         (Some(TrackerKind::Nyaa), "c", "1_2", true),
+        (Some(TrackerKind::Nyaa), "filter", "0", true),
+        (Some(TrackerKind::Nyaa), "cats", "1_2", true),
         (Some(TrackerKind::Nyaa), "page", "rss", true),
         (Some(TrackerKind::Fanzub), "cat", "anime", true),
         (Some(TrackerKind::Fanzub), "max", "100", true),

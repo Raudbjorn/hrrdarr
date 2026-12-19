@@ -18,7 +18,7 @@
 use super::{
     IndexerContinuation, IndexerError, IndexerItemWarning, IndexerItemWarningCode, IndexerSearch,
     RawIndexerPage, Release, ReleaseFacts, ReleaseIdentifiers, ReleaseMetadata, Result,
-    TorrentFacts, TvNumbering, clean_title, cooldown,
+    TorrentFacts, TvNumbering, TvSearchMode, clean_title, cooldown,
     feed::{self, FeedDomainTest, FeedOptions, FeedTest},
     locator, redact_secrets, valid_text,
 };
@@ -34,22 +34,27 @@ use std::collections::BTreeMap;
 
 /// Rows requested from a JSON tracker per call.
 const FETCH_CEILING: u32 = 100;
+const PTP_CEILING: u32 = 50;
 const MAX_ITEMS: u32 = 500;
 const TITLE_BYTES: usize = 2048;
 const QUERY_BYTES: usize = 256;
 /// BroadcastheNet documents an hourly call budget; a call-limit error pauses the lane this long.
 const BTN_CALL_LIMIT_SECONDS: u32 = 900;
+const BTN_MAX_OFFSET: u32 = 10 * FETCH_CEILING;
 /// Torznab root categories used when a tracker reports no category of its own.
 const TV_ROOT: u32 = 5000;
 const MOVIE_ROOT: u32 = 2000;
 const TV_ANIME: u32 = 5070;
 
-pub(super) struct Fetched {
-    pub items: Vec<Release>,
-    pub warnings: Vec<IndexerItemWarning>,
-    pub below_minimum_seeders: u32,
+struct Fetched {
+    items: Vec<Release>,
+    warnings: Vec<IndexerItemWarning>,
+    below_minimum_seeders: u32,
     window: u32,
     next_window: Option<u32>,
+    query_index: u32,
+    query_count: u32,
+    more_in_tier: bool,
 }
 
 struct Target<'a> {
@@ -222,14 +227,283 @@ fn movie_text(title: &str, year: Option<u16>) -> Result<String> {
     Ok(text)
 }
 fn imdb_digits(value: &str) -> Result<u64> {
-    let digits = value.strip_prefix("tt").unwrap_or(value);
-    if !(7..=10).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(IndexerError::InvalidRequest);
-    }
-    digits.parse().map_err(|_| IndexerError::InvalidRequest)
+    super::imdb(value)?
+        .parse()
+        .map_err(|_| IndexerError::InvalidRequest)
 }
 fn imdb_id(number: u64) -> String {
     format!("tt{number:07}")
+}
+
+// Keep secrets out of the plan. Queries in the same tier are continuations;
+// later tiers are only attempted when the earlier search returned nothing.
+type Parameters = Vec<(String, String)>;
+enum Query {
+    Feed(Option<String>),
+    Btn(Value),
+    Filelist(Parameters),
+    Hdbits(Value),
+    Ptp(Parameters),
+    Potato(&'static str, String),
+}
+type Queries = Vec<(u8, Query)>;
+
+fn titles<'a>(title: &'a str, aliases: &'a [String]) -> Result<Vec<&'a str>> {
+    if aliases.len() > 16 {
+        return Err(IndexerError::InvalidRequest);
+    }
+    let mut names = Vec::new();
+    for name in std::iter::once(title).chain(aliases.iter().map(String::as_str)) {
+        if !valid_text(name, QUERY_BYTES) {
+            return Err(IndexerError::InvalidRequest);
+        }
+        let name = name.trim();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+fn validate_numbering(numbering: &TvNumbering) -> Result<()> {
+    let valid = match numbering {
+        TvNumbering::Episode { season, episode } => *season <= 9999 && *episode <= 9999,
+        TvNumbering::Season { season } => *season <= 9999,
+        TvNumbering::Daily { date } => {
+            date.len() == 10
+                && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .is_ok_and(|d| d.to_string() == *date)
+        }
+        TvNumbering::DailySeason { year } => (1800..=9999).contains(year),
+        TvNumbering::Special { episode_title } => valid_text(episode_title, QUERY_BYTES),
+        TvNumbering::Anime {
+            absolute_episode,
+            season,
+            episode,
+        } => {
+            (1..=999999).contains(absolute_episode)
+                && season.is_some() == episode.is_some()
+                && season.is_none_or(|n| (1..=9999).contains(&n))
+                && episode.is_none_or(|n| (1..=9999).contains(&n))
+        }
+        TvNumbering::AnimeSeason {
+            season,
+            season_aliases,
+        } => {
+            (1..=9999).contains(season)
+                && season_aliases.len() <= 16
+                && season_aliases
+                    .iter()
+                    .all(|name| valid_text(name, QUERY_BYTES))
+        }
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(IndexerError::InvalidRequest)
+    }
+}
+
+fn queries(t: &Target<'_>, request: &IndexerSearch) -> Result<Queries> {
+    use TrackerKind::*;
+    if t.domain != request_domain(request)
+        || (!t.kind.searchable() && !matches!(request, IndexerSearch::Rss { .. }))
+    {
+        return Err(IndexerError::Unsupported);
+    }
+    let mut plan = Vec::new();
+    match request {
+        IndexerSearch::Rss { .. } => {
+            let query = match t.kind {
+                Nyaa | Fanzub | Iptorrents | Torrentleech => Query::Feed(None),
+                Broadcasthenet => Query::Btn(json!({"age":"<=86400"})),
+                Filelist => Query::Filelist(filelist_params(t, request, None, None)?),
+                Hdbits => Query::Hdbits(json!({})),
+                Passthepopcorn => Query::Ptp(ptp_params("", None)),
+                Torrentpotato => Query::Potato("search", "-".into()),
+            };
+            plan.push((0, query));
+        }
+        IndexerSearch::Tv {
+            title,
+            aliases,
+            tvdb_id,
+            rage_id,
+            imdb_id,
+            numbering,
+            search_mode,
+            ..
+        } => {
+            validate_numbering(numbering)?;
+            if [tvdb_id, rage_id]
+                .iter()
+                .any(|id| id.is_some_and(|n| n == 0 || n > i32::MAX as u32))
+            {
+                return Err(IndexerError::InvalidRequest);
+            }
+            let names = titles(title, aliases)?;
+            let ids = *search_mode != TvSearchMode::Titles;
+            let text = *search_mode != TvSearchMode::Ids;
+            let fallback = u8::from(*search_mode != TvSearchMode::Both);
+            match t.kind {
+                Nyaa if text => nyaa_queries(
+                    &mut plan,
+                    &names,
+                    numbering,
+                    t.scope.anime_standard_format_search,
+                ),
+                Fanzub if text => {
+                    let term =
+                        fanzub_query(&names, numbering, t.scope.anime_standard_format_search)?;
+                    plan.push((0, Query::Feed(Some(term))));
+                }
+                Broadcasthenet => {
+                    if ids {
+                        if let Some(id) = tvdb_id {
+                            btn_queries(&mut plan, numbering, json!({"tvdb":id}))?;
+                        } else if let Some(id) = rage_id {
+                            btn_queries(&mut plan, numbering, json!({"tvrage":id}))?;
+                        }
+                    }
+                    if text && (plan.is_empty() || *search_mode == TvSearchMode::Both) {
+                        for title in names {
+                            btn_queries(
+                                &mut plan,
+                                numbering,
+                                json!({"series":query_text(title)?}),
+                            )?;
+                        }
+                    }
+                }
+                Filelist => {
+                    let (first, alternate) = match numbering {
+                        TvNumbering::Episode { season, episode } => {
+                            ((*season, Some(*episode)), None)
+                        }
+                        TvNumbering::Season { season }
+                        | TvNumbering::AnimeSeason { season, .. } => ((*season, None), None),
+                        TvNumbering::Anime {
+                            absolute_episode,
+                            season,
+                            episode,
+                        } => (
+                            (0, Some(*absolute_episode)),
+                            season.zip(*episode).map(|(s, e)| (s, Some(e))),
+                        ),
+                        _ => return Err(IndexerError::Unsupported),
+                    };
+                    // Both mode keeps every lookup and numbering in one tier.
+                    // Otherwise each new numbering is an empty-result fallback.
+                    let mut tier = 0;
+                    if ids && let Some(id) = imdb_id {
+                        let id = imdb_text(id)?;
+                        for number in std::iter::once(first).chain(alternate) {
+                            plan.push((
+                                tier,
+                                Query::Filelist(filelist_params(
+                                    t,
+                                    request,
+                                    Some(("imdb", &id)),
+                                    Some(number),
+                                )?),
+                            ));
+                            tier += fallback;
+                        }
+                    }
+                    if text {
+                        for number in std::iter::once(first).chain(alternate) {
+                            for name in &names {
+                                plan.push((
+                                    tier,
+                                    Query::Filelist(filelist_params(
+                                        t,
+                                        request,
+                                        Some(("name", &query_text(name)?)),
+                                        Some(number),
+                                    )?),
+                                ));
+                            }
+                            tier += fallback;
+                        }
+                    }
+                }
+                Hdbits => {
+                    if matches!(numbering, TvNumbering::Special { .. }) {
+                        return Err(IndexerError::Unsupported);
+                    }
+                    if ids
+                        && let Some(id) = tvdb_id
+                        && let Some(filter) = hdbits_tv(*id, numbering)
+                    {
+                        plan.push((0, Query::Hdbits(filter)));
+                    }
+                    if text {
+                        for name in names {
+                            plan.push((
+                                fallback,
+                                Query::Hdbits(json!({"search":tv_text(name, numbering)?})),
+                            ));
+                        }
+                    }
+                }
+                _ => return Err(IndexerError::Unsupported),
+            }
+        }
+        IndexerSearch::Movie {
+            title,
+            aliases,
+            year,
+            imdb_id,
+            ..
+        } => {
+            let names = titles(title, aliases)?;
+            if year.is_some_and(|y| !(1800..=9999).contains(&y)) {
+                return Err(IndexerError::InvalidRequest);
+            }
+            if let Some(id) = imdb_id
+                && t.kind != Nyaa
+            {
+                let id = imdb_text(id)?;
+                let query = match t.kind {
+                    Filelist => {
+                        Query::Filelist(filelist_params(t, request, Some(("imdb", &id)), None)?)
+                    }
+                    Hdbits => Query::Hdbits(json!({"imdb":{"id":imdb_digits(&id)?}})),
+                    Passthepopcorn => Query::Ptp(ptp_params(&id, None)),
+                    Torrentpotato => Query::Potato("imdbid", id),
+                    _ => return Err(IndexerError::Unsupported),
+                };
+                plan.push((0, query));
+            }
+            if let Some(year) = year
+                && (plan.is_empty() || t.kind == Hdbits)
+            {
+                for name in names {
+                    let query = match t.kind {
+                        Nyaa => Query::Feed(Some(format!("{name} {year}"))),
+                        Filelist => Query::Filelist(filelist_params(
+                            t,
+                            request,
+                            Some(("name", &movie_text(name, Some(*year))?)),
+                            None,
+                        )?),
+                        Hdbits => Query::Hdbits(json!({"search":movie_text(name, Some(*year))?})),
+                        Passthepopcorn => Query::Ptp(ptp_params(&query_text(name)?, Some(*year))),
+                        Torrentpotato => Query::Potato("search", format!("{name} {year}")),
+                        _ => return Err(IndexerError::Unsupported),
+                    };
+                    plan.push((1, query));
+                }
+            }
+        }
+    }
+    if plan.is_empty() {
+        return Err(IndexerError::Unsupported);
+    }
+    if plan.len() > super::MAX_QUERIES || super::query_index(request) as usize >= plan.len() {
+        return Err(IndexerError::InvalidRequest);
+    }
+    Ok(plan)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -298,6 +572,11 @@ fn last_sunday(year: i32, month: u32) -> Option<chrono::NaiveDate> {
 /// FileList stamps uploads in Romanian local time (UTC+2, UTC+3 from the last Sunday of March 01:00 UTC
 /// until the last Sunday of October 01:00 UTC). The fold hour at the autumn change reads as summer time.
 fn bucharest_date(value: &str) -> Result<String> {
+    if let Ok(instant) = chrono::DateTime::parse_from_rfc3339(value.trim()) {
+        return Ok(instant
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    }
     let local = chrono::NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M:%S")
         .map_err(|_| IndexerError::InvalidResponse)?;
     let year = local.date().year();
@@ -309,6 +588,9 @@ fn bucharest_date(value: &str) -> Result<String> {
         .zip(at(last_sunday(year, 10)))
         .ok_or(IndexerError::InvalidResponse)?;
     let summer = chrono::Utc.from_utc_datetime(&(local - chrono::Duration::hours(3)));
+    if (start - chrono::Duration::hours(1)..start).contains(&summer) {
+        return Err(IndexerError::InvalidResponse);
+    }
     let utc = if summer >= start && summer < end {
         summer
     } else {
@@ -412,8 +694,7 @@ fn build(row: Row, domain: MediaDomain) -> Result<Release> {
 }
 fn rows_to_releases<T>(
     rows: impl Iterator<Item = T>,
-    domain: MediaDomain,
-    mut parse: impl FnMut(T) -> Result<Row>,
+    mut parse: impl FnMut(T) -> Result<Release>,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -425,7 +706,7 @@ fn rows_to_releases<T>(
         }
         let index = raw as u32;
         raw += 1;
-        match parse(row).and_then(|row| build(row, domain)) {
+        match parse(row) {
             Ok(release) if release.guid.as_ref().is_none_or(|g| ids.insert(g.clone())) => {
                 items.push(release)
             }
@@ -444,6 +725,97 @@ fn rows_to_releases<T>(
 // ---------------------------------------------------------------------------------------------
 // RSS trackers: Nyaa, IPTorrents, Torrentleech (torrent) and Fanzub (NZB)
 // ---------------------------------------------------------------------------------------------
+
+fn nyaa_queries(plan: &mut Queries, names: &[&str], numbering: &TvNumbering, standard: bool) {
+    let mut add = |term| plan.push((0, Query::Feed(Some(term))));
+    for name in names {
+        match numbering {
+            TvNumbering::Anime {
+                absolute_episode,
+                season,
+                episode,
+            } => {
+                add(format!("{name} {absolute_episode}"));
+                if *absolute_episode < 10 {
+                    add(format!("{name} {absolute_episode:02}"));
+                }
+                if standard && let (Some(season), Some(episode)) = (season, episode) {
+                    add(format!("{name} s{season:02}e{episode:02}"));
+                }
+            }
+            TvNumbering::Episode { season, episode } if standard && *season > 0 && *episode > 0 => {
+                add(format!("{name} s{season:02}e{episode:02}"));
+            }
+            TvNumbering::Season { season } if standard && *season > 0 => {
+                add(format!("{name} s{season:02}"))
+            }
+            TvNumbering::AnimeSeason {
+                season,
+                season_aliases,
+            } => {
+                if season_aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
+                {
+                    add(name.to_string());
+                } else if standard {
+                    add(format!("{name} s{season:02}"));
+                }
+            }
+            TvNumbering::Special { episode_title } => add(format!("{name} {episode_title}")),
+            _ => {}
+        }
+    }
+    if let TvNumbering::AnimeSeason { season_aliases, .. } = numbering {
+        for (i, alias) in season_aliases.iter().enumerate() {
+            if !names.iter().any(|name| name.eq_ignore_ascii_case(alias))
+                && !season_aliases[..i]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(alias))
+            {
+                add(alias.clone());
+            }
+        }
+    }
+}
+
+fn fanzub_query(names: &[&str], numbering: &TvNumbering, standard: bool) -> Result<String> {
+    let mut terms = Vec::new();
+    let mut append = |tag: String| -> Result<()> {
+        for name in names {
+            let title = query_text(name)?;
+            terms.push(format!("\"{title} {tag}\""));
+            terms.push(format!("\"{title} - {tag}\""));
+        }
+        Ok(())
+    };
+    match numbering {
+        TvNumbering::Anime {
+            absolute_episode,
+            season,
+            episode,
+        } => {
+            append(format!("{absolute_episode:02}"))?;
+            if standard && let (Some(season), Some(episode)) = (season, episode) {
+                append(format!("S{season:02}E{episode:02}"))?;
+            }
+        }
+        TvNumbering::Episode { season, episode } if standard && *season > 0 && *episode > 0 => {
+            append(format!("S{season:02}E{episode:02}"))?
+        }
+        TvNumbering::Season { season } | TvNumbering::AnimeSeason { season, .. }
+            if standard && *season > 0 =>
+        {
+            append(format!("S{season:02}"))?
+        }
+        _ => return Err(IndexerError::Unsupported),
+    }
+    let combined = terms.join("|");
+    if combined.len() > super::MAX_QUERY_TEXT_BYTES {
+        return Err(IndexerError::InvalidRequest);
+    }
+    Ok(combined)
+}
 
 fn merged(
     defaults: &[(&str, &str)],
@@ -468,26 +840,37 @@ async fn fetch_rss(
     operation: &HttpOperation<'_>,
     t: &Target<'_>,
     access: &IndexerAccess<'_>,
-    request: &IndexerSearch,
+    term: Option<String>,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
     let base = url::Url::parse(t.endpoint).map_err(|_| IndexerError::InvalidRequest)?;
-    let search = |text: String| vec![("q".to_string(), text)];
+    let mut private = private_parameters(access, t.domain);
+    let search = |key: &str, private: &mut Parameters| {
+        if let Some(term) = term {
+            private.retain(|(name, _)| !name.eq_ignore_ascii_case(key));
+            vec![(key.to_string(), term)]
+        } else {
+            vec![]
+        }
+    };
     let (url, params, options) = match t.kind {
         TrackerKind::Nyaa => {
-            let extra = match request {
-                IndexerSearch::Rss { .. } => vec![],
-                IndexerSearch::Tv {
-                    title, numbering, ..
-                } => search(tv_text(title, numbering)?),
-                IndexerSearch::Movie { title, year, .. } => search(movie_text(title, *year)?),
+            // Keep existing c/f deployments on the matching q dialect.
+            let short = private
+                .iter()
+                .any(|(name, _)| matches!(name.as_str(), "c" | "f"));
+            let (category, filter, key) = if short {
+                ("c", "f", "q")
+            } else {
+                ("cats", "filter", "term")
             };
+            let extra = search(key, &mut private);
+            // An explicitly supplied RSS page describes the complete selector
+            // set, including a deliberately unfiltered imported feed.
+            let defaults = [("page", "rss"), (category, "1_0"), (filter, "1")];
+            let explicit = private.iter().any(|(k, v)| k == "page" && v == "rss");
             (
                 t.endpoint.to_string(),
-                merged(
-                    &[("page", "rss"), ("c", "1_0"), ("f", "1")],
-                    private_parameters(access, t.domain),
-                    extra,
-                ),
+                merged(if explicit { &[] } else { &defaults }, private, extra),
                 FeedOptions {
                     description_size: false,
                     default_category: (t.domain == MediaDomain::Tv).then_some(TV_ANIME),
@@ -495,42 +878,25 @@ async fn fetch_rss(
             )
         }
         TrackerKind::Fanzub => {
-            let extra = match request {
-                IndexerSearch::Rss { .. } => vec![],
-                IndexerSearch::Tv {
-                    title, numbering, ..
-                } => search(tv_text(title, numbering)?),
-                IndexerSearch::Movie { .. } => return Err(IndexerError::Unsupported),
-            };
-            let (url, params) = (
-                t.endpoint.to_string(),
-                merged(
-                    &[("cat", "anime"), ("max", "100")],
-                    private_parameters(access, t.domain),
-                    extra,
-                ),
-            );
-            let body = text_body(get(operation, &url, &params, &cookie_header(access)).await?)?;
+            let extra = search("q", &mut private);
+            let params = merged(&[("cat", "anime"), ("max", "100")], private, extra);
+            let body =
+                text_body(get(operation, t.endpoint, &params, &cookie_header(access)).await?)?;
             return cooldown(operation, parse_nzb_feed(&body, &base, t.domain));
         }
-        TrackerKind::Iptorrents => {
-            if !matches!(request, IndexerSearch::Rss { .. }) {
-                return Err(IndexerError::Unsupported);
-            }
-            (
-                t.endpoint.to_string(),
-                private_parameters(access, t.domain),
-                FeedOptions {
-                    description_size: true,
-                    default_category: None,
-                },
-            )
-        }
+        TrackerKind::Iptorrents => (
+            t.endpoint.to_string(),
+            private,
+            FeedOptions {
+                description_size: true,
+                default_category: None,
+            },
+        ),
         TrackerKind::Torrentleech => {
-            if !matches!(request, IndexerSearch::Rss { .. }) {
-                return Err(IndexerError::Unsupported);
-            }
             let key = access.api_key.ok_or(IndexerError::Authentication)?;
+            if matches!(key, "." | "..") {
+                return Err(IndexerError::InvalidRequest);
+            }
             let mut keyed = base.clone();
             keyed
                 .path_segments_mut()
@@ -539,7 +905,7 @@ async fn fetch_rss(
                 .push(key);
             (
                 keyed.to_string(),
-                private_parameters(access, t.domain),
+                private,
                 FeedOptions {
                     description_size: true,
                     default_category: None,
@@ -548,7 +914,32 @@ async fn fetch_rss(
         }
         _ => return Err(IndexerError::Unsupported),
     };
-    let body = text_body(get(operation, &url, &params, &cookie_header(access)).await?)?;
+    let headers = cookie_header(access);
+    let body = if t.kind == TrackerKind::Iptorrents
+        && params
+            .iter()
+            .any(|(name, value)| name == "download" && value.is_empty())
+    {
+        // IPTorrents direct feeds use bare selectors and semicolons. Encode
+        // each value before joining; a passkey cannot inject another selector.
+        let mut query = String::new();
+        for (name, value) in &params {
+            if !query.is_empty() {
+                query.push(';');
+            }
+            query.push_str(name);
+            if !value.is_empty() {
+                query.push('=');
+                query.extend(url::form_urlencoded::byte_serialize(value.as_bytes()));
+            }
+        }
+        let mut direct = base.clone();
+        direct.set_query(Some(&query));
+        operation.get_locator(&direct, &headers).await?
+    } else {
+        get(operation, &url, &params, &headers).await?
+    };
+    let body = text_body(body)?;
     let parsed = cooldown(
         operation,
         feed::parse_feed_with(&body, &base, t.domain, options),
@@ -616,22 +1007,25 @@ fn nzb_item(item: Node<'_, '_>, base: &url::Url, domain: MediaDomain) -> Result<
     }
     let published =
         feed::feed_date(&element_text(item, "pubDate").ok_or(IndexerError::InvalidResponse)?)?;
+    let explicit_nzb = |mime: &str| {
+        mime.eq_ignore_ascii_case("application/x-nzb")
+            || mime.eq_ignore_ascii_case("application/nzb")
+    };
     let mut enclosures = item.children().filter(|n| {
         n.is_element()
             && n.tag_name().name() == "enclosure"
             && n.tag_name().namespace().is_none()
             && n.attribute("url").is_some_and(|u| !u.trim().is_empty())
-            && !n
-                .attribute("type")
-                .is_some_and(|t| t.eq_ignore_ascii_case("application/x-bittorrent"))
     });
     let enclosure = enclosures
         .clone()
-        .find(|n| {
-            n.attribute("type")
-                .is_some_and(|t| t.eq_ignore_ascii_case("application/x-nzb"))
+        .find(|n| n.attribute("type").is_some_and(explicit_nzb))
+        .or_else(|| {
+            enclosures.find(|n| {
+                n.attribute("type")
+                    .is_none_or(|mime| mime.eq_ignore_ascii_case("application/octet-stream"))
+            })
         })
-        .or_else(|| enclosures.next())
         .ok_or(IndexerError::InvalidResponse)?;
     let url = base
         .join(enclosure.attribute("url").unwrap_or("").trim())
@@ -688,58 +1082,48 @@ fn nzb_item(item: Node<'_, '_>, base: &url::Url, domain: MediaDomain) -> Result<
 // BroadcastheNet (JSON-RPC)
 // ---------------------------------------------------------------------------------------------
 
-fn btn_criteria(request: &IndexerSearch) -> Result<Value> {
-    let mut criteria = serde_json::Map::new();
-    match request {
-        IndexerSearch::Rss { .. } => {}
-        IndexerSearch::Tv {
-            title,
-            tvdb_id,
-            rage_id,
-            numbering,
+fn btn_queries(plan: &mut Queries, numbering: &TvNumbering, mut criteria: Value) -> Result<()> {
+    // One series lookup can have two independent result sets. They share a tier
+    // so an episode match does not suppress a season pack, or vice versa.
+    let numbered = |episode: u32| {
+        let wildcard = if (1..100).contains(&episode) { "%" } else { "" };
+        format!("{wildcard}{episode:02}")
+    };
+    let (category, name) = match numbering {
+        TvNumbering::Episode { season, episode } => {
+            ("Episode", format!("S{season:02}%E{}%", numbered(*episode)))
+        }
+        TvNumbering::Season { season } | TvNumbering::AnimeSeason { season, .. } => {
+            criteria["category"] = json!("Season");
+            criteria["name"] = json!(format!("Season {season}%"));
+            plan.push((0, Query::Btn(criteria.clone())));
+            ("Episode", format!("S{season:02}E%"))
+        }
+        TvNumbering::Anime {
+            season: Some(season),
+            episode: Some(episode),
             ..
         } => {
-            match (tvdb_id, rage_id) {
-                (Some(id), _) => {
-                    criteria.insert("tvdb".into(), json!(id));
-                }
-                (None, Some(id)) => {
-                    criteria.insert("tvrage".into(), json!(id));
-                }
-                (None, None) => {
-                    criteria.insert("series".into(), json!(query_text(title)?));
-                }
-            }
-            match numbering {
-                TvNumbering::Episode { season, episode } => {
-                    criteria.insert("name".into(), json!(format!("S{season:02}E{episode:02}")));
-                    criteria.insert("category".into(), json!("Episode"));
-                }
-                TvNumbering::Season { season } | TvNumbering::AnimeSeason { season, .. } => {
-                    criteria.insert("name".into(), json!(format!("Season {season}")));
-                    criteria.insert("category".into(), json!("Season"));
-                }
-                TvNumbering::Daily { date } => {
-                    criteria.insert("name".into(), json!(date.replace('-', ".")));
-                    criteria.insert("category".into(), json!("Episode"));
-                }
-                TvNumbering::Anime {
-                    season: Some(season),
-                    episode: Some(episode),
-                    ..
-                } => {
-                    criteria.insert("name".into(), json!(format!("S{season:02}E{episode:02}")));
-                    criteria.insert("category".into(), json!("Episode"));
-                }
-                // BroadcastheNet has no absolute numbering: the series alone is searched.
-                TvNumbering::Anime { .. }
-                | TvNumbering::DailySeason { .. }
-                | TvNumbering::Special { .. } => {}
-            }
+            criteria["category"] = json!("Episode");
+            criteria["name"] = json!(format!("S{season:02}E{}", numbered(*episode)));
+            plan.push((0, Query::Btn(criteria.clone())));
+            ("Season", format!("Season {season}%"))
         }
-        IndexerSearch::Movie { .. } => return Err(IndexerError::Unsupported),
-    }
-    Ok(Value::Object(criteria))
+        TvNumbering::Daily { date } => ("Episode", date.replace('-', ".")),
+        TvNumbering::DailySeason { year } => ("Episode", format!("{year}%")),
+        TvNumbering::Special { episode_title } => {
+            ("Episode", format!("%{}%", query_text(episode_title)?))
+        }
+        // BTN has no absolute-number selector; retain the series-only search.
+        TvNumbering::Anime { .. } => {
+            plan.push((0, Query::Btn(criteria)));
+            return Ok(());
+        }
+    };
+    criteria["category"] = json!(category);
+    criteria["name"] = Value::String(name);
+    plan.push((0, Query::Btn(criteria)));
+    Ok(())
 }
 fn btn_resolution_category(resolution: &str) -> u32 {
     match resolution {
@@ -773,26 +1157,31 @@ fn parse_btn(
     if rows.len() > FETCH_CEILING as usize {
         return Err(IndexerError::InvalidResponse);
     }
-    let (items, warnings) = rows_to_releases(rows.into_iter(), domain, |row| {
+    let (items, warnings) = rows_to_releases(rows.into_iter(), |row| {
         let origin = string(row, "Origin").unwrap_or_default();
-        Ok(Row {
-            kind: TrackerKind::Broadcasthenet,
-            id: string(row, "TorrentID").ok_or(IndexerError::InvalidResponse)?,
-            title: string(row, "ReleaseName").ok_or(IndexerError::InvalidResponse)?,
-            size: number(row, "Size")?,
-            published_at: unix_date(number(row, "Time")?.ok_or(IndexerError::InvalidResponse)?)?,
-            seeders: count(row, "Seeders")?,
-            leechers: count(row, "Leechers")?,
-            download_url: string(row, "DownloadURL").ok_or(IndexerError::InvalidResponse)?,
-            info_url: None,
-            info_hash: string(row, "InfoHash"),
-            imdb: number(row, "ImdbID")?.filter(|n| *n > 0).map(imdb_id),
-            tvdb: count(row, "TvdbID")?.filter(|n| *n > 0),
-            free: None,
-            internal: Some(origin == "Internal"),
-            scene: Some(origin == "Scene"),
-            category: btn_resolution_category(&string(row, "Resolution").unwrap_or_default()),
-        })
+        build(
+            Row {
+                kind: TrackerKind::Broadcasthenet,
+                id: string(row, "TorrentID").ok_or(IndexerError::InvalidResponse)?,
+                title: string(row, "ReleaseName").ok_or(IndexerError::InvalidResponse)?,
+                size: number(row, "Size")?,
+                published_at: unix_date(
+                    number(row, "Time")?.ok_or(IndexerError::InvalidResponse)?,
+                )?,
+                seeders: count(row, "Seeders")?,
+                leechers: count(row, "Leechers")?,
+                download_url: string(row, "DownloadURL").ok_or(IndexerError::InvalidResponse)?,
+                info_url: None,
+                info_hash: string(row, "InfoHash"),
+                imdb: number(row, "ImdbID")?.filter(|n| *n > 0).map(imdb_id),
+                tvdb: count(row, "TvdbID")?.filter(|n| *n > 0),
+                free: None,
+                internal: Some(origin == "Internal"),
+                scene: Some(origin == "Scene"),
+                category: btn_resolution_category(&string(row, "Resolution").unwrap_or_default()),
+            },
+            domain,
+        )
     })?;
     Ok((items, warnings, count(result, "results")?))
 }
@@ -800,7 +1189,7 @@ async fn fetch_btn(
     operation: &HttpOperation<'_>,
     t: &Target<'_>,
     access: &IndexerAccess<'_>,
-    request: &IndexerSearch,
+    criteria: Value,
     window: u32,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>, Option<u32>)> {
     let key = access.api_key.ok_or(IndexerError::Authentication)?;
@@ -808,12 +1197,18 @@ async fn fetch_btn(
         "jsonrpc": "2.0",
         "id": "hrrdarr",
         "method": "getTorrents",
-        "params": [key, btn_criteria(request)?, FETCH_CEILING, window],
+        "params": [key, criteria, FETCH_CEILING, window],
     });
     let payload = serde_json::to_vec(&body).map_err(|_| IndexerError::InvalidRequest)?;
     let bytes = body_of(
         operation
-            .paced_json(t.endpoint, payload, super::BTN_WINDOW_INTERVAL)
+            .paced_request(
+                t.endpoint,
+                &[],
+                &[],
+                HttpRequestBody::Json(payload),
+                super::BTN_WINDOW_INTERVAL,
+            )
             .await?,
     )?;
     cooldown(operation, parse_btn(&bytes, t.domain))
@@ -823,59 +1218,70 @@ async fn fetch_btn(
 // FileList (JSON, HTTP basic authentication with the passkey)
 // ---------------------------------------------------------------------------------------------
 
-fn filelist_params(t: &Target<'_>, request: &IndexerSearch) -> Result<Vec<(String, String)>> {
-    let categories = |ids: &[u32]| ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    let mut params = Vec::new();
-    match request {
-        IndexerSearch::Rss { .. } => params.push(("action".into(), "latest-torrents".into())),
+fn filelist_params(
+    t: &Target<'_>,
+    request: &IndexerSearch,
+    lookup: Option<(&str, &str)>,
+    numbers: Option<(u32, Option<u32>)>,
+) -> Result<Parameters> {
+    let anime = t.scope.anime_categories.as_slice();
+    let regular: &[u32] = match (t.domain, t.scope.categories.as_slice(), anime) {
+        (MediaDomain::Tv, [], []) => &[21, 23, 27],
+        (MediaDomain::Movies, [], _) => &[1, 4, 6, 19],
+        (_, configured, _) => configured,
+    };
+    let (primary, extra): (&[u32], &[u32]) = match request {
+        IndexerSearch::Rss { .. } => (regular, anime),
         IndexerSearch::Tv {
-            title, numbering, ..
-        } => {
-            params.push(("action".into(), "search-torrents".into()));
-            params.push(("type".into(), "name".into()));
-            params.push(("query".into(), query_text(title)?));
-            match numbering {
-                TvNumbering::Episode { season, episode } => {
-                    params.push(("season".into(), season.to_string()));
-                    params.push(("episode".into(), episode.to_string()));
-                }
-                TvNumbering::Season { season } | TvNumbering::AnimeSeason { season, .. } => {
-                    params.push(("season".into(), season.to_string()));
-                }
-                _ => {}
-            }
-        }
-        IndexerSearch::Movie {
-            title,
-            year,
-            imdb_id,
+            numbering: TvNumbering::Anime { .. } | TvNumbering::AnimeSeason { .. },
             ..
-        } => {
-            params.push(("action".into(), "search-torrents".into()));
-            match imdb_id {
-                Some(id) => {
-                    params.push(("type".into(), "imdb".into()));
-                    params.push(("query".into(), imdb_text(id)?));
-                }
-                None => {
-                    params.push(("type".into(), "name".into()));
-                    params.push(("query".into(), movie_text(title, *year)?));
-                }
-            }
-        }
+        } => (anime, &[]),
+        _ => (regular, &[]),
+    };
+    if primary.is_empty() && extra.is_empty() {
+        return Err(IndexerError::Unsupported);
     }
-    if !t.scope.categories.is_empty() {
-        params.push(("category".into(), categories(&t.scope.categories)));
+    let ids = primary
+        .iter()
+        .chain(extra.iter().filter(|id| !primary.contains(id)))
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let action = if lookup.is_some() {
+        "search-torrents"
+    } else {
+        "latest-torrents"
+    };
+    let mut params = vec![("action".into(), action.into()), ("category".into(), ids)];
+    if let Some((kind, value)) = lookup {
+        params.push(("type".into(), kind.into()));
+        params.push(("query".into(), value.into()));
+    }
+    if let Some((season, episode)) = numbers {
+        params.push(("season".into(), season.to_string()));
+        if let Some(episode) = episode {
+            params.push(("episode".into(), episode.to_string()));
+        }
     }
     Ok(params)
 }
+
+fn passkey_locator(origin: &str, id: &str, passkey: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("id", id)
+        .append_pair("passkey", passkey)
+        .finish();
+    format!("{origin}/download.php?{query}")
+}
+
 fn imdb_text(value: &str) -> Result<String> {
-    Ok(imdb_id(imdb_digits(value)?))
+    Ok(format!("tt{}", super::imdb(value)?))
 }
 fn parse_filelist(
     body: &[u8],
     domain: MediaDomain,
     origin: &str,
+    passkey: &str,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
     let value = json_body(body)?;
     let rows = match &value {
@@ -885,56 +1291,57 @@ fn parse_filelist(
         }
         _ => return Err(IndexerError::InvalidResponse),
     };
-    rows_to_releases(rows.iter(), domain, |row| {
+    rows_to_releases(rows.iter(), |row| {
         let id = string(row, "id").ok_or(IndexerError::InvalidResponse)?;
-        Ok(Row {
-            kind: TrackerKind::Filelist,
-            info_url: Some(format!("{origin}/details.php?id={id}")),
-            id,
-            title: string(row, "name").ok_or(IndexerError::InvalidResponse)?,
-            size: number(row, "size")?,
-            published_at: bucharest_date(
-                &string(row, "upload_date").ok_or(IndexerError::InvalidResponse)?,
-            )?,
-            seeders: count(row, "seeders")?,
-            leechers: count(row, "leechers")?,
-            download_url: string(row, "download_link").ok_or(IndexerError::InvalidResponse)?,
-            info_hash: None,
-            imdb: string(row, "imdb")
-                .and_then(|v| imdb_digits(&v).ok())
-                .map(imdb_id),
-            tvdb: None,
-            free: flag(row, "freeleech"),
-            internal: flag(row, "internal"),
-            scene: None,
-            category: match domain {
-                MediaDomain::Tv => TV_ROOT,
-                MediaDomain::Movies => MOVIE_ROOT,
+        build(
+            Row {
+                kind: TrackerKind::Filelist,
+                info_url: Some(format!("{origin}/details.php?id={id}")),
+                download_url: string(row, "download_link")
+                    .unwrap_or_else(|| passkey_locator(origin, &id, passkey)),
+                id,
+                title: string(row, "name").ok_or(IndexerError::InvalidResponse)?,
+                size: number(row, "size")?,
+                published_at: bucharest_date(
+                    &string(row, "upload_date").ok_or(IndexerError::InvalidResponse)?,
+                )?,
+                seeders: count(row, "seeders")?,
+                leechers: count(row, "leechers")?,
+                info_hash: None,
+                imdb: string(row, "imdb")
+                    .and_then(|v| imdb_digits(&v).ok())
+                    .map(imdb_id),
+                tvdb: None,
+                free: flag(row, "freeleech"),
+                internal: flag(row, "internal"),
+                scene: None,
+                category: match domain {
+                    MediaDomain::Tv => TV_ROOT,
+                    MediaDomain::Movies => MOVIE_ROOT,
+                },
             },
-        })
+            domain,
+        )
     })
 }
 async fn fetch_filelist(
     operation: &HttpOperation<'_>,
     t: &Target<'_>,
     access: &IndexerAccess<'_>,
-    request: &IndexerSearch,
+    params: Parameters,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
     let (user, passkey) = credentials(access)?;
-    let basic = format!(
-        "Basic {}",
-        crate::providers::transmission::base64(format!("{user}:{passkey}").as_bytes())
-    );
+    let basic = crate::providers::http::basic_auth(user, passkey);
     let bytes = get(
         operation,
         t.endpoint,
-        &filelist_params(t, request)?,
-        &[("authorization".to_string(), basic)],
+        &params,
+        &[("authorization".into(), basic)],
     )
     .await?;
     cooldown(
         operation,
-        parse_filelist(&bytes, t.domain, &origin(t.endpoint)?),
+        parse_filelist(&bytes, t.domain, &origin(t.endpoint)?, passkey),
     )
 }
 
@@ -942,63 +1349,41 @@ async fn fetch_filelist(
 // HDBits (JSON POST with the account in the body)
 // ---------------------------------------------------------------------------------------------
 
-fn hdbits_body(
-    t: &Target<'_>,
-    access: &IndexerAccess<'_>,
-    request: &IndexerSearch,
-    fetch_size: u32,
-) -> Result<Value> {
-    let (user, passkey) = credentials(access)?;
-    let mut body = serde_json::Map::new();
-    body.insert("username".into(), json!(user));
-    body.insert("passkey".into(), json!(passkey));
-    body.insert("limit".into(), json!(fetch_size));
-    if !t.scope.categories.is_empty() {
-        body.insert("category".into(), json!(t.scope.categories));
-    }
-    match request {
-        IndexerSearch::Rss { .. } => {}
-        IndexerSearch::Tv {
-            title,
-            tvdb_id,
-            numbering,
+fn hdbits_tv(id: u32, numbering: &TvNumbering) -> Option<Value> {
+    Some(match numbering {
+        TvNumbering::Episode { season, episode }
+        | TvNumbering::Anime {
+            season: Some(season),
+            episode: Some(episode),
             ..
-        } => match tvdb_id {
-            Some(id) => {
-                let mut tvdb = serde_json::Map::new();
-                tvdb.insert("id".into(), json!(id));
-                match numbering {
-                    TvNumbering::Episode { season, episode } => {
-                        tvdb.insert("season".into(), json!(season));
-                        tvdb.insert("episode".into(), json!(episode));
-                    }
-                    TvNumbering::Season { season } | TvNumbering::AnimeSeason { season, .. } => {
-                        tvdb.insert("season".into(), json!(season));
-                    }
-                    _ => {}
-                }
-                body.insert("tvdb".into(), Value::Object(tvdb));
-            }
-            None => {
-                body.insert("search".into(), json!(tv_text(title, numbering)?));
-            }
-        },
-        IndexerSearch::Movie {
-            title,
-            year,
-            imdb_id,
-            ..
-        } => match imdb_id {
-            Some(id) => {
-                body.insert("imdb".into(), json!({"id": imdb_digits(id)?}));
-            }
-            None => {
-                body.insert("search".into(), json!(movie_text(title, *year)?));
-            }
-        },
-    }
-    Ok(Value::Object(body))
+        } => {
+            json!({"tvdb":{"id":id,"season":season,"episode":episode}})
+        }
+        TvNumbering::Season { season } | TvNumbering::AnimeSeason { season, .. } => {
+            json!({"tvdb":{"id":id,"season":season}})
+        }
+        TvNumbering::Daily { date } => json!({"tvdb":{"id":id},"search":date}),
+        TvNumbering::DailySeason { year } => json!({"tvdb":{"id":id},"search":format!("{year}-")}),
+        TvNumbering::Anime { .. } | TvNumbering::Special { .. } => return None,
+    })
 }
+
+fn hdbits_body(t: &Target<'_>, access: &IndexerAccess<'_>, mut body: Value) -> Result<Value> {
+    let (user, passkey) = credentials(access)?;
+    let categories: &[u32] = match (t.domain, t.scope.categories.as_slice()) {
+        (MediaDomain::Tv, []) => &[2, 3],
+        (MediaDomain::Movies, []) => &[1],
+        (_, configured) => configured,
+    };
+    body["username"] = json!(user);
+    body["passkey"] = json!(passkey);
+    body["limit"] = json!(FETCH_CEILING);
+    body["category"] = json!(categories);
+    body["codec"] = json!(t.scope.codecs);
+    body["medium"] = json!(t.scope.mediums);
+    Ok(body)
+}
+
 fn parse_hdbits(
     body: &[u8],
     domain: MediaDomain,
@@ -1016,61 +1401,58 @@ fn parse_hdbits(
         .get("data")
         .and_then(Value::as_array)
         .ok_or(IndexerError::InvalidResponse)?;
-    rows_to_releases(rows.iter(), domain, |row| {
+    if rows.len() > FETCH_CEILING as usize {
+        return Err(IndexerError::InvalidResponse);
+    }
+    rows_to_releases(rows.iter(), |row| {
         let id = string(row, "id").ok_or(IndexerError::InvalidResponse)?;
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("id", &id)
-            .append_pair("passkey", passkey)
-            .finish();
-        Ok(Row {
-            kind: TrackerKind::Hdbits,
-            download_url: format!("{origin}/download.php?{query}"),
-            info_url: Some(format!("{origin}/details.php?id={id}")),
-            id,
-            title: string(row, "name").ok_or(IndexerError::InvalidResponse)?,
-            size: number(row, "size")?,
-            published_at: match number(row, "utadded")? {
-                Some(seconds) => unix_date(seconds)?,
-                None => utc_text_date(&string(row, "added").ok_or(IndexerError::InvalidResponse)?)?,
+        build(
+            Row {
+                kind: TrackerKind::Hdbits,
+                download_url: passkey_locator(origin, &id, passkey),
+                info_url: Some(format!("{origin}/details.php?id={id}")),
+                id,
+                title: string(row, "name").ok_or(IndexerError::InvalidResponse)?,
+                size: number(row, "size")?,
+                published_at: match number(row, "utadded")? {
+                    Some(seconds) => unix_date(seconds)?,
+                    None => {
+                        utc_text_date(&string(row, "added").ok_or(IndexerError::InvalidResponse)?)?
+                    }
+                },
+                seeders: count(row, "seeders")?,
+                leechers: count(row, "leechers")?,
+                info_hash: string(row, "hash"),
+                imdb: row
+                    .get("imdb")
+                    .and_then(|v| number(v, "id").ok().flatten())
+                    .filter(|n| *n > 0)
+                    .map(imdb_id),
+                tvdb: row
+                    .get("tvdb")
+                    .and_then(|v| count(v, "id").ok().flatten())
+                    .filter(|n| *n > 0),
+                free: flag(row, "freeleech"),
+                // HDBits origin codes: 1 internal, 2 scene.
+                internal: number(row, "type_origin")?.map(|n| n == 1),
+                scene: number(row, "type_origin")?.map(|n| n == 2),
+                category: match domain {
+                    MediaDomain::Tv => TV_ROOT,
+                    MediaDomain::Movies => MOVIE_ROOT,
+                },
             },
-            seeders: count(row, "seeders")?,
-            leechers: count(row, "leechers")?,
-            info_hash: string(row, "hash"),
-            imdb: row
-                .get("imdb")
-                .and_then(|v| number(v, "id").ok().flatten())
-                .filter(|n| *n > 0)
-                .map(imdb_id),
-            tvdb: row
-                .get("tvdb")
-                .and_then(|v| count(v, "id").ok().flatten())
-                .filter(|n| *n > 0),
-            free: flag(row, "freeleech"),
-            // HDBits origin codes: 1 internal, 2 scene.
-            internal: number(row, "type_origin")?.map(|n| n == 1),
-            scene: number(row, "type_origin")?.map(|n| n == 2),
-            category: match domain {
-                MediaDomain::Tv => TV_ROOT,
-                MediaDomain::Movies => MOVIE_ROOT,
-            },
-        })
+            domain,
+        )
     })
 }
 async fn fetch_hdbits(
     operation: &HttpOperation<'_>,
     t: &Target<'_>,
     access: &IndexerAccess<'_>,
-    request: &IndexerSearch,
-    fetch_size: u32,
+    filter: Value,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
     let (_, passkey) = credentials(access)?;
-    let bytes = post_json(
-        operation,
-        t.endpoint,
-        &[],
-        &hdbits_body(t, access, request, fetch_size)?,
-    )
-    .await?;
+    let bytes = post_json(operation, t.endpoint, &[], &hdbits_body(t, access, filter)?).await?;
     cooldown(
         operation,
         parse_hdbits(&bytes, t.domain, &origin(t.endpoint)?, passkey),
@@ -1081,31 +1463,19 @@ async fn fetch_hdbits(
 // PassThePopcorn (JSON, ApiUser / ApiKey headers; movies only)
 // ---------------------------------------------------------------------------------------------
 
-fn ptp_params(request: &IndexerSearch) -> Result<Vec<(String, String)>> {
+fn ptp_params(term: &str, year: Option<u16>) -> Parameters {
     let mut params = vec![
-        ("action".to_string(), "advanced".to_string()),
-        ("json".to_string(), "noredirect".to_string()),
-        ("grouping".to_string(), "0".to_string()),
-        ("order_by".to_string(), "time".to_string()),
-        ("order_way".to_string(), "desc".to_string()),
+        ("action".into(), "advanced".into()),
+        ("json".into(), "noredirect".into()),
+        ("grouping".into(), "0".into()),
+        ("order_by".into(), "time".into()),
+        ("order_way".into(), "desc".into()),
+        ("searchstr".into(), term.into()),
     ];
-    match request {
-        IndexerSearch::Rss { .. } => {}
-        IndexerSearch::Movie {
-            title,
-            year,
-            imdb_id,
-            ..
-        } => params.push((
-            "searchstr".to_string(),
-            match imdb_id {
-                Some(id) => imdb_text(id)?,
-                None => movie_text(title, *year)?,
-            },
-        )),
-        IndexerSearch::Tv { .. } => return Err(IndexerError::Unsupported),
+    if let Some(year) = year {
+        params.push(("year".into(), year.to_string()));
     }
-    Ok(params)
+    params
 }
 fn parse_ptp(
     body: &[u8],
@@ -1118,19 +1488,26 @@ fn parse_ptp(
     }
     let auth_key = string(&value, "AuthKey");
     let pass_key = string(&value, "PassKey");
+    if auth_key.is_some() != pass_key.is_some() {
+        return Err(IndexerError::InvalidResponse);
+    }
     let groups = value
         .get("Movies")
         .and_then(Value::as_array)
         .ok_or(IndexerError::InvalidResponse)?;
-    // Flatten the group -> torrents hierarchy, carrying the group beside each torrent.
-    let mut flat: Vec<(&Value, &Value)> = Vec::new();
+    // The 50-row limit is per ungrouped page, not per movie.
+    let mut flat = Vec::new();
     for group in groups {
-        match group.get("Torrents") {
-            Some(Value::Array(torrents)) => flat.extend(torrents.iter().map(|t| (group, t))),
-            _ => return Err(IndexerError::InvalidResponse),
+        let torrents = group
+            .get("Torrents")
+            .and_then(Value::as_array)
+            .ok_or(IndexerError::InvalidResponse)?;
+        if flat.len() + torrents.len() > PTP_CEILING as usize {
+            return Err(IndexerError::InvalidResponse);
         }
+        flat.extend(torrents.iter().map(|t| (group, t)));
     }
-    let (mut items, warnings) = rows_to_releases(flat.into_iter(), domain, |(group, row)| {
+    let (mut items, warnings) = rows_to_releases(flat.into_iter(), |(group, row)| {
         let id = string(row, "Id").ok_or(IndexerError::InvalidResponse)?;
         let title = string(row, "ReleaseName")
             .or_else(|| {
@@ -1148,47 +1525,68 @@ fn parse_ptp(
                 )
             })
             .ok_or(IndexerError::InvalidResponse)?;
-        let query = url::form_urlencoded::Serializer::new(String::new())
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
             .append_pair("action", "download")
-            .append_pair("id", &id)
-            .append_pair(
-                "authkey",
-                auth_key.as_deref().ok_or(IndexerError::InvalidResponse)?,
-            )
-            .append_pair(
-                "torrent_pass",
-                pass_key.as_deref().ok_or(IndexerError::InvalidResponse)?,
-            )
-            .finish();
-        let download_url = format!("{origin}/torrents.php?{query}");
-        Ok(Row {
-            kind: TrackerKind::Passthepopcorn,
-            info_url: Some(format!(
-                "{origin}/torrents.php?id={}&torrentid={id}",
-                string(group, "GroupId").unwrap_or_default()
-            )),
-            id,
-            title,
-            size: number(row, "Size")?,
-            published_at: utc_text_date(
-                &string(row, "UploadTime").ok_or(IndexerError::InvalidResponse)?,
-            )?,
-            seeders: count(row, "Seeders")?,
-            leechers: count(row, "Leechers")?,
-            download_url,
-            info_hash: string(row, "InfoHash"),
-            imdb: string(group, "ImdbId")
-                .and_then(|v| imdb_digits(&v).ok())
-                .map(imdb_id),
-            tvdb: None,
-            free: match string(row, "FreeleechType").as_deref() {
-                Some("Freeleech") => Some(true),
-                _ => None,
+            .append_pair("id", &id);
+        if let (Some(auth), Some(pass)) = (&auth_key, &pass_key) {
+            query
+                .append_pair("authkey", auth)
+                .append_pair("torrent_pass", pass);
+        }
+        let download_url = format!("{origin}/torrents.php?{}", query.finish());
+        let mut release = build(
+            Row {
+                kind: TrackerKind::Passthepopcorn,
+                info_url: Some(format!(
+                    "{origin}/torrents.php?id={}&torrentid={id}",
+                    string(group, "GroupId").unwrap_or_default()
+                )),
+                id,
+                title,
+                size: number(row, "Size")?,
+                published_at: utc_text_date(
+                    &string(row, "UploadTime").ok_or(IndexerError::InvalidResponse)?,
+                )?,
+                seeders: count(row, "Seeders")?,
+                leechers: count(row, "Leechers")?,
+                download_url,
+                info_hash: string(row, "InfoHash"),
+                imdb: string(group, "ImdbId")
+                    .and_then(|v| imdb_digits(&v).ok())
+                    .map(imdb_id),
+                tvdb: None,
+                free: None,
+                internal: None,
+                scene: flag(row, "Scene"),
+                category: MOVIE_ROOT,
             },
-            internal: None,
-            scene: flag(row, "Scene"),
-            category: MOVIE_ROOT,
-        })
+            domain,
+        )?;
+        if let Some(torrent) = release.facts.torrent.as_mut() {
+            torrent.download_volume_factor = match row.get("FreeleechType").and_then(Value::as_str)
+            {
+                Some(s)
+                    if s.eq_ignore_ascii_case("Freeleech")
+                        || s.eq_ignore_ascii_case("Neutral Leech") =>
+                {
+                    Some(0.0)
+                }
+                Some(s) if s.eq_ignore_ascii_case("Half Leech") => Some(0.5),
+                _ => None,
+            };
+        }
+        for key in ["GoldenPopcorn", "Checked"] {
+            let value = if flag(row, key) == Some(true) {
+                "1"
+            } else {
+                "0"
+            };
+            release
+                .attributes
+                .insert(key.to_ascii_lowercase(), vec![value.into()]);
+        }
+        Ok(release)
     })?;
     // Download credentials returned by PTP are separate from the configured API credentials.
     redact_secrets(
@@ -1206,13 +1604,13 @@ async fn fetch_ptp(
     operation: &HttpOperation<'_>,
     t: &Target<'_>,
     access: &IndexerAccess<'_>,
-    request: &IndexerSearch,
+    params: Parameters,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
     let (user, key) = credentials(access)?;
     let bytes = get(
         operation,
         t.endpoint,
-        &ptp_params(request)?,
+        &params,
         &[
             ("apiuser".to_string(), user.to_string()),
             ("apikey".to_string(), key.to_string()),
@@ -1238,68 +1636,67 @@ fn parse_potato(
         .get("results")
         .and_then(Value::as_array)
         .ok_or(IndexerError::InvalidResponse)?;
-    rows_to_releases(rows.iter(), domain, |row| {
-        // The TorrentPotato size field is in megabytes.
+    rows_to_releases(rows.iter(), |row| {
+        // The TorrentPotato size field is in decimal megabytes.
         let size = number(row, "size")?
             .map(|mb| {
-                mb.checked_mul(1024 * 1024)
+                mb.checked_mul(1_000_000)
                     .ok_or(IndexerError::InvalidResponse)
             })
             .transpose()?;
-        Ok(Row {
-            kind: TrackerKind::Torrentpotato,
-            id: string(row, "torrent_id")
-                .or_else(|| string(row, "release_name"))
-                .ok_or(IndexerError::InvalidResponse)?,
-            title: string(row, "release_name").ok_or(IndexerError::InvalidResponse)?,
-            size,
-            published_at: feed::feed_date(
-                &string(row, "publish_date").ok_or(IndexerError::InvalidResponse)?,
-            )?,
-            seeders: count(row, "seeders")?,
-            leechers: count(row, "leechers")?,
-            download_url: string(row, "download_url").ok_or(IndexerError::InvalidResponse)?,
-            info_url: string(row, "details_url"),
-            info_hash: None,
-            imdb: string(row, "imdb_id")
-                .and_then(|v| imdb_digits(&v).ok())
-                .map(imdb_id),
-            tvdb: None,
-            free: flag(row, "freeleech"),
-            internal: None,
-            scene: None,
-            category: MOVIE_ROOT,
-        })
+        build(
+            Row {
+                kind: TrackerKind::Torrentpotato,
+                id: string(row, "torrent_id")
+                    .or_else(|| string(row, "release_name"))
+                    .ok_or(IndexerError::InvalidResponse)?,
+                title: string(row, "release_name").ok_or(IndexerError::InvalidResponse)?,
+                size,
+                published_at: feed::feed_date(
+                    &string(row, "publish_date").ok_or(IndexerError::InvalidResponse)?,
+                )?,
+                seeders: count(row, "seeders")?,
+                leechers: count(row, "leechers")?,
+                download_url: string(row, "download_url").ok_or(IndexerError::InvalidResponse)?,
+                info_url: string(row, "details_url"),
+                info_hash: None,
+                imdb: string(row, "imdb_id")
+                    .and_then(|v| imdb_digits(&v).ok())
+                    .map(imdb_id),
+                tvdb: None,
+                free: flag(row, "freeleech"),
+                internal: None,
+                scene: None,
+                category: MOVIE_ROOT,
+            },
+            domain,
+        )
     })
 }
 async fn fetch_potato(
     operation: &HttpOperation<'_>,
     t: &Target<'_>,
     access: &IndexerAccess<'_>,
-    request: &IndexerSearch,
+    key: &str,
+    term: String,
 ) -> Result<(Vec<Release>, Vec<IndexerItemWarning>)> {
     let (user, passkey) = credentials(access)?;
-    let mut params = vec![
+    let params = [
         ("user".to_string(), user.to_string()),
         ("passkey".to_string(), passkey.to_string()),
+        (key.to_string(), term),
     ];
-    match request {
-        IndexerSearch::Rss { .. } => {}
-        IndexerSearch::Movie {
-            title,
-            year,
-            imdb_id,
-            ..
-        } => params.push((
-            "search".to_string(),
-            match imdb_id {
-                Some(id) => imdb_text(id)?,
-                None => movie_text(title, *year)?,
-            },
-        )),
-        IndexerSearch::Tv { .. } => return Err(IndexerError::Unsupported),
-    }
-    let bytes = get(operation, t.endpoint, &params, &[]).await?;
+    let bytes = body_of(
+        operation
+            .paced_request(
+                t.endpoint,
+                &params,
+                &[],
+                HttpRequestBody::Empty,
+                std::time::Duration::from_secs(2),
+            )
+            .await?,
+    )?;
     cooldown(operation, parse_potato(&bytes, t.domain))
 }
 
@@ -1307,67 +1704,83 @@ async fn fetch_potato(
 // Entry points
 // ---------------------------------------------------------------------------------------------
 
-pub(super) async fn fetch(
+async fn fetch(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
     access: &IndexerAccess<'_>,
     request: &IndexerSearch,
 ) -> Result<Fetched> {
-    if !access.validate_tracker() {
-        return Err(IndexerError::InvalidRequest);
-    }
     let t = target(settings, request_domain(request))?;
     let (offset, query_index, limit) = request_paging(request);
-    if limit == 0 || limit > MAX_ITEMS || query_index != 0 {
+    if !access.validate_tracker(t.kind)
+        || limit == 0
+        || limit > MAX_ITEMS
+        || (t.kind == TrackerKind::Broadcasthenet && offset >= BTN_MAX_OFFSET)
+    {
         return Err(IndexerError::InvalidRequest);
     }
-    // A fixed document keeps local page boundaries stable after filtering and map ordering.
-    let fetch_size = FETCH_CEILING;
-    if matches!(
-        request,
-        IndexerSearch::Tv { .. } | IndexerSearch::Movie { .. }
-    ) && !t.kind.searchable()
-    {
-        return Err(IndexerError::Unsupported);
-    }
-    let mut window = 0;
-    let mut next_window = None;
-    let (mut items, warnings) = match t.kind {
-        TrackerKind::Nyaa
-        | TrackerKind::Fanzub
-        | TrackerKind::Iptorrents
-        | TrackerKind::Torrentleech => fetch_rss(operation, &t, access, request).await?,
-        TrackerKind::Broadcasthenet => {
-            // Keep raw page boundaries even when invalid items and low seeders disappear.
-            window = offset - offset % FETCH_CEILING;
-            let (items, warnings, results) =
-                fetch_btn(operation, &t, access, request, window).await?;
-            let end = window
-                .checked_add(FETCH_CEILING)
-                .ok_or(IndexerError::InvalidRequest)?;
-            if items.len() + warnings.len() == FETCH_CEILING as usize
-                && results.is_none_or(|n| n > end)
-            {
-                next_window = Some(end);
+    let plan = queries(&t, request)?;
+    let query_count = plan.len() as u32;
+    // A cursor inside a tier follows a previous matching alias. Exhausting its
+    // siblings must not start a second numbering scheme for the same release.
+    let resumed_tier =
+        query_index > 0 && plan[query_index as usize - 1].0 == plan[query_index as usize].0;
+    let mut remaining = plan
+        .into_iter()
+        .enumerate()
+        .skip(query_index as usize)
+        .peekable();
+    while let Some((selected, (tier, query))) = remaining.next() {
+        let mut window = 0;
+        let mut next_window = None;
+        let (mut items, warnings) = match query {
+            Query::Feed(term) => fetch_rss(operation, &t, access, term).await?,
+            Query::Btn(criteria) => {
+                // Keep raw page boundaries even when invalid items and low seeders disappear.
+                window = offset - offset % FETCH_CEILING;
+                let end = window + FETCH_CEILING;
+                let (items, warnings, results) =
+                    fetch_btn(operation, &t, access, criteria, window).await?;
+                if end < BTN_MAX_OFFSET
+                    && items.len() + warnings.len() == FETCH_CEILING as usize
+                    && results.is_none_or(|n| n > end)
+                {
+                    next_window = Some(end);
+                }
+                (items, warnings)
             }
-            (items, warnings)
+            Query::Filelist(params) => fetch_filelist(operation, &t, access, params).await?,
+            Query::Hdbits(filter) => fetch_hdbits(operation, &t, access, filter).await?,
+            Query::Ptp(params) => fetch_ptp(operation, &t, access, params).await?,
+            Query::Potato(key, term) => fetch_potato(operation, &t, access, key, term).await?,
+        };
+        // A valid empty result can activate a fallback tier, not a parse error, a
+        // seeder filter or an out-of-range page. Paced searches advance by cursor.
+        if items.is_empty()
+            && offset == 0
+            && remaining
+                .peek()
+                .is_some_and(|(_, (next, _))| !resumed_tier || tier == *next)
+            && matches!(t.kind, TrackerKind::Filelist | TrackerKind::Hdbits)
+        {
+            continue;
         }
-        TrackerKind::Filelist => fetch_filelist(operation, &t, access, request).await?,
-        TrackerKind::Hdbits => fetch_hdbits(operation, &t, access, request, fetch_size).await?,
-        TrackerKind::Passthepopcorn => fetch_ptp(operation, &t, access, request).await?,
-        TrackerKind::Torrentpotato => fetch_potato(operation, &t, access, request).await?,
-    };
-    let before = items.len();
-    if let Some(minimum) = t.scope.minimum_seeders.filter(|n| *n > 0) {
-        items.retain(|release| release.metadata.seeders.is_none_or(|n| n >= minimum));
+        let before = items.len();
+        if let Some(minimum) = t.scope.minimum_seeders.filter(|n| *n > 0) {
+            items.retain(|release| release.metadata.seeders.is_none_or(|n| n >= minimum));
+        }
+        return Ok(Fetched {
+            query_index: selected as u32,
+            query_count,
+            more_in_tier: remaining.peek().is_some_and(|(_, (next, _))| tier == *next),
+            window,
+            next_window,
+            below_minimum_seeders: (before - items.len()) as u32,
+            items,
+            warnings,
+        });
     }
-    Ok(Fetched {
-        window,
-        next_window,
-        below_minimum_seeders: (before - items.len()) as u32,
-        items,
-        warnings,
-    })
+    Err(IndexerError::InvalidRequest)
 }
 
 /// Only recognized protocol selectors are public; other feed parameters stay secret.
@@ -1375,8 +1788,8 @@ pub(super) fn public_selector(kind: TrackerKind, name: &str, value: &str) -> boo
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     match (kind, name) {
         (TrackerKind::Nyaa, "page") => value == "rss",
-        (TrackerKind::Nyaa, "f") => matches!(value, "0" | "1" | "2"),
-        (TrackerKind::Nyaa, "c") => value
+        (TrackerKind::Nyaa, "f" | "filter") => matches!(value, "0" | "1" | "2"),
+        (TrackerKind::Nyaa, "c" | "cats") => value
             .split_once('_')
             .is_some_and(|(category, subcategory)| digits(category) && digits(subcategory)),
         (TrackerKind::Fanzub, "cat") => value == "anime",
@@ -1394,6 +1807,12 @@ pub(super) async fn raw_search(
 ) -> Result<RawIndexerPage> {
     let fetched = fetch(operation, settings, access, request).await?;
     let (offset, _, limit) = request_paging(request);
+    let kind = settings.tracker_parts().ok_or(IndexerError::Unsupported)?.0;
+    let limit = match kind {
+        TrackerKind::Passthepopcorn => limit.min(PTP_CEILING),
+        TrackerKind::Hdbits | TrackerKind::Broadcasthenet => limit.min(FETCH_CEILING),
+        _ => limit,
+    };
     let mut items = fetched.items;
     let total = items.len() as u32;
     let start = (offset - fetched.window).min(total);
@@ -1403,26 +1822,41 @@ pub(super) async fn raw_search(
     } else {
         fetched.next_window
     };
-    items = items.drain(start as usize..end as usize).collect();
-    redact_secrets(
-        &mut items,
-        access,
-        settings.tracker_parts().map(|(kind, _, _)| kind),
-    );
+    items.truncate(end as usize);
+    items.drain(..start as usize);
+    redact_secrets(&mut items, access, Some(kind));
+    let next_query = if let Some(offset) = next_offset {
+        Some(IndexerContinuation {
+            query_index: fetched.query_index,
+            offset,
+        })
+    } else if fetched.more_in_tier {
+        Some(IndexerContinuation {
+            query_index: fetched.query_index + 1,
+            offset: 0,
+        })
+    } else {
+        None
+    };
     Ok(RawIndexerPage {
-        next_window_paced: fetched.next_window.is_some() && next_offset == fetched.next_window,
+        next_window_paced: (fetched.next_window.is_some() && next_offset == fetched.next_window)
+            || (fetched.more_in_tier
+                && next_offset.is_none()
+                && matches!(
+                    kind,
+                    TrackerKind::Passthepopcorn
+                        | TrackerKind::Torrentpotato
+                        | TrackerKind::Broadcasthenet
+                )),
         tolerates_item_warnings: true,
         warnings: if start == 0 {
             fetched.warnings
         } else {
             Vec::new()
         },
-        query_index: 0,
-        query_count: 1,
-        next_query: next_offset.map(|offset| IndexerContinuation {
-            query_index: 0,
-            offset,
-        }),
+        query_index: fetched.query_index,
+        query_count: fetched.query_count,
+        next_query,
         media_type: request_domain(request),
         items,
         offset: fetched.window + start,

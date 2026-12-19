@@ -711,6 +711,29 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
                 .await
                 .unwrap();
         assert!(torrent_rank > usenet_rank);
+        if media == MediaDomain::Movies {
+            let mut free = release(media, timestamp);
+            free.facts.torrent.as_mut().unwrap().download_volume_factor = Some(0.0);
+            let rank = async || {
+                crate::search::revision::release_preference(&c, media, &free, &torrent_decision)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(rank().await, torrent_rank);
+            c.execute(
+                "UPDATE indexer_options SET prefer_indexer_flags=1 WHERE media_type='movies'",
+                (),
+            )
+            .await
+            .unwrap();
+            assert!(rank().await > torrent_rank);
+            c.execute(
+                "UPDATE indexer_options SET prefer_indexer_flags=0 WHERE media_type='movies'",
+                (),
+            )
+            .await
+            .unwrap();
+        }
         full_delay_preferred(&base, media, 10, "usenet").await;
         let torrent_rank =
             crate::search::revision::release_preference(&c, media, &torrent, &torrent_decision)

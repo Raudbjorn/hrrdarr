@@ -4,6 +4,140 @@ include!("support/usenet_flow.rs");
 async fn newznab_to_sabnzbd_grab_refresh_and_import_for_both_domains() {
     usenet_flow(UsenetFixture::Sab).await
 }
+
+#[tokio::test]
+async fn fanzub_absolute_episode_delivers_the_nzb_enclosure_once_across_restart() {
+    use axum::{extract::Query, routing::get};
+
+    const RELEASE: &str = "Harbor - 023 1080p WEB-DL";
+    async fn feed(
+        State(s): State<Arc<Remote>>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> String {
+        assert_eq!(q["cat"], "anime");
+        assert_eq!(q["max"], "100");
+        assert!(!q.contains_key("q"));
+        let origin = s.origin.lock().unwrap();
+        format!(
+            r#"<rss version="2.0"><channel><item>
+                <title>{RELEASE}</title>
+                <guid isPermaLink="false">PRIVATE_RSS_GUID-fanzub-23</guid>
+                <link>{origin}/browse/23</link>
+                <pubDate>Tue, 02 Jan 2024 12:00:00 +0000</pubDate>
+                <enclosure type="application/x-nzb" length="1073741824"
+                    url="{origin}/getnzb/1.nzb?apikey=PRIVATE_RSS_LOCATOR"/>
+            </item></channel></rss>"#
+        )
+    }
+
+    // The shared addurl fixture expects a season/episode job name. Accept the absolute
+    // name here and have SAB actually retrieve the enclosure before acknowledging it.
+    async fn anime_sab(
+        State(s): State<Arc<Remote>>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> Response {
+        if q["mode"] != "addurl" {
+            return sabnzbd(&s, &q);
+        }
+        assert_eq!(q["apikey"], KEY);
+        assert_eq!(q["cat"], "tv");
+        assert!(q["nzbname"].starts_with(&format!("{RELEASE}.hrrdarr-")));
+        let expected = format!(
+            "{}/getnzb/1.nzb?apikey=PRIVATE_RSS_LOCATOR",
+            s.origin.lock().unwrap()
+        );
+        assert_eq!(q["name"], expected);
+        let nzb = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(6))
+            .build()
+            .unwrap()
+            .get(q["name"].as_str())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(nzb.contains("sample@invalid</segment>"));
+        let id = format!(
+            "SABnzbd_nzo_{}",
+            s.next_id.fetch_add(1, Ordering::SeqCst) + 1
+        );
+        s.queue.lock().unwrap().push(json!({
+            "nzo_id":id,"cat":q["cat"],"filename":q["nzbname"],"status":"Downloading"
+        }));
+        s.adds.lock().unwrap().push(q);
+        axum::Json(json!({"status":true,"nzo_ids":[id]})).into_response()
+    }
+
+    let app = app("fanzub").await;
+    let db = app.db.connect().await.unwrap();
+    db.execute_batch(
+        "UPDATE library_settings SET series_type='anime' WHERE series_id=1;
+         UPDATE episodes SET absolute_episode_number=23 WHERE id=1;",
+    )
+    .await
+    .unwrap();
+    let (origin, _server) = serve(
+        axum::Router::new()
+            .route("/rss", get(feed))
+            .route("/api", get(anime_sab))
+            .with_state(app.state.clone()),
+    )
+    .await;
+    let (code, indexer) = request(
+        &app.base,
+        "POST",
+        "/api/v1/providers",
+        json!({"name":"Fanzub","enabled":true,"priority":1,
+            "settings":{"implementation":"fanzub","endpoint":format!("{origin}/rss"),
+                "tv":{"enable_rss":true,"categories":[]},"movies":null}}),
+    )
+    .await;
+    assert_eq!(code, 201, "{indexer}");
+    let (code, sab) = request(
+        &app.base,
+        "POST",
+        "/api/v1/providers",
+        json!({"name":"Anime","enabled":true,"priority":1,"credentials":{"kind":"api_key","api_key":KEY},
+            "settings":{"implementation":"sabnzbd","endpoint":origin,"tv":{"category":"tv"},"movies":null}}),
+    )
+    .await;
+    assert_eq!(code, 201, "{sab}");
+
+    for observed in [1, 0] {
+        let (code, command) = enqueue(&app.base, target(&indexer, &sab, "tv")).await;
+        assert_eq!(code, 202, "{command}");
+        let runtime = commands::start(app.db.clone(), app.client.clone())
+            .await
+            .unwrap();
+        let done = wait_command(&app.base, &command["id"], "succeeded").await;
+        runtime.shutdown().await;
+        assert_eq!(done["fetched"], 1, "{done}");
+        assert_eq!(done["observed"], observed, "{done}");
+        assert_eq!(app.state.adds.lock().unwrap().len(), 1);
+        // Replay must rely on the durable receipt, not an entry still listed by SAB.
+        app.state.queue.lock().unwrap().clear();
+        app.state.history.lock().unwrap().clear();
+    }
+    let (code, page) = request(&app.base, "GET", "/api/v1/rss/candidates", Value::Null).await;
+    assert_eq!(code, 200, "{page}");
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+    let receipt = &page["items"][0];
+    assert_eq!(receipt["status"], "observed");
+    assert_eq!(receipt["title"], RELEASE);
+    assert_eq!(receipt["source"]["indexer_id"], indexer["id"]);
+    assert_eq!(receipt["source"]["client_id"], sab["id"]);
+    assert_eq!(
+        receipt["target"],
+        json!({"media_type":"tv","series_id":1,"episode_ids":[1]})
+    );
+}
+
 #[tokio::test]
 async fn lost_addurl_response_is_reconciled_without_a_second_submission() {
     lost_usenet_response(UsenetFixture::Sab).await

@@ -375,6 +375,127 @@ async fn offers(base: &str, id: &Value) -> Vec<Value> {
 // The protocol tests use HTTP for every command/result/candidate. Only the capacity
 // tests below additionally seed historical or deferred rows to fill the shared pools.
 #[tokio::test]
+async fn movie_catalog_aliases_cannot_exhaust_the_tracker_command_before_publication() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-alias-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let c = db.connect().await.unwrap();
+    c.execute_batch("UPDATE movie_metadata SET imdb_id='tt1234567' WHERE id=1;
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<17)
+        INSERT INTO movie_alternative_titles(metadata_id,title) SELECT 1,printf('Alias %02d',n) FROM seq;").await.unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hits = seen.clone();
+    let (origin,remote_server)=serve(axum::Router::new().route("/",axum::routing::get(move |axum::extract::Query(q):axum::extract::Query<std::collections::HashMap<String,String>>|{
+        let hits=hits.clone();
+        async move {
+            if let Some(id)=q.get("query") {
+                hits.lock().unwrap().push(id.clone());
+                return axum::Json(json!([{"id":123,"name":"Harbor.2020.1080p.WEB-DL","imdb":"tt1234567","upload_date":"2025-05-10 02:00:00","size":1073741824}])).into_response();
+            }
+            let name=&q["term"];
+            hits.lock().unwrap().push(name.clone());
+            format!(r#"<rss><channel><item><title>Harbor.2020.1080p.WEB-DL</title><guid>{name}</guid><pubDate>Tue, 02 Jan 2024 12:00:00 +0000</pubDate><enclosure type="application/x-bittorrent" length="1073741824" url="http://127.0.0.1:1/movie.torrent"/></item></channel></rss>"#).into_response()
+        }
+    }))).await;
+    let (base, server, client) = app(db.clone()).await;
+    let (_, download) = providers(&base, &origin).await;
+    let runtime = commands::start(db.clone(), client).await.unwrap();
+    for kind in ["filelist", "nyaa"] {
+        let mut config = json!({"name":kind,"priority":1,"enabled":true,"settings":{"implementation":kind,"endpoint":origin,"tv":null,"movies":{}}});
+        if kind == "filelist" {
+            config["credentials"] =
+                json!({"kind":"username_password","username":"test-user","password":"test-pass"});
+        }
+        let (code, indexer) = request(&base, "POST", "/api/v1/providers", config).await;
+        assert_eq!(code, 201, "{indexer}");
+        let id = submit(&base, &indexer, &download, false, "interactive").await;
+        let done = settled(&base, &id).await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let rows = offers(&base, &id).await;
+        assert!(
+            rows.iter()
+                .any(|r| r["decision"]["disposition"] == "accept"),
+            "{rows:?}"
+        );
+        let queries = std::mem::take(&mut *seen.lock().unwrap());
+        if kind == "filelist" {
+            assert_eq!(queries, ["tt1234567"])
+        } else {
+            assert_eq!(queries[0], "Harbor 2020");
+            assert_eq!(queries.len(), 10);
+            assert_eq!(queries[9], "Alias 09 2020");
+        }
+    }
+    runtime.shutdown().await;
+    server.stop().await;
+    remote_server.stop().await;
+}
+
+#[tokio::test]
+async fn library_tracker_search_refuses_unsupported_numbering_and_uses_verified_imdb_and_anime_coordinates()
+ {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-indexer-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hits = seen.clone();
+    let (origin, remote_server)=serve(axum::Router::new().route("/", axum::routing::get(move |axum::extract::Query(q):axum::extract::Query<std::collections::HashMap<String,String>>| {
+        let hits=hits.clone();
+        async move {
+            let result=if q.get("season").is_some_and(|s|s=="1") {
+                json!([{"id":41,"name":"Harbor.S01E01.1080p.WEB-DL","imdb":"tt0123456","size":1073741824,"upload_date":"2025-03-02 14:00:00"},
+                       {"id":42,"name":"Harbor.S01E01.720p.WEB-DL","imdb":"tt0123457","size":1073741824,"upload_date":"2025-03-02 14:00:00"}])
+            } else { json!([]) };
+            hits.lock().unwrap().push(q);
+            axum::Json(result)
+        }
+    }))).await;
+    let (base, server, client) = app(db.clone()).await;
+    let (_, download) = providers(&base, &origin).await;
+    let (code,indexer)=request(&base,"POST","/api/v1/providers",json!({"name":"Anime FileList","enabled":true,"priority":1,
+        "credentials":{"kind":"username_password","username":"fixture","password":"private-key"},
+        "settings":{"endpoint":origin,"implementation":"filelist","tv":{"anime_categories":[24]},"movies":null}})).await;
+    assert_eq!(code, 201, "{indexer}");
+    let runtime = commands::start(db.clone(), client).await.unwrap();
+    let refused = submit(&base, &indexer, &download, true, "interactive").await;
+    let result = settled(&base, &refused).await;
+    assert_eq!(result["status"], "failed", "{result}");
+    assert!(result["dispatch_completed_at"].is_null());
+    assert_eq!(native_last_search(&db, true).await, None);
+    assert!(seen.lock().unwrap().is_empty());
+    db.connect().await.unwrap().execute_batch("UPDATE series SET imdb_id='tt0123456' WHERE id=1; UPDATE library_settings SET series_type='anime' WHERE series_id=1; UPDATE episodes SET absolute_episode_number=23 WHERE id=1").await.unwrap();
+    let id = submit(&base, &indexer, &download, true, "interactive").await;
+    let done = settled(&base, &id).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let rows = offers(&base, &id).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for row in rows {
+        let matches = row["metadata"]["title"].as_str().unwrap().contains("1080p");
+        assert_eq!(
+            row["decision"]["disposition"],
+            if matches { "accept" } else { "reject" },
+            "{row}"
+        );
+    }
+    let queries = seen.lock().unwrap().clone();
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    for (q, (season, episode)) in queries.iter().zip([("0", "23"), ("1", "1")]) {
+        assert_eq!(q["type"], "imdb");
+        assert_eq!(q["query"], "tt0123456");
+        assert_eq!(q["category"], "24");
+        assert_eq!(q["season"], season);
+        assert_eq!(q["episode"], episode);
+    }
+    runtime.shutdown().await;
+    server.stop().await;
+    remote_server.stop().await;
+}
+
+#[tokio::test]
 async fn search_item_warning_policy_preserves_tracker_results_and_strict_feeds() {
     for implementation in ["nyaa", "torznab", "newznab"] {
         for mode in ["automatic", "interactive"] {
@@ -399,7 +520,8 @@ async fn search_item_warning_policy_preserves_tracker_results_and_strict_feeds()
             let (base, server, client) = app(db.clone()).await;
             let (_, download) = providers(&base, &remote_base).await;
             let scope = if implementation == "nyaa" {
-                json!({})
+                // This case searches standard episode coordinates, not an anime absolute.
+                json!({"anime_standard_format_search":true})
             } else {
                 json!({"categories":[5030],"anime_categories":[]})
             };

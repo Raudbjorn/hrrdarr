@@ -365,18 +365,17 @@ pub(crate) async fn target_request(
 ) -> Result<(IndexerSearch, MediaDomain)> {
     Ok(match target {
         crate::db::MediaTarget::Episode(id) => {
-            let r=c.query("SELECT s.title,s.tvdb_id,e.season,e.number,l.series_type,e.air_date,e.absolute_episode_number,l.use_scene_numbering FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
+            let r=c.query("SELECT s.title,s.tvdb_id,e.season,e.number,l.series_type,e.air_date,e.absolute_episode_number,l.use_scene_numbering,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
             if r.get::<Option<i64>>(7)? == Some(1) {
                 return Err(SearchError("scene_search_unsupported"));
             }
-            let standard = TvNumbering::Episode {
-                season: u32::try_from(r.get::<i64>(2)?)
-                    .map_err(|_| SearchError("invalid_episode_number"))?,
-                episode: u32::try_from(r.get::<i64>(3)?)
-                    .map_err(|_| SearchError("invalid_episode_number"))?,
-            };
+            let season = u32::try_from(r.get::<i64>(2)?)
+                .map_err(|_| SearchError("invalid_episode_number"))?;
+            let episode = u32::try_from(r.get::<i64>(3)?)
+                .map_err(|_| SearchError("invalid_episode_number"))?;
+            let has_standard_pair = season > 0 && episode > 0;
             let numbering = match r.get::<Option<String>>(4)?.as_deref() {
-                Some("standard") => standard,
+                Some("standard") => TvNumbering::Episode { season, episode },
                 Some("daily") => TvNumbering::Daily {
                     date: r
                         .get::<Option<String>>(5)?
@@ -388,8 +387,8 @@ pub(crate) async fn target_request(
                             .ok_or(SearchError("absolute_number_unknown"))?,
                     )
                     .map_err(|_| SearchError("invalid_episode_number"))?,
-                    season: None,
-                    episode: None,
+                    season: has_standard_pair.then_some(season),
+                    episode: has_standard_pair.then_some(episode),
                 },
                 _ => return Err(SearchError("series_type_unconfigured")),
             };
@@ -400,7 +399,7 @@ pub(crate) async fn target_request(
                     tvdb_id: r.get::<Option<i64>>(1)?.and_then(|v| u32::try_from(v).ok()),
                     tvmaze_id: None,
                     rage_id: None,
-                    imdb_id: None,
+                    imdb_id: r.get(8)?,
                     tmdb_id: None,
                     numbering,
                     search_mode: TvSearchMode::Default,
@@ -413,13 +412,12 @@ pub(crate) async fn target_request(
         }
         crate::db::MediaTarget::Movie(id) => {
             let r=c.query("SELECT d.title,d.year,d.tmdb_id,d.imdb_id,d.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
+            // A catalog may hold 64 alternatives; only optional aliases fitting
+            // the public tracker budget are candidates. Keep the primary lookup.
             let mut aliases = Vec::new();
-            let mut rows=c.query("SELECT title FROM movie_alternative_titles WHERE metadata_id=? ORDER BY title LIMIT 65",[r.get::<i64>(4)?]).await?;
+            let mut rows=c.query("SELECT title FROM movie_alternative_titles WHERE metadata_id=? AND length(CAST(title AS BLOB))<=256 AND title<>? ORDER BY title LIMIT 16",libsql::params![r.get::<i64>(4)?,r.get::<String>(0)?]).await?;
             while let Some(a) = rows.next().await? {
                 aliases.push(a.get(0)?)
-            }
-            if aliases.len() > 64 {
-                return Err(SearchError("movie_alias_limit"));
             }
             (
                 IndexerSearch::Movie {

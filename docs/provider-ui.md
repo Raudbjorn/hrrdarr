@@ -1,12 +1,14 @@
 # Provider setup UI
 
 The Providers workspace uses native `/api/v1/providers` contracts and generated
-Rust-to-TypeScript DTOs for Torznab, Newznab, qBittorrent, SABnzbd, NZBGet, Transmission,
+Rust-to-TypeScript DTOs for Torznab, Newznab, [tracker indexers](indexer-breadth.md), [torrent RSS](torrent-rss.md), qBittorrent, SABnzbd, NZBGet, Transmission,
 Deluge, rTorrent, uTorrent, Aria2, Flood and Download Station. It provides a paged
 list, create/edit, explicit configuration deletion and saved connection tests.
 Each provider may serve TV, movies or both; tests cover all saved scopes.
 Implementation cannot change during an edit. Saving alone does not contact a
 provider; testing does not submit downloads or provision missing client categories.
+
+Use **Global indexer options** for [per-library release limits](provider-config.md#global-indexer-options). Reload the saved revision after a conflicting or uncertain write. In the provider editor, add HDBits codec and medium filters, separate FileList anime categories, or switch on standard numbering alongside absolute anime numbers for Nyaa and Fanzub. Movie torrent scopes can require any one of a set of flags. Generic RSS supports create, edit, draft test and saved test without enabling search.
 
 New scope options come from the existing schema endpoint. Users supply endpoint,
 category IDs or download category names. Editing preserves the complete saved scope
@@ -72,6 +74,6 @@ revision payloads, credential omission/clear/replacement, DELETE 204, and bounde
 client behavior. Browser evidence must use the actual UI against isolated native
 endpoints and owned mock providers, including authentication failure/success,
 scoped setting preservation and stale revisions. Such checks do not establish live
-provider equivalence or complete settings parity. Draft testing, presets, discovered
-category selection, advanced scope editors, bulk operations, every remaining
-provider and full routes `ui.010`/`ui.013` remain required work. No new backend route is introduced. Migration file `0052_download_client_selection.sql` supplies scoped eligibility tags and durable selection attempts and rounds. The provider transport directly references the already-locked Rust TLS dependency to distinguish certificate-trust failures without exposing private error text.
+provider equivalence. Run `tracker-provider-browser.mjs` for the indexer editor and `indexer-backoff-browser.mjs` for both-domain 429 and recovery behavior.
+
+Migration file `0052_download_client_selection.sql` supplies scoped eligibility tags and durable selection attempts and rounds. The provider transport directly references the already-locked Rust TLS dependency to distinguish certificate-trust failures without exposing private error text.

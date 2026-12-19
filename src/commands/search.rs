@@ -1572,10 +1572,15 @@ async fn fetch(
     let mut releases = Vec::new();
     let mut bytes_total = 0usize;
     for page_number in 0..worker::MAX_FETCH_PAGES {
-        let (request, _) =
+        let (mut request, _) =
             crate::search::target_request(&c, &command.target, offset, query_index, 100)
                 .await
                 .map_err(|e| decision_error(e, "invalid_search_target"))?;
+        // Reserve one query for the primary title. Optional aliases must not
+        // force the command to discard ten otherwise complete pages.
+        if let crate::providers::indexer::IndexerSearch::Movie { aliases, .. } = &mut request {
+            aliases.truncate(worker::MAX_FETCH_PAGES as usize - 1);
+        }
         let page = match client
             .raw_search_observed(
                 &command.source.indexer_id.to_string(),

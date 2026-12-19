@@ -2814,7 +2814,9 @@ async fn submit_inner(
     }
     // Once add begins, even rejection-shaped failures cannot authorize another client.
     *add_started = true;
+    operation.arm_add();
     session.mutate("api/v2/torrents/add", legacy, body).await?;
+    operation.confirming_add();
     let Some(remote) = session
         .find_identities(domain, &identities)
         .await

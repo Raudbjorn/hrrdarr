@@ -260,7 +260,8 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
                     assert_eq!(t["defaults"]["kind"], "feed");
                     assert_eq!(
                         t["defaults"]["tv"],
-                        json!({"enable_rss":true,"minimum_seeders":null})
+                        // New feeds must opt in before accepting unknown sizes.
+                        json!({"enable_rss":true,"minimum_seeders":null,"allow_zero_size":false})
                     );
                     assert_eq!(t["defaults"]["movies"], t["defaults"]["tv"]);
                     assert_eq!(t["presets"], json!([]));
