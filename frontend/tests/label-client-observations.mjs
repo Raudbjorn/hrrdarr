@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
 
+// Provider operations are serialized, but a health read can straddle either end of
+// a refresh. Locate the actual response persisted by this command before checking
+// its RPC sequence. NZBGet has no per-job rate, so mark its remaining byte count.
+export function commandReads(rows, items, readIndex, length, field='download_bytes_per_second') {
+  const markers=new Set(items.map(({download})=>download[field]).filter(n=>n>0));
+  assert.equal(markers.size,1,'Mixed or missing command response markers');
+  const matches=rows.filter(row=>markers.has(row.rate));
+  assert.equal(matches.length,1,'Missing or ambiguous command read');
+  const start=rows.indexOf(matches[0])-readIndex;
+  assert.ok(start>=0&&start+length<=rows.length,'Incomplete command exchange');
+  return rows.slice(start,start+length);
+}
+
 const protocols = {
   deluge: {connect:['auth.login','web.connected','daemon.get_version','core.get_config_value','label.get_labels'],read:'core.get_torrents_status',finish:[]},
-  downloadstation: {connect:['login','getinfo','getconfig','list'],read:'list',finish:['logout']},
+  downloadstation: {connect:['login','query','getinfo','getconfig','list'],read:'list',finish:['logout']},
 };
 
 // The health worker also connects to read output roots, and communication

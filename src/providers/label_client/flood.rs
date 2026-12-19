@@ -25,15 +25,15 @@ pub(crate) struct FloodWire<'o, 'a> {
     login: Option<(String, String)>,
     secrets: Vec<String>,
     cookie: Option<String>,
-    /// Configured domain tags: of several tags on a torrent the one naming a domain wins.
-    labels: Vec<String>,
+    /// A post-import tag supplements, rather than replaces, its owning domain tag.
+    labels: Vec<(String, Option<String>)>,
 }
 impl<'o, 'a> FloodWire<'o, 'a> {
     pub(crate) fn new(
         operation: &'o HttpOperation<'a>,
         endpoint: &str,
         credentials: Option<&Credentials>,
-        labels: Vec<String>,
+        labels: Vec<(String, Option<String>)>,
     ) -> Result<Self> {
         let login = match credentials {
             None => None,
@@ -126,34 +126,90 @@ impl<'o, 'a> FloodWire<'o, 'a> {
     }
     async fn post(&mut self, path: &str, body: Value) -> Result<()> {
         let bytes = serde_json::to_vec(&body).map_err(|_| QbitError::InvalidRequest)?;
+        self.send(path, HttpRequestBody::Json(bytes)).await
+    }
+    async fn send(&mut self, path: &str, body: HttpRequestBody) -> Result<()> {
         let response = self
             .operation
-            .request(
-                &format!("{}{path}", self.base),
-                &[],
-                &self.headers(),
-                HttpRequestBody::Json(bytes),
-            )
+            .request(&format!("{}{path}", self.base), &[], &self.headers(), body)
             .await?;
         if matches!(response.status, 401 | 403) {
             return Err(HttpError::Authentication.into());
         }
         Self::check(response.status)
     }
-    async fn all(&mut self) -> Result<Vec<RawTorrent>> {
-        let value = self.get_json("/api/torrents").await?;
-        let map = value
-            .get("torrents")
-            .and_then(Value::as_object)
+    async fn rows(&mut self) -> Result<serde_json::Map<String, Value>> {
+        let mut value = self.get_json("/api/torrents").await?;
+        let rows = value
+            .get_mut("torrents")
+            .and_then(Value::as_object_mut)
             .ok_or(QbitError::InvalidResponse)?;
-        if map.len() > MAX_LISTED_TORRENTS {
+        if rows.len() > MAX_LISTED_TORRENTS {
             return Err(HttpError::ResponseTooLarge.into());
         }
-        map.values().map(|t| torrent(t, &self.labels)).collect()
+        for (key, row) in rows.iter() {
+            if !row["hash"]
+                .as_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case(key))
+            {
+                return Err(QbitError::InvalidResponse);
+            }
+        }
+        Ok(std::mem::take(rows))
+    }
+    async fn all(&mut self) -> Result<Vec<RawTorrent>> {
+        self.rows()
+            .await?
+            .values()
+            .map(|t| torrent(t, &self.labels))
+            .collect()
+    }
+    async fn one(&mut self, hash: &str) -> Result<Option<Value>> {
+        let mut rows = self
+            .rows()
+            .await?
+            .into_iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(hash));
+        let row = rows.next();
+        if rows.next().is_some() {
+            return Err(QbitError::InvalidResponse);
+        }
+        Ok(row.map(|(_, row)| row))
     }
 }
 
-fn torrent(row: &Value, labels: &[String]) -> Result<RawTorrent> {
+fn owner_tag<'a>(row: &'a Value, labels: &[(String, Option<String>)]) -> Result<&'a str> {
+    let tags = row["tags"].as_array().ok_or(QbitError::InvalidResponse)?;
+    if tags.len() > MAX_TAGS
+        || tags.iter().any(|t| {
+            t.as_str()
+                .is_none_or(|s| s.len() > 256 || s.chars().any(char::is_control))
+        })
+    {
+        return Err(QbitError::InvalidResponse);
+    }
+    let find = |name: &str| {
+        tags.iter()
+            .filter_map(Value::as_str)
+            .find(|t| t.eq_ignore_ascii_case(name))
+    };
+    let mut owner = None;
+    for (active, imported) in labels {
+        let active = find(active);
+        let imported = imported.as_deref().and_then(find);
+        if active.is_none() && imported.is_none() {
+            continue;
+        }
+        // Mixed domains or a detached completion marker cannot authorize either scope.
+        if owner.is_some() || active.is_none() {
+            return Ok("");
+        }
+        owner = imported.or(active);
+    }
+    Ok(owner.unwrap_or(""))
+}
+
+fn torrent(row: &Value, labels: &[(String, Option<String>)]) -> Result<RawTorrent> {
     let text = |key: &str, limit: usize| -> Result<String> {
         let s = row
             .get(key)
@@ -180,40 +236,27 @@ fn torrent(row: &Value, labels: &[String]) -> Result<RawTorrent> {
     // A torrent with skipped files can finish with `bytesDone` below `sizeBytes`; when Flood
     // itself reports it complete, its own indication decides rather than the raw byte counts
     // (per-file progress and wanted flags still come from the contents listing).
-    let done = if has("complete") {
+    let completed = has("complete") || has("seeding");
+    let done = if completed {
         size
     } else {
         int("bytesDone").min(size)
     };
-    let tags: Vec<&str> = row
-        .get("tags")
-        .and_then(Value::as_array)
-        .map(|t| t.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    if tags.len() > MAX_TAGS
-        || tags
-            .iter()
-            .any(|t| t.len() > 256 || t.chars().any(char::is_control))
-    {
-        return Err(QbitError::InvalidResponse);
-    }
-    let label = tags
-        .iter()
-        .find(|t| labels.iter().any(|l| l.eq_ignore_ascii_case(t)))
-        .or_else(|| tags.first())
-        .map_or(String::new(), |t| (*t).to_owned());
+    let label = owner_tag(row, labels)?.to_owned();
     let state = if has("checking") {
         RawState::Checking
     } else if has("error") {
         RawState::Error
     } else if size == 0 {
         RawState::Metadata
-    } else if has("stopped") {
+    } else if has("stopped") && (completed || done < size) {
         RawState::Paused
-    } else if has("complete") || has("seeding") || done >= size {
+    } else if completed {
         RawState::Seeding
     } else if has("downloading") {
         RawState::Downloading
+    } else if done == size {
+        RawState::Unknown
     } else {
         RawState::Stalled
     };
@@ -238,7 +281,13 @@ fn torrent(row: &Value, labels: &[String]) -> Result<RawTorrent> {
             .and_then(Value::as_f64)
             .unwrap_or(0.0)
             .max(0.0),
-        seeding_seconds: None,
+        // Flood 4.5+ exposes wall time since completion, not an active upload counter.
+        seeding_seconds: row["dateFinished"]
+            .as_i64()
+            .filter(|t| {
+                completed && matches!(state, RawState::Seeding | RawState::Paused) && *t > 0
+            })
+            .and_then(|t| u64::try_from(chrono::Utc::now().timestamp() - t).ok()),
     })
 }
 
@@ -282,7 +331,11 @@ impl Wire for FloodWire<'_, '_> {
         self.all().await
     }
     async fn get(&mut self, hash: &str) -> Result<Option<RawTorrent>> {
-        Ok(self.all().await?.into_iter().find(|t| t.hash == hash))
+        self.one(hash)
+            .await?
+            .as_ref()
+            .map(|row| torrent(row, &self.labels))
+            .transpose()
     }
     async fn files(&mut self, hash: &str) -> Result<Vec<RawFile>> {
         // The torrent must still exist; its `directory` is the base of every content path.
@@ -330,6 +383,9 @@ impl Wire for FloodWire<'_, '_> {
         Ok(())
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
+        if request.first {
+            return Err(QbitError::UnsupportedFeature);
+        }
         let start = !request.paused;
         match request.source {
             AddSource::Magnet(uri) => {
@@ -362,9 +418,33 @@ impl Wire for FloodWire<'_, '_> {
         }
         Ok(AddReply::Added)
     }
-    async fn adopt(&mut self, _hash: &str, _label: &str, _first: bool) -> Result<()> {
-        // The tag is part of the add request, so an unlabelled lost add cannot occur.
-        Err(QbitError::UnsupportedFeature)
+    async fn mark_imported(&mut self, hash: &str, scope: &super::TorrentLabelScope) -> Result<()> {
+        let imported = scope
+            .imported_category
+            .as_deref()
+            .ok_or(QbitError::UnsupportedFeature)?;
+        // PATCH replaces all tags. Re-read the exact hash and preserve every unrelated tag.
+        let mut row = self.one(hash).await?.ok_or(QbitError::NotFound)?;
+        let current = torrent(&row, &self.labels)?;
+        if !current.label.eq_ignore_ascii_case(&scope.category)
+            || !matches!(current.state, RawState::Seeding | RawState::Paused)
+            || current.size_bytes == 0
+            || current.downloaded_bytes != current.size_bytes
+        {
+            return Err(QbitError::ScopeConflict);
+        }
+        let tags = row["tags"]
+            .as_array_mut()
+            .ok_or(QbitError::InvalidResponse)?;
+        if tags.len() == MAX_TAGS {
+            return Err(QbitError::UnsupportedFeature);
+        }
+        tags.push(Value::String(imported.to_owned()));
+        let mut body = json!({"hashes":[hash.to_ascii_uppercase()]});
+        body["tags"] = row["tags"].take();
+        let bytes = serde_json::to_vec(&body).map_err(|_| QbitError::InvalidRequest)?;
+        self.send("/api/torrents/tags", HttpRequestBody::JsonPatch(bytes))
+            .await
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
         let hashes = json!({"hashes":[hash.to_ascii_uppercase()]});
@@ -378,8 +458,7 @@ impl Wire for FloodWire<'_, '_> {
                 )
                 .await
             }
-            // Flood changes queue order only through PATCH requests, which the provider
-            // transport does not send.
+            // Start/stop and file priorities cannot express a queue position.
             _ => Err(QbitError::UnsupportedFeature),
         }
     }

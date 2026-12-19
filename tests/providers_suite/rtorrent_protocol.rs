@@ -128,6 +128,7 @@ struct Mock {
     delay_listings: u32,
     pending: Vec<(u32, Item)>,
     lose_load_response: bool,
+    ignore_label: bool,
     metainfo: Vec<(String, String)>,
     raw_reply: Option<(u16, String)>,
 }
@@ -246,6 +247,7 @@ fn field(item: &Item, name: &str) -> V {
         "d.down.rate=" => V::I(2048),
         "d.up.rate=" => V::I(64),
         "d.ratio=" => V::I(item.ratio),
+        "d.timestamp.finished=" => V::I(if item.complete == 1 { 1_700_000_000 } else { 0 }),
         other => panic!("unknown field {other}"),
     }
 }
@@ -261,7 +263,7 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
         }
     }
     assert_eq!(headers.get("content-type").unwrap(), "text/xml");
-    if let Some((status, text)) = m.raw_reply.clone() {
+    if let Some((status, text)) = m.raw_reply.take() {
         return (StatusCode::from_u16(status).unwrap(), text).into_response();
     }
     let (method, args) = parse_call(&body);
@@ -348,12 +350,19 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
             };
             let started = method.ends_with("start");
             let mut t = item(&hash, "Added", "");
+            if !raw && !started {
+                // A stopped magnet cannot fetch metadata until resumed.
+                t.size = 0;
+                t.done = 0;
+            }
             t.state = started as i64;
             t.active = started as i64;
             for command in &args[2..] {
                 let command = command.s();
                 if let Some(label) = command.strip_prefix("d.custom1.set=") {
                     t.custom1 = label.into();
+                } else if let Some(directory) = command.strip_prefix("d.directory.set=") {
+                    t.directory = directory.into();
                 } else if command.starts_with("d.priority.set=") {
                     // Priority is set at load; the mock does not model it further.
                 } else {
@@ -389,7 +398,13 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
                         "d.erase" => {
                             m.torrents.remove(i);
                         }
-                        "d.custom1.set" => m.torrents[i].custom1 = args[1].s().into(),
+                        "d.custom1.set" => {
+                            let label = args[1].s();
+                            if !m.ignore_label {
+                                m.torrents[i].custom1 = label.into();
+                            }
+                            return response(V::S(label.into()));
+                        }
                         _ => {}
                     }
                     response(V::I(0))
@@ -409,6 +424,7 @@ async fn fixture(path: &str) -> (Fixture, String, tokio::task::JoinHandle<()>) {
         delay_listings: 0,
         pending: vec![],
         lose_load_response: false,
+        ignore_label: false,
         metainfo: vec![],
         raw_reply: None,
     })));
@@ -421,6 +437,11 @@ async fn fixture(path: &str) -> (Fixture, String, tokio::task::JoinHandle<()>) {
 fn scope(label: &str, recent: TorrentQueuePriority, paused: bool) -> TorrentLabelScope {
     TorrentLabelScope {
         category: label.into(),
+        imported_category: None,
+        directory: None,
+        completed_directory: None,
+        seed_ratio_percent: None,
+        utorrent_initial_state: None,
         recent_priority: recent,
         older_priority: TorrentQueuePriority::Last,
         add_paused: paused,
@@ -536,6 +557,9 @@ async fn auth_version_gate_url_and_response_hardening() {
     );
     for body in [
         "<html><body>Welcome to nginx</body></html>".to_owned(),
+        "<methodResponse><params><param><value><string>0.9.8</string><string>extra</string></value></param></params></methodResponse>".to_owned(),
+        "<methodResponse><params><param><value><string>0.9.8<!--split-->other</string></value></param></params></methodResponse>".to_owned(),
+        "<methodResponse><params><param><value><string>0.9.8</string></value></param></params><fault/></methodResponse>".to_owned(),
         "<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY a \"aaaa\">]><methodResponse><params><param><value><string>&a;</string></value></param></params></methodResponse>".to_owned(),
     ] {
         f.0.lock().unwrap().raw_reply = Some((200, body));
@@ -561,7 +585,12 @@ async fn auth_version_gate_url_and_response_hardening() {
 #[tokio::test]
 async fn adds_magnet_and_torrent_per_domain_with_labels_priority_and_async_visibility() {
     let (f, endpoint, task) = fixture("/RPC2").await;
-    let settings = settings(&endpoint);
+    let mut settings = settings(&endpoint);
+    if let ProviderSettings::Rtorrent { tv, movies, .. } = &mut settings {
+        for scope in [tv, movies].into_iter().flatten() {
+            scope.directory = Some(format!("/downloads/{}", scope.category));
+        }
+    }
     let client = HttpClient::new().unwrap();
     let operation = client.operation(Uuid::new_v4()).unwrap();
     let tv_hash = "0123456789abcdef0123456789abcdef01234567";
@@ -619,6 +648,7 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_priority_and_async_visib
             Arg::S(String::new()),
             Arg::S(magnet(tv_hash)),
             Arg::S("d.custom1.set=tv-hrr".into()),
+            Arg::S("d.directory.set=/downloads/tv-hrr".into()),
             Arg::S("d.priority.set=3".into()),
         ]]
     );
@@ -628,6 +658,7 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_priority_and_async_visib
             Arg::S(String::new()),
             Arg::S(b64(&bytes)),
             Arg::S("d.custom1.set=movies-hrr".into()),
+            Arg::S("d.directory.set=/downloads/movies-hrr".into()),
         ]],
         "the paused movie is loaded without starting"
     );
@@ -684,7 +715,7 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_priority_and_async_visib
         &format!("leak.{PASSWORD}.{USER}"),
         "tv-hrr",
     );
-    leak.size = 10;
+    leak.directory = "/downloads/tv-hrr".into();
     f.put(leak);
     let page = label_client::query(
         &operation,
@@ -694,8 +725,78 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_priority_and_async_visib
     )
     .await
     .unwrap();
+    assert_eq!(page.items.len(), 2);
     let text = serde_json::to_string(&page).unwrap();
     assert!(!text.contains(PASSWORD) && !text.contains(USER));
+
+    let stopped_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let stopped = label_client::prepare(
+        &operation,
+        &settings,
+        MediaTarget::Movie(8),
+        AddSource::Magnet(magnet(stopped_hash)),
+        false,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        label_client::submit(&operation, &settings, Some(&login()), stopped).await,
+        Ok(AddOutcome::Observed {
+            hash: stopped_hash.into()
+        })
+    );
+    assert_eq!(
+        f.calls("load.normal"),
+        [vec![
+            Arg::S(String::new()),
+            Arg::S(magnet(stopped_hash)),
+            Arg::S("d.custom1.set=movies-hrr".into()),
+            Arg::S("d.directory.set=/downloads/movies-hrr".into()),
+        ]]
+    );
+    assert_eq!(f.get(stopped_hash).state, 0);
+    assert!(f.calls("d.start").is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn load_directories_cannot_contain_another_command_or_an_ambiguous_path() {
+    let (f, endpoint, task) = fixture("/RPC2").await;
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    for bad in [
+        "incoming",
+        "/",
+        "/incoming/../tv",
+        "/incoming//tv",
+        "/incoming/.",
+        "/incoming;d.stop=",
+        "/incoming,$d.name=",
+        "/incoming\\movie",
+        "/incoming/\"tv\"",
+        "/incoming\nmovie",
+        "/incoming movies",
+        "C:/incoming",
+    ] {
+        let mut config = settings(&endpoint);
+        if let ProviderSettings::Rtorrent {
+            movies: Some(movies),
+            ..
+        } = &mut config
+        {
+            movies.directory = Some(bad.into());
+        }
+        assert_eq!(
+            label_client::test_connection(&op, &config, Some(&login()))
+                .await
+                .unwrap_err()
+                .error,
+            QbitError::InvalidRequest,
+            "{bad:?}"
+        );
+    }
+    assert!(f.methods().is_empty());
     task.abort();
 }
 
@@ -1059,6 +1160,141 @@ async fn status_mapping_isolation_details_and_controls() {
         Ok(())
     );
     assert_eq!(f.calls("d.erase").len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn imported_labels_seed_age_and_controls_require_one_scoped_hash() {
+    let (f, endpoint, task) = fixture("/RPC2").await;
+    let mut settings = settings(&endpoint);
+    if let ProviderSettings::Rtorrent { tv, movies, .. } = &mut settings {
+        for scope in [tv, movies].into_iter().flatten() {
+            scope.imported_category = Some(format!("{}-done", scope.category));
+            scope.directory = Some(format!("/downloads/{}", scope.category));
+        }
+    }
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    for (domain, target, label, digit) in [
+        (MediaDomain::Tv, MediaTarget::Episode(7), "tv-hrr", "a"),
+        (
+            MediaDomain::Movies,
+            MediaTarget::Movie(7),
+            "movies-hrr",
+            "b",
+        ),
+    ] {
+        let hash = digit.repeat(40);
+        let other = format!("0{}", &hash[1..]);
+        let active = format!("1{}", &hash[1..]);
+        let failed = format!("2{}", &hash[1..]);
+        let traversal = format!("3{}", &hash[1..]);
+        let mut seeded = item(&hash, "Real", label);
+        seeded.directory = format!("/downloads/{label}/Renamed");
+        seeded.multi = true;
+        seeded.complete = 1;
+        seeded.done = seeded.size;
+        seeded.ratio = 2234;
+        let mut errored = seeded.clone();
+        errored.hash = failed.to_ascii_uppercase();
+        errored.message = "I/O error".into();
+        f.put(errored);
+        let mut escaped = seeded.clone();
+        escaped.hash = traversal.to_ascii_uppercase();
+        escaped.directory = format!("/downloads/{label}/../foreign");
+        f.put(escaped);
+        f.put(seeded);
+        let mut foreign = item(&other, "Different", label);
+        foreign.directory = format!("/downloads/{label}-other");
+        f.put(foreign);
+        let mut incomplete = item(&active, "Pending", label);
+        incomplete.directory = format!("/downloads/{label}");
+        f.put(incomplete);
+        f.clear();
+
+        let control = |hash: String, action: Control| {
+            let (op, settings, target) = (&op, &settings, &target);
+            async move {
+                label_client::control(op, settings, Some(&login()), target, &hash, action).await
+            }
+        };
+        assert_eq!(
+            control(other.clone(), Control::Pause).await,
+            Err(QbitError::ScopeConflict)
+        );
+        for not_ready in [active.clone(), failed.clone(), traversal] {
+            assert_eq!(
+                control(not_ready, Control::MarkImported).await,
+                Err(QbitError::ScopeConflict)
+            );
+        }
+        assert!(f.calls("d.custom1.set").is_empty());
+        let before = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let page = label_client::query(&op, &settings, Some(&login()), &query(domain))
+            .await
+            .unwrap();
+        let after = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        assert!(page.items.iter().all(|item| item.hash != other));
+        let error = page.items.iter().find(|item| item.hash == failed).unwrap();
+        assert_eq!(error.diagnostic, Some(DownloadDiagnostic::Error));
+        assert!(!error.completed);
+        let seeded = page.items.iter().find(|item| item.hash == hash).unwrap();
+        assert!(seeded.completed);
+        assert_eq!(seeded.ratio, 2.234);
+        assert!((before..=after).contains(&(1_700_000_000 + seeded.seeding_seconds.unwrap())));
+        let active_item = page.items.iter().find(|item| item.hash == active).unwrap();
+        assert_eq!(active_item.seeding_seconds, None);
+
+        let imported = format!("{label}-done");
+        f.0.lock().unwrap().ignore_label = true;
+        assert_eq!(
+            control(hash.clone(), Control::MarkImported).await,
+            Err(QbitError::MutationUnknown)
+        );
+        f.0.lock().unwrap().ignore_label = false;
+        control(hash.clone(), Control::MarkImported).await.unwrap();
+        control(hash.clone(), Control::MarkImported).await.unwrap();
+        let args = vec![Arg::S(hash.to_ascii_uppercase()), Arg::S(imported.clone())];
+        assert_eq!(f.calls("d.custom1.set"), [args.clone(), args]);
+        assert_eq!(f.get(&other).custom1, label);
+        let mut query = query(domain);
+        query.imported = true;
+        let imported_page = label_client::query(&op, &settings, Some(&login()), &query)
+            .await
+            .unwrap();
+        assert_eq!(imported_page.items.len(), 1);
+        assert_eq!(imported_page.items[0].hash, hash);
+        assert_eq!(imported_page.items[0].category, imported);
+
+        control(active.clone(), Control::Pause).await.unwrap();
+        control(active.clone(), Control::Resume).await.unwrap();
+        let args = vec![Arg::S(active.to_ascii_uppercase())];
+        assert_eq!(f.calls("d.stop"), [args.clone()]);
+        assert_eq!(f.calls("d.start"), [args.clone()]);
+        assert_eq!(
+            control(active.clone(), Control::Remove { delete_files: true }).await,
+            Err(QbitError::UnsupportedFeature)
+        );
+        assert!(f.calls("d.erase").is_empty());
+        control(
+            active,
+            Control::Remove {
+                delete_files: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.calls("d.erase"), [args]);
+
+        // Two rows with the same normalized hash do not confer ownership of either.
+        f.put(item(&other, "Collision", label));
+        assert_eq!(
+            control(other, Control::Pause).await,
+            Err(QbitError::InvalidResponse)
+        );
+        assert_eq!(f.calls("d.stop").len(), 1);
+        f.0.lock().unwrap().torrents.clear();
+    }
     task.abort();
 }
 

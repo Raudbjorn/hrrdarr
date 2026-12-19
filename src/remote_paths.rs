@@ -397,17 +397,25 @@ pub(crate) async fn resolve(
         return Err(bad());
     }
     let mut rows=c.query("SELECT id,host,remote_path,local_path,revision,remote_kind,remote_key FROM remote_path_mappings WHERE media_type=? AND host=? ORDER BY id LIMIT 1001",params![name(media),hostname]).await?;
-    let mut candidates = Vec::new();
+    let mut count = 0;
+    let mut matched_local = None;
     while let Some(r) = rows.next().await? {
-        if candidates.len() == 1000 {
+        count += 1;
+        if count > 1000 {
             return Err(Error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "mapping_resolve_limit",
             ));
         }
-        candidates.push(row(r, media)?);
-    }
-    for mapping in candidates {
+        let mapping = row(r, media)?;
+        if result.mapping_id.is_some() {
+            // Older databases may have duplicate reverse keys. Nested prefixes
+            // still follow first-match order; identical prefixes are ambiguous.
+            if matched_local.as_ref() == Some(&mapping.local_path) {
+                return Err(conflict());
+            }
+            continue;
+        }
         let from = parse(match input.direction {
             Direction::RemoteToLocal => &mapping.remote_path,
             Direction::LocalToRemote => &mapping.local_path,
@@ -428,7 +436,9 @@ pub(crate) async fn resolve(
             result.output = output;
             result.mapping_id = Some(mapping.id);
             result.mapping_revision = Some(mapping.revision);
-            break;
+            if matches!(input.direction, Direction::LocalToRemote) {
+                matched_local = Some(mapping.local_path);
+            }
         }
     }
     Ok(result)
@@ -536,16 +546,62 @@ pub(crate) async fn write(
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let result=async{
-  if tx.query("SELECT id FROM remote_path_mappings WHERE media_type=? AND host=? AND remote_key=? AND id!=?",params![name(media),input.host.clone(),key.clone(),old.map_or(0,|v|v.0)]).await?.next().await?.is_some(){return Err(conflict())}
-  let id=if let Some((id,revision))=old{
-   if !(1..9007199254740991).contains(&revision){return Err(bad())}
-   if tx.execute("UPDATE remote_path_mappings SET host=?,remote_path=?,remote_kind=?,remote_key=?,local_path=?,revision=revision+1 WHERE id=? AND media_type=? AND revision=?",params![input.host,input.remote_path,kind,key,input.local_path,id,name(media),revision]).await?!=1{return Err(conflict())}id
-  }else{tx.execute("INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path) VALUES(?,?,?,?,?,?)",params![name(media),input.host,input.remote_path,kind,key,input.local_path]).await?;tx.last_insert_rowid()};
-  if id>maximum_id{return Err(conflict())}
-  crate::health::download_roots_changed(&tx, Some(media)).await?;
-  read(&tx,media,id).await
- }.await;
+    let result = async {
+        // Check both translation directions under the same writer lock as the CAS.
+        if tx
+            .query(
+                "SELECT 1 FROM remote_path_mappings WHERE media_type=? AND host=?
+                 AND (remote_key=? OR local_path=?) AND id!=? LIMIT 1",
+                params![
+                    name(media),
+                    input.host.as_str(),
+                    key.as_str(),
+                    input.local_path.as_str(),
+                    old.map_or(0, |v| v.0)
+                ],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
+        {
+            return Err(conflict());
+        }
+        let id = if let Some((id, revision)) = old {
+            if !(1..9007199254740991).contains(&revision) {
+                return Err(bad());
+            }
+            let changed = tx
+                .execute(
+                    "UPDATE remote_path_mappings SET host=?,remote_path=?,remote_kind=?,
+                     remote_key=?,local_path=?,revision=revision+1
+                     WHERE id=? AND media_type=? AND revision=?",
+                    params![
+                        input.host, input.remote_path, kind, key, input.local_path,
+                        id, name(media), revision
+                    ],
+                )
+                .await?;
+            if changed != 1 {
+                return Err(conflict());
+            }
+            id
+        } else {
+            tx.execute(
+                "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path)
+                 VALUES(?,?,?,?,?,?)",
+                params![name(media), input.host, input.remote_path, kind, key, input.local_path],
+            )
+            .await?;
+            tx.last_insert_rowid()
+        };
+        if id > maximum_id {
+            return Err(conflict());
+        }
+        crate::health::download_roots_changed(&tx, Some(media)).await?;
+        read(&tx, media, id).await
+    }
+    .await;
     match result {
         Ok(value) => {
             tx.commit().await?;
@@ -758,7 +814,10 @@ pub(crate) async fn snapshot_order(
     // replace with a prefix index only if the supported import cap grows.
     for (position, (id, remote, local)) in parsed.iter().enumerate() {
         for (later_id, later_remote, later_local) in &parsed[position + 1..] {
-            if id > later_id && (overlaps(remote, later_remote) || overlaps(local, later_local)) {
+            // Local paths are canonical absolute POSIX paths within this host/domain.
+            if local.parts == later_local.parts
+                || id > later_id && (overlaps(remote, later_remote) || overlaps(local, later_local))
+            {
                 return Ok(false);
             }
         }

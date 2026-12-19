@@ -2,9 +2,9 @@
 
 Aria2 is a torrent download client for TV and movies. It talks to the JSON-RPC endpoint (`<endpoint>`, typically `http://host:6800/jsonrpc`) through the same bounded provider transport as the other clients, as the fourth wire on the shared label-torrent engine described in [deluge-protocol.md](deluge-protocol.md) (`src/providers/label_client.rs`; this wire is `src/providers/label_client/aria2.rs`).
 
-Protocol source: aria2's published RPC manual (`aria2.getVersion`, `getGlobalOption`, `tellActive|tellWaiting|tellStopped|tellStatus`, `addUri`, `addTorrent`, `pause`, `unpause`, `remove`, `removeDownloadResult`, `changePosition`, the `token:<secret>` leading parameter and string-typed numbers). The mocks in `tests/aria2_protocol.rs`, `tests/aria2_automation.rs` and `frontend/tests/aria2-provider-browser.mjs` are written from that description. None of this is evidence from a live-client run.
+Protocol source: aria2's published RPC manual (`aria2.getVersion`, `getGlobalOption`, `tellActive|tellWaiting|tellStopped|tellStatus`, `addUri`, `addTorrent`, `pause`, `unpause`, `remove`, `removeDownloadResult`, `changePosition`, the `token:<secret>` leading parameter and string-typed numbers). The mocks in `tests/providers_suite/aria2_protocol.rs`, `tests/providers_suite/aria2_automation.rs` and `frontend/tests/aria2-provider-browser.mjs` are written from that description. None of this is evidence from a live-client run.
 
-Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/Aria2/` in Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`: host/port/RPC path/SSL and an RPC secret, plus a recent/older priority per domain. The implementation is independent of both.
+Requirements: `src/NzbDrone.Core/Download/Clients/Aria2/` in Sonarr `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` and Radarr `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`. The implementation is independent of both.
 
 ## Configuration
 
@@ -18,17 +18,15 @@ Before upgrading to migration file 0076, correct any existing Aria2 or Download 
 
 ## Ownership
 
-A download belongs to a domain when its `dir` is `<aria2 default dir>/<label>` (default dir from `aria2.getGlobalOption`). Downloads elsewhere, in a deeper subfolder, without an info hash (HTTP/FTP) or that are metadata stubs with a non-empty `followedBy` are not listed. A hash that exists outside the domain's folder is a `ScopeConflict`; aria2's own duplicate refusal is never worked around.
-
-Waiting and stopped inventories are fetched in 1,000-entry windows, including unrelated HTTP/FTP downloads. Each paged inventory is bounded at 8,192 entries; exceeding that bound returns a resource-limit error instead of a successful partial inventory.
+A domain lists only BitTorrent downloads directly under `<aria2 default dir>/<label>` (`aria2.getGlobalOption`). HTTP/FTP jobs, removed results and replaced metadata stubs are excluded. The health output root includes the label. The full info hash must resolve to a single 16-hex-digit GID in that directory. A foreign location or two different GIDs for the requested hash is a scope conflict. Before reading files or sending a control, `tellStatus` must still report the same GID, info hash and directory. A folder name is not a receipt.
 
 ## Test
 
-`POST /api/v1/providers/{id}/test` and `test-draft` call `aria2.getVersion` (floor 1.18) and `aria2.getGlobalOption` and list each configured domain. Test never adds anything. `Unauthorized` (aria2 answers HTTP 400) is `authentication`.
+`POST /api/v1/providers/{id}/test` and `test-draft` require aria2 **1.34.0 or newer** with BitTorrent enabled, read its absolute download directory and list each configured domain. Test never adds anything. `Unauthorized` (aria2 answers HTTP 400) is `authentication`.
 
 ## Status mapping
 
-`active` with all bytes present is `completed` (seeding), otherwise `downloading`; `waiting` is `queued`; `paused` is `paused`; `complete` is `completed`; `error` is `warning` / `error`; an active download with no known size is `queued` / `metadata`. File paths are made relative to `dir`; the save path is `dir`.
+`active` with all bytes present is `completed` (seeding), otherwise `downloading`. `waiting` is `queued`; a zero-size active or waiting magnet is `queued` / `metadata`. `paused` remains paused unless the data is complete. `complete` requires all bytes present; `error` is `failed` / `error`. Share ratio is uploaded bytes divided by total length. No seed duration is inferred. File paths must be beneath `dir` and remain relative to it at handoff.
 
 Waiting and stopped downloads are enumerated in pages of 1,000, within a shared limit of 8,192 raw entries across all statuses and domains. Exceeding that limit returns `response_too_large`; an incomplete listing never establishes that a submission is absent.
 
@@ -44,15 +42,15 @@ What this establishes, and what it does not: two consecutive internally consiste
 
 ## Submission
 
-Same flow as the other label clients (lookup by info hash first; never a second add). `addUri` (magnet) or `addTorrent` (base64 `.torrent`) with options `dir=<default>/<label>` and `pause=true` when the scope adds paused, then a best-effort `changePosition` to 0 for a `first` placement. The domain is part of the add, so a lost reply needs no repair: reconcile finds the download in the label folder by hash. `adopt` is not supported.
+After a lookup by info hash, `addUri` (magnet) or `addTorrent` (base64 `.torrent`) sends `dir=<default>/<label>`, `pause=true` if configured, and position `0` in the same request for `first` priority. Confirmation requires the returned GID or the unique `followedBy` child of its matching metadata stub. A lost reply is reconciled by the receipt's hash and scope. Rediscovery alone leaves the receipt `needs_attention` / `presence_unconfirmed`; it authorizes neither import nor another add.
 
 ## Controls
 
-Pause, Resume, Priority (`changePosition`) and Remove (`remove`, falling back to `removeDownloadResult` for finished downloads). Deleting files is `unsupported_feature` because aria2 has no RPC for it. No API route or UI invokes controls yet.
+Activity offers pause/resume for eligible active jobs and remove-keep for an imported or failed job with a matching receipt and refresh. The wire stops active jobs with `remove` before clearing their result; finished results use only `removeDownloadResult`. Queue position changes (`changePosition`) are limited to waiting or paused jobs. Deleting data over RPC and post-import relabelling are unsupported.
 
 ## Not claimed
 
-- The churn regressions in `tests/aria2_protocol.rs` inject removals, moves, list transitions and non-settling churn between requests of an owned mock. They show the handling is deterministic and bounded; they are not evidence of how often a live aria2 shifts its queue or that its offset pagination behaves as modelled. `system.multicall`, `aria2.getGlobalStat` counters and GID-based `tellStatus` correlation were considered and not used: counts alone miss remove-plus-add pairs, and a stored GID is not part of the submission identity.
+- Churn regressions inject removals, moves, list transitions and non-settling churn between mock requests. A read and a mutation are not an atomic operation on the server. The GID is pinned per operation, not stored as the durable submission identity.
 - Live aria2 compatibility was not exercised. Every observation comes from owned mocks on 127.0.0.1; no installed aria2c was contacted. Field names, string typing and the `Unauthorized` error come from the RPC manual, not a live run.
-- WebSocket and XML-RPC transports, per-file selection, seeding limits (`seed-ratio`, `seed-time`) and the health classifier are not implemented.
+- WebSocket and XML-RPC transports, per-file selection and changing seeding limits (`seed-ratio`, `seed-time`) are unsupported.
 - Migration file `0072` is ordered by the applicable history in `src/db/mod.rs`; its filename prefix is not a universal schema version.

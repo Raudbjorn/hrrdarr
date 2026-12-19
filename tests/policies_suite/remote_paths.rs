@@ -109,18 +109,22 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         assert_eq!(status, 201, "{m}");
         ids.push(m["id"].as_i64().unwrap());
         assert_eq!(m["host"], "client.example");
-        assert_eq!(
-            call(
+        // Isolate the two directions: either normalized key alone must prevent a collision.
+        for (remote, local_path) in [
+            ("c:/ä//downloads/", tvlib.clone()),
+            ("/independent", local.join("")),
+        ] {
+            let (status, problem) = call(
                 &client,
                 &base,
                 "POST",
                 &format!("/{domain}/remote-path-mappings"),
-                json!({"host":"client.example","remote_path":"c:/ä/downloads","local_path":local})
+                json!({"host":"client.example","remote_path":remote,"local_path":local_path}),
             )
-            .await
-            .0,
-            409
-        );
+            .await;
+            assert_eq!(status, 409, "{problem}");
+            assert_eq!(problem["error"]["code"], "mapping_conflict");
+        }
         let (status,res)=call(&client,&base,"POST",&format!("/{domain}/remote-path-mappings/resolve"),json!({"host":"ClIent.example","path":"c:/ä/downloads/file.mkv","direction":"remote_to_local"})).await;
         assert_eq!(status, 200);
         assert_eq!(res["output"], local.join("file.mkv").to_str().unwrap());
@@ -193,6 +197,39 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         json!({"host":"client.example","remote_path":r"C:\Ä\Downloads\nested","local_path":movie}),
     )
     .await;
+    // Updating an existing child may reuse its own keys, but not an alias of its parent.
+    let child = format!("/tv/remote-path-mappings/{}", nested["id"]);
+    for (remote, local) in [
+        (r"c:/ä//DOWNLOADS/", &movie),
+        (r"C:\Ä\Downloads\nested", &tv),
+    ] {
+        let update = json!({
+            "revision":1, "host":"CLIENT.EXAMPLE", "remote_path":remote,
+            "local_path":format!("{}//",local.display())
+        });
+        let (status, error) = call(&client, &base, "PUT", &child, update).await;
+        assert_eq!(status, 409, "{error}");
+        assert_eq!(error["error"]["code"], "mapping_conflict");
+    }
+    assert_eq!(
+        call(&client, &base, "GET", &child, Value::Null).await,
+        (200, nested.clone())
+    );
+    let foreign = format!("/movies/remote-path-mappings/{}", nested["id"]);
+    let update = json!({"revision":1,"host":"other.example","remote_path":"/else","local_path":tv});
+    assert_eq!(call(&client, &base, "PUT", &foreign, update).await.0, 409);
+    assert_eq!(
+        call(
+            &client,
+            &base,
+            "DELETE",
+            &format!("{foreign}?revision=1"),
+            Value::Null
+        )
+        .await
+        .0,
+        409
+    );
     // Lost-save readback must find the exact child despite translation preferring the parent.
     let lookup = "/tv/remote-path-mappings/lookup";
     let mut draft = json!({"host":"CLIENT.Example","remote_path":"c:/Ä/Downloads/nested/","local_path":format!("{}/", movie.display())});
@@ -221,9 +258,23 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         .0,
         400
     );
-    for (domain, target, library) in [
-        ("tv", MediaTarget::Episode(1), &tvlib),
-        ("movies", MediaTarget::Movie(1), &movielib),
+    for (domain, target, library, source, mapping, bytes) in [
+        (
+            "tv",
+            MediaTarget::Episode(1),
+            &tvlib,
+            &tv,
+            ids[0],
+            b"tv media".as_slice(),
+        ),
+        (
+            "movies",
+            MediaTarget::Movie(1),
+            &movielib,
+            &movie,
+            ids[1],
+            b"movie media".as_slice(),
+        ),
     ] {
         let (status, r) = call(
             &client,
@@ -236,6 +287,10 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         assert_eq!(status, 200, "{r}");
         assert_eq!(r["provider_revision"], 1);
         assert_eq!(r["resolution"]["lexical_only"], true);
+        assert_eq!(r["provider_id"], pid);
+        assert_eq!(r["resolution"]["mapping_id"], mapping);
+        assert_eq!(r["resolution"]["mapping_revision"], 1);
+        assert_eq!(r["resolution"]["output"], json!(source.join("file.mkv")));
         let op = hrrdarr::import::preview(
             db.clone(),
             ImportInput::Typed(ManualImportRequest {
@@ -248,6 +303,14 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         .await
         .unwrap();
         assert_eq!(op.status, "preview");
+        let done = hrrdarr::import::execute(db.clone(), &op.id.to_string())
+            .await
+            .unwrap();
+        assert_eq!(done.status, "complete");
+        // Both libraries contain ID 1 and both files exist. A cross-domain preview
+        // would succeed but copy the wrong bytes.
+        assert_eq!(std::fs::read(library.join("file.mkv"))?, bytes);
+        assert_eq!(std::fs::read(source.join("file.mkv"))?, bytes);
     }
     std::os::unix::fs::symlink(movie.join("file.mkv"), tv.join("unsafe.mkv"))?;
     let (_, r) = call(
@@ -412,14 +475,97 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
     drop(c);
     drop(db);
     let db = Database::open_local(s.0.join("db")).await?;
+    let c = db.connect().await?;
+    assert_eq!(scalar(&c, "SELECT count(*) FROM import_history").await, 2);
     assert_eq!(
-        scalar(
-            &db.connect().await?,
-            "SELECT count(*) FROM remote_path_mappings"
-        )
-        .await,
+        scalar(&c, "SELECT count(*) FROM remote_path_mappings").await,
         2
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropped_mapping_reply_reconciles_after_reopen_without_a_second_write() -> Result<(), Error>
+{
+    let s = Sandbox::new();
+    let path = s.0.join("db");
+    let db = Arc::new(Database::open_local(&path).await?);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let route = "/movies/remote-path-mappings";
+    let draft = json!({"host":"CLIENT.Example","remote_path":"d:/Movies//","local_path":s.0});
+    // Simulate a proxy losing the acknowledgement after the API committed.
+    let app = remote_paths::router(db).layer(axum::middleware::map_response(
+        |response: axum::response::Response| async move {
+            assert_eq!(response.status(), 201);
+            axum::http::StatusCode::BAD_GATEWAY
+        },
+    ));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    assert_eq!(
+        call(&client, &base, "POST", route, draft.clone()).await.0,
+        502
+    );
+    server.abort();
+    let _ = server.await;
+    let db = Arc::new(Database::open_local(&path).await?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = remote_paths::router(db.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let canonical = json!({"host":"client.example","remote_path":r"D:\Movies","local_path":s.0});
+    let lookup = format!("{route}/lookup");
+    let (status, saved) = call(&client, &base, "POST", &lookup, canonical.clone()).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["media_type"], "movies");
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        call(
+            &client,
+            &base,
+            "POST",
+            "/tv/remote-path-mappings/lookup",
+            canonical
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        call(&client, &base, "POST", route, draft.clone()).await.0,
+        409
+    );
+    assert_eq!(
+        call(&client, &base, "POST", &lookup, draft).await,
+        (200, saved)
+    );
+    let c = db.connect().await?;
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM remote_path_mappings").await,
+        1
+    );
+
+    // Pre-existing configurations could reuse the same local prefix. Keep them
+    // editable, but never guess which client location to return for that prefix.
+    c.execute(
+        "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path)
+         VALUES('movies','client.example','/other','posix','/other',?)",
+        [s.0.to_str().unwrap()],
+    )
+    .await?;
+    let reverse = json!({
+        "host":"client.example", "path":s.0.join("file.mkv"), "direction":"local_to_remote"
+    });
+    let (status, error) = call(&client, &base, "POST", &format!("{route}/resolve"), reverse).await;
+    assert_eq!(status, 409, "{error}");
+    assert_eq!(error["error"]["code"], "mapping_conflict");
+    server.abort();
+    let _ = server.await;
     Ok(())
 }
 
@@ -522,6 +668,29 @@ async fn snapshot_mapping_order_domains_replay_and_rollback() -> Result<(), Erro
             scalar(&oc, "SELECT count(*) FROM snapshot_imports").await,
             0
         );
+    }
+    // A source can contain two distinct remote keys that reverse to one
+    // canonical local prefix. Neither the archive nor a partial row may survive.
+    for app in [Application::Sonarr, Application::Radarr] {
+        let source = s.0.join(format!("aliases-{app:?}"));
+        snapshot(&source, app, "/offline/local").await;
+        let raw = libsql::Builder::new_local(&source).build().await?;
+        raw.connect()?
+            .execute(
+                "UPDATE RemotePathMappings SET Host='CLIENT.Example',LocalPath='/offline//local/' WHERE Id=20",
+                (),
+            )
+            .await?;
+        drop(raw);
+        let dest = private_db(&s.0.join(format!("aliases-dest-{app:?}"))).await;
+        let report = snapshots::import(&dest, app, std::fs::read(source)?, false).await?;
+        assert!(!report.applied && report.conflicts > 0);
+        let c = dest.connect().await?;
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM remote_path_mappings").await,
+            0
+        );
+        assert_eq!(scalar(&c, "SELECT count(*) FROM snapshot_imports").await, 0);
     }
     let compatible = private_db(&s.0.join("compatible")).await;
     let cc = compatible.connect().await?;

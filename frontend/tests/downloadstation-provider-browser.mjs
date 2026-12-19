@@ -16,7 +16,7 @@ const screenshotRun=`${Date.now()}-${process.pid}`,screenshots=[];
 // ---- Owned Synology Download Station mock: read-only subset (login, info, config, list, logout). ----
 const MAX_OBSERVATIONS=512,ROOT='downloads',USER='ds-browser-user',SID='dsbrowsersid';
 const PASSWORD_ORIGINAL='ds-browser-pass-original-5e1b',PASSWORD_ROTATED='ds-browser-pass-rotated-a94c';
-const READ_ONLY=new Set(['login','logout','getinfo','getconfig','list']);
+const READ_ONLY=new Set(['login','logout','query','getinfo','getconfig','list']);
 const mock={destination:ROOT,password:PASSWORD_ORIGINAL,observations:[],unexpected:[],tasks:[]};
 const names={tv:{active:'Ds.Browser.Show.S01E01.720p.WEB-DL',done:'Ds.Browser.Show.S01E02.1080p.WEB-DL'},movies:{active:'Ds.Browser.Movie.2024.720p.WEB-DL',done:'Ds.Browser.Movie.2023.1080p.BluRay'}};
 const task=(n,name,folder,complete)=>{const hash=String(n).padStart(40,'0');return {id:`dbid_${n}`,hash,name,destination:`${ROOT}/${folder}/${hash}`,complete};};
@@ -26,7 +26,7 @@ function seed(){
 const SIZE=1048576;
 const probes=new Map();
 let backgroundConnections=0;
-const view=(t,rate)=>({id:t.id,title:t.name,size:SIZE,status:t.complete?'finished':'downloading',additional:{detail:{destination:t.destination,uri:''},transfer:{size_downloaded:t.complete?SIZE:SIZE/2,size_uploaded:0,speed_download:rate,speed_upload:0}}});
+const view=(t,rate)=>({id:t.id,type:'bt',title:t.name,size:SIZE,status:t.complete?'finished':'downloading',additional:{detail:{destination:t.destination,uri:`magnet:?xt=urn:btih:${t.hash}`},transfer:{size_downloaded:t.complete?SIZE:SIZE/2,size_uploaded:0,speed_download:rate,speed_upload:0}}});
 const server=createServer((request,response)=>{
  const url=new URL(request.url,'http://127.0.0.1');
  const chunks=[];
@@ -49,6 +49,10 @@ const server=createServer((request,response)=>{
    return ok({sid});
   }
   if(auth!=='current')return fail(119);
+  if(method==='query'){
+   if(url.pathname!=='/webapi/query.cgi'||api!=='SYNO.API.Info'||form.get('version')!=='1'){mock.unexpected.push(row);return fail(102);}
+   return ok({'SYNO.DownloadStation.Task':{path:'DownloadStation/task.cgi',minVersion:1,maxVersion:3}});
+  }
   if(method==='logout'){probes.delete(form.get('_sid'));return ok(null);}
   if(method==='getinfo')return ok({version:3825,version_string:'3.8.16-3825',is_manager:true});
   if(method==='getconfig')return mock.destination?ok({default_destination:mock.destination}):ok({});
@@ -131,8 +135,8 @@ try{
  await field('Name').fill('Download Station browser client');await field('Endpoint').fill(endpoint);
  await field('Movie scope').check();
  await field('TV download category').fill('tv-ds');
- await field('TV recent priority').selectOption('first');await field('TV older priority').selectOption('last');
- await field('Movie recent priority').selectOption('last');await field('Movie older priority').selectOption('first');
+ assert.equal(await editor.getByLabel(/^(TV|Movie) (recent|older) priority/).count(),0,'Download Station cannot set queue placement');
+ assert.equal(await field('TV imported label').count(),0);
  await field('Movie add paused').check();
  await field('Credential action').selectOption('replace');await field('Username').fill(USER);await field('Password').fill(PASSWORD_ORIGINAL);
  // The UI rejects an invalid or shared label before sending anything.
@@ -151,12 +155,12 @@ try{
  assert.equal(created.settings.implementation,'downloadstation');assert.equal(created.settings.endpoint,endpoint);assert.equal(created.has_credentials,true);assert.equal(created.enabled,true);assert.equal(created.test_status,'never_tested');
  let stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(scopes(stored),{
-  tv:{category:'tv-ds',recent_priority:'first',older_priority:'last',add_paused:false,tags:[]},
-  movies:{category:'movies-ds',recent_priority:'last',older_priority:'first',add_paused:true,tags:[]},
+  tv:{category:'tv-ds',recent_priority:'last',older_priority:'last',add_paused:false,tags:[]},
+  movies:{category:'movies-ds',recent_priority:'last',older_priority:'last',add_paused:true,tags:[]},
  });
  assert.equal(stored.has_credentials,true);assert.equal(stored.revision,created.revision);
  await page.reload();await openProvider(created);
- const savedValues={'TV download category':'tv-ds','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-ds','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
+ const savedValues={'TV download category':'tv-ds','TV add paused':false,'Movie download category':'movies-ds','Movie add paused':true};
  await expectEditor(savedValues);
  // 2a. Saved Test: token page, torrent list, settings, then each domain's torrent list.
  seed();
@@ -190,13 +194,13 @@ try{
  tested=await testSaved(replaced,200);assertAuth(tested.calls,'current');
  // 3. Edit only the movie scope; TV scope, endpoint and credentials are preserved.
  const beforeEdit=await api('get',`/api/v1/providers/${created.id}`);
- await field('Movie recent priority').selectOption('first');await field('Movie add paused').uncheck();
+ await field('Movie add paused').uncheck();
  const edited=await save('PUT');assert.equal(edited.revision,replaced.revision+1);
  stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(stored.settings.tv,beforeEdit.settings.tv,'TV scope must be preserved');
- assert.deepEqual(stored.settings.movies,{...beforeEdit.settings.movies,recent_priority:'first',add_paused:false});
+ assert.deepEqual(stored.settings.movies,{...beforeEdit.settings.movies,add_paused:false});
  assert.equal(stored.has_credentials,true);assert.equal(stored.settings.endpoint,endpoint);
- await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'first','Movie add paused':false});
+ await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie add paused':false});
  // Draft Test (API only) writes nothing.
  const mark0=mock.observations.length;
  const draft=await api('post','/api/v1/providers/test-draft',{source:null,config:{name:'Unsaved Download Station draft',enabled:stored.enabled,priority:stored.priority,settings:stored.settings,credentials:{kind:'username_password',username:USER,password:PASSWORD_ROTATED}}});

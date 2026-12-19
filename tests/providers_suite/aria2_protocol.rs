@@ -97,6 +97,7 @@ fn dl(gid: &str, hash: &str, name: &str, dir: &str, status: &str) -> Dl {
 }
 struct Mock {
     version: String,
+    bittorrent: bool,
     secret: bool,
     downloads: Vec<Dl>,
     calls: Vec<(String, Vec<Value>)>,
@@ -186,7 +187,7 @@ fn status(d: &Dl, keys: &[Value]) -> Value {
             }
             "followedBy" => json!(d.followed_by),
             "errorCode" => json!("0"),
-            "seeder" => json!("false"),
+            "seeder" => json!((d.status == "active" && d.completed == d.total).to_string()),
             "files" => json!(
                 d.files
                     .iter()
@@ -224,7 +225,14 @@ async fn handler(State(f): State<Fixture>, body: Bytes) -> Response {
     }
     m.calls.push((method.clone(), params.clone()));
     let response = match method.as_str() {
-        "aria2.getVersion" => ok(json!({"version":m.version,"enabledFeatures":["BitTorrent"]})),
+        "aria2.getVersion" => {
+            let features = if m.bittorrent {
+                vec!["BitTorrent"]
+            } else {
+                vec!["HTTPS"]
+            };
+            ok(json!({"version":m.version,"enabledFeatures":features}))
+        }
         "aria2.getGlobalOption" => ok(json!({"dir":DEFAULT_DIR,"max-concurrent-downloads":"5"})),
         "aria2.tellActive" => ok(json!(
             m.downloads
@@ -325,6 +333,7 @@ async fn handler(State(f): State<Fixture>, body: Bytes) -> Response {
                 }
                 _ => {
                     m.downloads.remove(i);
+                    return ok(json!("OK"));
                 }
             }
             ok(json!(gid))
@@ -347,6 +356,7 @@ async fn handler(State(f): State<Fixture>, body: Bytes) -> Response {
 async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
     let fixture = Fixture(Arc::new(Mutex::new(Mock {
         version: "1.36.0".into(),
+        bittorrent: true,
         secret: true,
         downloads: vec![],
         calls: vec![],
@@ -367,6 +377,11 @@ async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
 fn scope(label: &str, recent: TorrentQueuePriority, paused: bool) -> TorrentLabelScope {
     TorrentLabelScope {
         category: label.into(),
+        imported_category: None,
+        directory: None,
+        completed_directory: None,
+        seed_ratio_percent: None,
+        utorrent_initial_state: None,
         recent_priority: recent,
         older_priority: TorrentQueuePriority::Last,
         add_paused: paused,
@@ -456,7 +471,20 @@ async fn secret_version_gate_and_default_directory() {
     label_client::test_connection(&operation, &settings, None)
         .await
         .unwrap();
-    f.0.lock().unwrap().version = "1.17.1".into();
+    f.0.lock().unwrap().version = "1.34.0".into();
+    label_client::test_connection(&operation, &settings, None)
+        .await
+        .unwrap();
+    f.0.lock().unwrap().bittorrent = false;
+    assert_eq!(
+        label_client::test_connection(&operation, &settings, None)
+            .await
+            .unwrap_err()
+            .error,
+        QbitError::UnsupportedFeature
+    );
+    f.0.lock().unwrap().bittorrent = true;
+    f.0.lock().unwrap().version = "1.33.99".into();
     assert_eq!(
         label_client::test_connection(&operation, &settings, None)
             .await
@@ -537,7 +565,8 @@ async fn adds_magnet_and_torrent_into_label_subfolders() {
         f.calls("aria2.addUri"),
         vec![vec![
             json!([magnet(tv_hash)]),
-            json!({"dir":"/downloads/tv-hrr"})
+            json!({"dir":"/downloads/tv-hrr"}),
+            json!(0)
         ]]
     );
     assert_eq!(
@@ -548,13 +577,8 @@ async fn adds_magnet_and_torrent_into_label_subfolders() {
             json!({"dir":"/downloads/movies-hrr","pause":"true"})
         ]]
     );
-    // Only the recent TV target with priority "first" is moved to the queue front.
-    let moves = f.calls("aria2.changePosition");
-    assert_eq!(moves.len(), 1);
-    assert_eq!(
-        (moves[0][1].clone(), moves[0][2].clone()),
-        (json!(0), json!("POS_SET"))
-    );
+    // Position is atomic with add: no post-add move of an arbitrary response GID.
+    assert!(f.calls("aria2.changePosition").is_empty());
     assert_eq!(f.by_hash(&movie_hash).status, "paused");
     // Each domain observes only its own subfolder.
     let tv_page = label_client::query(
@@ -609,6 +633,7 @@ async fn adds_magnet_and_torrent_into_label_subfolders() {
         "active",
     );
     leak.total = 10;
+    leak.completed = 5;
     f.put(leak);
     let page = label_client::query(
         &operation,
@@ -837,13 +862,17 @@ async fn status_mapping_isolation_details_and_controls() {
             .unwrap()
     };
     assert_eq!(status(1), (&DownloadStatus::Downloading, &None, false));
+    let partial = page.items.iter().find(|i| i.hash == h(1)).unwrap();
+    assert_eq!((partial.ratio, partial.eta_seconds), (0.25, Some(256)));
     assert_eq!(status(2), (&DownloadStatus::Completed, &None, true));
+    let seed = page.items.iter().find(|i| i.hash == h(2)).unwrap();
+    assert_eq!((seed.ratio, seed.upload_bytes_per_second), (0.25, 64));
     assert_eq!(status(3), (&DownloadStatus::Paused, &None, false));
     assert_eq!(status(4), (&DownloadStatus::Queued, &None, false));
     assert_eq!(
         status(5),
         (
-            &DownloadStatus::Warning,
+            &DownloadStatus::Failed,
             &Some(DownloadDiagnostic::Error),
             false
         )
@@ -938,6 +967,11 @@ async fn status_mapping_isolation_details_and_controls() {
         Ok(())
     );
     assert_eq!(f.by_hash(&h(1)).status, "active");
+    for (action, state) in [(Control::Pause, "paused"), (Control::Resume, "active")] {
+        control(MediaTarget::Movie(1), h(8), action).await.unwrap();
+        assert_eq!(f.by_hash(&h(8)).status, state);
+        assert_eq!(f.by_hash(&h(1)).status, "active");
+    }
     assert_eq!(
         control(
             MediaTarget::Episode(1),
@@ -986,6 +1020,148 @@ async fn status_mapping_isolation_details_and_controls() {
         Ok(())
     );
     assert_eq!(f.calls("aria2.removeDownloadResult").len(), 2);
+    assert_eq!(
+        f.calls("aria2.remove"),
+        vec![vec![json!("0000000000000001")]]
+    );
+    assert_eq!(f.by_hash(&h(7)).status, "active");
+    assert_eq!(f.by_hash(&h(8)).status, "active");
+    task.abort();
+}
+
+#[tokio::test]
+async fn stale_or_ambiguous_gid_never_authorizes_files_or_controls() {
+    let (f, endpoint, task) = fixture().await;
+    let settings = settings(&endpoint);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let gid = "00000000000000a1";
+    for (_, target, dir, hash) in targets() {
+        let reset = || {
+            let mut mock = f.0.lock().unwrap();
+            mock.hooks.clear();
+            mock.calls.clear();
+            mock.downloads = vec![dl(gid, hash, "Owned", dir, "active")];
+        };
+        reset();
+        // GIDs can be recycled. The directory and file names still match the first observation.
+        f.after("aria2.tellStopped", 1, |ds| ds[0].hash = "f".repeat(40));
+        assert!(
+            label_client::details(&op, &settings, Some(&login()), &target, hash)
+                .await
+                .is_err()
+        );
+        reset();
+        f.after("aria2.tellStopped", 1, |ds| {
+            ds[0].dir = "/downloads/other".into()
+        });
+        assert!(
+            label_client::control(
+                &op,
+                &settings,
+                Some(&login()),
+                &target,
+                hash,
+                Control::Pause
+            )
+            .await
+            .is_err()
+        );
+        assert!(f.calls("aria2.pause").is_empty());
+        reset();
+        f.put(dl("00000000000000b2", hash, "Duplicate", dir, "paused"));
+        assert_eq!(
+            label_client::control(
+                &op,
+                &settings,
+                Some(&login()),
+                &target,
+                hash,
+                Control::Pause
+            )
+            .await,
+            Err(QbitError::ScopeConflict)
+        );
+        assert!(f.calls("aria2.pause").is_empty());
+        reset();
+        f.0.lock().unwrap().downloads[0].files[0].0 = "/downloads/other/Owned".into();
+        assert_eq!(
+            label_client::details(&op, &settings, Some(&login()), &target, hash)
+                .await
+                .err(),
+            Some(QbitError::InvalidResponse)
+        );
+        reset();
+        f.0.lock().unwrap().downloads[0].gid = "a1".into();
+        assert!(
+            label_client::control(
+                &op,
+                &settings,
+                Some(&login()),
+                &target,
+                hash,
+                Control::Pause
+            )
+            .await
+            .is_err()
+        );
+        assert!(f.calls("aria2.pause").is_empty(), "never use a GID prefix");
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn successful_add_reply_must_name_the_listed_download() {
+    let (f, endpoint, task) = fixture().await;
+    let settings = settings(&endpoint);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let (_, target, _, hash) = targets().into_iter().next().unwrap();
+    let prepared = label_client::prepare(
+        &op,
+        &settings,
+        target,
+        AddSource::Magnet(magnet(hash)),
+        true,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    // The hash is present in the expected directory, but the reply names a different GID.
+    f.after("aria2.addUri", 1, |ds| {
+        ds[0].gid = "000000000000ff01".into()
+    });
+    assert_eq!(
+        label_client::submit(&op, &settings, Some(&login()), prepared).await,
+        Err(QbitError::MutationUnknown)
+    );
+    assert_eq!(f.calls("aria2.addUri").len(), 1);
+    assert!(f.calls("aria2.changePosition").is_empty());
+
+    // An explicit metadata-to-torrent edge, not the directory, can justify a different GID.
+    let (_, target, _, hash) = targets().into_iter().nth(1).unwrap();
+    let next = label_client::prepare(
+        &op,
+        &settings,
+        target,
+        AddSource::Magnet(magnet(hash)),
+        false,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    f.after("aria2.addUri", 2, |ds| {
+        let mut child = ds.last().unwrap().clone();
+        child.gid = "000000000000ff02".into();
+        let parent = ds.last_mut().unwrap();
+        parent.status = "complete".into();
+        parent.followed_by = vec![child.gid.clone()];
+        ds.push(child);
+    });
+    assert_eq!(
+        label_client::submit(&op, &settings, Some(&login()), next).await,
+        Ok(AddOutcome::Observed { hash: hash.into() })
+    );
     task.abort();
 }
 
@@ -1001,7 +1177,7 @@ async fn paginated_shared_queues_reconcile_later_waiting_and_stopped_downloads()
         f.0.lock().unwrap().downloads.clear();
         for n in 0..1002 {
             f.put(dl(
-                &format!("{n:016x}"),
+                &format!("{:016x}", n + 1),
                 &format!("{n:040x}"),
                 "Queued",
                 if n % 2 == 0 {
@@ -1105,12 +1281,13 @@ fn next_gid() -> String {
 /// Unrelated HTTP and torrent downloads (outside every label folder) still consume inventory windows.
 fn fill(f: &Fixture, count: u32, status: &str) {
     for n in 0..count {
+        let gid = next_gid();
         f.put(dl(
-            &next_gid(),
+            &gid,
             &if n % 2 == 0 {
                 String::new()
             } else {
-                format!("{:040x}", 0x1000 + n)
+                format!("{gid:0>40}")
             },
             "Filler",
             "/downloads/other",

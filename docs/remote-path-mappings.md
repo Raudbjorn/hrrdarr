@@ -12,10 +12,19 @@ can map to different local directories in each domain.
 - `POST /api/v1/{media}/remote-path-mappings/resolve` accepts `host`, `path`, and `direction` (`remote_to_local` or `local_to_remote`).
 
 Here `{media}` is `tv` or `movies`. Responses include native IDs and revisions.
-Updates increment revision; stale updates/deletes and duplicate canonical host/remote
-prefixes return 409. Wrong-domain detail returns 404; malformed inputs and unknown
+Updates increment revision. Within one library and host, each remote directory
+and each local directory must be unique after normalization. A second remote
+directory pointing to the same local directory would make reverse translation
+ambiguous. Creates and updates that collide in either direction return 409, as do
+stale updates/deletes. Wrong-domain detail returns 404; malformed inputs and unknown
 fields/query options return 400. Bodies are capped at 16 KiB and serialized responses
 at 1 MiB. This is a native API, not V3 wire compatibility.
+
+In **Providers → Remote path mappings**, select **TV mappings** or **Movie mappings**
+before editing. If an acknowledgement is lost, use **Check mapping outcome**.
+This reads the saved configuration without resending the write. An update must
+match the same ID and next revision, even when the draft only changed separators.
+A deletion is checked by looking up the original ID in the selected library.
 
 Hosts are canonical DNS/IDNA or IP addresses, compared without case; ports, schemes,
 credentials and URL paths are rejected. Paths are bounded to 4096 UTF-8 bytes.
@@ -33,6 +42,9 @@ Matching requires a complete component prefix, so `/downloads` does not match
 implements first-match ordering rather than longest-prefix ordering. No match returns
 the original input unchanged, including empty input. Resolution reads at most 1000
 mappings per host/domain and fails explicitly above that bound.
+If an older installation has duplicate local prefixes on the same host in one library,
+reverse translation of that prefix returns 409. Edit or remove the duplicate;
+unambiguous remote-to-local lookups remain available.
 
 Local paths are dedicated absolute POSIX directories, excluding `/` and Linux system
 paths `/bin`, `/boot`, `/lib`, `/sbin`, `/proc`, `/usr/bin` and their descendants.
@@ -45,8 +57,9 @@ A saved mapping is configuration, not evidence that a mount remains available.
 ## Provider and import boundary
 
 `POST /api/v1/providers/{id}/path-preview` accepts `media_type` and `remote_path`.
-It requires a qBittorrent provider with that scope, derives the host from its validated
+It requires a download client with that scope, derives the host from its validated
 endpoint, and resolves mappings in the same read transaction as provider configuration.
+Local blackhole clients use `localhost` and require an in-scope, unchanged watch path.
 It returns provider ID/revision, input/output, matched mapping ID/revision (or null),
 and `lexical_only: true`. Disabled configurations can be previewed; no credentials,
 network request, client submission or filesystem operation is involved.
@@ -60,7 +73,6 @@ remote-to-local. `path_mapping_missing` means no usable mapping was found.
 `path_mapping_changed` means the captured mapping failed revalidation while recording
 a preparation failure. A newer revision can still match the same host and remote path
 (`src/commands/processing.rs`; see `docs/download-processing.md`).
-When this document was first written, that consumption was still pending.
 
 ## Snapshot reconstruction
 
@@ -72,7 +84,7 @@ source ID; native IDs preserve that order when first inserted into an empty dest
 
 Exact replay and exact configuration reconciliation do not overwrite destination
 configuration. Local revisions, deleted/recreated mapped IDs, changed configuration,
-or conflicting host/prefix identity cause whole-import conflicts. Existing overlapping
+or a duplicate normalized prefix in either direction cause whole-import conflicts. Existing overlapping
 records outside the imported set also conflict conservatively. If an existing native
 ID order reverses the relative source order of any forward or reverse overlapping
 pair, import conflicts instead of silently changing precedence. Nonoverlapping existing
@@ -81,15 +93,17 @@ roll back configuration, source mappings and archive records together.
 
 ## Evidence and limits
 
-Requirements were inspected independently in both pinned `RemotePathMappingController`,
-resource/service and `RemotePathMappingServiceFixture` sources (Sonarr `76c684e`,
-Radarr `c90668a`). Native implementation is independent; inspection is not runtime
-reference equivalence. Focused synthetic tests cover CRUD/CAS/domain isolation,
-forward/reverse prefixes, Windows/UNC/Unicode paths, real safe manual previews in
-both domains, snapshot precedence/replay/rollback and schema-14 upgrade/reopen.
+The December Sonarr `5c6c271` and Radarr `6aaf5d3` `RemotePathMappingService`
+sources both use first-match translation. Rejecting duplicate local directories
+is a native safety rule. Source inspection is not runtime equivalence.
+`tests/policies_suite/remote_paths.rs` exercises scoped edits, normalized collisions, lost-save
+recovery after reopen, Windows/UNC/Unicode paths, same-ID episode and movie copies
+from one shared client configuration, and snapshot precedence/replay/rollback.
+`frontend/tests/installed-automation-browser.mjs` exercises mapping edits and
+lost replies in the installed Providers UI.
 
-No live clients, production databases or media were used. Windows local filesystem validation, every platform-specific system-folder policy,
-V3 wire compatibility and a settings UI are not claimed. Automatic consumption by
-download processing is covered by that feature's own evidence, not by this document's tests.
-New persistent state is schema-15 mappings and revision enforcement; no dependency
-was added. Mapping deletion never deletes media or library rows.
+No live clients, production databases or media were used. These tests do not
+establish Windows local filesystem support, every platform-specific system-folder
+policy or V3 wire compatibility. Automatic consumption by download processing
+is covered by that feature's own evidence. Mapping deletion never deletes media
+or library rows.

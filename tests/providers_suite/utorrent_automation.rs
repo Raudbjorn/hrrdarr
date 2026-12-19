@@ -96,6 +96,7 @@ struct Remote {
     torrents: Mutex<Vec<Item>>,
     /// (action, query) of every add call.
     adds: Mutex<Vec<(String, HashMap<String, String>)>>,
+    imports: Mutex<Vec<(String, String)>>,
     lose_add_response: AtomicBool,
     password: Mutex<String>,
 }
@@ -103,6 +104,7 @@ struct Item {
     hash: String,
     name: String,
     label: String,
+    secondary_label: Option<String>,
     path: String,
     status: i64,
     permille: i64,
@@ -111,7 +113,7 @@ struct Item {
 fn caps() -> &'static str {
     r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#
 }
-fn row(t: &Item) -> Value {
+fn row((position, t): (usize, &Item)) -> Value {
     let mut cells = vec![Value::Null; 27];
     cells[0] = json!(t.hash.to_uppercase());
     cells[1] = json!(t.status);
@@ -125,9 +127,11 @@ fn row(t: &Item) -> Value {
     cells[9] = json!(1024);
     cells[10] = json!(30);
     cells[11] = json!(t.label);
-    for i in 12..=18 {
+    for i in 12..=16 {
         cells[i] = json!(0);
     }
+    cells[17] = json!(position + 1);
+    cells[18] = json!(FILE_BYTES as i64 - FILE_BYTES as i64 * t.permille / 1000);
     for i in 19..=22 {
         cells[i] = json!("");
     }
@@ -167,16 +171,28 @@ fn utorrent(
     match query.get("action").map(String::as_str) {
         None => {
             let mut torrents = s.torrents.lock().unwrap();
-            // A listing finds the transfer finished and seeding.
-            for t in torrents.iter_mut() {
+            // uTorrent, not hrrdarr, moves the completed payload into its label folder.
+            for t in torrents
+                .iter_mut()
+                .filter(|t| t.permille < 1000 && !t.label.is_empty())
+            {
+                let media = if t.hash == MOVIE_HASH { "movies" } else { "tv" };
+                let roots = s.local_roots.lock().unwrap();
+                let (_, root) = roots.iter().find(|(d, _)| d == media).unwrap();
+                let destination = root.join("completed").join(&t.label);
+                std::fs::create_dir_all(&destination).unwrap();
+                std::fs::rename(root.join("active").join(&t.name), destination.join(&t.name))
+                    .unwrap();
+                t.path = format!("/remote/completed/{}/{}", t.label, t.name);
                 t.permille = 1000;
             }
             ok(
-                json!({"build":43000,"label":[],"torrents":torrents.iter().map(row).collect::<Vec<_>>()}),
+                json!({"build":43000,"label":[],"torrents":torrents.iter().enumerate().map(row).collect::<Vec<_>>()}),
             )
         }
         Some("getsettings") => ok(json!({"build":43000,"settings":[
-            ["dir_active_download",2,"/remote"],["dir_completed_download_flag",1,"false"]]})),
+            ["dir_active_download",2,"/remote/active"],["dir_completed_download_flag",1,"true"],
+            ["dir_completed_download",2,"/remote/completed"],["dir_add_label",1,"true"]]})),
         Some("getfiles") => {
             let torrents = s.torrents.lock().unwrap();
             let hash = &query["hash"];
@@ -211,7 +227,8 @@ fn utorrent(
                 .unwrap()
                 .1
                 .clone();
-            let local = if tv { root.join(name) } else { root.clone() };
+            let active = root.join("active");
+            let local = if tv { active.join(name) } else { active };
             std::fs::create_dir_all(&local).unwrap();
             std::fs::write(
                 local.join(format!("{name}.mkv")),
@@ -227,12 +244,12 @@ fn utorrent(
                     format!("{name}.mkv")
                 },
                 label: String::new(),
-                // uTorrent reports the torrent's root download path: a folder for multi-file
-                // torrents and the file itself for single-file ones.
+                secondary_label: None,
+                // The root path is a folder for a multi-file torrent, otherwise the file.
                 path: if tv {
-                    format!("/remote/{name}")
+                    format!("/remote/active/{name}")
                 } else {
-                    format!("/remote/{name}.mkv")
+                    format!("/remote/active/{name}.mkv")
                 },
                 status: 1 | 8 | 128,
                 permille: 500,
@@ -245,14 +262,27 @@ fn utorrent(
         }
         Some(action) => {
             let mut torrents = s.torrents.lock().unwrap();
-            if let Some(t) = torrents
-                .iter_mut()
-                .find(|t| t.hash.eq_ignore_ascii_case(&query["hash"]))
+            if let Some(index) = torrents
+                .iter()
+                .position(|t| t.hash.eq_ignore_ascii_case(&query["hash"]))
             {
+                let t = &mut torrents[index];
                 match action {
-                    "setprops" => t.label = query["v"].clone(),
-                    "stop" => t.status &= !1,
-                    "queuetop" => {}
+                    "setprops" if query["v"].is_empty() => {
+                        t.label = t.secondary_label.take().unwrap();
+                        s.imports
+                            .lock()
+                            .unwrap()
+                            .push((t.hash.clone(), t.label.clone()));
+                    }
+                    "setprops" if t.label.is_empty() => t.label = query["v"].clone(),
+                    "setprops" => t.secondary_label = Some(query["v"].clone()),
+                    "start" => t.status |= 1 | 64,
+                    "forcestart" => t.status = 1 | 8 | 128,
+                    "queuetop" => {
+                        let t = torrents.remove(index);
+                        torrents.insert(0, t);
+                    }
                     other => panic!("unexpected action {other}"),
                 }
             }
@@ -359,8 +389,12 @@ struct App {
 }
 fn utorrent_settings(origin: &str) -> Value {
     json!({"implementation":"utorrent","endpoint":format!("{origin}/gui"),
-        "tv":{"category":"tv-hrrdarr","recent_priority":"first","older_priority":"last"},
-        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"first"}})
+        "tv":{"category":"tv-hrrdarr","imported_category":"tv-imported",
+              "completed_directory":"/remote/completed/tv-hrrdarr","utorrent_initial_state":"forced",
+              "recent_priority":"first","older_priority":"last"},
+        "movies":{"category":"movies-hrrdarr","imported_category":"movies-imported",
+                  "completed_directory":"/remote/completed/movies-hrrdarr",
+                  "recent_priority":"last","older_priority":"first"}})
 }
 async fn app(label: &str) -> App {
     let scratch = Scratch(
@@ -489,25 +523,26 @@ async fn enqueue(base: &str, target: Value) -> (u16, Value) {
     )
     .await
 }
-async fn wait_command(base: &str, id: &Value, status: &str) -> Value {
+async fn wait_command(base: &str, id: &Value, collection: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let (code, v) = request(
                 base,
                 "GET",
-                &format!("/api/v1/rss/commands/{}", id.as_str().unwrap()),
+                &format!("/api/v1/{collection}/{}", id.as_str().unwrap()),
                 Value::Null,
             )
             .await;
             assert_eq!(code, 200, "{v}");
-            if v["status"] == status {
+            if v["status"] == "succeeded" {
                 return v;
             }
+            assert_ne!(v["status"], "failed", "{v}");
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
     .await
-    .expect("rss command deadline")
+    .expect("command deadline")
 }
 async fn count(db: &Database, sql: &str) -> i64 {
     let c = db.connect().await.unwrap();
@@ -525,9 +560,19 @@ async fn count(db: &Database, sql: &str) -> i64 {
 #[tokio::test]
 async fn torznab_to_utorrent_grab_refresh_and_import_for_both_domains() {
     let app = app("flow").await;
-    let base = &app.base.clone();
+    app.state.torrents.lock().unwrap().push(Item {
+        hash: "f".repeat(40),
+        name: "Private.mkv".into(),
+        label: "personal".into(),
+        secondary_label: None,
+        path: "/outside/Private.mkv".into(),
+        status: 1 | 8 | 128,
+        permille: 1000,
+        files: vec![("Private.mkv".into(), FILE_BYTES as i64)],
+    });
+    let base = &app.base;
     let id = app.utorrent["id"].as_str().unwrap().to_owned();
-    // The saved Test logs in, checks the version and the Label plugin for both domains.
+    // Saved Test logs in and checks the build and settings for both domains.
     let (code, tested) = request(
         base,
         "POST",
@@ -569,14 +614,17 @@ async fn torznab_to_utorrent_grab_refresh_and_import_for_both_domains() {
             .await
             .unwrap();
     for command in &pending {
-        wait_command(base, &command["id"], "succeeded").await;
+        wait_command(base, &command["id"], "rss/commands").await;
     }
     tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let (_, v) = request(base, "GET", "/api/v1/download-processing", Value::Null).await;
             if v["items"].as_array().is_some_and(|rows| {
                 rows.len() == 2 && rows.iter().all(|r| r["status"] == "imported")
-            }) {
+            }) && count(
+                &app.db,
+                "SELECT count(*) FROM client_controls c JOIN rss_candidate_imports i ON i.candidate_id=c.candidate_id JOIN import_history h ON h.operation_id=i.operation_id WHERE c.automatic=1 AND c.action='mark_imported' AND c.status='confirmed'",
+            ).await == 2 {
                 break;
             }
             if let Some(rows) = v["items"].as_array() {
@@ -617,12 +665,36 @@ async fn torznab_to_utorrent_grab_refresh_and_import_for_both_domains() {
         request(base, "GET", "/api/v1/movies/files?movie_ids=1", Value::Null).await;
     assert_eq!(code, 200, "{movies}");
     assert_eq!(movies["total"], 1);
-    // Queue projection per domain shows only its own torrent, completed, by info hash.
+    // Refresh after the client has changed its labels. The relocated files stay available.
     let tv_hash = tv_torrent().1;
     for (media, hash, category) in [
-        ("tv", tv_hash.as_str(), "tv-hrrdarr"),
-        ("movies", MOVIE_HASH, "movies-hrrdarr"),
+        ("tv", tv_hash.as_str(), "tv-imported"),
+        ("movies", MOVIE_HASH, "movies-imported"),
     ] {
+        assert!(
+            app.state
+                .imports
+                .lock()
+                .unwrap()
+                .contains(&(hash.into(), category.into()))
+        );
+        let tv = media == "tv";
+        let root = app._scratch.0.join(format!("source-{media}"));
+        let folder = root.join("completed").join(format!("{media}-hrrdarr"));
+        let parent = if tv { folder.join(title(tv)) } else { folder };
+        assert_eq!(
+            std::fs::read(parent.join(format!("{}.mkv", title(tv)))).unwrap(),
+            vec![if tv { 1 } else { 2 }; FILE_BYTES]
+        );
+        let (code, command) = request(
+            base,
+            "POST",
+            "/api/v1/commands",
+            json!({"name":"refresh_downloads","target":{"provider_id":id,"media_type":media},"provider_revision":saved["revision"],"priority":"normal"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{command}");
+        wait_command(base, &command["id"], "commands").await;
         let (code, page) = request(
             base,
             "GET",
@@ -676,7 +748,7 @@ async fn torznab_to_utorrent_grab_refresh_and_import_for_both_domains() {
     for media in ["tv", "movies"] {
         let (code, v) = enqueue(base, target(&app.indexer, &app.utorrent, media)).await;
         assert_eq!(code, 202, "{v}");
-        wait_command(base, &v["id"], "succeeded").await;
+        wait_command(base, &v["id"], "rss/commands").await;
     }
     runtime.shutdown().await;
     assert_eq!(
@@ -684,6 +756,10 @@ async fn torznab_to_utorrent_grab_refresh_and_import_for_both_domains() {
         2,
         "repeated RSS must not resubmit downloads"
     );
+    assert_eq!(app.state.imports.lock().unwrap().len(), 2);
+    assert!(app.state.torrents.lock().unwrap().iter().any(|t| {
+        t.hash == "f".repeat(40) && t.label == "personal" && t.secondary_label.is_none()
+    }));
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
@@ -697,6 +773,24 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     app.state.lose_add_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.utorrent, "movies")).await;
     assert_eq!(code, 202, "{command}");
+    let runtime =
+        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
+            .await
+            .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while count(
+            &app.db,
+            "SELECT count(*) FROM rss_candidates WHERE status='reconciling'",
+        )
+        .await
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("lost response must leave a durable reconciliation intent");
+    runtime.shutdown().await;
     let runtime =
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
@@ -724,14 +818,16 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
             app.state.adds.lock().unwrap().len()
         )
     });
-    // The torrent was found by its info hash, but an uncertain add is never silently promoted.
-    assert_eq!(receipt["error_code"], "presence_unconfirmed");
+    // The add reply was lost before labelling. A matching hash alone is not ownership.
+    assert_eq!(receipt["error_code"], "provider_unavailable");
+    assert!(app.state.torrents.lock().unwrap()[0].label.is_empty());
+    assert!(app.state.imports.lock().unwrap().is_empty());
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
     app.state.lose_add_response.store(false, Ordering::SeqCst);
     let (code, again) = enqueue(base, target(&app.indexer, &app.utorrent, "movies")).await;
     assert_eq!(code, 202, "{again}");
-    wait_command(base, &again["id"], "succeeded").await;
+    wait_command(base, &again["id"], "rss/commands").await;
     assert_eq!(
         app.state.adds.lock().unwrap().len(),
         1,
@@ -765,6 +861,16 @@ async fn provider_api_validates_and_tests_utorrent_configuration() {
     ] {
         let (code, v) = create(labels(tv, movies), login.clone()).await;
         assert_eq!(code, 400, "{tv}/{movies}: {v}");
+    }
+    for (key, value) in [
+        ("imported_category", "movies-hrrdarr"),
+        ("imported_category", "movies-imported"),
+        ("completed_directory", "/remote/completed/movies-hrrdarr"),
+        ("utorrent_initial_state", "paused"),
+    ] {
+        let mut settings = utorrent_settings(&origin);
+        settings["tv"][key] = json!(value);
+        assert_eq!(create(settings, login.clone()).await.0, 400);
     }
     // uTorrent is reached through a web server: HTTP basic credentials only, never an API key.
     let (code, v) = create(
@@ -905,7 +1011,7 @@ async fn stored_cross_protocol_binding_is_rejected_at_dispatch_without_submissio
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    wait_command(base, &command["id"], "succeeded").await;
+    wait_command(base, &command["id"], "rss/commands").await;
     tokio::time::timeout(Duration::from_secs(30), async {
         while app.state.adds.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(40)).await;

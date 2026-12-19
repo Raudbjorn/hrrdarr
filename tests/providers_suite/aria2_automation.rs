@@ -2,6 +2,8 @@
 //! release -> grab -> addTorrent/addUri into a label subfolder -> tellStopped refresh -> completed handoff ->
 //! import, for one multi-file TV episode (`.torrent` upload) and one single-file movie (magnet)
 //! that share native ID 1. No live services or real media are used.
+#[path = "../support/directory_clients.rs"]
+mod directory_clients;
 use super::stall_watchdog;
 use axum::{
     body::Bytes,
@@ -9,6 +11,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use directory_clients::{Server, serve, serve_api};
 use hrrdarr::{commands, db::Database, providers};
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +31,7 @@ fn hang(seconds: u64) -> Duration {
     Duration::from_secs(seconds * 4)
 }
 
+const TRACK_REQUESTS: bool = true;
 const SECRET: &str = "PRIVATE_ARIA2_SECRET";
 const FILE_BYTES: usize = 1_048_576;
 const MOVIE_HASH: &str = "2222222222222222222222222222222222222222";
@@ -36,12 +40,6 @@ struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-struct Server(tokio::task::JoinHandle<()>);
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 fn title(tv: bool) -> &'static str {
@@ -101,6 +99,7 @@ struct Remote {
     downloads: Mutex<Vec<Item>>,
     /// (method, params) of every add call.
     adds: Mutex<Vec<(String, Vec<Value>)>>,
+    removed: Mutex<Vec<String>>,
     lose_add_response: AtomicBool,
     secret: Mutex<String>,
 }
@@ -263,7 +262,14 @@ fn aria2(s: &Remote, body: &[u8]) -> Response {
             }
             ok(json!(gid))
         }
-        "aria2.changePosition" => ok(json!(0)),
+        "aria2.removeDownloadResult" => {
+            let gid = params[0].as_str().unwrap();
+            let Some(index) = downloads.iter().position(|t| t.gid == gid && t.complete) else {
+                return fail("GID not found");
+            };
+            s.removed.lock().unwrap().push(downloads.remove(index).hash);
+            ok(json!("OK"))
+        }
         other => panic!("unexpected method {other}"),
     }
 }
@@ -309,17 +315,6 @@ async fn remote(
         }
         _ => (StatusCode::NOT_FOUND, "unexpected owned mock request").into_response(),
     }
-}
-async fn serve(app: axum::Router) -> (String, Server) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    assert_ne!(listener.local_addr().unwrap().port(), 8080);
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    (
-        base,
-        Server(tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap()
-        })),
-    )
 }
 // These tests share process-wide admission gates (for example the two-slot release-term CPU gate,
 // which answers `release_term_busy` instead of queueing). Run in parallel, one test's RSS command
@@ -446,23 +441,8 @@ async fn app_with(label: &str, usenet: bool) -> App {
         )
         .unwrap(),
     );
-    let key = Arc::new(providers::CredentialKey::from_hex(&"34".repeat(32)).unwrap());
-    let (router, client) = providers::router_with_refresh(db.clone(), Some(key));
-    let router = router
-        .merge(commands::router(db.clone()))
-        .merge(hrrdarr::search::router(db.clone(), client.clone()))
-        .merge(hrrdarr::library::router(db.clone()))
-        .merge(hrrdarr::episodes::router(db.clone()))
-        .merge(hrrdarr::media_files::router(db.clone()))
-        .merge(hrrdarr::library::metadata_router(
-            db.clone(),
-            metadata.clone(),
-        ))
-        .merge(hrrdarr::remote_paths::router(db.clone()))
-        .merge(hrrdarr::history::router(db.clone()))
-        .layer(axum::middleware::from_fn(stall_watchdog::track));
     let watchdog = stall_watchdog::Watchdog::start();
-    let (base, api) = serve(router).await;
+    let (base, api, client) = serve_api(&db, &metadata).await;
     let c = db.connect().await.unwrap();
     // Profiles are configuration fixtures; targets, receipts, imports and history use real producers.
     c.execute_batch("UPDATE quality_definitions SET min_size=0; INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',3,0,1),(2,'movies',3,0,1),(1,'tv',7,1,1),(2,'movies',7,1,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,7,0,0,1,NULL),(2,'movies',1,7,0,0,1,-1); INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);").await.unwrap();
@@ -688,6 +668,15 @@ async fn count(db: &Database, sql: &str) -> i64 {
 async fn torznab_to_aria2_grab_refresh_and_import_for_both_domains() {
     let _serial = SERIAL.lock().await;
     let app = app("flow").await;
+    app.state.downloads.lock().unwrap().push(Item {
+        gid: "000000000000ff01".into(),
+        hash: "f".repeat(40),
+        name: "Unrelated.mkv".into(),
+        dir: "/remote/other".into(),
+        status: "complete".into(),
+        complete: true,
+        files: vec![("Unrelated.mkv".into(), FILE_BYTES as i64)],
+    });
     let base = &app.base.clone();
     let id = app.aria2["id"].as_str().unwrap().to_owned();
     // The saved Test checks the version and reads the download directory for both domains.
@@ -797,6 +786,9 @@ async fn torznab_to_aria2_grab_refresh_and_import_for_both_domains() {
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{page}");
         let download = &items[0]["download"];
+        assert_eq!(items[0]["association"]["id"], 1);
+        assert_eq!(items[0]["processing"], "imported");
+        assert_eq!(items[0]["client_actions"], json!(["remove_keep"]));
         assert_eq!(
             (
                 download["hash"].as_str(),
@@ -819,13 +811,18 @@ async fn torznab_to_aria2_grab_refresh_and_import_for_both_domains() {
     );
     runtime.shutdown().await;
 
-    // Restarting the worker observes again without resubmitting either torrent.
+    // Confirmed receipt ownership permits only keep-data removal, and only for this domain.
     let restarted =
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    app.remove_imported(&app.aria2, false).await;
     restarted.shutdown().await;
+    {
+        let downloads = app.state.downloads.lock().unwrap();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].name, "Unrelated.mkv");
+    }
     assert_eq!(
         app.state.adds.lock().unwrap().len(),
         2,
@@ -879,16 +876,37 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    // Reconciliation runs after the bounded uncertainty delay, never immediately.
+    // The original #60 budget covers both polls AND the restart. Each request keeps its 6s bound.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let pending = wait_candidate(
+        &app,
+        "the lost add must have a durable reconciliation intent",
+        deadline.saturating_duration_since(tokio::time::Instant::now()),
+        REQUEST_TIMEOUT,
+        &["reconciling"],
+    )
+    .await;
+    runtime.drain().await;
+    assert_eq!(app.state.adds.lock().unwrap().len(), 1);
+    let app = app.reopen().await;
+    let base = &app.base;
+    let runtime =
+        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
+            .await
+            .unwrap();
     let receipt = wait_candidate(
         &app,
         "an unconfirmed add must surface for attention",
-        // Exercise the original #60 deadlines independently of the #38 load allowance.
-        Duration::from_secs(90),
+        deadline.saturating_duration_since(tokio::time::Instant::now()),
         REQUEST_TIMEOUT,
         &["needs_attention"],
     )
     .await;
+    assert_eq!(receipt["id"], pending["id"]);
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        0
+    );
     // The torrent was found by its info hash, but an uncertain add is never silently promoted.
     assert_eq!(receipt["error_code"], "presence_unconfirmed");
     assert_eq!(receipt["target"]["media_type"], "movies");

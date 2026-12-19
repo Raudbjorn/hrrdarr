@@ -7,7 +7,7 @@ use super::{
     ClientRetryKind, Credentials, ProviderSettings, UsenetScope,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{
-        AddOutcome, ClientStatus, ClientStatusSnapshot, DownloadDiagnostic, DownloadItem,
+        AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
         DownloadPage, DownloadQuery, DownloadStatus, QbitError, Reconciliation, RootSource,
         SubmissionError, SubmissionIdentity, digest_hex, endpoint_locality, remote_root,
         target_domain, validate_remote_path,
@@ -65,15 +65,13 @@ fn validate_nzb(data: &[u8]) -> Result<()> {
 }
 
 pub(super) async fn fetch_nzb(op: &HttpOperation<'_>, prepared: &PreparedNzb) -> Result<Vec<u8>> {
-    // The bounded transport accepts query-free endpoints. Keep Newznab's
-    // locator parameters on the indexer GET only, never on a client upload.
-    let mut locator = url::Url::parse(&prepared.url).map_err(|_| QbitError::InvalidRequest)?;
-    let query = locator
-        .query_pairs()
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect::<Vec<_>>();
-    locator.set_query(None);
-    let bytes = op.get(locator.as_str(), &query).await?;
+    fetch_nzb_url(op, &prepared.url).await
+}
+
+pub(super) async fn fetch_nzb_url(op: &HttpOperation<'_>, url: &str) -> Result<Vec<u8>> {
+    // Preserve signed query bytes on the indexer GET. Client credentials never accompany it.
+    let locator = url::Url::parse(url).map_err(|_| QbitError::InvalidRequest)?;
+    let bytes = op.get_locator(&locator, &[]).await?;
     validate_nzb(&bytes)?;
     Ok(bytes)
 }
@@ -240,14 +238,19 @@ fn job_name(title: &str, token: &str) -> String {
     let clean = if clean.is_empty() { "release" } else { clean };
     format!("{clean}{TOKEN_MARKER}{token}")
 }
-fn name_has_token(name: &str, token: &str) -> bool {
-    name.contains(&format!("{TOKEN_MARKER}{token}"))
+pub(super) fn name_has_token(name: &str, token: &str) -> bool {
+    !name.contains("://")
+        && name
+            .strip_suffix(".nzb")
+            .unwrap_or(name)
+            .rsplit_once(TOKEN_MARKER)
+            .is_some_and(|(title, suffix)| !title.is_empty() && suffix == token)
 }
 
 struct Api<'o, 'a> {
     operation: &'o HttpOperation<'a>,
     url: String,
-    key: Option<&'o str>,
+    credentials: Option<&'o Credentials>,
 }
 impl<'o, 'a> Api<'o, 'a> {
     fn new(
@@ -258,25 +261,33 @@ impl<'o, 'a> Api<'o, 'a> {
         let ProviderSettings::Sabnzbd { endpoint, .. } = settings else {
             return Err(QbitError::ScopeConflict);
         };
-        let key = match credentials {
-            None => None,
-            Some(Credentials::ApiKey { api_key }) => Some(api_key.as_str()),
-            Some(_) => return Err(QbitError::InvalidRequest),
-        };
+        if credentials.is_some_and(|c| !c.valid("sabnzbd")) {
+            return Err(QbitError::InvalidRequest);
+        }
         let mut url = url::Url::parse(endpoint).map_err(|_| QbitError::InvalidRequest)?;
         let path = format!("{}/api", url.path().trim_end_matches('/'));
         url.set_path(&path);
         Ok(Self {
             operation,
             url: url.into(),
-            key,
+            credentials,
         })
     }
-    fn redact(&self, mut value: String) -> String {
-        if let Some(key) = self.key.filter(|k| !k.is_empty()) {
-            value = value.replace(key, "[redacted]");
+    fn redact(&self, value: String) -> String {
+        match self.credentials {
+            Some(Credentials::ApiKey { api_key }) => value.replace(api_key, "[redacted]"),
+            Some(Credentials::UsernamePassword { username, password }) => {
+                let (first, second) = if password.len() > username.len() {
+                    (password, username)
+                } else {
+                    (username, password)
+                };
+                value
+                    .replace(first, "[redacted]")
+                    .replace(second, "[redacted]")
+            }
+            _ => value,
         }
-        value
     }
     /// One API call. `status:false` responses and plain `error:` bodies are classified without
     /// reflecting their text; authentication failures are distinct from other rejections.
@@ -286,16 +297,44 @@ impl<'o, 'a> Api<'o, 'a> {
         parameters: &[(&str, String)],
         authenticated: bool,
     ) -> Result<Value> {
+        self.request(mode, parameters, authenticated, None).await
+    }
+
+    async fn request(
+        &self,
+        mode: &str,
+        parameters: &[(&str, String)],
+        authenticated: bool,
+        upload: Option<(String, Vec<u8>)>,
+    ) -> Result<Value> {
         let mut query = vec![("mode".to_owned(), mode.to_owned())];
         query.extend(parameters.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
         query.push(("output".into(), "json".into()));
-        if authenticated && let Some(key) = self.key {
-            query.push(("apikey".into(), key.to_owned()));
+        let mut fields = Vec::new();
+        if authenticated {
+            match self.credentials {
+                Some(Credentials::ApiKey { api_key }) => {
+                    query.push(("apikey".into(), api_key.clone()))
+                }
+                Some(Credentials::UsernamePassword { username, password }) => {
+                    fields.push(("ma_username".into(), username.clone()));
+                    fields.push(("ma_password".into(), password.clone()));
+                }
+                None => {}
+                _ => return Err(QbitError::InvalidRequest),
+            }
         }
-        let response = self
-            .operation
-            .request(&self.url, &query, &[], HttpRequestBody::Empty)
-            .await?;
+        let body = match upload {
+            Some((file_name, file)) => HttpRequestBody::Multipart {
+                fields,
+                field_name: "name".into(),
+                file_name,
+                file,
+            },
+            None if !fields.is_empty() => HttpRequestBody::Form(fields),
+            None => HttpRequestBody::Empty,
+        };
+        let response = self.operation.request(&self.url, &query, &[], body).await?;
         if !(200..300).contains(&response.status) {
             return Err(QbitError::InvalidResponse);
         }
@@ -321,7 +360,11 @@ impl<'o, 'a> Api<'o, 'a> {
 }
 fn classify_error(message: &str) -> SabError {
     let lower = message.to_ascii_lowercase();
-    if lower.contains("api key incorrect") || lower.contains("api key required") {
+    if lower.contains("api key incorrect")
+        || lower.contains("api key required")
+        || lower.contains("username/password incorrect")
+        || lower.contains("authentication failed")
+    {
         QbitError::Http(HttpError::Authentication)
     } else {
         QbitError::Rejected
@@ -645,14 +688,17 @@ async fn observe(
     api: &Api<'_, '_>,
     configured: &UsenetScope,
     domain: MediaDomain,
-    extra: &[(&str, String)],
+    exact_id: Option<&str>,
 ) -> Result<(Vec<(String, String, DownloadItem)>, Vec<HistorySlot>)> {
-    let mut parameters = vec![
-        ("cat", configured.category.clone()),
+    // An exact control read must see category moves rather than confusing them with removal.
+    let parameters = [
+        match exact_id {
+            Some(id) => ("nzo_ids", id.to_owned()),
+            None => ("cat", configured.category.clone()),
+        },
         ("start", "0".to_owned()),
         ("limit", PAGE_SLOTS.to_string()),
     ];
-    parameters.extend(extra.iter().cloned());
     let queue = api.call("queue", &parameters, true).await?;
     let paused_all = queue
         .get("queue")
@@ -666,8 +712,10 @@ async fn observe(
     }
     let mut active = Vec::new();
     for slot in queue_slots {
-        let (nzo, raw, category, item) = queue_item(api, slot, domain, paused_all)?;
-        if !same_category(&category, &configured.category) {
+        // A paused client is not proof that this particular job was paused.
+        let (nzo, raw, category, item) =
+            queue_item(api, slot, domain, paused_all && exact_id.is_none())?;
+        if exact_id.is_some_and(|id| nzo != id) || !same_category(&category, &configured.category) {
             return Err(QbitError::ScopeConflict);
         }
         active.push((nzo, raw, item));
@@ -680,7 +728,9 @@ async fn observe(
     let mut finished = Vec::new();
     for slot in history_slots {
         let entry = history_item(api, slot, domain)?;
-        if !same_category(&entry.category, &configured.category) {
+        if exact_id.is_some_and(|id| entry.nzo != id)
+            || !same_category(&entry.category, &configured.category)
+        {
             return Err(QbitError::ScopeConflict);
         }
         if !entry.deleted {
@@ -698,7 +748,7 @@ pub async fn refresh_pages(
 ) -> Result<Vec<DownloadItem>> {
     let configured = scope(settings, domain)?;
     let api = Api::new(operation, settings, credentials)?;
-    let (active, finished) = observe(&api, configured, domain, &[]).await?;
+    let (active, finished) = observe(&api, configured, domain, None).await?;
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     for (nzo, _, item) in active {
@@ -779,8 +829,8 @@ async fn find_token(
             )
             .await?;
         let list = slots(&value, mode)?;
-        if list.len() > LOOKUP_SLOTS {
-            return Err(QbitError::InvalidResponse);
+        if list.len() >= LOOKUP_SLOTS {
+            return Err(HttpError::ResponseTooLarge.into());
         }
         for slot in list {
             let name = text(slot, name_key, 2048)?;
@@ -969,6 +1019,8 @@ pub fn prepare(
     let parsed = url::Url::parse(&url).map_err(|_| QbitError::InvalidRequest)?;
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
         || parsed.fragment().is_some()
     {
         return Err(QbitError::InvalidRequest);
@@ -1028,7 +1080,7 @@ pub async fn reconcile(
         None => Reconciliation::NotObserved,
     })
 }
-/// Submits a prepared NZB URL; see [`submit_classified`] for the dispatch classification.
+/// Submits a prepared NZB by URL or upload; see [`submit_classified`] for dispatch classification.
 pub async fn submit(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
@@ -1039,7 +1091,7 @@ pub async fn submit(
         .await
         .map_err(|e| e.error)
 }
-/// Never retried: once `addurl` is dispatched any failure is `MutationUnknown`-class and the
+/// Never retried: once an add is dispatched any failure is `MutationUnknown`-class and the
 /// caller must reconcile by marker instead of submitting again.
 pub(crate) async fn submit_classified(
     operation: &HttpOperation<'_>,
@@ -1126,20 +1178,26 @@ async fn submit_inner(
     } else {
         configured.older_priority
     };
+    let mut params = vec![
+        ("cat", configured.category.clone()),
+        ("priority", priority.wire().to_string()),
+    ];
+    let (mode, upload) = if configured.upload_nzb {
+        let file = fetch_nzb(operation, &prepared).await?;
+        (
+            "addfile",
+            Some((nzb_filename(&prepared.job_name, &token), file)),
+        )
+    } else {
+        params.push(("name", prepared.url));
+        ("addurl", None)
+    };
+    params.push(("nzbname", prepared.job_name));
     operation.ensure_active()?;
     *add_started = true;
     operation.arm_add();
     let response = api
-        .call(
-            "addurl",
-            &[
-                ("name", prepared.url),
-                ("nzbname", prepared.job_name),
-                ("cat", configured.category.clone()),
-                ("priority", priority.wire().to_string()),
-            ],
-            true,
-        )
+        .request(mode, &params, true, upload)
         .await
         .map_err(|error| match error {
             QbitError::Http(HttpError::Authentication) => error,
@@ -1152,43 +1210,117 @@ async fn submit_inner(
     let [id] = ids.as_slice() else {
         return Err(QbitError::MutationUnknown);
     };
-    let nzo = id
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or(QbitError::MutationUnknown)?
-        .to_owned();
+    let nzo = id.as_str().ok_or(QbitError::MutationUnknown)?;
     operation.confirming_add();
-    // Postcondition: the returned job exists in this domain's category.
-    for (mode, category_key) in [("queue", "cat"), ("history", "category")] {
-        let value = api
-            .call(
-                mode,
-                &[
-                    ("nzo_ids", nzo.clone()),
-                    ("start", "0".into()),
-                    ("limit", "2".into()),
-                ],
-                true,
-            )
-            .await
-            .map_err(|_| QbitError::MutationUnknown)?;
-        let list = slots(&value, mode).map_err(|_| QbitError::MutationUnknown)?;
-        for slot in list {
-            if nzo_id(slot).ok().as_deref() != Some(nzo.as_str()) {
-                continue;
-            }
-            return if text(slot, category_key, 256)
-                .is_ok_and(|c| same_category(c, &configured.category))
-            {
-                Ok(AddOutcome::Observed {
-                    hash: remote_id(&nzo),
-                })
-            } else {
-                Err(QbitError::MutationUnknown)
-            };
+    if find_token(&api, configured, &token)
+        .await
+        .map_err(|_| QbitError::MutationUnknown)?
+        .as_deref()
+        != Some(nzo)
+    {
+        return Err(QbitError::MutationUnknown);
+    }
+    Ok(AddOutcome::Observed {
+        hash: remote_id(nzo),
+    })
+}
+
+/// The caller owns the durable receipt. Resolve its digest to a single current job,
+/// then check the exact ID across categories before and after the mutation.
+pub async fn control(
+    operation: &HttpOperation<'_>,
+    settings: &ProviderSettings,
+    credentials: Option<&Credentials>,
+    target: &MediaTarget,
+    expected: &str,
+    action: Control,
+) -> Result<()> {
+    let domain = target_domain(target)?;
+    let configured = scope(settings, domain)?;
+    if !hex_token(expected) {
+        return Err(QbitError::InvalidRequest);
+    }
+    if !matches!(
+        action,
+        Control::Pause | Control::Resume | Control::Remove { .. }
+    ) {
+        return Err(QbitError::UnsupportedFeature);
+    }
+    let api = Api::new(operation, settings, credentials)?;
+    let (active, finished) = observe(&api, configured, domain, None).await?;
+    let mut ids = active
+        .iter()
+        .map(|(id, _, item)| (id, item))
+        .chain(finished.iter().map(|row| (&row.nzo, &row.item)))
+        .filter(|(_, item)| item.hash == expected);
+    let (id, _) = ids.next().ok_or(QbitError::NotFound)?;
+    // SAB accepts comma-separated lists and special mass-deletion selectors in `value`.
+    if ids.next().is_some()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        || ["all", "completed", "failed"]
+            .iter()
+            .any(|s| id.eq_ignore_ascii_case(s))
+    {
+        return Err(QbitError::InvalidResponse);
+    }
+    let (queued, history) = observe(&api, configured, domain, Some(id)).await?;
+    let (mode, name) = match (&action, queued.as_slice(), history.as_slice()) {
+        (Control::Pause, [(_, _, item)], []) if item.diagnostic.is_none() => ("queue", "pause"),
+        (Control::Resume, [(_, _, item)], []) if item.diagnostic.is_none() => ("queue", "resume"),
+        (Control::Remove { .. }, [(_, _, item)], []) if item.diagnostic.is_none() => {
+            ("queue", "delete")
+        }
+        (Control::Remove { delete_files }, [], [row])
+            if row.item.status == DownloadStatus::Failed
+                || (row.item.completed && !delete_files) =>
+        {
+            ("history", "delete")
+        }
+        (_, [], []) => return Err(QbitError::NotFound),
+        _ => return Err(QbitError::UnsupportedFeature),
+    };
+    let mut params = vec![("name", name.into()), ("value", id.clone())];
+    if let Control::Remove { delete_files } = action {
+        params.push(("del_files", u8::from(delete_files).to_string()));
+        if let [row] = history.as_slice() {
+            // Completed history is archived; failed jobs are removed from history permanently.
+            params.push(("archive", u8::from(row.item.completed).to_string()));
         }
     }
-    Err(QbitError::MutationUnknown)
+    operation.ensure_active()?;
+    let reply = api
+        .call(mode, &params, true)
+        .await
+        .map_err(|error| match error {
+            QbitError::Http(HttpError::Authentication | HttpError::LocalUnavailable { .. })
+            | QbitError::Rejected => error,
+            _ => QbitError::MutationUnknown,
+        })?;
+    if reply["status"] != true
+        || reply.get("nzo_ids").is_some_and(
+            |ids| !matches!(ids.as_array().map(Vec::as_slice), Some([only]) if only == id.as_str()),
+        )
+    {
+        return Err(QbitError::MutationUnknown);
+    }
+    let (after, history) = observe(&api, configured, domain, Some(id))
+        .await
+        .map_err(|_| QbitError::MutationUnknown)?;
+    let confirmed = history.is_empty()
+        && match (&action, after.as_slice()) {
+            (Control::Remove { .. }, []) => true,
+            (Control::Pause, [(_, _, item)]) => item.status == DownloadStatus::Paused,
+            (Control::Resume, [(_, _, item)]) => {
+                matches!(
+                    item.status,
+                    DownloadStatus::Downloading | DownloadStatus::Queued
+                ) && item.diagnostic.is_none()
+            }
+            _ => false,
+        };
+    confirmed.then_some(()).ok_or(QbitError::MutationUnknown)
 }
 
 /// Locates one job by its remote identity within the domain's bounded observation.
@@ -1205,7 +1337,7 @@ pub async fn job(
         return Err(QbitError::InvalidRequest);
     }
     let api = Api::new(operation, settings, credentials)?;
-    let (active, finished) = observe(&api, configured, domain, &[]).await?;
+    let (active, finished) = observe(&api, configured, domain, None).await?;
     let mut matches = Vec::new();
     for (_, _, item) in active {
         if item.hash == remote {

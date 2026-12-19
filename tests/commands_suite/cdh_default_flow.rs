@@ -803,6 +803,20 @@ async fn default_flow(search: bool) {
     )
     .await;
     phase("post_restart_assertions");
+    // Default CDH has no imported category or cleanup consent. Neither acquisition
+    // path may turn a successful import (or its next scheduled refresh) into a write.
+    assert_eq!(
+        c.query("SELECT count(*) FROM client_controls", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap(),
+        0
+    );
     let (_, after_imports) =
         request(&base, "GET", "/api/v1/download-processing", Value::Null).await;
     let current = library_files(&base, &roots, &sources).await;

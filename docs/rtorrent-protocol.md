@@ -2,9 +2,7 @@
 
 rTorrent is a torrent download client for TV and movies. It talks XML-RPC over HTTP (`POST <endpoint>` with `Content-Type: text/xml`) to the web server that fronts rTorrent's SCGI socket (an nginx `scgi_pass` or ruTorrent's `/RPC2` mount) through the same bounded provider transport as the other clients. It is the second client on the shared label-torrent engine described in [deluge-protocol.md](deluge-protocol.md): ownership by label, the info-hash-reconciled never-double-submit flow, status mapping, completed-download facts and controls live in `src/providers/label_client.rs`; this client is only the `Wire` in `src/providers/label_client/rtorrent.rs`. No XML-RPC crate was added: requests are serialized by hand and responses parsed with the already-present `roxmltree` (DTDs refused, node count bounded, depth bounded).
 
-Protocol source: rTorrent's published command reference (`system.client_version`, `directory.default`, `d.multicall2`, `f.multicall`, `d.name`, `d.is_multi_file`, `load.normal`/`load.start`/`load.raw`/`load.raw_start`, `d.start`, `d.stop`, `d.erase`, `d.priority.set`, `d.custom1.set`). The mocks in `tests/rtorrent_protocol.rs`, `tests/rtorrent_automation.rs` and `frontend/tests/rtorrent-provider-browser.mjs` are written from that reference. None of this is evidence from a live-client run.
-
-Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/RTorrent/` in Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`: host/port/URL path/SSL and optional credentials, the label in `d.custom1`, recent/older priority, start or stopped on add, and the status rules. The implementation is independent of both.
+`tests/providers_suite/rtorrent_protocol.rs`, `tests/providers_suite/rtorrent_automation.rs` and `frontend/tests/rtorrent-provider-browser.mjs` use owned loopback fixtures for rTorrent's published command interface. The [December reference pins](parity-ledger.md#december-scope-override) apply to `src/NzbDrone.Core/Download/Clients/rTorrent/` in both domains. Neither source inspection nor a fixture is a live-client run.
 
 ## Configuration
 
@@ -12,6 +10,8 @@ Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/RTorrent/
 
 - `endpoint` is the full XML-RPC URL, for example `http://rtorrent.example/RPC2`; nothing is appended.
 - Each scope is the shared `TorrentLabelScope`: `category` (the label: 1-64 of lowercase letters, digits, `.`, `_`, `-`), `recent_priority`/`older_priority` (`last` or `first`; `first` loads the torrent with `d.priority.set=3`, high), `add_paused` and optional eligibility `tags`. TV and movie labels must differ.
+- Optional `imported_category` changes the label after import. All active and imported labels must be distinct.
+- Optional `directory` is the remote download root, not the local library root. Use a nonoverlapping absolute Unix path of at most 1024 bytes. Components must contain only ASCII letters, digits, dots, underscores and hyphens. Empty components, `.` and `..` are invalid. The restricted alphabet matters because rTorrent interprets load arguments as commands.
 - Credentials are HTTP basic `{"kind":"username_password"}` for the web server in front of rTorrent, or none; `api_key` is rejected. Both values are redacted from projected strings and the username must not contain `:`.
 
 ## Test
@@ -20,22 +20,22 @@ Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/RTorrent/
 
 ## Status mapping
 
-`d.multicall2` over the `main` view (all torrents; the engine filters by the URL-decoded `d.custom1`). Hashing is `queued`; size 0 is a magnet awaiting metadata (`queued` / `metadata`); a non-empty `d.message` is `warning` / `error` unless it begins `Tracker:` (tracker notes are not torrent errors); stopped is `paused` (or `completed` once complete); complete and started is `completed`; active is `downloading`; started but inactive is `queued`. `d.ratio` is in thousandths. rTorrent reports no ETA or seeding time, so those are absent.
+`d.multicall2` reads the `main` view. Refresh keeps only the configured active and imported `d.custom1` labels and matching directories. Duplicate hashes cannot authorize a control. Hashing is queued; a nonempty `d.message` is a warning unless it begins `Tracker:`. A stopped magnet stays paused even before it has metadata. Started magnets without metadata are queued. A completed torrent remains completed after stopping. `d.ratio` is in thousandths. For a completed job with a usable `d.timestamp.finished`, `seeding_seconds` is elapsed wall time since completion, **not** an active-seeding stopwatch. A missing or future finish time does not establish a seed age.
 
 The save path is `d.directory` and file paths are the unchanged relative `f.path` values from `f.multicall`. The [rTorrent command reference](https://rtorrent-docs.readthedocs.io/en/latest/cmd-ref.html#f-path) defines that pair: a multi-file root renamed through `d.directory_base.set` can differ from `d.name`, so the display name is never added to file paths.
 
 ## Submission
 
-Same flow as Deluge (lookup by hash, `ScopeConflict` for a hash that is present unlabelled or under another label, never a second load). The label and priority are load-time commands (`d.custom1.set=<label>`, `d.priority.set=3`), so a torrent never exists unlabelled: magnets use `load.start`/`load.normal` and uploaded `.torrent` bytes (XML-RPC `base64`) use `load.raw_start`/`load.raw`, with the normal forms when added paused. rTorrent loads asynchronously, so after the load the client polls the listing (15 times, 200 ms apart) for the hash; if it is still not listed the engine's verification yields `MutationUnknown` and reconciliation follows. rTorrent silently ignores a load for a hash it already holds, so a racing duplicate surfaces as `MutationUnknown`/conflict rather than `AlreadyPresent`.
+A hash already held without a label, outside the configured root or under another label is a conflict, not permission to load or relabel. Magnets use `load.start` or, when stopped, `load.normal`. Uploaded `.torrent` bytes use XML-RPC `base64` with `load.raw_start` or, when stopped, `load.raw`. The same call carries `d.custom1.set=<label>`, optional `d.directory.set=<directory>` and optional `d.priority.set=3`. No follow-up start is sent for a stopped add. rTorrent loads asynchronously: the client polls for the hash up to 15 times, 200 ms apart. A lost acknowledgement or an unconfirmed load requires reconciliation, never a second submission.
 
 ## Controls
 
-Pause (`d.stop`), Resume (`d.start`), Priority (`d.priority.set` 3 or 2) and Remove without deleting data (`d.erase`), each followed by a verifying read. Deleting data is `UnsupportedFeature` (rTorrent cannot do it over XML-RPC); nothing is erased in that case. No API route or UI invokes controls yet.
+Pause (`d.stop`), resume (`d.start`), priority (`d.priority.set` 3 or 2) and remove-keep (`d.erase`) operate only on the owned hash. Deleting data is unsupported: XML-RPC erase alone does not delete the files, and hrrdarr does not run remote shell commands or delete mapped files on its behalf. After successful import, the journalled mark-imported action sends the hash and imported label as separate `d.custom1.set` parameters. The reply and a fresh listing must agree. An already imported torrent needs no second label write.
 
 ## Not claimed
 
 - Live rTorrent compatibility was not exercised. Every observation comes from owned mocks written from the command reference on 127.0.0.1; no installed rTorrent, SCGI socket or ruTorrent was contacted. Method availability by version (`d.multicall2`, `load.raw_start`) is taken from the reference, not observed.
 - Direct SCGI (without an HTTP front end) is not supported.
-- Seeding limits, ruTorrent label semantics beyond `d.custom1`, a configured download directory per label and the health classifier are not implemented.
+- Seed age and ratio are observations, not instructions to remove data. This adapter does not create ruTorrent views, change seeding limits or relocate completed files.
 - The label alphabet is the shared lowercase family rule even though ruTorrent allows more; existing labels with other characters cannot be configured.
 - Migration file `0070` is ordered by the applicable history in `src/db/mod.rs`; its filename prefix is not a universal schema version.

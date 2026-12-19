@@ -24,11 +24,13 @@ use uuid::Uuid;
 const NZB_URL: &str = "https://indexer.invalid/getnzb/abc.nzb?apikey=PRIVATE_INDEXER_KEY";
 const USER: &str = "nzbget";
 const PASS: &str = "tegbzn6789";
+const NZB: &str = "<nzb><file><segments><segment>payload@invalid</segment></segments></file></nzb>";
 
 struct Mock {
     version: String,
     config: Vec<(String, String)>,
     groups: Vec<Value>,
+    urls: Vec<Value>,
     history: Vec<Value>,
     download_paused: bool,
     rate: u64,
@@ -102,9 +104,18 @@ fn ok_done(id: i64, name: &str, cat: &str) -> Value {
 }
 async fn handler(
     State(f): State<Fixture>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> axum::response::Response {
+    if uri.path() == "/release.nzb" {
+        assert_eq!(uri.query(), Some("sig=a%20b;keep&key=indexer"));
+        assert!(!headers.contains_key("authorization"));
+        return NZB.into_response();
+    }
+    if uri.path() == "/invalid.nzb" {
+        return "<nzb><file/></nzb>".into_response();
+    }
     let auth = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -127,9 +138,11 @@ async fn handler(
         "config" => reply(Value::Array(m.config.iter().map(|(k, v)| json!({"Name":k,"Value":v})).collect())),
         "status" => reply(json!({"DownloadPaused":m.download_paused,"DownloadRate":m.rate})),
         "listgroups" => reply(Value::Array(m.groups.clone())),
+        "urlqueue" => reply(Value::Array(m.urls.clone())),
         "history" => reply(Value::Array(m.history.clone())),
-        "append" => {
+        "append" | "appendurl" => {
             let p = params.as_array().unwrap();
+            let legacy = m.version.starts_with("12.");
             assert_eq!(p.len(), 9, "nine-argument append");
             assert!(p[0].as_str().unwrap().ends_with(".nzb"));
             if m.refuse_add {
@@ -138,8 +151,12 @@ async fn handler(
             m.next_id += 1;
             let nzb = m.next_id;
             let name = p[0].as_str().unwrap().trim_end_matches(".nzb").to_owned();
-            let category = if m.ignore_category { "".to_owned() } else { p[2].as_str().unwrap().to_owned() };
+            let category = if m.ignore_category { "".to_owned() } else { p[if legacy { 1 } else { 2 }].as_str().unwrap().to_owned() };
             let mut g = group(nzb, &name, &category, "QUEUED", 2_000_000, 0);
+            if legacy {
+                g["LastID"] = json!(nzb + 500);
+                g.as_object_mut().unwrap().remove("Status");
+            }
             if p[5] == json!(true) {
                 g["Status"] = json!("PAUSED");
                 g["PausedSizeLo"] = json!(2_000_000);
@@ -148,29 +165,34 @@ async fn handler(
             if m.lose_add_response {
                 return StatusCode::BAD_GATEWAY.into_response();
             }
-            reply(json!(nzb))
+            reply(if legacy { json!(true) } else { json!(nzb) })
         }
         "editqueue" => {
             let p = params.as_array().unwrap();
-            let (cmd, ids) = (p[0].as_str().unwrap().to_owned(), p[3].as_array().unwrap().clone());
+            let legacy = m.version.starts_with("12.");
+            assert_eq!(p.len(), if legacy { 4 } else { 3 });
+            let (cmd, ids) = (p[0].as_str().unwrap().to_owned(), p.last().unwrap().as_array().unwrap());
+            assert_eq!(ids.len(), 1);
             let target = ids[0].as_i64().unwrap();
+            let group_key = if legacy { "LastID" } else { "NZBID" };
+            let history_key = if legacy { "ID" } else { "NZBID" };
             match cmd.as_str() {
-                "GroupPause" => m.groups.iter_mut().filter(|g| g["NZBID"] == target).for_each(|g| {
+                "GroupPause" => m.groups.iter_mut().filter(|g| g[group_key] == target).for_each(|g| {
                     g["Status"] = json!("PAUSED");
                     g["PausedSizeLo"] = g["RemainingSizeLo"].clone();
                 }),
-                "GroupResume" => m.groups.iter_mut().filter(|g| g["NZBID"] == target).for_each(|g| {
+                "GroupResume" => m.groups.iter_mut().filter(|g| g[group_key] == target).for_each(|g| {
                     g["Status"] = json!("QUEUED");
                     g["PausedSizeLo"] = json!(0);
                 }),
                 "GroupMoveTop" => {
-                    if let Some(i) = m.groups.iter().position(|g| g["NZBID"] == target) {
+                    if let Some(i) = m.groups.iter().position(|g| g[group_key] == target) {
                         let g = m.groups.remove(i);
                         m.groups.insert(0, g);
                     }
                 }
-                "GroupFinalDelete" => m.groups.retain(|g| g["NZBID"] != target),
-                "HistoryDelete" => m.history.retain(|g| g["NZBID"] != target),
+                "GroupFinalDelete" => m.groups.retain(|g| g[group_key] != target),
+                "HistoryDelete" => m.history.retain(|g| g[history_key] != target),
                 _ => return reply(json!(false)),
             }
             reply(json!(true))
@@ -200,6 +222,7 @@ async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
         version: "21.1".into(),
         config: cfg(),
         groups: vec![],
+        urls: vec![],
         history: vec![],
         download_paused: false,
         rate: 0,
@@ -226,6 +249,7 @@ fn settings(endpoint: String) -> ProviderSettings {
             recent_priority: NzbgetPriority::High,
             older_priority: NzbgetPriority::Low,
             add_paused: false,
+            upload_nzb: false,
             tags: None,
         }),
         movies: Some(NzbgetScope {
@@ -233,6 +257,7 @@ fn settings(endpoint: String) -> ProviderSettings {
             recent_priority: NzbgetPriority::Force,
             older_priority: NzbgetPriority::Normal,
             add_paused: true,
+            upload_nzb: false,
             tags: None,
         }),
     }
@@ -295,7 +320,7 @@ async fn test_connection_checks_auth_version_categories_and_history() {
     assert_eq!(e.error, QbitError::InvalidRequest);
     {
         let mut m = f.0.lock().unwrap();
-        m.version = "12.0".into();
+        m.version = "11.9".into();
     }
     let e = nzbget::test_connection(
         &client.operation(Uuid::new_v4()).unwrap(),
@@ -955,6 +980,171 @@ async fn append_is_idempotent_per_target_and_lost_or_refused_responses_never_dou
 }
 
 #[tokio::test]
+async fn nzb_bytes_and_legacy_append_confirm_one_typed_job_and_reconcile_in_history() {
+    let (f, url, task) = fixture().await;
+    let mut s = settings(url.clone());
+    if let ProviderSettings::Nzbget { tv, movies, .. } = &mut s {
+        tv.as_mut().unwrap().upload_nzb = true;
+        movies.as_mut().unwrap().upload_nzb = true;
+    }
+    let origin = url.strip_suffix("/nzbget/").unwrap();
+    let client = HttpClient::new().unwrap();
+    let op = || client.operation(Uuid::new_v4()).unwrap();
+    let provider = Uuid::new_v4();
+    let prepare = |target, path: &str| {
+        nzbget::prepare(
+            provider,
+            &s,
+            target,
+            format!("{origin}/{path}"),
+            "Fixture",
+            true,
+        )
+        .unwrap()
+    };
+    let invalid = prepare(MediaTarget::Episode(1), "invalid.nzb");
+    assert_eq!(
+        nzbget::submit_classified_for_tests(&op(), &s, Some(&creds()), invalid)
+            .await
+            .unwrap_err(),
+        (QbitError::InvalidRequest, true)
+    );
+    assert!(f.calls("append").is_empty());
+    for (i, (version, category)) in [("12.0", "tv"), ("21.1", "movies")].into_iter().enumerate() {
+        let target = || {
+            if i == 0 {
+                MediaTarget::Episode(1)
+            } else {
+                MediaTarget::Movie(1)
+            }
+        };
+        {
+            let mut m = f.0.lock().unwrap();
+            m.version = version.into();
+            m.lose_add_response = i == 1;
+        }
+        let path = "release.nzb?sig=a%20b;keep&key=indexer";
+        let fresh = prepare(target(), path);
+        let again = prepare(target(), path);
+        let id = 101 + i as i64;
+        let hash = nzbget::remote_id(id);
+        let result = nzbget::submit(&op(), &s, Some(&creds()), fresh).await;
+        if i == 0 {
+            assert_eq!(result, Ok(AddOutcome::Observed { hash: hash.clone() }));
+            let items = nzbget::refresh_pages(&op(), &s, Some(&creds()), MediaDomain::Tv)
+                .await
+                .unwrap();
+            assert_eq!(items[0].status, DownloadStatus::Queued);
+            let mut duplicate = group(901, "Other", "movies", "QUEUED", 90, 0);
+            duplicate["LastID"] = json!(601);
+            f.0.lock().unwrap().groups.push(duplicate);
+            assert!(
+                nzbget::control(&op(), &s, Some(&creds()), &target(), &hash, Control::Pause)
+                    .await
+                    .is_err()
+            );
+            assert!(f.calls("editqueue").is_empty());
+            f.0.lock().unwrap().groups.pop();
+            nzbget::control(&op(), &s, Some(&creds()), &target(), &hash, Control::Pause)
+                .await
+                .unwrap();
+            assert_eq!(f.calls("editqueue")[0], json!(["GroupPause", 0, "", [601]]));
+        } else {
+            assert_eq!(result, Err(QbitError::MutationUnknown));
+        }
+        let args = &f.calls("append")[i];
+        assert_eq!(args[if i == 0 { 4 } else { 1 }], hrrdarr_base64(NZB));
+        assert_eq!(args[if i == 0 { 1 } else { 2 }], category);
+        assert_eq!(args[5], i == 1);
+        assert!(!args.to_string().contains("sig="));
+        {
+            let mut m = f.0.lock().unwrap();
+            let slot = m.groups.pop().unwrap();
+            let mut done = ok_done(id, slot["NZBName"].as_str().unwrap(), category);
+            done["ID"] = json!(id + 600);
+            m.history.push(done);
+        }
+        assert_eq!(
+            nzbget::reconcile(&op(), &s, Some(&creds()), again.identity())
+                .await
+                .unwrap(),
+            Reconciliation::Observed { hash: hash.clone() }
+        );
+        assert_eq!(
+            nzbget::submit(&op(), &s, Some(&creds()), again)
+                .await
+                .unwrap(),
+            AddOutcome::AlreadyPresent { hash: hash.clone() }
+        );
+        assert_eq!(f.calls("append").len(), i + 1);
+        if i == 0 {
+            nzbget::control(
+                &op(),
+                &s,
+                Some(&creds()),
+                &target(),
+                &hash,
+                Control::Remove {
+                    delete_files: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                f.calls("editqueue")[1],
+                json!(["HistoryDelete", 0, "", [701]])
+            );
+        }
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn legacy_url_still_fetching_is_not_a_second_append_or_a_stable_job_id() {
+    let (f, url, task) = fixture().await;
+    let s = settings(url);
+    let client = HttpClient::new().unwrap();
+    let provider = Uuid::new_v4();
+    let op = || client.operation(Uuid::new_v4()).unwrap();
+    let prepare = |id| {
+        nzbget::prepare(
+            provider,
+            &s,
+            MediaTarget::Episode(id),
+            NZB_URL.into(),
+            "Fixture",
+            true,
+        )
+        .unwrap()
+    };
+    let first = prepare(1);
+    let filename = format!("Fixture.hrrdarr-{}.nzb", first.identity().hashes()[0]);
+    {
+        let mut m = f.0.lock().unwrap();
+        m.version = "12.0".into();
+        m.urls
+            .push(json!({"ID":3, "NZBFilename":filename, "Category":"tv"}));
+    }
+    assert_eq!(
+        nzbget::submit(&op(), &s, Some(&creds()), first).await,
+        Err(QbitError::MutationUnknown)
+    );
+    assert!(f.calls("appendurl").is_empty());
+    let second = prepare(2);
+    let filename = format!("Fixture.hrrdarr-{}.nzb", second.identity().hashes()[0]);
+    nzbget::submit(&op(), &s, Some(&creds()), second)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.calls("appendurl"),
+        vec![json!([
+            filename, "tv", 50, false, NZB_URL, false, "", 0, "FORCE"
+        ])]
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn completed_job_storage_status_snapshot_and_controls() {
     let (f, url, task) = fixture().await;
     let s = settings(url);
@@ -1032,15 +1222,29 @@ async fn completed_job_storage_status_snapshot_and_controls() {
     .await
     .unwrap();
     assert_eq!(f.0.lock().unwrap().groups[0]["NZBID"], 2);
+    // Neither GroupDelete nor GroupFinalDelete is safe for a keep-files request.
+    assert_eq!(
+        nzbget::control(
+            &op(),
+            &s,
+            Some(&creds()),
+            &target,
+            &tv_a,
+            Control::Remove {
+                delete_files: false
+            },
+        )
+        .await,
+        Err(QbitError::UnsupportedFeature)
+    );
+    assert_eq!(f.calls("editqueue").len(), 3);
     nzbget::control(
         &op(),
         &s,
         Some(&creds()),
         &target,
         &tv_a,
-        Control::Remove {
-            delete_files: false,
-        },
+        Control::Remove { delete_files: true },
     )
     .await
     .unwrap();
@@ -1085,6 +1289,56 @@ async fn completed_job_storage_status_snapshot_and_controls() {
         .unwrap_err(),
         QbitError::NotFound
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn cleanup_requires_an_unambiguous_owned_id_and_the_exact_disk_effect() {
+    let (f, url, task) = fixture().await;
+    let s = settings(url);
+    let client = HttpClient::new().unwrap();
+    let remove = async |id, delete_files| {
+        nzbget::control(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &s,
+            Some(&creds()),
+            &MediaTarget::Movie(1),
+            &nzbget::remote_id(id),
+            Control::Remove { delete_files },
+        )
+        .await
+    };
+    {
+        let mut m = f.0.lock().unwrap();
+        m.groups = vec![
+            group(1, "Other", "tv", "QUEUED", 40, 0),
+            group(2, "Film", "movies", "DOWNLOADING", 40, 0),
+        ];
+        let mut failed = ok_done(3, "Film.Bad", "movies");
+        failed["ParStatus"] = json!("FAILURE");
+        failed["Status"] = json!("FAILURE/PAR");
+        failed["DestDir"] = json!("C:\\films\\Film.Bad");
+        m.history = vec![
+            ok_done(2, "Film", "movies"),
+            failed,
+            ok_done(4, "Done", "movies"),
+        ];
+    }
+    assert!(remove(1, true).await.is_err());
+    assert!(remove(2, true).await.is_err());
+    assert!(remove(3, false).await.is_err());
+    assert!(remove(4, true).await.is_err());
+    assert!(f.calls("editqueue").is_empty());
+    f.0.lock().unwrap().history[1]["DestDir"] = json!("C:\\films");
+    assert!(remove(3, true).await.is_err());
+    assert!(f.calls("editqueue").is_empty());
+    f.0.lock().unwrap().history[1]["DestDir"] = json!("C:\\films\\Film.Bad");
+    remove(3, true).await.unwrap();
+    assert_eq!(
+        f.calls("editqueue"),
+        vec![json!(["HistoryDelete", "", [3]])]
+    );
+    assert_eq!(f.0.lock().unwrap().groups[0]["NZBID"], 1);
     task.abort();
 }
 

@@ -3,6 +3,7 @@ pub mod administration;
 pub(crate) mod backoff;
 pub mod blackhole;
 pub mod categories;
+mod client_options;
 mod credentials;
 pub(crate) mod download;
 pub mod draft;
@@ -146,6 +147,50 @@ pub fn router_with_refresh(
 pub struct RefreshClient(Context);
 
 impl RefreshClient {
+    pub(crate) async fn control_download(
+        &self,
+        provider_id: &str,
+        revision: i64,
+        target: &crate::db::MediaTarget,
+        expected: &str,
+        action: qbittorrent::Control,
+    ) -> std::result::Result<(), qbittorrent::QbitError> {
+        use qbittorrent::QbitError;
+        let (provider, credentials) = network_snapshot(&self.0, provider_id)
+            .await
+            .map_err(|_| QbitError::ScopeConflict)?;
+        if !provider.enabled || provider.revision != revision {
+            return Err(QbitError::ScopeConflict);
+        }
+        let mut op = self
+            .0
+            .transport
+            .as_ref()
+            .as_ref()
+            .map_err(|e| QbitError::Http(*e))?
+            .operation(provider.id)?;
+        op.guard_revision(&self.0.db, &provider, None);
+        let settings = &provider.settings;
+        let credentials = credentials.as_ref();
+        match settings {
+            ProviderSettings::Qbittorrent { .. } => {
+                qbittorrent::control(&op, settings, credentials, target, expected, action).await
+            }
+            ProviderSettings::Transmission { .. } => {
+                transmission::control(&op, settings, credentials, target, expected, action).await
+            }
+            ProviderSettings::Sabnzbd { .. } => {
+                sabnzbd::control(&op, settings, credentials, target, expected, action).await
+            }
+            ProviderSettings::Nzbget { .. } => {
+                nzbget::control(&op, settings, credentials, target, expected, action).await
+            }
+            settings if settings.is_label_torrent() => {
+                label_client::control(&op, settings, credentials, target, expected, action).await
+            }
+            _ => Err(QbitError::UnsupportedFeature),
+        }
+    }
     pub(crate) fn mounted_context(mut self, domain: MediaDomain) -> Context {
         self.0.mounted_domain = Some(domain);
         self.0
@@ -1003,17 +1048,16 @@ impl RefreshClient {
                 false,
             )));
         }
-        if let ProviderSettings::Qbittorrent { tv, movies, .. } = &provider.settings {
-            let scope = match &target {
-                crate::db::MediaTarget::Episode(_) => tv.as_ref(),
-                crate::db::MediaTarget::Movie(_) => movies.as_ref(),
-            };
-            if scope.is_some_and(|s| s.recent_priority != s.older_priority) {
-                return Err(PreparationError::release(RefreshError::new(
-                    "unsupported_target",
-                    false,
-                )));
-            }
+        if let ProviderSettings::Qbittorrent {
+            tv: Some(scope), ..
+        } = &provider.settings
+            && scope.add_tags
+            && let crate::db::MediaTarget::Episode(id) = &target
+            && let download::ReleaseSource::Torrent { options, .. } = &mut source
+        {
+            options.tags = client_options::series_tags(&context.db, *id)
+                .await
+                .map_err(PreparationError::lookup)?;
         }
         let transport = context
             .transport
@@ -1661,6 +1705,11 @@ fn validate(input: &ProviderInput) -> Result<()> {
         return Err(bad());
     }
     input.settings.validate()?;
+    // Older versions accepted an ignored queue position. Keep those configurations
+    // readable so they can be corrected, but refuse to save or test them anew.
+    if !label_client::supports_priorities(&input.settings) {
+        return Err(bad());
+    }
     if let Change::Value(c) = &input.credentials
         && !c.valid(input.settings.implementation())
     {
@@ -1704,8 +1753,10 @@ async fn read_configuration(
     let implementation: String = row.get(0)?;
     let endpoint: String = row.get(5)?;
     let mut scopes=conn.query("SELECT s.media_type,s.categories,s.anime_categories,s.category,s.imported_category,s.recent_priority,s.older_priority,s.anime_standard_format_search,s.remove_year,s.initial_state,s.content_layout,s.sequential_order,s.first_last_first,s.add_tags,s.enable_rss,s.enable_automatic_search,s.enable_interactive_search,s.download_client_id,s.minimum_seeders,
-        o.minimum_seeders,o.required_flags,coalesce(o.allow_zero_size,1),o.anime_categories,coalesce(o.anime_standard_format_search,0),o.codecs,o.mediums
-        FROM provider_scopes s LEFT JOIN indexer_release_options o USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
+        o.minimum_seeders,o.required_flags,coalesce(o.allow_zero_size,1),o.anime_categories,coalesce(o.anime_standard_format_search,0),o.codecs,o.mediums,
+        x.imported_category,x.directory,x.completed_directory,x.seed_ratio_percent,x.utorrent_initial_state,coalesce(x.use_inactive_seeding_time,0),coalesce(x.upload_nzb,0)
+        FROM provider_scopes s LEFT JOIN indexer_release_options o USING(provider_id,media_type)
+        LEFT JOIN download_scope_options x USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
     let mut tv_feed = None;
     let mut movie_feed = None;
     let tracker_kind = TrackerKind::from_name(&implementation);
@@ -1810,6 +1861,7 @@ async fn read_configuration(
                 _ => return Err(corrupt()),
             };
             let item = TransmissionScope {
+                imported_category: scope.get(26)?,
                 placement,
                 recent_priority: TorrentQueuePriority::stored(scope.get::<i64>(5)?)?,
                 older_priority: TorrentQueuePriority::stored(scope.get::<i64>(6)?)?,
@@ -1827,6 +1879,14 @@ async fn read_configuration(
             }
         } else if LABEL_IMPLEMENTATIONS.contains(&implementation.as_str()) {
             let item = TorrentLabelScope {
+                imported_category: scope.get(26)?,
+                directory: scope.get(27)?,
+                completed_directory: scope.get(28)?,
+                seed_ratio_percent: scope
+                    .get::<Option<i64>>(29)?
+                    .map(|n| u32::try_from(n).map_err(|_| corrupt()))
+                    .transpose()?,
+                utorrent_initial_state: scope.get(30)?,
                 category: scope.get(3)?,
                 recent_priority: TorrentQueuePriority::stored(scope.get::<i64>(5)?)?,
                 older_priority: TorrentQueuePriority::stored(scope.get::<i64>(6)?)?,
@@ -1844,6 +1904,7 @@ async fn read_configuration(
             }
         } else if implementation == "nzbget" {
             let item = NzbgetScope {
+                upload_nzb: stored_bool(scope.get(32)?)?,
                 category: scope.get(3)?,
                 recent_priority: NzbgetPriority::stored(scope.get::<i64>(5)?)?,
                 older_priority: NzbgetPriority::stored(scope.get::<i64>(6)?)?,
@@ -1869,6 +1930,7 @@ async fn read_configuration(
                 | "pneumatic"
         ) {
             let item = UsenetScope {
+                upload_nzb: stored_bool(scope.get(32)?)?,
                 category: scope.get(3)?,
                 recent_priority: UsenetPriority::stored(scope.get::<i64>(5)?)?,
                 older_priority: UsenetPriority::stored(scope.get::<i64>(6)?)?,
@@ -1900,6 +1962,7 @@ async fn read_configuration(
                 sequential_order: stored_bool(scope.get(11)?)?,
                 first_last_first: stored_bool(scope.get(12)?)?,
                 add_tags: stored_bool(scope.get(13)?)?,
+                use_inactive_seeding_time: stored_bool(scope.get(31)?)?,
                 tags: Some(selection::read_tags(conn, id, &media).await?),
             };
             if media == "tv" {
@@ -2454,6 +2517,7 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         }
     }
     if settings.is_download_client() {
+        client_options::store(conn, id, settings).await?;
         for (media, tags) in retained_tags {
             for tag in tags {
                 conn.execute(
@@ -3846,11 +3910,22 @@ pub(crate) async fn import_configuration(
     if let ProviderSettings::Qbittorrent { tv, movies, .. } = &mut settings {
         let scope = tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?;
         scope.tags = download_client_tags;
+    } else if let ProviderSettings::Nzbget { tv, movies, .. } = &mut settings {
+        tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
+    } else if let ProviderSettings::Transmission { tv, movies, .. } = &mut settings {
+        tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::Hadouken { tv, movies, .. }
+    | ProviderSettings::Aria2 { tv, movies, .. }
+    | ProviderSettings::Deluge { tv, movies, .. }
+    | ProviderSettings::Flood { tv, movies, .. }
+    | ProviderSettings::Rtorrent { tv, movies, .. }
+    | ProviderSettings::Utorrent { tv, movies, .. }
+    | ProviderSettings::Downloadstation { tv, movies, .. }
     | ProviderSettings::Tribler { tv, movies, .. } = &mut settings
     {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::NzbVortex { tv, movies, .. }
+    | ProviderSettings::Sabnzbd { tv, movies, .. }
     | ProviderSettings::TorrentBlackhole { tv, movies, .. }
     | ProviderSettings::UsenetBlackhole { tv, movies, .. }
     | ProviderSettings::Pneumatic { tv, movies, .. } = &mut settings
@@ -3880,41 +3955,6 @@ pub(crate) async fn import_configuration(
             movies: None,
             ..
         }
-        | ProviderSettings::Qbittorrent {
-            tv: Some(_),
-            movies: None,
-            ..
-        }
-        | ProviderSettings::Tribler {
-            tv: Some(_),
-            movies: None,
-            ..
-        }
-        | ProviderSettings::Hadouken {
-            tv: Some(_),
-            movies: None,
-            ..
-        }
-        | ProviderSettings::TorrentBlackhole {
-            tv: Some(_),
-            movies: None,
-            ..
-        }
-        | ProviderSettings::UsenetBlackhole {
-            tv: Some(_),
-            movies: None,
-            ..
-        }
-        | ProviderSettings::Pneumatic {
-            tv: Some(_),
-            movies: None,
-            ..
-        }
-        | ProviderSettings::NzbVortex {
-            tv: Some(_),
-            movies: None,
-            ..
-        }
         | ProviderSettings::Torrentrss {
             tv: Some(_),
             movies: None,
@@ -3930,41 +3970,19 @@ pub(crate) async fn import_configuration(
             movies: Some(_),
             ..
         }
-        | ProviderSettings::Qbittorrent {
-            tv: None,
-            movies: Some(_),
-            ..
-        }
-        | ProviderSettings::Hadouken {
-            tv: None,
-            movies: Some(_),
-            ..
-        }
-        | ProviderSettings::TorrentBlackhole {
-            tv: None,
-            movies: Some(_),
-            ..
-        }
-        | ProviderSettings::UsenetBlackhole {
-            tv: None,
-            movies: Some(_),
-            ..
-        }
-        | ProviderSettings::Pneumatic {
-            tv: None,
-            movies: Some(_),
-            ..
-        }
-        | ProviderSettings::NzbVortex {
-            tv: None,
-            movies: Some(_),
-            ..
-        }
         | ProviderSettings::Torrentrss {
             tv: None,
             movies: Some(_),
             ..
         } => "movies",
+        s if s.is_download_client() => {
+            let mut domains = s.client_domains();
+            match (domains.next(), domains.next()) {
+                (Some(MediaDomain::Tv), None) => "tv",
+                (Some(MediaDomain::Movies), None) => "movies",
+                _ => return Err(INVALID),
+            }
+        }
         _ => match settings.tracker_parts() {
             Some((_, Some(_), None)) => "tv",
             Some((_, None, Some(_))) => "movies",

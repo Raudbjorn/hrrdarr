@@ -16,16 +16,18 @@ use std::time::Duration;
 const MAX_TOKEN_BYTES: usize = 128;
 const MAX_COOKIE_BYTES: usize = 512;
 const MAX_SETTINGS: usize = 4096;
-/// A Web UI that does not report a build cannot be the supported 3.x line.
-const MIN_BUILD: i64 = 1;
+/// First classic 3.0 build with root download paths in list rows.
+const MIN_BUILD: i64 = 25406;
 const VISIBLE_ATTEMPTS: u32 = 15;
 const VISIBLE_INTERVAL: Duration = Duration::from_millis(200);
 // Status bit field of a torrent (documented by uTorrent's Web UI API).
 const STARTED: i64 = 1;
 const CHECKING: i64 = 2;
+const CHECKED: i64 = 8;
 const ERROR: i64 = 16;
 const PAUSED: i64 = 32;
 const QUEUED: i64 = 64;
+const LOADED: i64 = 128;
 
 pub(crate) struct UtorrentWire<'o, 'a> {
     operation: &'o HttpOperation<'a>,
@@ -34,6 +36,7 @@ pub(crate) struct UtorrentWire<'o, 'a> {
     secrets: Vec<String>,
     token: Option<String>,
     cookie: Option<String>,
+    append_label: bool,
 }
 impl<'o, 'a> UtorrentWire<'o, 'a> {
     pub(crate) fn new(
@@ -64,6 +67,7 @@ impl<'o, 'a> UtorrentWire<'o, 'a> {
                 .collect(),
             token: None,
             cookie: None,
+            append_label: false,
         })
     }
 
@@ -155,24 +159,81 @@ impl<'o, 'a> UtorrentWire<'o, 'a> {
         let upper = hash.to_ascii_uppercase();
         let mut query = vec![("action", action), ("hash", upper.as_str())];
         query.extend_from_slice(extra);
-        // Actions answer with a JSON document (or an empty body) that carries no result.
-        self.get_raw(&query).await.map(|_| ())
+        Self::acknowledge(&self.get_raw(&query).await?)
     }
-    async fn all(&mut self) -> Result<(i64, Vec<RawTorrent>)> {
-        let value = self.json(&[("list", "1")]).await?;
+    fn acknowledge(body: &[u8]) -> Result<()> {
+        if body.is_empty() {
+            return Ok(());
+        }
+        let reply: Value = serde_json::from_slice(body).map_err(|_| QbitError::InvalidResponse)?;
+        if !reply.is_object() {
+            return Err(QbitError::InvalidResponse);
+        }
+        if !reply["error"].is_null() {
+            return Err(QbitError::Rejected);
+        }
+        Ok(())
+    }
+    async fn rows(&mut self) -> Result<(i64, Vec<Value>)> {
+        let mut value = self.json(&[("list", "1")]).await?;
         let build = value
             .get("build")
             .and_then(Value::as_i64)
             .ok_or(QbitError::InvalidResponse)?;
+        if build < MIN_BUILD {
+            return Err(QbitError::UnsupportedVersion);
+        }
         let rows = value
-            .get("torrents")
-            .and_then(Value::as_array)
+            .get_mut("torrents")
+            .and_then(Value::as_array_mut)
             .ok_or(QbitError::InvalidResponse)?;
         if rows.len() > MAX_LISTED_TORRENTS {
             return Err(HttpError::ResponseTooLarge.into());
         }
-        Ok((build, rows.iter().map(torrent).collect::<Result<_>>()?))
+        // A malformed identity cannot prove the requested hash is absent.
+        if rows.iter().any(|row| {
+            !row[0]
+                .as_str()
+                .is_some_and(|hash| hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) {
+            return Err(QbitError::InvalidResponse);
+        }
+        Ok((build, std::mem::take(rows)))
     }
+    async fn priority(&mut self, hash: &str, first: bool) -> Result<()> {
+        let command = if first { "queuetop" } else { "queuebottom" };
+        self.action(command, hash, &[]).await?;
+        let (_, rows) = self.rows().await?;
+        let selected = unique(&rows, hash)?.ok_or(QbitError::MutationUnknown)?;
+        let rank = |row: &Value| row[17].as_i64().ok_or(QbitError::InvalidResponse);
+        let current = rank(selected)?;
+        if current < 0 {
+            return Err(QbitError::MutationUnknown);
+        }
+        for row in &rows {
+            let other = rank(row)?;
+            if other < 0 || std::ptr::eq(row, selected) {
+                continue;
+            }
+            if (first && current >= other) || (!first && current <= other) {
+                return Err(QbitError::MutationUnknown);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn unique<'a>(rows: &'a [Value], hash: &str) -> Result<Option<&'a Value>> {
+    let mut matches = rows.iter().filter(|row| {
+        row[0]
+            .as_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case(hash))
+    });
+    let found = matches.next();
+    if matches.next().is_some() {
+        return Err(QbitError::InvalidResponse);
+    }
+    Ok(found)
 }
 
 fn torrent(row: &Value) -> Result<RawTorrent> {
@@ -196,7 +257,10 @@ fn torrent(row: &Value) -> Result<RawTorrent> {
     let name = text(2, 1024)?;
     let size = int(3)?.max(0) as u64;
     // Progress is reported in thousandths.
-    let progress = int(4)?.clamp(0, 1000) as u64;
+    let progress = int(4)?;
+    if !(0..=1000).contains(&progress) {
+        return Err(QbitError::InvalidResponse);
+    }
     let downloaded = if progress == 1000 {
         size
     } else {
@@ -210,18 +274,21 @@ fn torrent(row: &Value) -> Result<RawTorrent> {
             save_path = parent.to_owned();
         }
     }
-    let state = if status & CHECKING != 0 {
+    let state = if status & ERROR != 0 {
+        RawState::Error
+    } else if status & CHECKING != 0
+        || (progress == 1000
+            && (status & (LOADED | CHECKED) != (LOADED | CHECKED) || int(18)? != 0))
+    {
         RawState::Checking
+    } else if status & PAUSED != 0 || status & (STARTED | QUEUED) == 0 {
+        RawState::Paused
     } else if size == 0 {
         RawState::Metadata
-    } else if status & ERROR != 0 {
-        RawState::Error
-    } else if status & PAUSED != 0 || status & STARTED == 0 && status & QUEUED == 0 {
-        RawState::Paused
-    } else if status & QUEUED != 0 && status & STARTED == 0 {
-        RawState::Queued
     } else if progress == 1000 {
         RawState::Seeding
+    } else if status & STARTED == 0 {
+        RawState::Queued
     } else {
         RawState::Downloading
     };
@@ -250,14 +317,19 @@ impl Wire for UtorrentWire<'_, '_> {
         if let Some(token) = &self.token {
             value = value.replace(token.as_str(), "[redacted]");
         }
+        if let Some(guid) = self
+            .cookie
+            .as_deref()
+            .and_then(|cookie| cookie.strip_prefix("GUID="))
+            && !guid.is_empty()
+        {
+            value = value.replace(guid, "[redacted]");
+        }
         value
     }
     async fn connect(&mut self) -> Result<WireInfo> {
         self.login().await?;
-        let (build, _) = self.all().await?;
-        if build < MIN_BUILD {
-            return Err(QbitError::UnsupportedVersion);
-        }
+        let (build, _) = self.rows().await?;
         let settings = self.json(&[("action", "getsettings")]).await?;
         let list = settings
             .get("settings")
@@ -275,8 +347,12 @@ impl Wire for UtorrentWire<'_, '_> {
                 .unwrap_or("")
         };
         // Finished torrents are moved to the completed directory when that option is on.
-        let default_dir = if setting("dir_completed_download_flag") == "true" {
+        let completed = setting("dir_completed_download_flag") == "true";
+        self.append_label = completed && setting("dir_add_label") == "true";
+        let default_dir = if completed {
             setting("dir_completed_download")
+        } else if setting("dir_active_download_flag") == "false" {
+            ""
         } else {
             setting("dir_active_download")
         };
@@ -287,11 +363,22 @@ impl Wire for UtorrentWire<'_, '_> {
             labels_supported: true,
         })
     }
+    fn output_root(&self, default_dir: String, scope: &super::TorrentLabelScope) -> String {
+        if let Some(expected) = &scope.completed_directory {
+            return expected.replace('\\', "/");
+        }
+        if self.append_label && !default_dir.is_empty() {
+            return format!("{}/{}", default_dir.trim_end_matches('/'), scope.category);
+        }
+        default_dir
+    }
     async fn list(&mut self, _label: Option<&str>) -> Result<Vec<RawTorrent>> {
-        Ok(self.all().await?.1)
+        self.rows().await?.1.iter().map(torrent).collect()
     }
     async fn get(&mut self, hash: &str) -> Result<Option<RawTorrent>> {
-        Ok(self.all().await?.1.into_iter().find(|t| t.hash == hash))
+        unique(&self.rows().await?.1, hash)?
+            .map(torrent)
+            .transpose()
     }
     async fn files(&mut self, hash: &str) -> Result<Vec<RawFile>> {
         let torrent = self.get(hash).await?.ok_or(QbitError::NotFound)?;
@@ -302,6 +389,7 @@ impl Wire for UtorrentWire<'_, '_> {
         let files = value
             .get("files")
             .and_then(Value::as_array)
+            .filter(|f| f.len() == 2 && f[0].as_str().is_some_and(|h| h.eq_ignore_ascii_case(hash)))
             .and_then(|f| f.get(1))
             .and_then(Value::as_array)
             .ok_or(QbitError::InvalidResponse)?;
@@ -342,10 +430,22 @@ impl Wire for UtorrentWire<'_, '_> {
         Ok(())
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
+        let initial = match (
+            request.scope.utorrent_initial_state.as_deref(),
+            request.paused,
+        ) {
+            (None, false) => "start",
+            (None, true) => "stop",
+            (Some("forced"), false) => "forcestart",
+            (Some("paused"), true) => "pause",
+            _ => return Err(QbitError::InvalidRequest),
+        };
         match request.source {
             AddSource::Magnet(uri) => {
-                self.get_raw(&[("action", "add-url"), ("s", uri.as_str())])
+                let body = self
+                    .get_raw(&[("action", "add-url"), ("s", uri.as_str())])
                     .await?;
+                Self::acknowledge(&body)?;
             }
             AddSource::Torrent { filename, bytes } => {
                 let token = self.token.clone().ok_or(QbitError::InvalidRequest)?;
@@ -376,43 +476,76 @@ impl Wire for UtorrentWire<'_, '_> {
                     )
                     .await?;
                 Self::check(response.status)?;
+                Self::acknowledge(&response.body)?;
             }
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         }
-        // The label can only be applied once the torrent is listed.
+        // Only an acknowledged, visible, unlabelled add can receive its initial settings.
+        let hash = request.hash;
         for _ in 0..VISIBLE_ATTEMPTS {
-            if self.get(request.hash).await?.is_some() {
-                break;
+            let Some(visible) = self.get(hash).await? else {
+                tokio::time::sleep(VISIBLE_INTERVAL).await;
+                continue;
+            };
+            if !visible.label.is_empty() {
+                return Ok(AddReply::Duplicate);
             }
-            tokio::time::sleep(VISIBLE_INTERVAL).await;
+            self.action("setprops", hash, &[("s", "label"), ("v", request.label)])
+                .await?;
+            let labelled = self.get(hash).await?.ok_or(QbitError::MutationUnknown)?;
+            if !labelled.label.eq_ignore_ascii_case(request.label) {
+                return Err(QbitError::MutationUnknown);
+            }
+            if request.first {
+                self.priority(hash, true).await?;
+            }
+            self.action(initial, hash, &[]).await?;
+            let (_, rows) = self.rows().await?;
+            let row = unique(&rows, hash)?.ok_or(QbitError::MutationUnknown)?;
+            let status = row[1].as_i64().ok_or(QbitError::InvalidResponse)?;
+            let confirmed = match initial {
+                "forcestart" => status & (STARTED | QUEUED | PAUSED) == STARTED,
+                "pause" => status & PAUSED != 0,
+                "stop" => status & (STARTED | QUEUED | PAUSED) == 0,
+                _ => status & (STARTED | QUEUED) != 0 && status & PAUSED == 0,
+            };
+            if !confirmed || status & ERROR != 0 {
+                return Err(QbitError::MutationUnknown);
+            }
+            return Ok(AddReply::Added);
         }
-        // From here the torrent may exist unlabelled; failures are reconciled, not retried.
+        Err(QbitError::MutationUnknown)
+    }
+    async fn mark_imported(&mut self, hash: &str, scope: &super::TorrentLabelScope) -> Result<()> {
+        let imported = scope
+            .imported_category
+            .as_deref()
+            .ok_or(QbitError::UnsupportedFeature)?;
+        let current = self.get(hash).await?.ok_or(QbitError::NotFound)?;
+        if !current.label.eq_ignore_ascii_case(&scope.category)
+            || !super::matches_path(scope, &current)
+            || !matches!(current.state, RawState::Seeding | RawState::Paused)
+            || current.size_bytes == 0
+            || current.downloaded_bytes != current.size_bytes
+        {
+            return Err(QbitError::ScopeConflict);
+        }
+        self.action("setprops", hash, &[("s", "label"), ("v", imported)])
+            .await?;
+        // Classic Web UI can keep multiple labels. Retire only the original label,
+        // identified by the first property pair; clearing the label alone is unsafe.
         self.action(
             "setprops",
-            request.hash,
-            &[("s", "label"), ("v", request.label)],
+            hash,
+            &[
+                ("s", "label"),
+                ("v", &current.label),
+                ("s", "label"),
+                ("v", ""),
+            ],
         )
         .await
-        .map_err(|_| QbitError::MutationUnknown)?;
-        if request.paused {
-            self.action("stop", request.hash, &[])
-                .await
-                .map_err(|_| QbitError::MutationUnknown)?;
-        }
-        if request.first {
-            self.action("queuetop", request.hash, &[])
-                .await
-                .map_err(|_| QbitError::MutationUnknown)?;
-        }
-        Ok(AddReply::Added)
-    }
-    async fn adopt(&mut self, hash: &str, label: &str, first: bool) -> Result<()> {
-        self.action("setprops", hash, &[("s", "label"), ("v", label)])
-            .await?;
-        if first {
-            self.action("queuetop", hash, &[]).await?;
-        }
-        Ok(())
+        .map_err(|_| QbitError::MutationUnknown)
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
         match action {
@@ -425,8 +558,7 @@ impl Wire for UtorrentWire<'_, '_> {
                 delete_files: false,
             } => self.action("remove", hash, &[]).await,
             Control::Remove { delete_files: true } => self.action("removedata", hash, &[]).await,
-            Control::Priority { first: true } => self.action("queuetop", hash, &[]).await,
-            Control::Priority { first: false } => self.action("queuebottom", hash, &[]).await,
+            Control::Priority { first } => self.priority(hash, *first).await,
             _ => Err(QbitError::UnsupportedFeature),
         }
     }

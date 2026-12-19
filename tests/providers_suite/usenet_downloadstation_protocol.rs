@@ -47,7 +47,7 @@ async fn scoped_nzb_identity_never_adopts_moved_or_duplicate_tasks() {
     let destination = format!("remote/tv/{token}");
     let task = json!({"id":"n-1","type":"NZB","title":"Show","size":"8","status":"finished","additional":{"detail":{"destination":destination,"uri":uri},"transfer":{"size_downloaded":"8"}}});
     let torrent_hash = "1".repeat(40);
-    let torrent = json!({"id":"t-1","type":"bt","title":"Show","status":"downloading","additional":{"detail":{"destination":format!("remote/tv/{torrent_hash}")}}});
+    let torrent = json!({"id":"t-1","type":"bt","title":"Show","status":"downloading","additional":{"detail":{"destination":format!("remote/tv/{torrent_hash}"),"uri":format!("magnet:?xt=urn:btih:{torrent_hash}")}}});
     let state = Arc::new(Mutex::new(json!({"total":2,"tasks":[task,torrent]})));
     let shared = state.clone();
     let router = Router::new().fallback(post(move |body: Bytes| {
@@ -60,6 +60,7 @@ async fn scoped_nzb_identity_never_adopts_moved_or_duplicate_tasks() {
             }
             let data = match form["method"].as_str() {
                 "login" => json!({"sid":"test_sid"}),
+                "query" => json!({"SYNO.DownloadStation.Task":{"minVersion":1,"maxVersion":2,"path":"DownloadStation/task.cgi"}}),
                 "getinfo" => json!({"version_string":"DSM mock"}),
                 "getconfig" => json!({"default_destination":"remote"}),
                 "list" => shared.lock().unwrap().clone(),

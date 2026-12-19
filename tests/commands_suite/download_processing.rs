@@ -14,6 +14,10 @@ use std::{
     },
     time::Duration,
 };
+
+#[path = "../download_processing/client_controls.rs"]
+mod client_controls;
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -36,6 +40,10 @@ impl Drop for Server {
 struct Remote {
     items: Mutex<Vec<Value>>,
     adds: Mutex<Vec<String>>,
+    controls: Mutex<Vec<Value>>,
+    client_files: Mutex<std::collections::HashMap<String, PathBuf>>,
+    control_applied: tokio::sync::Notify,
+    release_control: tokio::sync::Notify,
     mode: AtomicU8,
     completed: AtomicU8,
     detail_reads: AtomicU8,
@@ -193,10 +201,23 @@ async fn remote(
         return axum::Json(json!({"queueing_enabled":true,"dht":true,"save_path":"/remote","max_ratio_enabled":false,"max_ratio":-1,"max_seeding_time_enabled":false,"max_seeding_time":-1,"max_ratio_act":0})).into_response();
     }
     if uri.path().ends_with("categories") {
-        return axum::Json(
-            json!({"tv":{"savePath":"/remote/tv"},"movies":{"savePath":"/remote/movies"}}),
-        )
+        return axum::Json(json!({
+            "tv":{"savePath":"/remote/tv"}, "movies":{"savePath":"/remote/movies"},
+            "tv-done":{"savePath":"/remote/tv"}, "movies-done":{"savePath":"/remote/movies"}
+        }))
         .into_response();
+    }
+    if matches!(
+        uri.path(),
+        "/api/v2/torrents/setCategory" | "/api/v2/torrents/delete"
+    ) {
+        assert_eq!(method, Method::POST);
+        let status = client_controls::mutate(&s, uri.path(), &body);
+        if s.mode.load(Ordering::SeqCst) == 13 && status == StatusCode::OK {
+            s.control_applied.notify_one();
+            s.release_control.notified().await;
+        }
+        return status.into_response();
     }
     if uri.path().ends_with("torrents/info") {
         let items = s
@@ -219,7 +240,7 @@ async fn remote(
             .into_iter()
             .map(|mut item| {
                 if s.completed.load(Ordering::SeqCst) == 1 {
-                    let tv = item["category"] == "tv";
+                    let tv = item["category"] == "tv" || item["category"] == "tv-done";
                     item["state"] = json!("uploading");
                     item["progress"] = json!(1.0);
                     item["amount_left"] = json!(0);
@@ -296,11 +317,13 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
         },
     )
 }
-async fn providers(base: &str, remote: &str) -> (Value, Value) {
+async fn providers(base: &str, remote: &str, imported: bool) -> (Value, Value) {
     let mut values = Vec::new();
     for settings in [
         json!({"implementation":"torznab","endpoint":remote,"tv":{"categories":[5030],"anime_categories":[]},"movies":{"categories":[2030]}}),
-        json!({"implementation":"qbittorrent","endpoint":remote,"tv":{"category":"tv","imported_category":null,"recent_priority":0,"older_priority":0},"movies":{"category":"movies","imported_category":null,"recent_priority":0,"older_priority":0}}),
+        json!({"implementation":"qbittorrent","endpoint":remote,
+            "tv":{"category":"tv","imported_category":imported.then_some("tv-done"),"recent_priority":0,"older_priority":0},
+            "movies":{"category":"movies","imported_category":imported.then_some("movies-done"),"recent_priority":0,"older_priority":0}}),
     ] {
         let (code, value) = request(
             base,
@@ -350,14 +373,23 @@ async fn wait_status(base: &str, path: &str, status: &str) -> Value {
     .await
     .expect("processing deadline")
 }
-#[tokio::test]
-async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
-    // Keep the new end-to-end scenarios in this same serial lease owner, first so
-    // fixture failures are reported before the longer established recovery matrix.
-    fallback_import_uses_winning_client_http().await;
-    cdh_master_and_receipt_revision_http().await;
-    search_revision_import_preserves_durable_origin_http().await;
-    legacy_receipt_requires_observed_revision_http().await;
+
+struct MixedClient {
+    scratch: Scratch,
+    db: Arc<Database>,
+    state: Arc<Remote>,
+    _upstream: Server,
+    metadata: Arc<hrrdarr::metadata::MetadataClient>,
+    client: providers::RefreshClient,
+    base: String,
+    _api: Server,
+    indexer: Value,
+    download: Value,
+    roots: Vec<PathBuf>,
+    sources: Vec<PathBuf>,
+}
+
+async fn mixed_client(imported: bool) -> MixedClient {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-processing-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&scratch.0).unwrap();
@@ -429,8 +461,7 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
     assert_eq!(code, 200, "{v}");
     let(code,v)=request(&base,"PUT","/api/v1/movies/config/naming",json!({"revision":1,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_movie_format":"DISABLED-{Movie Title}","movie_folder_format":null})).await;
     assert_eq!(code, 200, "{v}");
-    let (indexer, download) = providers(&base, &origin).await;
-    let mut receipts = Vec::new();
+    let (indexer, download) = providers(&base, &origin, imported).await;
     let mut roots = Vec::new();
     let mut sources = Vec::new();
     for (media, profile) in [("tv", 1), ("movies", 2)] {
@@ -492,6 +523,46 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         roots.push(root);
         sources.push(media_source);
     }
+    MixedClient {
+        scratch,
+        db,
+        state,
+        _upstream,
+        metadata,
+        client,
+        base,
+        _api,
+        indexer,
+        download,
+        roots,
+        sources,
+    }
+}
+
+#[tokio::test]
+async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
+    // Keep the new end-to-end scenarios in this same serial lease owner, first so
+    // fixture failures are reported before the longer established recovery matrix.
+    fallback_import_uses_winning_client_http().await;
+    cdh_master_and_receipt_revision_http().await;
+    search_revision_import_preserves_durable_origin_http().await;
+    legacy_receipt_requires_observed_revision_http().await;
+    let MixedClient {
+        scratch,
+        db,
+        state,
+        _upstream,
+        metadata,
+        client,
+        base,
+        _api,
+        indexer,
+        download,
+        roots,
+        sources,
+    } = mixed_client(false).await;
+    let c = db.connect().await.unwrap();
+    let mut receipts = Vec::new();
     let runtime = commands::start_with_metadata(db.clone(), client, metadata)
         .await
         .unwrap();
@@ -1138,7 +1209,7 @@ async fn same_basename_http() {
     let c = db.connect().await.unwrap();
     // Any (-1) keeps this fixture language-unrestricted; Original (-2) requires audio matching.
     c.execute_batch("UPDATE quality_definitions SET min_size=0; INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',1,0,1),(1,'tv',3,1,1),(2,'movies',1,0,1),(2,'movies',3,1,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1); INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);").await.unwrap();
-    let (indexer, download) = providers(&base, &origin).await;
+    let (indexer, download) = providers(&base, &origin, false).await;
     let mut paths = Vec::new();
     for (i, media) in ["tv", "movies"].iter().enumerate() {
         let root = scratch.0.join(media);
@@ -1429,7 +1500,7 @@ async fn naming_ctx(movie: bool, tv_series_type: &str, tv_release_stem: Option<&
     ))
     .await
     .unwrap();
-    let (indexer, download) = providers(&base, &origin).await;
+    let (indexer, download) = providers(&base, &origin, false).await;
     let root = scratch.0.join(media);
     std::fs::create_dir(&root).unwrap();
     let source_top = scratch.0.join(format!("source-{media}"));

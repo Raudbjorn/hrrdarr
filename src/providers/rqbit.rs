@@ -321,9 +321,6 @@ impl Wire for RqbitWire<'_, '_> {
         }
         Ok(AddReply::Added)
     }
-    async fn adopt(&mut self, _hash: &str, _label: &str, _first: bool) -> Result<()> {
-        Err(QbitError::ScopeConflict)
-    }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
         let endpoint = match action {
             Control::Pause => "pause",

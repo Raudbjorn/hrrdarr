@@ -32,6 +32,7 @@
       local !== (selected?.local_path ?? ''),
   );
   const disabled = $derived(busy || writing || locked || !!uncertain);
+  const library = $derived(domain === 'tv' ? 'TV' : 'movie');
   $effect(() => onwrite(writing ? 'busy' : uncertain ? 'uncertain' : 'idle'));
 
   function fill(row: Mapping | null) {
@@ -44,7 +45,7 @@
     notice = error = '';
   }
   function discard() {
-    return !dirty || window.confirm('Discard your unsaved mapping changes?');
+    return !dirty || window.confirm(`Discard your unsaved ${library} mapping changes?`);
   }
   async function read(offset = 0): Promise<boolean> {
     busy = true;
@@ -69,7 +70,7 @@
   function message(code: string | undefined, fallback: string) {
     switch (code) {
       case 'mapping_conflict':
-        return 'Duplicate remote path or outdated revision. Refresh mappings and select the current row.';
+        return 'The remote or local directory is already mapped on this host, or the mapping changed. Refresh mappings and review the saved paths.';
       case 'mapping_local_directory_unavailable':
         return 'The local folder must exist and be accessible to hrrdarr.';
       case 'invalid_mapping_request':
@@ -86,7 +87,7 @@
       (!row ||
         dirty ||
         !window.confirm(
-          'Remove this mapping? Downloads using it may need review. Media files stay in place.',
+          `Remove ${library} mapping ${row.id} for ${row.host}? Downloads using it may need review. Media files stay in place.`,
         ))
     )
       return;
@@ -129,11 +130,14 @@
       if (uncertain === 'delete' && !result.ok && result.code === 'mapping_not_found') {
         fill(null);
         notice = 'The mapping is absent.';
-      } else if (uncertain === 'save' && current && (!selected || current.id === selected.id)) {
+      } else if (
+        uncertain === 'save' && current && current.media_type === domain &&
+        (!selected || (current.id === selected.id && current.revision === selected.revision + 1))
+      ) {
         fill(current);
         notice = 'Matching saved mapping loaded.';
       } else {
-        notice = 'No exact match for the requested change. Review the saved mappings before trying again.';
+        notice = 'Could not confirm the requested change. Review the saved mappings before trying again.';
       }
       uncertain = null;
     } finally {
@@ -182,7 +186,7 @@
           <button disabled={rows.offset+rows.limit>=rows.total} onclick={()=>read(rows!.offset+rows!.limit)}>Next mappings</button>
         {/if}
         <form onsubmit={event=>{event.preventDefault();void change();}}>
-          <h3>{selected?'Edit mapping '+selected.id+' · Revision '+selected.revision:'New mapping'}</h3>
+          <h3>{selected?`Edit ${library} mapping ${selected.id} · Revision ${selected.revision}`:`New ${library} mapping`}</h3>
           <label>Client host<input required placeholder="downloads.example" bind:value={host} oninput={()=>preview=null}/></label>
           <label>Remote directory<input required placeholder="/downloads" bind:value={remote}/></label>
           <label>Local directory<input required placeholder="/mnt/downloads" bind:value={local}/></label>

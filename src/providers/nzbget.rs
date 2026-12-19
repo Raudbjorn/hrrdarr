@@ -6,14 +6,14 @@
 //! path mapping and imports.
 use super::{
     ClientRetryKind, Credentials, NzbgetScope, ProviderSettings,
-    http::{HttpError, HttpOperation, HttpRequestBody},
+    http::{HttpError, HttpOperation, HttpRequestBody, basic_auth},
     qbittorrent::{
         AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
         DownloadPage, DownloadQuery, DownloadStatus, QbitError, Reconciliation, RootSource,
         SubmissionError, SubmissionIdentity, digest_hex, endpoint_locality, remote_root,
         target_domain,
     },
-    sabnzbd::{UsenetJob, output_path},
+    sabnzbd::{UsenetJob, fetch_nzb_url, name_has_token, output_path},
     transmission::base64,
 };
 use crate::{api::MediaDomain, db::MediaTarget};
@@ -26,8 +26,8 @@ use uuid::Uuid;
 pub type NzbgetError = QbitError;
 type Result<T> = std::result::Result<T, NzbgetError>;
 
-/// `append` in the nine-argument form exists from NZBGet 13; older servers return a boolean.
-const MIN_MAJOR_VERSION: u32 = 13;
+/// Version 12 has a different argument order and returns a boolean, not a job ID.
+const MIN_MAJOR_VERSION: u32 = 12;
 /// Queue and history are unpaged in NZBGet: more entries than this fail closed.
 const MAX_GROUPS: usize = 4096;
 const MAX_HISTORY: usize = 8192;
@@ -182,9 +182,6 @@ fn job_name(title: &str, token: &str) -> String {
     let clean = if clean.is_empty() { "release" } else { clean };
     format!("{clean}{TOKEN_MARKER}{token}")
 }
-fn name_has_token(name: &str, token: &str) -> bool {
-    name.contains(&format!("{TOKEN_MARKER}{token}"))
-}
 
 struct Rpc<'o, 'a> {
     operation: &'o HttpOperation<'a>,
@@ -215,10 +212,7 @@ impl<'o, 'a> Rpc<'o, 'a> {
                     return Err(QbitError::InvalidRequest);
                 }
                 (
-                    Some(format!(
-                        "Basic {}",
-                        base64(format!("{username}:{password}").as_bytes())
-                    )),
+                    Some(basic_auth(username, password)),
                     [username, password]
                         .into_iter()
                         .filter(|s| !s.is_empty())
@@ -251,10 +245,9 @@ impl<'o, 'a> Rpc<'o, 'a> {
             .request_id
             .checked_add(1)
             .ok_or(QbitError::InvalidRequest)?;
-        let body = serde_json::to_vec(
-            &json!({"jsonrpc":"2.0","method":method,"params":params,"id":self.request_id}),
-        )
-        .map_err(|_| QbitError::InvalidRequest)?;
+        let mut request = json!({"jsonrpc":"2.0","method":method,"id":self.request_id});
+        request["params"] = params;
+        let body = serde_json::to_vec(&request).map_err(|_| QbitError::InvalidRequest)?;
         let mut headers = Vec::new();
         if let Some(value) = &self.authorization {
             headers.push(("Authorization".to_owned(), value.clone()));
@@ -309,20 +302,22 @@ impl<'o, 'a> Rpc<'o, 'a> {
         Ok(config)
     }
     async fn groups(&mut self) -> Result<Vec<Value>> {
-        let value = self.call("listgroups", json!([0])).await?;
-        let list = value.as_array().ok_or(QbitError::InvalidResponse)?;
+        let Value::Array(list) = self.call("listgroups", json!([0])).await? else {
+            return Err(QbitError::InvalidResponse);
+        };
         if list.len() > MAX_GROUPS {
             return Err(HttpError::ResponseTooLarge.into());
         }
-        Ok(list.clone())
+        Ok(list)
     }
     async fn history(&mut self) -> Result<Vec<Value>> {
-        let value = self.call("history", json!([])).await?;
-        let list = value.as_array().ok_or(QbitError::InvalidResponse)?;
+        let Value::Array(list) = self.call("history", json!([])).await? else {
+            return Err(QbitError::InvalidResponse);
+        };
         if list.len() > MAX_HISTORY {
             return Err(HttpError::ResponseTooLarge.into());
         }
-        Ok(list.clone())
+        Ok(list)
     }
     async fn global(&mut self) -> Result<Global> {
         let value = self.call("status", json!([])).await?;
@@ -526,7 +521,17 @@ struct QueueProgress {
     diagnostic: Option<DownloadDiagnostic>,
 }
 fn queue_progress(group: &Value, global: &Global) -> Result<QueueProgress> {
-    let state = text(group, "Status", 64)?.to_ascii_uppercase();
+    let state = if group.get("Status").is_none() && group.get("LastID").is_some() {
+        // Legacy listgroups reports byte counts and ActiveDownloads, but no Status.
+        nzb_id(group, "LastID")?;
+        if unsigned(group, "ActiveDownloads").ok_or(QbitError::InvalidResponse)? == 0 {
+            "QUEUED".to_owned()
+        } else {
+            "DOWNLOADING".to_owned()
+        }
+    } else {
+        text(group, "Status", 64)?.to_ascii_uppercase()
+    };
     let size = size64(group, "FileSize")?;
     let remaining = size64(group, "RemainingSize")?.min(size);
     let paused_size = size64(group, "PausedSize").unwrap_or(0).min(remaining);
@@ -1038,6 +1043,8 @@ pub fn prepare(
     let parsed = url::Url::parse(&url).map_err(|_| QbitError::InvalidRequest)?;
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
         || parsed.fragment().is_some()
     {
         return Err(QbitError::InvalidRequest);
@@ -1097,7 +1104,7 @@ pub async fn reconcile(
         None => Reconciliation::NotObserved,
     })
 }
-/// Submits a prepared NZB URL; see [`submit_classified`] for the dispatch classification.
+/// Submits a prepared NZB by URL or upload; see [`submit_classified`] for dispatch classification.
 pub async fn submit(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
@@ -1121,7 +1128,8 @@ pub(crate) async fn submit_classified(
         .await
         .map_err(|error| SubmissionError {
             error,
-            definitely_not_submitted: !add_started,
+            // A legacy URL can already be pending without a stable download ID.
+            definitely_not_submitted: !add_started && error != QbitError::MutationUnknown,
             client_retry_kind: match error {
                 QbitError::Http(HttpError::Authentication) => ClientRetryKind::Authentication,
                 QbitError::Http(HttpError::Transport | HttpError::Timeout) => {
@@ -1156,7 +1164,7 @@ async fn submit_inner(
     }
     let configured = scope(settings, domain)?;
     let mut rpc = Rpc::new(operation, settings, credentials)?;
-    supported_version(&mut rpc).await?;
+    let (version, _) = supported_version(&mut rpc).await?;
     // An unknown category would silently land in the default destination and break domain
     // isolation of completed output.
     if !categories(&rpc.config().await?)
@@ -1164,6 +1172,25 @@ async fn submit_inner(
         .any(|c| same_category(&c.name, &configured.category))
     {
         return Err(QbitError::UnsupportedFeature);
+    }
+    let legacy = matches!(version, Version::Release(12, _));
+    if legacy && !configured.upload_nzb {
+        // Version 12 queues URLs separately until the NZB is fetched. Its provisional
+        // URL ID cannot identify the resulting download. Never append a matching URL again.
+        let Value::Array(urls) = rpc.call("urlqueue", json!([])).await? else {
+            return Err(QbitError::InvalidResponse);
+        };
+        if urls.len() > MAX_GROUPS {
+            return Err(HttpError::ResponseTooLarge.into());
+        }
+        for row in urls {
+            if name_has_token(text(&row, "NZBFilename", 2048)?, &token) {
+                if !same_category(text(&row, "Category", 256)?, &configured.category) {
+                    return Err(QbitError::ScopeConflict);
+                }
+                return Err(QbitError::MutationUnknown);
+            }
+        }
     }
     if let Some(id) = find_token(&mut rpc, configured, &token).await? {
         return Ok(AddOutcome::AlreadyPresent {
@@ -1175,24 +1202,48 @@ async fn submit_inner(
     } else {
         configured.older_priority
     };
+    let payload = if configured.upload_nzb {
+        base64(&fetch_nzb_url(operation, &prepared.url).await?)
+    } else {
+        prepared.url
+    };
+    let name = format!("{}.nzb", prepared.job_name);
+    let mut params = if legacy {
+        json!([
+            name,
+            configured.category,
+            priority.wire(),
+            false,
+            null,
+            configured.add_paused,
+            "",
+            0,
+            DUPE_MODE
+        ])
+    } else {
+        json!([
+            name,
+            null,
+            configured.category,
+            priority.wire(),
+            false,
+            configured.add_paused,
+            "",
+            0,
+            DUPE_MODE
+        ])
+    };
+    params[if legacy { 4 } else { 1 }] = Value::String(payload);
+    let method = if legacy && !configured.upload_nzb {
+        "appendurl"
+    } else {
+        "append"
+    };
     operation.ensure_active()?;
     *add_started = true;
     operation.arm_add();
     let result = rpc
-        .call(
-            "append",
-            json!([
-                format!("{}.nzb", prepared.job_name),
-                prepared.url,
-                configured.category,
-                priority.wire(),
-                false,
-                configured.add_paused,
-                "",
-                0,
-                DUPE_MODE,
-            ]),
-        )
+        .call(method, params)
         .await
         .map_err(|error| match error {
             QbitError::Http(HttpError::Authentication) => error,
@@ -1209,41 +1260,24 @@ async fn submit_inner(
             *add_started = false;
             return Err(QbitError::Rejected);
         }
-        Value::Number(n) => n
-            .as_i64()
-            .filter(|id| (1..=MAX_NZB_ID).contains(id))
-            .ok_or(QbitError::MutationUnknown)?,
+        Value::Bool(true) if legacy => None,
+        Value::Number(n) if !legacy => Some(
+            n.as_i64()
+                .filter(|id| (1..=MAX_NZB_ID).contains(id))
+                .ok_or(QbitError::MutationUnknown)?,
+        ),
         _ => return Err(QbitError::MutationUnknown),
     };
     operation.confirming_add();
-    // Postcondition: the returned job exists in this domain's category.
-    let groups = rpc.groups().await.map_err(|_| QbitError::MutationUnknown)?;
-    let history = rpc
-        .history()
+    // A v12 boolean is not an identity. All versions need the exact marker in the right category.
+    let observed = find_token(&mut rpc, configured, &token)
         .await
-        .map_err(|_| QbitError::MutationUnknown)?;
-    for (list, category_key, name_key) in [
-        (&groups, "Category", "NZBName"),
-        (&history, "Category", "Name"),
-    ] {
-        for entry in list {
-            if nzb_id(entry, "NZBID").ok() != Some(id) {
-                continue;
-            }
-            return if optional_text(entry, category_key, 256)
-                .is_ok_and(|c| same_category(c, &configured.category))
-                && optional_text(entry, name_key, 2048)
-                    .is_ok_and(|n| name_has_token(n, &token) || n.contains("://"))
-            {
-                Ok(AddOutcome::Observed {
-                    hash: remote_id(id),
-                })
-            } else {
-                Err(QbitError::MutationUnknown)
-            };
-        }
-    }
-    Err(QbitError::MutationUnknown)
+        .map_err(|_| QbitError::MutationUnknown)?
+        .filter(|observed| id.is_none_or(|id| id == *observed))
+        .ok_or(QbitError::MutationUnknown)?;
+    Ok(AddOutcome::Observed {
+        hash: remote_id(observed),
+    })
 }
 
 #[doc(hidden)]
@@ -1358,6 +1392,112 @@ pub(crate) async fn client_status_snapshot(
     }))
 }
 
+enum ControlRow {
+    Queued {
+        edit_id: i64,
+        status: DownloadStatus,
+        first: bool,
+        last: bool,
+    },
+    History {
+        edit_id: i64,
+        entry: Value,
+    },
+}
+
+// Read both lists without filtering the category: a moved job is not a confirmed removal.
+// Version 12 addresses queue edits by a file ID and history edits by a separate history ID.
+async fn control_row(
+    rpc: &mut Rpc<'_, '_>,
+    configured: &NzbgetScope,
+    expected: &str,
+    legacy: bool,
+) -> Result<Option<ControlRow>> {
+    let mut found = None;
+    for (queue, rows) in [(true, rpc.groups().await?), (false, rpc.history().await?)] {
+        let count = rows.len();
+        let mut legacy_ids = BTreeSet::new();
+        for (index, entry) in rows.into_iter().enumerate() {
+            if !queue && entry["Kind"] == "DUP" {
+                continue;
+            }
+            let id = nzb_id(&entry, "NZBID")?;
+            let edit_id = if legacy {
+                let edit_id = nzb_id(&entry, if queue { "LastID" } else { "ID" })?;
+                if !legacy_ids.insert(edit_id) {
+                    return Err(QbitError::InvalidResponse);
+                }
+                edit_id
+            } else {
+                id
+            };
+            if remote_id(id) != expected {
+                continue;
+            }
+            if !same_category(
+                optional_text(&entry, "Category", 256)?,
+                &configured.category,
+            ) {
+                return Err(QbitError::ScopeConflict);
+            }
+            if found.is_some() {
+                return Err(QbitError::Unstable);
+            }
+            found = Some(if queue {
+                // A global pause must not masquerade as a verified GroupPause.
+                let progress = queue_progress(
+                    &entry,
+                    &Global {
+                        paused: false,
+                        rate: 0,
+                    },
+                )?;
+                if progress.diagnostic.is_some() {
+                    return Err(QbitError::UnsupportedFeature);
+                }
+                ControlRow::Queued {
+                    edit_id,
+                    status: progress.status,
+                    first: index == 0,
+                    last: index + 1 == count,
+                }
+            } else {
+                ControlRow::History { edit_id, entry }
+            });
+        }
+    }
+    Ok(found)
+}
+
+// HistoryDelete also removes the destination directory on PAR/unpack failure. Only permit
+// that effect for explicit deletion of a single failed job under its configured category root.
+fn failed_job_directory(
+    entry: &Value,
+    config: &BTreeMap<String, String>,
+    configured: &NzbgetScope,
+) -> Result<bool> {
+    if detail(entry, "ParStatus")? != "FAILURE" && detail(entry, "UnpackStatus")? != "FAILURE" {
+        return Ok(false);
+    }
+    let destination = text(entry, "DestDir", 4096)?.trim_end_matches(['/', '\\']);
+    let complete = optional_text(entry, "FinalDir", 4096)?.trim_end_matches(['/', '\\']);
+    if !complete.is_empty() && complete != destination {
+        return Ok(false);
+    }
+    let name = text(entry, "Name", 2048)?;
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return Ok(false);
+    }
+    let Some(category) = categories(config)
+        .into_iter()
+        .find(|c| same_category(&c.name, &configured.category))
+    else {
+        return Ok(false);
+    };
+    let (expected, _) = remote_root(&category.dest_dir, Some(name))?;
+    Ok(destination == expected)
+}
+
 /// Explicit queue/state controls. A caller must persist target + identity + intent first.
 /// Each is followed by a verifying read; imported categories and file priorities do not exist.
 pub async fn control(
@@ -1374,60 +1514,103 @@ pub async fn control(
         return Err(QbitError::InvalidRequest);
     }
     let mut rpc = Rpc::new(operation, settings, credentials)?;
-    let (active, finished) = observe(&mut rpc, configured, domain).await?;
-    let queued = active.iter().find(|e| e.item.hash == expected);
-    let historic = finished.iter().find(|e| e.item.hash == expected);
-    let (command, param, id) = match (&action, queued, historic) {
-        (_, None, None) => return Err(QbitError::NotFound),
-        (Control::Pause, Some(entry), _) => ("GroupPause", "", entry.id),
-        (Control::Resume, Some(entry), _) => ("GroupResume", "", entry.id),
-        (Control::Priority { first: true }, Some(entry), _) => ("GroupMoveTop", "", entry.id),
-        (Control::Priority { first: false }, Some(entry), _) => ("GroupMoveBottom", "", entry.id),
-        (Control::Remove { .. }, Some(entry), _) => ("GroupFinalDelete", "", entry.id),
-        // NZBGet cannot delete a finished job's files through its API.
-        (
-            Control::Remove {
-                delete_files: false,
-            },
-            None,
-            Some(entry),
-        ) => ("HistoryDelete", "", entry.id),
+    let (version, _) = supported_version(&mut rpc).await?;
+    let legacy = matches!(version, Version::Release(12, _));
+    let config = if matches!(action, Control::Remove { delete_files: true }) {
+        let config = rpc.config().await?;
+        if !config.get("DeleteCleanupDisk").map_or(
+            matches!(version, Version::Release(18.., _) | Version::Testing),
+            |s| s.eq_ignore_ascii_case("yes"),
+        ) {
+            return Err(QbitError::UnsupportedFeature);
+        }
+        Some(config)
+    } else {
+        None
+    };
+    let row = control_row(&mut rpc, configured, expected, legacy)
+        .await?
+        .ok_or(QbitError::NotFound)?;
+    let (command, id) = match (&action, row) {
+        (action, ControlRow::Queued { edit_id, .. }) => {
+            let command = match action {
+                Control::Pause => "GroupPause",
+                Control::Resume => "GroupResume",
+                Control::Priority { first: true } => "GroupMoveTop",
+                Control::Priority { first: false } => "GroupMoveBottom",
+                // GroupDelete also cleans up disk data; it only differs in retaining history.
+                Control::Remove { delete_files: true } => "GroupFinalDelete",
+                _ => return Err(QbitError::UnsupportedFeature),
+            };
+            (command, edit_id)
+        }
+        (Control::Remove { delete_files }, ControlRow::History { edit_id, entry }) => {
+            let finished = history_item(&rpc, &entry, domain)?;
+            if entry["Kind"] != "NZB" || finished.deleted {
+                return Err(QbitError::UnsupportedFeature);
+            }
+            let allowed = if *delete_files {
+                finished.item.status == DownloadStatus::Failed
+                    && finished.item.diagnostic == Some(DownloadDiagnostic::Error)
+                    && failed_job_directory(
+                        &entry,
+                        config.as_ref().ok_or(QbitError::InvalidRequest)?,
+                        configured,
+                    )?
+            } else {
+                finished.item.completed
+            };
+            if !allowed {
+                return Err(QbitError::UnsupportedFeature);
+            }
+            ("HistoryDelete", edit_id)
+        }
         _ => return Err(QbitError::UnsupportedFeature),
     };
+    let params = match version {
+        Version::Release(major, _) if major < 18 => json!([command, 0, "", [id]]),
+        _ => json!([command, "", [id]]),
+    };
+    operation.ensure_active()?;
     let confirmation = rpc
-        .call("editqueue", json!([command, 0, param, [id]]))
+        .call("editqueue", params)
         .await
         .map_err(|error| match error {
-            QbitError::Http(
-                HttpError::Authentication
-                | HttpError::RateLimited { .. }
-                | HttpError::LocalUnavailable { .. }
-                | HttpError::Busy
-                | HttpError::ResponseTooLarge
-                | HttpError::InvalidRequest,
-            ) => error,
+            QbitError::Http(HttpError::Authentication | HttpError::LocalUnavailable { .. })
+            | QbitError::Rejected => error,
             _ => QbitError::MutationUnknown,
         })?;
-    if confirmation != Value::Bool(true) {
-        return Err(QbitError::Rejected);
+    match confirmation {
+        Value::Bool(false) => return Err(QbitError::Rejected),
+        Value::Bool(true) => {}
+        _ => return Err(QbitError::MutationUnknown),
     }
-    let (after_active, after_finished) = observe(&mut rpc, configured, domain)
+    let after = control_row(&mut rpc, configured, expected, legacy)
         .await
         .map_err(|_| QbitError::MutationUnknown)?;
-    let after = after_active.iter().find(|e| e.id == id);
-    let confirmed = match action {
-        Control::Remove { .. } => after.is_none() && !after_finished.iter().any(|e| e.id == id),
-        Control::Pause => after.is_some_and(|e| e.item.status == DownloadStatus::Paused),
-        Control::Resume => after.is_some_and(|e| e.item.status != DownloadStatus::Paused),
-        Control::Priority { first: true } => after_active.first().is_some_and(|e| e.id == id),
-        Control::Priority { first: false } => after_active.last().is_some_and(|e| e.id == id),
+    let confirmed = match (action, after) {
+        (Control::Remove { .. }, None) => true,
+        (Control::Pause, Some(ControlRow::Queued { status, .. })) => {
+            status == DownloadStatus::Paused
+        }
+        (Control::Resume, Some(ControlRow::Queued { status, .. })) => {
+            matches!(status, DownloadStatus::Downloading | DownloadStatus::Queued)
+        }
+        (
+            Control::Priority { first },
+            Some(ControlRow::Queued {
+                first: top, last, ..
+            }),
+        ) => {
+            if first {
+                top
+            } else {
+                last
+            }
+        }
         _ => false,
     };
-    if confirmed {
-        Ok(())
-    } else {
-        Err(QbitError::MutationUnknown)
-    }
+    confirmed.then_some(()).ok_or(QbitError::MutationUnknown)
 }
 
 #[cfg(test)]

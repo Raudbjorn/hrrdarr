@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {labelDraft,labelScope,torrentScopeConflict} from '../src/lib/provider-draft.ts';
 import {eligibleInteractiveIndexer,parseParameters,trackerCredentials,trackerDraft,trackerScope,TRACKERS,isTrackerImplementation,clientAttemptLabel,eligibleDownloadClient,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,matchesPendingProvider,mergeProviderPages,normalizeUrlBase,parseTransmissionEndpoint,protocolOf,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,validTransmissionCategory,validTransmissionDirectory,FEED_INFO,feedScope,scopeSummary,clientBinding,backoffSummary} from '../src/lib/provider-draft.ts';
 test('provider selections survive loading another page',()=>{
  const first={id:'indexer',revision:1,name:'Indexer',enabled:true,priority:1,has_credentials:true,settings:{implementation:'torznab',endpoint:'http://x',tv:{enable_automatic_search:true},movies:null}};
@@ -144,6 +145,44 @@ test('Transmission placements mirror the server rules and keep domains apart',()
  // Sibling prefixes are not nesting; mixed strategies are kept apart by label/subfolder versus directory.
  assert.equal(transmissionPlacementConflict(dir('/srv/media'),dir('/srv/media-movies')),null);
  assert.equal(transmissionPlacementConflict(cat('tv'),dir('/srv/movies')),null);
+});
+
+test('client edits omit cleared options, reject unsupported settings and keep the remote initial state',()=>{
+ const base={category:'shows',recent_priority:'last',older_priority:'last',add_paused:false,tags:[2]};
+ const options={imported_category:'finished',directory:'/active/tv',completed_directory:'/done/tv',seed_ratio_percent:125};
+ const draft=labelDraft({...base,...options});
+ assert.deepEqual(labelScope('deluge',draft,base),{scope:{...base,...options}});
+ assert.deepEqual(labelScope('deluge',{...draft,imported:'',directory:'',completed:'',ratio:undefined},base),{scope:base});
+ const blank=labelDraft();
+ for(const [implementation,over] of [['flood',{directory:'/active'}],['rtorrent',{completed:'/done'}],['utorrent',{completed:'/done'}],['aria2',{imported:'done'}],['downloadstation',{imported:'done'}],['rtorrent',{ratio:200}],['flood',{imported:'UPPERCASE'}]]){
+  assert.ok('problem' in labelScope(implementation,{...blank,...over},base),implementation);
+ }
+ for(const implementation of ['flood','downloadstation']){
+  for(const key of ['recent_priority','older_priority'])assert.ok('problem' in labelScope(implementation,blank,{...base,[key]:'first'}));
+ }
+ for(const ratio of [-1,0,1.5,100001])assert.ok('problem' in labelScope('deluge',{...draft,ratio},base));
+ for(const ratio of [1,100000])assert.equal(labelScope('deluge',{...draft,ratio},base).scope.seed_ratio_percent,ratio);
+ for(const directory of ['C:\\path','relative','/','/a/../b','/path/','/T V','/a,b','/x;rm','/x$y'])assert.ok('problem' in labelScope('rtorrent',{...blank,directory},base),directory);
+ assert.equal(labelScope('rtorrent',{...blank,directory:'/srv/Show_1-2.3'},base).scope.directory,'/srv/Show_1-2.3');
+ for(const [state,paused,extra] of [['started',false,{}],['stopped',true,{}],['forced',false,{utorrent_initial_state:'forced'}],['paused',true,{utorrent_initial_state:'paused'}]]){
+  const expected={...base,add_paused:paused,...extra};
+  assert.equal(labelDraft(expected).initial,state);
+  assert.deepEqual(labelScope('utorrent',{...blank,initial:state},base),{scope:expected});
+ }
+});
+test('active and imported categories, destination folders and hidden scopes stay isolated',()=>{
+ const shows={category:'shows',imported_category:'done',directory:'/active/shows',completed_directory:'/done/shows'};
+ const films={category:'films',imported_category:'archive',directory:'/active/films',completed_directory:'/done/films'};
+ assert.equal(torrentScopeConflict('deluge',shows,films),null);
+ for(const change of [{category:'done'},{imported_category:'shows'},{imported_category:'done'},{imported_category:'films'},{directory:'/DONE/shows/films'},{completed_directory:'/ACTIVE'}]){
+  assert.ok(torrentScopeConflict('deluge',shows,{...films,...change}),JSON.stringify(change));
+ }
+ const tx={placement:{strategy:'category',category:'shows'},imported_category:'done'};
+ assert.ok(torrentScopeConflict('transmission',tx,{placement:{strategy:'category',category:'DONE'}}));
+ assert.equal(torrentScopeConflict('transmission',tx,{placement:{strategy:'directory',directory:'/downloads/films'}}),null);
+ assert.ok(torrentScopeConflict('qbittorrent',{category:'tv',imported_category:'archive/tv'},{category:'archive'}));
+ assert.equal(torrentScopeConflict('qbittorrent',{category:'tv',imported_category:'archive/tv'},{category:'archive/movies'}),null);
+ assert.equal(torrentScopeConflict('qbittorrent',null,{category:'movies',imported_category:null}),null);
 });
 
 test('NZBGet is a usenet download client for both domains and never accepts torrents',()=>{

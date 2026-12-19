@@ -95,14 +95,16 @@ fn tv_torrent() -> (Vec<u8>, String) {
 #[derive(Default)]
 struct Remote {
     origin: Mutex<String>,
-    /// Local directories the `/remote` Deluge root maps to, per domain.
+    /// Local directories the two completed roots map to, per domain.
     local_roots: Mutex<Vec<(String, PathBuf)>>,
     /// (hash, status record) in add order.
     torrents: Mutex<Vec<(String, Value)>>,
     labels: Mutex<Vec<String>>,
     /// (method, params) of every add call.
     adds: Mutex<Vec<(String, Value)>>,
-    lose_add_response: AtomicBool,
+    label_writes: Mutex<Vec<(String, String)>>,
+    removals: Mutex<Vec<(String, bool)>>,
+    lose_label_response: AtomicBool,
     password: Mutex<String>,
 }
 fn caps() -> &'static str {
@@ -166,10 +168,18 @@ fn deluge(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
                     .iter()
                     .any(|l| params[1] == l.as_str())
             );
-            for (h, t) in s.torrents.lock().unwrap().iter_mut() {
-                if params[0] == h.as_str() {
-                    t["label"] = params[1].clone();
-                }
+            let mut torrents = s.torrents.lock().unwrap();
+            let Some((hash, t)) = torrents.iter_mut().find(|(h, _)| params[0] == h.as_str()) else {
+                return err(3);
+            };
+            let label = params[1].as_str().unwrap();
+            s.label_writes
+                .lock()
+                .unwrap()
+                .push((hash.clone(), label.into()));
+            t["label"] = json!(label);
+            if s.lose_label_response.load(Ordering::SeqCst) {
+                return StatusCode::BAD_GATEWAY.into_response();
             }
             ok(Value::Null)
         }
@@ -181,6 +191,10 @@ fn deluge(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
             if by_id.is_none() {
                 for (_, t) in torrents.iter_mut() {
                     t["state"] = json!("Seeding");
+                    t["is_finished"] = json!(true);
+                    t["save_path"] = t["move_completed_path"].clone();
+                    t["ratio"] = json!(1.0);
+                    t["seeding_time"] = json!(180);
                     t["progress"] = json!(100.0);
                     t["total_done"] = json!(FILE_BYTES);
                     t["eta"] = json!(0);
@@ -224,9 +238,15 @@ fn deluge(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
                 assert!(magnet.starts_with(&format!("magnet:?xt=urn:btih:{MOVIE_HASH}")));
                 (MOVIE_HASH.to_owned(), false, &params[1])
             };
+            let media = if tv { "tv" } else { "movies" };
             assert_eq!(options["add_paused"], false);
-            // The client "downloads" beneath its download directory, which the remote path
-            // mapping for that domain exposes locally.
+            assert_eq!(options["download_location"], format!("/incoming/{media}"));
+            assert_eq!(options["move_completed"], true);
+            assert_eq!(options["move_completed_path"], format!("/remote/{media}"));
+            assert_eq!(options["stop_at_ratio"], true);
+            assert_eq!(options["stop_ratio"], if tv { 1.25 } else { 2.5 });
+            assert_eq!(options["remove_at_ratio"], false);
+            // Only the configured completed directory is exposed to the importer.
             let name = title(tv);
             let local = s
                 .local_roots
@@ -244,14 +264,32 @@ fn deluge(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
             )
             .unwrap();
             s.torrents.lock().unwrap().push((hash.clone(), json!({"name":name,"state":"Downloading","progress":50.0,
-                "total_wanted":FILE_BYTES,"total_done":FILE_BYTES/2,"save_path":"/remote","download_payload_rate":1024,
+                "total_wanted":FILE_BYTES,"total_done":FILE_BYTES/2,"save_path":options["download_location"],"download_payload_rate":1024,
+                "move_completed_path":options["move_completed_path"],"stop_at_ratio":options["stop_at_ratio"],
+                "stop_ratio":options["stop_ratio"],"remove_at_ratio":options["remove_at_ratio"],
                 "upload_payload_rate":0,"eta":30,"ratio":0.0,"seeding_time":0,"label":"","is_finished":false,
                 "files":[{"index":0,"path":format!("{name}/{name}.mkv"),"size":FILE_BYTES,"offset":0}],
                 "file_progress":[0.5],"file_priorities":[1]})));
-            if s.lose_add_response.load(Ordering::SeqCst) {
-                return StatusCode::BAD_GATEWAY.into_response();
-            }
             ok(json!(hash))
+        }
+        "core.remove_torrent" => {
+            let hash = params[0].as_str().unwrap();
+            let delete = params[1].as_bool().unwrap();
+            s.removals.lock().unwrap().push((hash.into(), delete));
+            let mut torrents = s.torrents.lock().unwrap();
+            let Some(i) = torrents.iter().position(|(h, _)| h == hash) else {
+                return ok(json!(false));
+            };
+            let (_, item) = torrents.remove(i);
+            if delete {
+                // The fake client owns only this synthetic, fixture-local source.
+                assert_eq!(item["label"], "movies-done");
+                let roots = s.local_roots.lock().unwrap();
+                let (_, root) = roots.iter().find(|(d, _)| d == "movies").unwrap();
+                let name = title(false);
+                std::fs::remove_file(root.join(name).join(format!("{name}.mkv"))).unwrap();
+            }
+            ok(json!(true))
         }
         "core.queue_top" | "core.queue_bottom" => ok(Value::Null),
         _ => err(3),
@@ -356,8 +394,12 @@ struct App {
 }
 fn deluge_settings(origin: &str) -> Value {
     json!({"implementation":"deluge","endpoint":format!("{origin}/deluge"),
-        "tv":{"category":"tv-hrrdarr","recent_priority":"first","older_priority":"last"},
-        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"first"}})
+        "tv":{"category":"tv-hrrdarr","recent_priority":"first","older_priority":"last",
+            "directory":"/incoming/tv","completed_directory":"/remote/tv",
+            "imported_category":"tv-done","seed_ratio_percent":125},
+        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"first",
+            "directory":"/incoming/movies","completed_directory":"/remote/movies",
+            "imported_category":"movies-done","seed_ratio_percent":250}})
 }
 async fn app(label: &str) -> App {
     let scratch = Scratch(
@@ -452,7 +494,7 @@ async fn app(label: &str) -> App {
             &base,
             "POST",
             &format!("/api/v1/{media}/remote-path-mappings"),
-            json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source}),
+            json!({"host":"127.0.0.1","remote_path":format!("/remote/{media}"),"local_path":source}),
         )
         .await;
         assert_eq!(code, 201, "{v}");
@@ -486,25 +528,26 @@ async fn enqueue(base: &str, target: Value) -> (u16, Value) {
     )
     .await
 }
-async fn wait_command(base: &str, id: &Value, status: &str) -> Value {
+async fn wait_command(base: &str, path: &str, id: &Value) {
     tokio::time::timeout(hang(30), async {
         loop {
             let (code, v) = request(
                 base,
                 "GET",
-                &format!("/api/v1/rss/commands/{}", id.as_str().unwrap()),
+                &format!("{path}/{}", id.as_str().unwrap()),
                 Value::Null,
             )
             .await;
             assert_eq!(code, 200, "{v}");
-            if v["status"] == status {
-                return v;
+            if v["status"] == "succeeded" {
+                return;
             }
+            assert_ne!(v["status"], "failed", "{v}");
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
     .await
-    .expect("rss command deadline")
+    .expect("command deadline")
 }
 async fn count(db: &Database, sql: &str) -> i64 {
     let c = db.connect().await.unwrap();
@@ -566,7 +609,7 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
             .await
             .unwrap();
     for command in &pending {
-        wait_command(base, &command["id"], "succeeded").await;
+        wait_command(base, "/api/v1/rss/commands", &command["id"]).await;
     }
     tokio::time::timeout(hang(90), async {
         loop {
@@ -585,20 +628,25 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
     .await
     .expect("scheduled Deluge observation must hand both completed torrents to import");
 
+    tokio::time::timeout(hang(30), async {
+        while count(&app.db, "SELECT count(*) FROM client_controls c JOIN rss_candidates r ON r.id=c.candidate_id WHERE c.action='mark_imported' AND c.status='confirmed' AND r.status='observed'").await != 2 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("each observed receipt must confirm its own imported label");
     let adds = app.state.adds.lock().unwrap().clone();
-    assert_eq!(adds.len(), 2, "one add per domain");
+    let mut methods: Vec<_> = adds.iter().map(|(name, _)| name.as_str()).collect();
+    methods.sort_unstable();
     assert_eq!(
-        adds.iter()
-            .map(|(m, _)| m.as_str())
-            .collect::<Vec<_>>()
-            .len(),
-        2
+        methods,
+        ["core.add_torrent_file", "core.add_torrent_magnet"]
     );
     let mut declared = app.state.labels.lock().unwrap().clone();
     declared.sort();
     assert_eq!(
         declared,
-        vec!["movies-hrrdarr".to_owned(), "tv-hrrdarr".to_owned()],
+        ["movies-done", "movies-hrrdarr", "tv-done", "tv-hrrdarr"],
         "each label is declared once, in the client"
     );
     for (i, name) in [
@@ -624,9 +672,20 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
     // Queue projection per domain shows only its own torrent, completed, by info hash.
     let tv_hash = tv_torrent().1;
     for (media, hash, category) in [
-        ("tv", tv_hash.as_str(), "tv-hrrdarr"),
-        ("movies", MOVIE_HASH, "movies-hrrdarr"),
+        ("tv", tv_hash.as_str(), "tv-done"),
+        ("movies", MOVIE_HASH, "movies-done"),
     ] {
+        // Refresh after the control, rather than asserting on an earlier download snapshot.
+        let (code, command) = request(
+            base,
+            "POST",
+            "/api/v1/commands",
+            json!({"name":"refresh_downloads","target":{"provider_id":id,"media_type":media},
+                "provider_revision":app.deluge["revision"],"priority":"high"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{command}");
+        wait_command(base, "/api/v1/commands", &command["id"]).await;
         let (code, page) = request(
             base,
             "GET",
@@ -638,6 +697,17 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{page}");
         let download = &items[0]["download"];
+        assert_eq!(download["ratio"], 1.0);
+        assert_eq!(download["seeding_seconds"], 180);
+        assert!(items[0]["receipt_id"].is_string());
+        assert_eq!(
+            items[0]["last_control"],
+            json!({"action":"mark_imported","status":"confirmed"})
+        );
+        assert_eq!(
+            items[0]["client_actions"],
+            json!(["remove_keep", "remove_delete"])
+        );
         assert_eq!(
             (
                 download["hash"].as_str(),
@@ -653,7 +723,34 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
             if media == "tv" { "episode" } else { "movie" },
             "{page}"
         );
+        let receipt = items[0]["receipt_id"].as_str().unwrap();
+        let path = format!("/api/v1/queue/{receipt}/control");
+        let (action, other) = if media == "tv" {
+            ("remove_keep", "movies")
+        } else {
+            ("remove_delete", "tv")
+        };
+        let mut input = json!({"target":{"provider_id":id,"media_type":other},
+            "provider_revision":app.deluge["revision"],"command_id":page["command_id"],"action":action});
+        assert_eq!(request(base, "POST", &path, input.clone()).await.0, 409);
+        input["target"]["media_type"] = json!(media);
+        let accepted = request(base, "POST", &path, input.clone()).await;
+        assert_eq!(accepted, (200, json!({"action":action,"status":"pending"})));
+        assert_eq!(request(base, "POST", &path, input).await.0, 409);
     }
+    tokio::time::timeout(hang(30), async {
+        while count(
+            &app.db,
+            "SELECT count(*) FROM client_controls WHERE automatic=0 AND status='confirmed'",
+        )
+        .await
+            != 2
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("both explicit removals confirmed");
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
@@ -680,7 +777,7 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
     for media in ["tv", "movies"] {
         let (code, v) = enqueue(base, target(&app.indexer, &app.deluge, media)).await;
         assert_eq!(code, 202, "{v}");
-        wait_command(base, &v["id"], "succeeded").await;
+        wait_command(base, "/api/v1/rss/commands", &v["id"]).await;
     }
     runtime.shutdown().await;
     assert_eq!(
@@ -688,6 +785,28 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
         2,
         "repeated RSS must not resubmit downloads"
     );
+    let mut writes = app.state.label_writes.lock().unwrap().clone();
+    writes.sort();
+    let mut expected = [
+        (tv_hash.clone(), "tv-hrrdarr".to_owned()),
+        (tv_hash.clone(), "tv-done".to_owned()),
+        (MOVIE_HASH.to_owned(), "movies-hrrdarr".to_owned()),
+        (MOVIE_HASH.to_owned(), "movies-done".to_owned()),
+    ];
+    expected.sort();
+    assert_eq!(writes, expected, "no repeated relabel after restart");
+    let mut removals = app.state.removals.lock().unwrap().clone();
+    removals.sort();
+    let mut expected = [(tv_hash, false), (MOVIE_HASH.to_owned(), true)];
+    expected.sort();
+    assert_eq!(removals, expected, "only the movie source may be deleted");
+    for (media, root) in app.state.local_roots.lock().unwrap().iter() {
+        let tv = media == "tv";
+        let name = title(tv);
+        let file = format!("{name}.mkv");
+        assert_eq!(root.join(name).join(&file).exists(), tv);
+        assert!(app.roots[usize::from(!tv)].join(&file).is_file());
+    }
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
@@ -695,17 +814,32 @@ async fn torznab_to_deluge_grab_refresh_and_import_for_both_domains() {
 }
 
 #[tokio::test]
-async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
+async fn lost_torrent_label_response_is_reconciled_without_a_second_submission() {
     let app = app("lost").await;
     let base = &app.base;
-    app.state.lose_add_response.store(true, Ordering::SeqCst);
+    app.state.lose_label_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.deluge, "movies")).await;
     assert_eq!(code, 202, "{command}");
     let runtime =
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    // Reconciliation runs after the bounded uncertainty delay, never immediately.
+    // Stop between the ambiguous result and the first reconciliation. The restarted
+    // worker has only the durable receipt and hash claim, not the original locator.
+    tokio::time::timeout(hang(30), async {
+        while count(&app.db, "SELECT count(*) FROM rss_candidates WHERE status='reconciling' AND private_payload IS NULL").await != 1 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("missing durable uncertain receipt");
+    runtime.shutdown().await;
+    assert_eq!(app.state.adds.lock().unwrap().len(), 1);
+    app.state.lose_label_response.store(false, Ordering::SeqCst);
+    let runtime =
+        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
+            .await
+            .unwrap();
     let receipt = tokio::time::timeout(hang(90), async {
         loop {
             let (code, v) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
@@ -732,10 +866,17 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     assert_eq!(receipt["error_code"], "presence_unconfirmed");
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
-    app.state.lose_add_response.store(false, Ordering::SeqCst);
+    assert_eq!(
+        *app.state.label_writes.lock().unwrap(),
+        [(MOVIE_HASH.to_owned(), "movies-hrrdarr".to_owned())]
+    );
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        0
+    );
     let (code, again) = enqueue(base, target(&app.indexer, &app.deluge, "movies")).await;
     assert_eq!(code, 202, "{again}");
-    wait_command(base, &again["id"], "succeeded").await;
+    wait_command(base, "/api/v1/rss/commands", &again["id"]).await;
     assert_eq!(
         app.state.adds.lock().unwrap().len(),
         1,
@@ -769,6 +910,19 @@ async fn provider_api_validates_and_tests_deluge_configuration() {
     ] {
         let (code, v) = create(labels(tv, movies), login.clone()).await;
         assert_eq!(code, 400, "{tv}/{movies}: {v}");
+    }
+    for (key, value) in [
+        ("imported_category", json!("movies-hrrdarr")),
+        ("imported_category", json!("movies-done")),
+        ("directory", json!("/remote/movies/unsafe")),
+        ("completed_directory", json!("/remote/../movies")),
+        ("seed_ratio_percent", json!(0)),
+        ("seed_ratio_percent", json!(100001)),
+    ] {
+        let mut config = deluge_settings(&origin);
+        config["tv"][key] = value;
+        let (code, v) = create(config, login.clone()).await;
+        assert_eq!(code, 400, "{key}: {v}");
     }
     // Deluge's Web UI authenticates with a password only (stored as the API key credential).
     let (code, v) = create(
@@ -812,7 +966,7 @@ async fn provider_api_validates_and_tests_deluge_configuration() {
         .await
     };
     let (code, wrong) = create(
-        deluge_settings(&origin),
+        labels("second-tv", "second-movies"),
         json!({"kind":"api_key","api_key":"not-the-password"}),
     )
     .await;
@@ -909,7 +1063,7 @@ async fn stored_cross_protocol_binding_is_rejected_at_dispatch_without_submissio
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    wait_command(base, &command["id"], "succeeded").await;
+    wait_command(base, "/api/v1/rss/commands", &command["id"]).await;
     tokio::time::timeout(hang(30), async {
         while app.state.adds.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(40)).await;

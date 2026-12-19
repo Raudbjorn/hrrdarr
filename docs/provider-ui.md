@@ -21,7 +21,7 @@ recent/older queue priority and add paused, each with its own credential scheme:
 its Web UI password as an API key, Aria2 accepts an optional RPC secret token as an API key,
 rTorrent accepts optional username/password HTTP basic credentials, Flood accepts optional
 username/password credentials for its own JSON login, and uTorrent and Download Station require
-username/password credentials; NZBGet scopes add a category, NZBGet's six job priorities and add-paused, with username/password credentials and a test result showing version and warnings; SABnzbd scopes add a category plus recent/older priority, and its test result shows version and warnings; Transmission composes its endpoint from Host, Port, Use SSL and URL base (showing the RPC URL), and each scope chooses a category (subfolder and label) or download directory, recent/older queue priority and add paused, with username/password credentials only; use the
+username/password credentials; NZBGet scopes add a category, NZBGet's six job priorities and add-paused, with username/password credentials and a test result showing version and warnings; SABnzbd accepts an API key or username and password and has a category plus recent/older priorities. Both NZB clients can upload the NZB instead of submitting a URL; Transmission composes its endpoint from Host, Port, Use SSL and URL base (showing the RPC URL), and each scope chooses a category (subfolder and label) or download directory, recent/older queue priority and add paused, with username/password credentials only; use the
 provider-list pages to browse choices. An existing binding outside the current page
 or no longer available remains visible by ID and is preserved until explicitly
 changed or cleared. Disabling a scope removes its settings when saved. Backend validation
@@ -56,6 +56,8 @@ service default is introduced.
 RSS and download-search forms start with default client selection and allow an explicit override, including when the indexer has a preferred client. The preference remains visible even when unavailable; actual default resolution happens against the matched library owner's tags on the server. Requests persist their selection intent. RSS schedules retain default intent, and release/search details display the current client and ordered attempts with their selection rounds, including safe failure and uncertainty. Scope switches, provider revisions and backend validation still apply. Switching RSS domains resets selection; the library keys search components by target so pending reads are disposed when that target changes.
 
 Provider tag editing requires a current scoped tag catalog. Provider/library/profile writes invalidate related tag usage, and a missing tag remains visible until the draft is reconciled. Tags used by clients appear in tag usage and cannot be deleted while referenced.
+
+For a job with a matching receipt, Activity shows [client actions](provider-config.md#owned-client-actions) and the outcome of the last request. An unrelated job on the same client cannot be controlled from this queue.
 
 ## Verification limits
 

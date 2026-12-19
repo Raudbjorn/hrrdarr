@@ -63,12 +63,12 @@ async fn owned_worker_child() {
 
 pub(super) fn start(path: &Path, origin: &str, sab: bool) -> tokio::process::Child {
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    // The same child runs inside two consolidated suites. libtest omits the crate name.
+    let (_, module) = module_path!().split_once("::").unwrap();
     command
-        .args([
-            "--exact",
-            "worker_interrupt::owned_worker_child",
-            "--nocapture",
-        ])
+        .arg("--exact")
+        .arg(format!("{module}::owned_worker_child"))
+        .arg("--nocapture")
         .env(DB, path)
         .env(ORIGIN, format!("{origin}/"))
         .env_remove(SAB)

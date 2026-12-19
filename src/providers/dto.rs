@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 impl ProviderSettings {
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.is_blackhole() {
             blackhole::validate(self).map_err(|_| bad())?;
         } else {
@@ -122,7 +122,10 @@ impl ProviderSettings {
                 if tv.is_none() && movies.is_none() {
                     return Err(bad());
                 }
-                if movies.as_ref().is_some_and(|scope| scope.add_tags) {
+                if movies
+                    .as_ref()
+                    .is_some_and(|scope| scope.add_tags || scope.use_inactive_seeding_time)
+                {
                     return Err(bad());
                 }
                 let overlaps = |a: &str, b: &str| {
@@ -177,6 +180,11 @@ impl ProviderSettings {
             | Self::UsenetDownloadStation { tv, movies, .. }
             | Self::NzbVortex { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
+                    return Err(bad());
+                }
+                if !matches!(self, Self::Sabnzbd { .. })
+                    && tv.iter().chain(movies).any(|s| s.upload_nzb)
+                {
                     return Err(bad());
                 }
                 if let Self::NzbVortex { endpoint, .. } = self {
@@ -267,6 +275,7 @@ impl ProviderSettings {
                 if tv.is_none() && movies.is_none() {
                     return Err(bad());
                 }
+                super::client_options::validate_labels(self, tv.as_ref(), movies.as_ref())?;
                 for s in tv.iter().chain(movies.iter()) {
                     if let Some(ids) = &s.tags {
                         crate::tags::validate(&crate::tags::Assignment {
@@ -334,6 +343,7 @@ impl ProviderSettings {
                 if tv.is_none() && movies.is_none() {
                     return Err(bad());
                 }
+                super::client_options::validate_transmission(self, tv.as_ref(), movies.as_ref())?;
                 for s in tv.iter().chain(movies.iter()) {
                     if let Some(ids) = &s.tags {
                         crate::tags::validate(&crate::tags::Assignment {

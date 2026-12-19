@@ -1,6 +1,7 @@
-// Owned library_ui_fixture + in-process Flood JSON-RPC mock on 127.0.0.1:0 only; never a live flood.
+// Owned library_ui_fixture + in-process Flood REST mock on 127.0.0.1:0 only; never a live Flood.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import {commandReads} from './label-client-observations.mjs';
 import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
@@ -23,7 +24,7 @@ function seed(){
  mock.torrents=[torrent(1,names.tv.active,'tv-flood',false),torrent(2,names.tv.done,'tv-flood',true),torrent(3,names.movies.active,'movies-flood',false),torrent(4,names.movies.done,'movies-flood',true),torrent(5,'Foreign.Job.2020','other-app',false),torrent(6,'Foreign.Done.2020','other-app',true)];
 }
 const SIZE=1048576;
-const view=t=>({hash:t.hash.toUpperCase(),name:t.name,directory:`${DEFAULT_DIR}/${t.name}`,tags:t.tags,status:t.complete?['complete','seeding','active']:['downloading','active'],sizeBytes:SIZE,bytesDone:t.complete?SIZE:SIZE/2,percentComplete:t.complete?100:50,downRate:1024,upRate:0,eta:30,ratio:0});
+const view=(t,rate)=>({hash:t.hash.toUpperCase(),name:t.name,directory:`${DEFAULT_DIR}/${t.name}`,tags:t.tags,status:t.complete?['complete','seeding','active']:['downloading','active'],sizeBytes:SIZE,bytesDone:t.complete?SIZE:SIZE/2,percentComplete:t.complete?100:50,downRate:rate,upRate:0,eta:30,ratio:0});
 const server=createServer((request,response)=>{
  const url=new URL(request.url,'http://127.0.0.1');
  const chunks=[];
@@ -34,7 +35,7 @@ const server=createServer((request,response)=>{
   const cookie=request.headers.cookie;
   // Record only classified credential evidence; the raw password and token never enter observations.
   const auth=tail==='authenticate'?(body?.password===mock.password?'current':[PASSWORD_ORIGINAL,PASSWORD_ROTATED].includes(body?.password)?'stale':'other'):cookie===`jwt=${JWT}`?'current':cookie===undefined?'none':'other';
-  const row={method:request.method,path:url.pathname,rpc:tail,auth,content_type:request.headers['content-type']};
+  const row={rate:1024+mock.observations.length,method:request.method,path:url.pathname,rpc:tail,auth,content_type:request.headers['content-type']};
   const reply=(status,payload,headers={})=>{row.status=status;if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);response.writeHead(status,{'content-type':'application/json',...headers});response.end(JSON.stringify(payload));};
   const expected={authenticate:'POST','connection-test':'GET',settings:'GET',torrents:'GET'}[tail];
   if(!tail||request.method!==expected||!READ_ONLY.has(tail)){mock.unexpected.push(row);return reply(404,{message:'not found'});}
@@ -45,7 +46,7 @@ const server=createServer((request,response)=>{
   if(auth!=='current')return reply(401,{message:'Unauthorized'});
   if(tail==='connection-test')return reply(200,{isConnected:mock.connected});
   if(tail==='settings')return reply(200,{directoryDefault:DEFAULT_DIR});
-  return reply(200,{id:1,torrents:Object.fromEntries(mock.torrents.map(t=>[t.hash.toUpperCase(),view(t)]))});
+  return reply(200,{id:1,torrents:Object.fromEntries(mock.torrents.map(t=>[t.hash.toUpperCase(),view(t,row.rate)]))});
  });
 });
 await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
@@ -125,9 +126,11 @@ try{
  await field('Name').fill('Flood browser client');await field('Endpoint').fill(endpoint);
  await field('Movie scope').check();
  await field('TV download category').fill('tv-flood');
- await field('TV recent priority').selectOption('first');await field('TV older priority').selectOption('last');
- await field('Movie recent priority').selectOption('last');await field('Movie older priority').selectOption('first');
- await field('Movie add paused').check();
+ assert.equal(await editor.getByLabel(/^(TV|Movie) (recent|older) priority/).count(),0,'Flood cannot set queue placement');
+ assert.equal(await field('TV start on add').isChecked(),true);
+ assert.equal(await field('Movie add paused').isChecked(),false);
+ await field('TV start on add').uncheck();await field('Movie add paused').check();
+ await field('TV imported tag').fill('done-tv');await field('Movie imported tag').fill('done-movies');
  await field('Credential action').selectOption('replace');await field('Username').fill(USER);await field('Password').fill(PASSWORD_ORIGINAL);
  // The UI rejects an invalid or shared label before sending anything.
  await field('Movie download category').fill('Movies');
@@ -145,12 +148,12 @@ try{
  assert.equal(created.settings.implementation,'flood');assert.equal(created.settings.endpoint,endpoint);assert.equal(created.has_credentials,true);assert.equal(created.enabled,true);assert.equal(created.test_status,'never_tested');
  let stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(scopes(stored),{
-  tv:{category:'tv-flood',recent_priority:'first',older_priority:'last',add_paused:false,tags:[]},
-  movies:{category:'movies-flood',recent_priority:'last',older_priority:'first',add_paused:true,tags:[]},
+  tv:{category:'tv-flood',recent_priority:'last',older_priority:'last',add_paused:true,tags:[],imported_category:'done-tv'},
+  movies:{category:'movies-flood',recent_priority:'last',older_priority:'last',add_paused:true,tags:[],imported_category:'done-movies'},
  });
  assert.equal(stored.has_credentials,true);assert.equal(stored.revision,created.revision);
  await page.reload();await openProvider(created);
- const savedValues={'TV download category':'tv-flood','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-flood','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
+ const savedValues={'TV download category':'tv-flood','TV start on add':false,'TV imported tag':'done-tv','Movie download category':'movies-flood','Movie add paused':true,'Movie imported tag':'done-movies'};
  await expectEditor(savedValues);
  // 2a. Saved Test: token page, torrent list, settings, then each domain's torrent list.
  seed();
@@ -183,13 +186,14 @@ try{
  tested=await testSaved(replaced,200);assertAuth(tested.calls,'current');
  // 3. Edit only the movie scope; TV scope, endpoint and credentials are preserved.
  const beforeEdit=await api('get',`/api/v1/providers/${created.id}`);
- await field('Movie recent priority').selectOption('first');await field('Movie add paused').uncheck();
+ await field('Movie imported tag').fill('');await field('Movie add paused').uncheck();
  const edited=await save('PUT');assert.equal(edited.revision,replaced.revision+1);
  stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(stored.settings.tv,beforeEdit.settings.tv,'TV scope must be preserved');
- assert.deepEqual(stored.settings.movies,{...beforeEdit.settings.movies,recent_priority:'first',add_paused:false});
+ const {imported_category,...kept}=beforeEdit.settings.movies;
+ assert.deepEqual(stored.settings.movies,{...kept,add_paused:false});
  assert.equal(stored.has_credentials,true);assert.equal(stored.settings.endpoint,endpoint);
- await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'first','Movie add paused':false});
+ await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie imported tag':'','Movie add paused':false});
  // Draft Test (API only) writes nothing.
  const mark0=mock.observations.length;
  const draft=await api('post','/api/v1/providers/test-draft',{source:null,config:{name:'Unsaved Flood draft',enabled:stored.enabled,priority:stored.priority,settings:stored.settings,credentials:{kind:'username_password',username:USER,password:PASSWORD_ROTATED}}});
@@ -210,9 +214,10 @@ try{
   assert.equal(command.name,'refresh_downloads');assert.deepEqual(command.target,{provider_id:created.id,media_type:domain});assert.equal(command.provider_revision,stored.revision);
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
-  const calls=since(mark).filter(c=>c.status===200);assertAuth(calls,'current');
-  assert.deepEqual(rpcCalls(calls),['authenticate','connection-test','settings','torrents','torrents'],`Refresh ${domain} connects then lists downloads`);
+  const traffic=since(mark).filter(c=>c.status===200);assertAuth(traffic,'current');
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
+  const calls=commandReads(traffic,snapshot.items,4,5);
+  assert.deepEqual(rpcCalls(calls),['authenticate','connection-test','settings','torrents','torrents'],`Refresh ${domain} connects then lists downloads`);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);

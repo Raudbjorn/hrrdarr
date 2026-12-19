@@ -28,6 +28,9 @@ fn hang(seconds: u64) -> Duration {
 const USER: &str = "ctl";
 const PASS: &str = "s3cretpw";
 const FILE_BYTES: usize = 1_048_576;
+const NZB: &str = "<nzb><file><segments><segment>owned@invalid</segment></segments></file></nzb>";
+
+include!("../support/usenet_controls.rs");
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -49,6 +52,7 @@ struct Remote {
     queue: Mutex<Vec<Value>>,
     history: Mutex<Vec<Value>>,
     adds: Mutex<Vec<HashMap<String, String>>>,
+    removals: Mutex<Vec<String>>,
     lose_add_response: AtomicBool,
     next_id: AtomicU32,
     fail_original: AtomicBool,
@@ -111,12 +115,17 @@ fn nzbget(s: &Remote, auth: Option<&str>, request: &Value) -> Response {
             reply(json!([]))
         }
         "history" => reply(Value::Array(s.history.lock().unwrap().clone())),
+        "editqueue" => {
+            let id = params[2][0].as_i64().unwrap();
+            assert_eq!(request["params"], json!(["HistoryDelete", "", [id]]));
+            s.removals.lock().unwrap().push(id.to_string());
+            s.history.lock().unwrap().retain(|slot| slot["NZBID"] != id);
+            reply(json!(true))
+        }
         "append" => {
             assert_eq!(params.len(), 9);
-            assert!(
-                params[1].as_str().unwrap().contains("PRIVATE_RSS_LOCATOR"),
-                "the release locator is passed through"
-            );
+            let upload = params[1] == b64(NZB);
+            assert!(upload || params[1].as_str().unwrap().contains("PRIVATE_RSS_LOCATOR"));
             let category = params[2].as_str().unwrap().to_owned();
             let file = params[0]
                 .as_str()
@@ -148,6 +157,7 @@ fn nzbget(s: &Remote, auth: Option<&str>, request: &Value) -> Response {
                 ("cat".to_owned(), category),
                 ("priority".to_owned(), params[3].to_string()),
                 ("paused".to_owned(), params[5].to_string()),
+                ("upload".to_owned(), upload.to_string()),
             ]));
             if s.lose_add_response.load(Ordering::SeqCst) {
                 return StatusCode::BAD_GATEWAY.into_response();
@@ -173,6 +183,11 @@ async fn remote(
     match uri.path() {
         "/shows/en/101" => axum::Json(json!({"tvdbId":101,"title":"Harbor","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","runtime":45,"airDate":"2020-01-01","airDateUtc":"2020-01-01T00:00:00Z","absoluteEpisodeNumber":1}]})).into_response(),
         "/movie/201" => axum::Json(json!({"tmdbId":201,"title":"Harbor","year":2020,"runtime":100,"digitalRelease":"2020-01-01T00:00:00Z"})).into_response(),
+        "/getnzb/1.nzb" | "/getnzb/2.nzb" => {
+            assert_eq!(q["apikey"], "PRIVATE_RSS_LOCATOR");
+            assert!(!headers.contains_key("authorization"));
+            NZB.into_response()
+        }
         "/nzbget/jsonrpc" => {
             let request: Value = serde_json::from_slice(&body).unwrap();
             nzbget(&s, headers.get("authorization").and_then(|v| v.to_str().ok()), &request)
@@ -411,6 +426,7 @@ async fn count(db: &Database, sql: &str) -> i64 {
 #[tokio::test]
 async fn newznab_to_nzbget_grab_refresh_and_import_for_both_domains() {
     let mut app = app("flow").await;
+    enable_upload(&mut app).await;
     let base = &app.base.clone();
     // The NZBGet connection test validates key, version and both domain categories.
     let (code, tested) = request(
@@ -486,6 +502,7 @@ async fn newznab_to_nzbget_grab_refresh_and_import_for_both_domains() {
     // Both targets aired/released long ago, so each domain's older priority applies.
     assert_eq!(by_cat("tv")["priority"], "-50");
     assert_eq!(by_cat("movies")["priority"], "0");
+    assert!(adds.iter().all(|add| add["upload"] == "true"));
     for (i, name) in [
         "Harbor.S01E01.1080p.WEB-DL.mkv",
         "Harbor.2020.1080p.WEB-DL.mkv",
@@ -568,84 +585,21 @@ async fn newznab_to_nzbget_grab_refresh_and_import_for_both_domains() {
     );
     runtime.shutdown().await;
 
-    // Restarting the worker observes again without resubmitting either job.
-    let restarted =
-        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
-            .await
-            .unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    restarted.shutdown().await;
-    assert_eq!(
-        app.state.adds.lock().unwrap().len(),
-        2,
-        "restart must not resubmit downloads"
-    );
-    assert_eq!(
-        count(&app.db, "SELECT count(*) FROM import_history").await,
-        2
-    );
+    cleanup_after_import(&app).await;
 }
 
 #[tokio::test]
 async fn lost_append_response_is_reconciled_without_a_second_submission() {
     let app = app("lost").await;
-    let base = &app.base;
-    app.state.lose_add_response.store(true, Ordering::SeqCst);
-    let (code, command) = enqueue(base, target(&app.indexer, &app.sab, "tv")).await;
-    assert_eq!(code, 202, "{command}");
-    let runtime =
-        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
-            .await
-            .unwrap();
-    // Reconciliation runs after the bounded uncertainty delay (about 30 s), never immediately.
-    let receipt = tokio::time::timeout(hang(90), async {
-        loop {
-            let (code, v) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
-            assert_eq!(code, 200, "{v}");
-            if let Some(item) = v["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|v| v["status"] == "needs_attention")
-            {
-                return item.clone();
-            }
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
-    })
-    .await;
-    let receipt = match receipt {
-        Ok(receipt) => receipt,
-        Err(_) => {
-            let (_, v) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
-            let (_, c) = request(
-                base,
-                "GET",
-                &format!("/api/v1/rss/commands/{}", command["id"].as_str().unwrap()),
-                Value::Null,
-            )
-            .await;
-            panic!(
-                "an unconfirmed add must surface for attention: {v} {c} adds={}",
-                app.state.adds.lock().unwrap().len()
-            )
-        }
-    };
-    // The job was found by its marker, but an uncertain add is never silently promoted.
-    assert_eq!(receipt["error_code"], "presence_unconfirmed");
-    assert_eq!(receipt["target"]["media_type"], "tv");
-    assert_eq!(app.state.adds.lock().unwrap().len(), 1);
-    // A later RSS pass over the same release does not submit it again.
-    app.state.lose_add_response.store(false, Ordering::SeqCst);
-    let (code, again) = enqueue(base, target(&app.indexer, &app.sab, "tv")).await;
-    assert_eq!(code, 202, "{again}");
-    wait_command(base, &again["id"], "succeeded").await;
-    assert_eq!(
-        app.state.adds.lock().unwrap().len(),
-        1,
-        "retry after a lost response must not double-submit"
+    restart_before_reconciliation(&app).await;
+    assert!(
+        app.state
+            .adds
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|add| add["upload"] == "false")
     );
-    runtime.shutdown().await;
 }
 
 #[tokio::test]

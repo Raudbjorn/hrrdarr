@@ -1,0 +1,144 @@
+// Shared by the SABnzbd and NZBGet HTTP fixtures. All jobs, receipts and bytes are owned.
+async fn enable_upload(app: &mut App) {
+    let path = format!("/api/v1/providers/{}", app.sab["id"].as_str().unwrap());
+    let mut settings = app.sab["settings"].clone();
+    for media in ["tv", "movies"] {
+        settings[media]["upload_nzb"] = json!(true);
+    }
+    let (code, saved) = request(&app.base, "PUT", &path, json!({
+        "revision":app.sab["revision"],"name":app.sab["name"],
+        "enabled":true,"priority":1,"settings":settings
+    })).await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["has_credentials"], true, "a masked edit must retain credentials");
+    for media in ["tv", "movies"] {
+        assert_eq!(saved["settings"][media]["upload_nzb"], true);
+    }
+    app.sab = saved;
+}
+
+async fn cleanup_after_import(app: &App) {
+    let client = app.sab["id"].as_str().unwrap();
+    let driver = commands::start_driven_with_metadata(
+        app.db.clone(),
+        app.client.clone(),
+        app.metadata.clone(),
+    )
+    .await
+    .unwrap();
+    let mut receipts = std::collections::BTreeSet::new();
+    for (index, media) in ["tv", "movies"].into_iter().enumerate() {
+        let path = format!("/api/v1/queue?provider_id={client}&media_type={media}");
+        let (code, page) = request(&app.base, "GET", &path, Value::Null).await;
+        assert_eq!(code, 200, "{page}");
+        let item = &page["items"][0];
+        let receipt = item["receipt_id"].as_str().unwrap();
+        assert_eq!(item["processing"], "imported", "{page}");
+        assert!(receipts.insert(receipt.to_owned()));
+        let job = {
+            let history = app.state.history.lock().unwrap();
+            history.iter().find(|row| row["Category"] == media || row["category"] == media)
+                .unwrap().clone()
+        };
+        let (id, hash, name) = if let Some(id) = job["NZBID"].as_i64() {
+            (id.to_string(), providers::nzbget::remote_id(id), &job["Name"])
+        } else {
+            let id = job["nzo_id"].as_str().unwrap();
+            (id.to_owned(), providers::sabnzbd::remote_id(id), &job["name"])
+        };
+        assert_eq!(item["download"]["hash"], hash);
+        let file = format!("{}.mkv", title(index == 0));
+        let source = app.state.local_roots.lock().unwrap()[media]
+            .join(media).join(name.as_str().unwrap()).join(&file);
+        let route = format!("/api/v1/queue/{receipt}/control");
+        let input = json!({
+            "target":{"provider_id":client,"media_type":media},
+            "provider_revision":app.sab["revision"],"command_id":page["command_id"],
+            "action":"remove_keep"
+        });
+        let mut foreign = input.clone();
+        foreign["target"]["media_type"] = json!(if index == 0 { "movies" } else { "tv" });
+        let (code, v) = request(&app.base, "POST", &route, foreign).await;
+        assert!((400..500).contains(&code), "{v}");
+        let (code, v) = request(&app.base, "POST", &route, input).await;
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["status"], "pending");
+        let confirmed = "SELECT count(*) FROM client_controls WHERE action='remove_keep' AND status='confirmed'";
+        for _ in 0..32 {
+            driver.step().await.unwrap();
+            if count(&app.db, confirmed).await == (index + 1) as i64 {
+                break;
+            }
+        }
+        assert_eq!(count(&app.db, confirmed).await, (index + 1) as i64);
+        assert_eq!(app.state.removals.lock().unwrap()[index], id);
+        assert_eq!(app.state.history.lock().unwrap().len(), 1 - index);
+        let expected = vec![index as u8 + 1; FILE_BYTES];
+        assert_eq!(std::fs::read(source).unwrap(), expected, "keep preserves the original");
+        assert_eq!(std::fs::read(app.roots[index].join(file)).unwrap(), expected);
+    }
+    drop(driver);
+    let restarted = commands::start_driven_with_metadata(
+        app.db.clone(), app.client.clone(), app.metadata.clone(),
+    ).await.unwrap();
+    restarted.step().await.unwrap();
+    assert_eq!(app.state.removals.lock().unwrap().len(), 2);
+    assert_eq!(app.state.adds.lock().unwrap().len(), 2);
+    assert_eq!(count(&app.db, "SELECT count(*) FROM rss_candidates WHERE status='observed'").await, 2);
+    assert_eq!(count(&app.db, "SELECT count(*) FROM import_history").await, 2);
+}
+
+async fn restart_before_reconciliation(app: &App) {
+    let base = &app.base;
+    app.state.lose_add_response.store(true, Ordering::SeqCst);
+    for media in ["tv", "movies"] {
+        let (code, v) = enqueue(base, target(&app.indexer, &app.sab, media)).await;
+        assert_eq!(code, 202, "{v}");
+    }
+    let driver = commands::start_driven_with_metadata(
+        app.db.clone(), app.client.clone(), app.metadata.clone(),
+    ).await.unwrap();
+    let uncertain = "SELECT count(*) FROM rss_candidates WHERE status='reconciling'";
+    for _ in 0..40 {
+        driver.step().await.unwrap();
+        if count(&app.db, uncertain).await == 2 {
+            break;
+        }
+    }
+    assert_eq!(count(&app.db, uncertain).await, 2);
+    assert_eq!(app.state.adds.lock().unwrap().len(), 2);
+    drop(driver);
+    app.state.lose_add_response.store(false, Ordering::SeqCst);
+    // Real refreshes move both jobs into history before the delayed marker lookup.
+    for media in ["tv", "movies"] {
+        let (code, v) = request(base, "POST", "/api/v1/commands", json!({
+            "name":"refresh_downloads","target":{"provider_id":app.sab["id"],"media_type":media},
+            "provider_revision":app.sab["revision"],"priority":"high"
+        })).await;
+        assert_eq!(code, 202, "{v}");
+    }
+    let runtime = commands::start_with_metadata(
+        app.db.clone(), app.client.clone(), app.metadata.clone(),
+    ).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while count(&app.db, uncertain).await != 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("unconfirmed adds must settle without another submission");
+    assert_eq!(app.state.history.lock().unwrap().len(), 2);
+    let (code, page) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
+    assert_eq!(code, 200, "{page}");
+    let rows = page["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for media in ["tv", "movies"] {
+        let row = rows.iter().find(|r| r["target"]["media_type"] == media).unwrap();
+        assert_eq!(row["status"], "needs_attention", "{row}");
+        assert_eq!(row["error_code"], "presence_unconfirmed", "{row}");
+        let (code, again) = enqueue(base, target(&app.indexer, &app.sab, media)).await;
+        assert_eq!(code, 202, "{again}");
+        wait_command(base, &again["id"], "succeeded").await;
+    }
+    runtime.shutdown().await;
+    assert_eq!(app.state.adds.lock().unwrap().len(), 2);
+    assert_eq!(count(&app.db, "SELECT count(*) FROM import_history").await, 0);
+}

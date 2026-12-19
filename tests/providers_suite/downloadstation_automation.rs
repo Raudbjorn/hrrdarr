@@ -2,12 +2,15 @@
 //! release -> grab -> create into a hash destination -> task list refresh -> completed handoff ->
 //! import, for one multi-file TV episode (`.torrent` upload) and one single-file movie (magnet)
 //! that share native ID 1. No live services or real media are used.
+#[path = "../support/directory_clients.rs"]
+mod directory_clients;
 use axum::{
     body::Bytes,
     extract::{OriginalUri, State},
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use directory_clients::{Server, serve, serve_api};
 use hrrdarr::{commands, db::Database, providers};
 use serde_json::{Value, json};
 use std::{
@@ -27,6 +30,7 @@ fn hang(seconds: u64) -> Duration {
     Duration::from_secs(seconds * 4)
 }
 
+const TRACK_REQUESTS: bool = false;
 const USER: &str = "owned-user";
 const PASSWORD: &str = "PRIVATE_NAS_PASSWORD";
 const FILE_BYTES: usize = 1_048_576;
@@ -38,40 +42,12 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-struct Server(tokio::task::JoinHandle<()>);
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 fn title(tv: bool) -> &'static str {
     if tv {
         "Harbor.S01E01.1080p.WEB-DL"
     } else {
         "Harbor.2020.1080p.WEB-DL"
     }
-}
-fn b64(bytes: &[u8]) -> String {
-    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        out.push(A[(n >> 18) as usize & 63] as char);
-        out.push(A[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 {
-            A[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if c.len() > 2 {
-            A[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 /// A valid single-directory v1 `.torrent` for the TV release and its info hash.
 fn tv_torrent() -> (Vec<u8>, String) {
@@ -101,6 +77,7 @@ struct Remote {
     tasks: Mutex<Vec<Item>>,
     /// (method, form/multipart text) of every create call.
     adds: Mutex<Vec<(String, String)>>,
+    removed: Mutex<Vec<String>>,
     lose_add_response: AtomicBool,
     password: Mutex<String>,
     /// Existing folders as slash-joined paths without a leading slash; the `downloads` share is
@@ -158,7 +135,7 @@ fn nas(s: &Remote, path: &str, headers: &HeaderMap, body: &[u8]) -> Response {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("multipart/form-data"));
     let form: HashMap<String, String> = if multipart {
-        ["api", "method", "destination", "_sid"]
+        ["api", "method", "version", "destination", "_sid"]
             .iter()
             .filter_map(|k| field(body, k).map(|v| ((*k).to_owned(), v)))
             .collect()
@@ -180,6 +157,21 @@ fn nas(s: &Remote, path: &str, headers: &HeaderMap, body: &[u8]) -> Response {
     }
     if get("_sid") != "ownedsid" {
         return fail(119);
+    }
+    if get("api") == "SYNO.API.Info" {
+        assert_eq!(
+            (path, get("method"), get("query")),
+            ("/webapi/query.cgi", "query", "SYNO.DownloadStation.Task")
+        );
+        return good(
+            json!({"SYNO.DownloadStation.Task":{"minVersion":1,"maxVersion":2,"path":"DownloadStation/task.cgi"}}),
+        );
+    }
+    if get("api") == "SYNO.DownloadStation.Task" {
+        assert_eq!(
+            (path, get("version")),
+            ("/webapi/DownloadStation/task.cgi", "2")
+        );
     }
     if get("api") == "SYNO.FileStation.CreateFolder" {
         assert_eq!(
@@ -232,6 +224,14 @@ fn nas(s: &Remote, path: &str, headers: &HeaderMap, body: &[u8]) -> Response {
             Some(t) => good(json!({"tasks":[view(t, get("additional"))]})),
             None => fail(404),
         },
+        (_, "SYNO.DownloadStation.Task", "delete") => {
+            assert_eq!(get("force_complete"), "false");
+            let Some(index) = tasks.iter().position(|t| t.id == get("id") && t.complete) else {
+                return fail(404);
+            };
+            s.removed.lock().unwrap().push(tasks.remove(index).hash);
+            good(json!([{"id":get("id"),"error":0}]))
+        }
         (_, _, "create") => {
             if !s
                 .folders
@@ -282,6 +282,18 @@ fn nas(s: &Remote, path: &str, headers: &HeaderMap, body: &[u8]) -> Response {
             )
             .unwrap();
             let id = format!("dbid_{}", tasks.len() + 1);
+            let uri = if multipart {
+                String::from_utf8_lossy(body)
+                    .split_once("filename=\"")
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                get("uri").to_owned()
+            };
             tasks.push(Item {
                 id: id.clone(),
                 hash,
@@ -291,11 +303,7 @@ fn nas(s: &Remote, path: &str, headers: &HeaderMap, body: &[u8]) -> Response {
                     format!("{name}.mkv")
                 },
                 destination,
-                uri: if tv {
-                    "release.torrent".into()
-                } else {
-                    get("uri").to_owned()
-                },
+                uri,
                 complete: false,
                 files: vec![(
                     if tv {
@@ -357,17 +365,6 @@ async fn remote(
         _ => (StatusCode::NOT_FOUND, "unexpected owned mock request").into_response(),
     }
 }
-async fn serve(app: axum::Router) -> (String, Server) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    assert_ne!(listener.local_addr().unwrap().port(), 8080);
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    (
-        base,
-        Server(tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap()
-        })),
-    )
-}
 async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let response = reqwest::Client::builder()
         .no_proxy()
@@ -413,8 +410,8 @@ struct App {
 }
 fn downloadstation_settings(origin: &str) -> Value {
     json!({"implementation":"downloadstation","endpoint":origin.to_string(),
-        "tv":{"category":"tv-hrrdarr","recent_priority":"first","older_priority":"last"},
-        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"first"}})
+        "tv":{"category":"tv-hrrdarr","recent_priority":"last","older_priority":"last"},
+        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"last"}})
 }
 async fn app(label: &str) -> App {
     let scratch = Scratch(std::env::temp_dir().join(format!(
@@ -440,21 +437,7 @@ async fn app(label: &str) -> App {
         )
         .unwrap(),
     );
-    let key = Arc::new(providers::CredentialKey::from_hex(&"34".repeat(32)).unwrap());
-    let (router, client) = providers::router_with_refresh(db.clone(), Some(key));
-    let router = router
-        .merge(commands::router(db.clone()))
-        .merge(hrrdarr::search::router(db.clone(), client.clone()))
-        .merge(hrrdarr::library::router(db.clone()))
-        .merge(hrrdarr::episodes::router(db.clone()))
-        .merge(hrrdarr::media_files::router(db.clone()))
-        .merge(hrrdarr::library::metadata_router(
-            db.clone(),
-            metadata.clone(),
-        ))
-        .merge(hrrdarr::remote_paths::router(db.clone()))
-        .merge(hrrdarr::history::router(db.clone()));
-    let (base, api) = serve(router).await;
+    let (base, api, client) = serve_api(&db, &metadata).await;
     let c = db.connect().await.unwrap();
     // Profiles are configuration fixtures; targets, receipts, imports and history use real producers.
     c.execute_batch("UPDATE quality_definitions SET min_size=0; INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',3,0,1),(2,'movies',3,0,1),(1,'tv',7,1,1),(2,'movies',7,1,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,7,0,0,1,NULL),(2,'movies',1,7,0,0,1,-1); INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);").await.unwrap();
@@ -581,6 +564,15 @@ async fn count(db: &Database, sql: &str) -> i64 {
 #[tokio::test]
 async fn torznab_to_downloadstation_grab_refresh_and_import_for_both_domains() {
     let app = app("flow").await;
+    app.state.tasks.lock().unwrap().push(Item {
+        id: "dbid_900".into(),
+        hash: "f".repeat(40),
+        title: "Unrelated.mkv".into(),
+        destination: "downloads/other".into(),
+        uri: format!("magnet:?xt=urn:btih:{}", "f".repeat(40)),
+        complete: true,
+        files: vec![("Unrelated.mkv".into(), FILE_BYTES as i64)],
+    });
     let base = &app.base.clone();
     let id = app.downloadstation["id"].as_str().unwrap().to_owned();
     // The saved Test checks the connection and reads the default directory for both domains.
@@ -703,6 +695,9 @@ async fn torznab_to_downloadstation_grab_refresh_and_import_for_both_domains() {
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{page}");
         let download = &items[0]["download"];
+        assert_eq!(items[0]["association"]["id"], 1);
+        assert_eq!(items[0]["processing"], "imported");
+        assert_eq!(items[0]["client_actions"], json!(["remove_keep"]));
         assert_eq!(
             (
                 download["hash"].as_str(),
@@ -725,13 +720,18 @@ async fn torznab_to_downloadstation_grab_refresh_and_import_for_both_domains() {
     );
     runtime.shutdown().await;
 
-    // Restarting the worker observes again without resubmitting either torrent.
+    // Confirmed receipt ownership permits only keep-data removal, and only for this domain.
     let restarted =
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    app.remove_imported(&app.downloadstation, true).await;
     restarted.shutdown().await;
+    {
+        let tasks = app.state.tasks.lock().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "Unrelated.mkv");
+    }
     assert_eq!(
         app.state.adds.lock().unwrap().len(),
         2,
@@ -770,8 +770,28 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    // Reconciliation runs after the bounded uncertainty delay, never immediately.
-    let receipt = tokio::time::timeout(hang(90), async {
+    let deadline = tokio::time::Instant::now() + hang(90);
+    let pending = tokio::time::timeout_at(deadline, async {
+        loop {
+            let (code, v) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
+            assert_eq!(code, 200, "{v}");
+            if v["items"][0]["status"] == "reconciling" {
+                break v["items"][0]["id"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("the lost add must have a durable reconciliation intent");
+    runtime.drain().await;
+    assert_eq!(app.state.adds.lock().unwrap().len(), 1);
+    let app = app.reopen().await;
+    let base = &app.base;
+    let runtime =
+        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
+            .await
+            .unwrap();
+    let receipt = tokio::time::timeout_at(deadline, async {
         loop {
             let (code, v) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
             assert_eq!(code, 200, "{v}");
@@ -794,6 +814,11 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
         )
     });
     // The torrent was found by its info hash, but an uncertain add is never silently promoted.
+    assert_eq!(receipt["id"], pending);
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        0
+    );
     assert_eq!(receipt["error_code"], "presence_unconfirmed");
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);

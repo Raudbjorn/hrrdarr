@@ -516,6 +516,9 @@ fn fraction(value: &Value, key: &str, max: f64) -> Result<f64> {
         .filter(|n| n.is_finite() && *n >= 0.0 && *n <= max)
         .ok_or(QbitError::InvalidResponse)
 }
+fn observed_paused(state: &str) -> bool {
+    matches!(state, "pausedDL" | "pausedUP" | "stoppedDL" | "stoppedUP")
+}
 fn observed_running(state: &str) -> bool {
     matches!(
         state,
@@ -921,6 +924,26 @@ impl<'a, 'b> Session<'a, 'b> {
         }
         Ok(())
     }
+    fn validate_add_options(&self, configured: &DownloadScope) -> Result<()> {
+        if (configured.add_tags && self.version < Version(2, 3, 0))
+            || (configured.use_inactive_seeding_time && self.version < Version(2, 9, 2))
+            || (self.version < Version(1, 14, 0)
+                && matches!(configured.initial_state, InitialState::Stopped))
+            || (self.version < Version(1, 16, 0)
+                && (!matches!(configured.content_layout, ContentLayout::Default)
+                    || configured.sequential_order
+                    || configured.first_last_first))
+            || (matches!(configured.content_layout, ContentLayout::Original)
+                && self.version < Version(2, 7, 0))
+        {
+            return Err(QbitError::UnsupportedFeature);
+        }
+        self.validate_scope_name(&configured.category)?;
+        if let Some(imported) = &configured.imported_category {
+            self.validate_scope_name(imported)?;
+        }
+        Ok(())
+    }
     async fn categories(&mut self) -> Result<BTreeMap<String, String>> {
         let value = if self.version >= Version(2, 1, 1) {
             self.get("api/v2/torrents/categories", "", &[]).await?
@@ -1022,6 +1045,28 @@ impl<'a, 'b> Session<'a, 'b> {
             }
         }
         Ok(found)
+    }
+    async fn find_in_category(
+        &mut self,
+        domain: MediaDomain,
+        expected: &str,
+        category: &str,
+    ) -> Result<Value> {
+        let row = self
+            .find(domain, expected)
+            .await?
+            .ok_or(QbitError::NotFound)?;
+        if self.category(&row)? != category {
+            return Err(QbitError::ScopeConflict);
+        }
+        Ok(row)
+    }
+    fn imported(&self, row: &Value, domain: MediaDomain, category: &str) -> Result<bool> {
+        let item = self.item(row, domain)?;
+        if !item.completed {
+            return Err(QbitError::Rejected);
+        }
+        Ok(item.category == category)
     }
     fn redact(&self, mut value: String) -> String {
         match self.credentials {
@@ -1144,6 +1189,7 @@ pub async fn test_connection(
         let Ok(configured) = scope(settings, domain) else {
             continue;
         };
+        session.validate_add_options(configured)?;
         if !queueing_enabled && (configured.recent_priority == 1 || configured.older_priority == 1)
         {
             return Err(QbitError::UnsupportedFeature);
@@ -1270,7 +1316,7 @@ async fn query_page(
         items,
     })
 }
-/// Bounded active-category observation; offset pagination is not an atomic absence proof.
+/// Bounded observation across both categories; offset pagination is not an atomic absence proof.
 pub async fn refresh_pages(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
@@ -1280,36 +1326,41 @@ pub async fn refresh_pages(
     const MAX_ITEMS: usize = 1000;
     const MAX_BYTES: usize = 1024 * 1024;
     const PAGE_ITEMS: u32 = 500;
-    scope(settings, domain)?;
+    let configured = scope(settings, domain)?;
     let mut session = Session::connect(operation, settings, credentials).await?;
     let mut items = Vec::new();
     let mut hashes = BTreeSet::new();
-    let mut offset = 0;
-    loop {
-        let page = query_page(
-            &mut session,
-            settings,
-            &DownloadQuery {
-                domain,
-                offset,
-                limit: PAGE_ITEMS,
-                imported: false,
-            },
-        )
-        .await?;
-        for item in page.items {
-            if items.len() == MAX_ITEMS {
-                return Err(HttpError::ResponseTooLarge.into());
-            }
-            if !hashes.insert(item.hash.clone()) {
-                return Err(QbitError::InvalidResponse);
-            }
-            items.push(item);
+    for imported in [false, true] {
+        if imported && configured.imported_category.is_none() {
+            break;
         }
-        match page.next_offset {
-            None => break,
-            Some(next) if next > offset && next <= MAX_ITEMS as u32 => offset = next,
-            _ => return Err(HttpError::ResponseTooLarge.into()),
+        let mut offset = 0;
+        loop {
+            let page = query_page(
+                &mut session,
+                settings,
+                &DownloadQuery {
+                    domain,
+                    offset,
+                    limit: PAGE_ITEMS,
+                    imported,
+                },
+            )
+            .await?;
+            for item in page.items {
+                if items.len() == MAX_ITEMS {
+                    return Err(HttpError::ResponseTooLarge.into());
+                }
+                if !hashes.insert(item.hash.clone()) {
+                    return Err(QbitError::InvalidResponse);
+                }
+                items.push(item);
+            }
+            match page.next_offset {
+                None => break,
+                Some(next) if next > offset && next <= MAX_ITEMS as u32 => offset = next,
+                _ => return Err(HttpError::ResponseTooLarge.into()),
+            }
         }
     }
     // A later page can renew authentication. Redact earlier rows against every SID observed.
@@ -1348,11 +1399,9 @@ pub struct DownloadFile {
     pub priority: u8,
 }
 impl Session<'_, '_> {
-    async fn files(&mut self, domain: MediaDomain, expected: &str) -> Result<Vec<TorrentFile>> {
-        self.find(domain, expected)
-            .await?
-            .ok_or(QbitError::NotFound)?;
-        let path = format!("query/propertiesFiles/{}", hash(expected)?);
+    // The files endpoint returns no hash or category. Callers bracket it with scoped reads.
+    async fn raw_files(&mut self, expected: &str) -> Result<Vec<TorrentFile>> {
+        let path = format!("query/propertiesFiles/{expected}");
         let value = self
             .get(
                 "api/v2/torrents/files",
@@ -1388,7 +1437,7 @@ impl Session<'_, '_> {
                 || name.contains(':')
                 || name
                     .split(['/', '\\'])
-                    .any(|part| part == ".." || part.is_empty())
+                    .any(|part| matches!(part, "." | ".." | ""))
             {
                 return Err(QbitError::InvalidResponse);
             }
@@ -1415,11 +1464,18 @@ pub async fn files(
     request: &DownloadFilesQuery,
 ) -> Result<DownloadFiles> {
     scope(settings, request.domain)?;
-    hash(&request.hash)?;
+    let expected = hash(&request.hash)?;
     let mut session = Session::connect(operation, settings, credentials).await?;
-    let files = session
-        .files(request.domain, &request.hash)
+    let before = session
+        .find(request.domain, &expected)
         .await?
+        .ok_or(QbitError::NotFound)?;
+    let category = session.category(&before)?;
+    let files = session.raw_files(&expected).await?;
+    session
+        .find_in_category(request.domain, &expected, &category)
+        .await?;
+    let files = files
         .into_iter()
         .map(|file| DownloadFile {
             index: file.index,
@@ -1431,7 +1487,7 @@ pub async fn files(
         .collect();
     Ok(DownloadFiles {
         domain: request.domain,
-        hash: request.hash.to_ascii_lowercase(),
+        hash: expected,
         files,
     })
 }
@@ -1444,15 +1500,15 @@ pub async fn details(
 ) -> Result<TorrentDetails> {
     let domain = target_domain(target)?;
     scope(settings, domain)?;
-    hash(expected)?;
+    let expected = hash(expected)?;
     let mut session = Session::connect(operation, settings, credentials).await?;
-    let value = session
-        .find(domain, expected)
+    let before = session
+        .find(domain, &expected)
         .await?
         .ok_or(QbitError::NotFound)?;
-    let mut item = session.item(&value, domain)?;
-    let files = session.files(domain, expected).await?;
-    let path = format!("query/propertiesGeneral/{}", hash(expected)?);
+    let category = session.category(&before)?;
+    let files = session.raw_files(&expected).await?;
+    let path = format!("query/propertiesGeneral/{expected}");
     let properties = session
         .get(
             "api/v2/torrents/properties",
@@ -1460,10 +1516,19 @@ pub async fn details(
             &if session.legacy {
                 vec![]
             } else {
-                vec![("hash".into(), expected.into())]
+                vec![("hash".into(), expected.clone())]
             },
         )
         .await?;
+    let value = session
+        .find_in_category(domain, &expected, &category)
+        .await?;
+    if before.get("save_path") != value.get("save_path")
+        || before.get("content_path") != value.get("content_path")
+    {
+        return Err(QbitError::Unstable);
+    }
+    let mut item = session.item(&value, domain)?;
     let save_path = if value.get("save_path").is_some() {
         text(&value, "save_path", 4096)?
     } else {
@@ -1756,6 +1821,9 @@ pub async fn control(
         .find(domain, &expected)
         .await?
         .ok_or(QbitError::NotFound)?;
+    let original_category = session.category(&item)?;
+    let mut destination = original_category.as_str();
+    let mut selected_files = BTreeMap::new();
     let action = match action {
         Control::ShareLimits {
             ratio,
@@ -1834,10 +1902,11 @@ pub async fn control(
                 .imported_category
                 .as_ref()
                 .ok_or(QbitError::UnsupportedFeature)?;
-            if !session.item(&item, domain)?.completed {
-                return Err(QbitError::Rejected);
+            if session.imported(&item, domain, category)? {
+                return Ok(());
             }
             // Category changes can move files under automatic torrent management; caller intent is explicit.
+            destination = category;
             session.ensure_category(category).await?;
             args.push((session.scope_field().into(), category.clone()));
             (
@@ -1880,15 +1949,16 @@ pub async fn control(
             if indexes.len() > 1 && session.version < Version(2, 2, 0) {
                 return Err(QbitError::UnsupportedFeature);
             }
-            let valid = session
-                .files(domain, &expected)
-                .await?
-                .into_iter()
-                .map(|file| file.index)
-                .collect::<BTreeSet<_>>();
-            if indexes.iter().any(|i| !valid.contains(i))
-                || indexes.iter().collect::<BTreeSet<_>>().len() != indexes.len()
-            {
+            let requested = indexes.iter().copied().collect::<BTreeSet<_>>();
+            if requested.len() != indexes.len() {
+                return Err(QbitError::InvalidRequest);
+            }
+            for file in session.raw_files(&expected).await? {
+                if requested.contains(&file.index) {
+                    selected_files.insert(file.index, (file.name, file.size_bytes));
+                }
+            }
+            if selected_files.len() != indexes.len() {
                 return Err(QbitError::InvalidRequest);
             }
             args[0].0 = "hash".into();
@@ -1913,63 +1983,68 @@ pub async fn control(
         .find(domain, &expected)
         .await?
         .ok_or(QbitError::NotFound)?;
-    if matches!(action, Control::MarkImported) && !session.item(&current, domain)?.completed {
-        return Err(QbitError::Rejected);
+    if matches!(action, Control::MarkImported) {
+        if session.imported(&current, domain, destination)? {
+            return Ok(());
+        }
+    } else if session.category(&current)? != original_category {
+        return Err(QbitError::ScopeConflict);
+    }
+    if matches!(action, Control::Pause | Control::Resume) {
+        let state = text(&current, "state", 64)?;
+        if !observed_paused(&state) && !observed_running(&state) {
+            return Err(QbitError::Rejected);
+        }
+        if observed_paused(&state) == matches!(action, Control::Pause) {
+            return Ok(());
+        }
+    }
+    if matches!(action, Control::ShareLimits { .. })
+        && item.get("inactive_seeding_time_limit") != current.get("inactive_seeding_time_limit")
+    {
+        return Err(QbitError::Unstable);
     }
     session
         .mutate(modern, legacy, HttpRequestBody::Form(args))
         .await?;
+    if matches!(action, Control::Remove { .. }) {
+        return match session.find(domain, &expected).await {
+            Ok(None) => Ok(()),
+            _ => Err(QbitError::MutationUnknown),
+        };
+    }
     let after = session
-        .find(domain, &expected)
+        .find_in_category(domain, &expected, destination)
         .await
         .map_err(|_| QbitError::MutationUnknown)?;
-    match action {
-        Control::Remove { .. } => {
-            if after.is_some() {
-                return Err(QbitError::MutationUnknown);
-            }
-        }
-        Control::MarkImported => {
-            if after
-                .as_ref()
-                .map(|value| session.category(value))
-                .transpose()
-                .map_err(|_| QbitError::MutationUnknown)?
-                .as_ref()
-                != configured.imported_category.as_ref()
+    if let Control::FilePriority { priority, .. } = action {
+        let files = session
+            .raw_files(&expected)
+            .await
+            .map_err(|_| QbitError::MutationUnknown)?;
+        session
+            .find_in_category(domain, &expected, destination)
+            .await
+            .map_err(|_| QbitError::MutationUnknown)?;
+        for file in files {
+            if let Some((name, size)) = selected_files.remove(&file.index)
+                && (file.name != name
+                    || file.size_bytes != size
+                    || (file.priority != priority && !(priority == 1 && file.priority == 4)))
             {
                 return Err(QbitError::MutationUnknown);
             }
         }
-        Control::Pause => {
-            if !after
-                .as_ref()
-                .and_then(|v| v.get("state"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.starts_with("paused") || s.starts_with("stopped"))
-            {
-                return Err(QbitError::MutationUnknown);
-            }
-        }
-        Control::Resume => {
-            if !after
-                .as_ref()
-                .and_then(|v| v.get("state"))
-                .and_then(Value::as_str)
-                .is_some_and(observed_running)
-            {
-                return Err(QbitError::MutationUnknown);
-            }
-        }
-        action => {
-            let after = after.as_ref().ok_or(QbitError::MutationUnknown)?;
-            session
-                .verify_control(domain, &expected, &action, after)
-                .await
-                .map_err(|_| QbitError::MutationUnknown)?;
-        }
+        return if selected_files.is_empty() {
+            Ok(())
+        } else {
+            Err(QbitError::MutationUnknown)
+        };
     }
-    Ok(())
+    session
+        .verify_control(domain, &expected, &action, &after)
+        .await
+        .map_err(|_| QbitError::MutationUnknown)
 }
 impl Session<'_, '_> {
     async fn verify_control(
@@ -1980,6 +2055,9 @@ impl Session<'_, '_> {
         after: &Value,
     ) -> Result<()> {
         let observed = match action {
+            Control::Pause => observed_paused(&text(after, "state", 64)?),
+            Control::Resume => observed_running(&text(after, "state", 64)?),
+            Control::MarkImported => self.item(after, domain)?.completed,
             Control::ForceStart { enabled } => {
                 after.get("force_start").and_then(Value::as_bool) == Some(*enabled)
             }
@@ -1998,16 +2076,6 @@ impl Session<'_, '_> {
                             == Some(n)
                     })
             }
-            Control::FilePriority { indexes, priority } => {
-                let files = self.files(domain, expected).await?;
-                indexes.iter().all(|index| {
-                    files.iter().any(|file| {
-                        file.index == *index
-                            && (file.priority == *priority
-                                || (*priority == 1 && file.priority == 4))
-                    })
-                })
-            }
             Control::Priority { first } => {
                 let priority = number(after, "priority")?;
                 if *first {
@@ -2020,7 +2088,11 @@ impl Session<'_, '_> {
                             ("limit".into(), "1".into()),
                         ])
                         .await?;
-                    last.len() == 1 && priority > 0 && number(&last[0], "priority")? == priority
+                    last.len() == 1
+                        && priority > 0
+                        && number(&last[0], "priority")? == priority
+                        && hash(&text(&last[0], "hash", 64)?)? == expected
+                        && self.category(&last[0])? == self.category(after)?
                 }
             }
             _ => false,
@@ -2573,10 +2645,18 @@ pub async fn prepare(
     target: MediaTarget,
     source: AddSource,
     recent: bool,
-    options: QbitOptions,
+    mut options: QbitOptions,
 ) -> Result<PreparedDownload> {
     let domain = target_domain(&target)?;
-    scope(settings, domain)?;
+    let configured = scope(settings, domain)?;
+    if configured.use_inactive_seeding_time
+        && let Some(minutes) = options.seeding_minutes.take()
+    {
+        if options.inactive_seeding_minutes.is_some() {
+            return Err(QbitError::InvalidRequest);
+        }
+        options.inactive_seeding_minutes = Some(minutes);
+    }
     if options.tags.len() > 64
         || options.tags.iter().any(|tag| {
             tag.is_empty()
@@ -2706,18 +2786,8 @@ async fn submit_inner(
     } else {
         configured.older_priority
     } == 1;
-    if (configured.add_tags && !options.tags.is_empty() && session.version < Version(2, 3, 0))
-        || (session.legacy && session.version < Version(1, 7, 0))
-        || (session.legacy
-            && session.version < Version(1, 14, 0)
-            && matches!(configured.initial_state, InitialState::Stopped))
-        || (session.legacy
-            && session.version < Version(1, 16, 0)
-            && (!matches!(configured.content_layout, ContentLayout::Default)
-                || configured.sequential_order
-                || configured.first_last_first))
-        || (matches!(configured.content_layout, ContentLayout::Original)
-            && session.version < Version(2, 7, 0))
+    session.validate_add_options(configured)?;
+    if (session.legacy && session.version < Version(1, 7, 0))
         || ((options.ratio_limit.is_some() || options.seeding_minutes.is_some())
             && session.version < Version(2, 0, 1))
         || (options.inactive_seeding_minutes.is_some() && session.version < Version(2, 9, 2))
@@ -2725,7 +2795,6 @@ async fn submit_inner(
     {
         return Err(QbitError::UnsupportedFeature);
     }
-    session.validate_scope_name(&configured.category)?;
     if let Some(remote) = session.find_identities(domain, &identities).await? {
         return Ok(AddOutcome::AlreadyPresent { hash: remote });
     }
@@ -2791,6 +2860,9 @@ async fn submit_inner(
         if let Some(minutes) = options.seeding_minutes {
             fields.push(("seedingTimeLimit".into(), minutes.to_string()))
         }
+        if let Some(minutes) = options.inactive_seeding_minutes {
+            fields.push(("inactiveSeedingTimeLimit".into(), minutes.to_string()))
+        }
     }
     let (legacy, body) = match source {
         AddSource::Magnet(value) => {
@@ -2826,10 +2898,9 @@ async fn submit_inner(
     };
     if configured.add_tags && !options.tags.is_empty() && session.version < Version(2, 6, 2) {
         session
-            .find(domain, &remote)
+            .find_in_category(domain, &remote, &configured.category)
             .await
-            .map_err(|_| QbitError::MutationUnknown)?
-            .ok_or(QbitError::MutationUnknown)?;
+            .map_err(|_| QbitError::MutationUnknown)?;
         session
             .mutate(
                 "api/v2/torrents/addTags",
@@ -2861,11 +2932,10 @@ async fn submit_inner(
             ],
         ))
     }
-    if (session.version < Version(2, 8, 1)
-        && (options.ratio_limit.is_some() || options.seeding_minutes.is_some()))
-        || options.inactive_seeding_minutes.is_some()
+    if session.version < Version(2, 8, 1)
+        && (options.ratio_limit.is_some() || options.seeding_minutes.is_some())
     {
-        let mut args = vec![
+        let args = vec![
             ("hashes".into(), remote.clone()),
             (
                 "ratioLimit".into(),
@@ -2876,17 +2946,13 @@ async fn submit_inner(
                 options.seeding_minutes.unwrap_or(-2).to_string(),
             ),
         ];
-        if let Some(minutes) = options.inactive_seeding_minutes {
-            args.push(("inactiveSeedingTimeLimit".into(), minutes.to_string()))
-        }
         followups.push(("api/v2/torrents/setShareLimits", "", args));
     }
     for (modern, legacy, args) in followups {
         session
-            .find(domain, &remote)
+            .find_in_category(domain, &remote, &configured.category)
             .await
-            .map_err(|_| QbitError::MutationUnknown)?
-            .ok_or(QbitError::MutationUnknown)?;
+            .map_err(|_| QbitError::MutationUnknown)?;
         let action = match modern {
             "api/v2/torrents/topPrio" => Control::Priority { first: true },
             "api/v2/torrents/setForceStart" => Control::ForceStart { enabled: true },
@@ -2901,20 +2967,18 @@ async fn submit_inner(
             .await
             .map_err(|_| QbitError::MutationUnknown)?;
         let after = session
-            .find(domain, &remote)
+            .find_in_category(domain, &remote, &configured.category)
             .await
-            .map_err(|_| QbitError::MutationUnknown)?
-            .ok_or(QbitError::MutationUnknown)?;
+            .map_err(|_| QbitError::MutationUnknown)?;
         session
             .verify_control(domain, &remote, &action, &after)
             .await
             .map_err(|_| QbitError::MutationUnknown)?;
     }
     let after = session
-        .find(domain, &remote)
+        .find_in_category(domain, &remote, &configured.category)
         .await
-        .map_err(|_| QbitError::MutationUnknown)?
-        .ok_or(QbitError::MutationUnknown)?;
+        .map_err(|_| QbitError::MutationUnknown)?;
     if configured.add_tags && !options.tags.is_empty() {
         verify_tags(&after, &options.tags).map_err(|_| QbitError::MutationUnknown)?;
     }
@@ -2944,7 +3008,7 @@ async fn submit_inner(
             && !after
                 .get("state")
                 .and_then(Value::as_str)
-                .is_some_and(|s| matches!(s, "pausedDL" | "pausedUP" | "stoppedDL" | "stoppedUP")))
+                .is_some_and(observed_paused))
     {
         return Err(QbitError::MutationUnknown);
     }

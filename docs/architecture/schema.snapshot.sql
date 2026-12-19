@@ -135,6 +135,16 @@ CREATE TABLE blocklist_episodes (
  FOREIGN KEY(application,fingerprint,source_id,series_id) REFERENCES blocklist_entries(application,fingerprint,source_id,series_id) ON DELETE CASCADE,
  FOREIGN KEY(episode_id,series_id) REFERENCES episodes(id,series_id) ON DELETE RESTRICT
 );
+CREATE TABLE client_controls (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
+ automatic INTEGER NOT NULL CHECK(automatic IN (0,1)),
+ command_id TEXT,
+ action TEXT NOT NULL CHECK(action IN ('mark_imported','pause','resume','remove_keep','remove_delete')),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','confirmed','unknown','rejected')),
+ CHECK((automatic=1 AND command_id IS NULL AND action='mark_imported') OR (automatic=0 AND command_id IS NOT NULL)),
+ UNIQUE(candidate_id,automatic)
+);
 CREATE TABLE collection_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
  name TEXT NOT NULL CHECK(name='refresh_collections'),
@@ -351,6 +361,20 @@ CREATE TABLE download_refresh_snapshots (
  observed_at INTEGER NOT NULL CHECK(typeof(observed_at)='integer' AND observed_at BETWEEN 0 AND 9007199254740991),
  command_id TEXT REFERENCES commands(id) ON DELETE SET NULL,
  items_json TEXT NOT NULL CHECK(typeof(items_json)='text' AND length(CAST(items_json AS BLOB))<=1048576 AND json_valid(items_json) AND json_type(items_json)='array' AND json_array_length(items_json)<=1000),
+ PRIMARY KEY(provider_id,media_type),
+ FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
+);
+CREATE TABLE download_scope_options (
+ provider_id TEXT NOT NULL,
+ media_type TEXT NOT NULL,
+ implementation TEXT NOT NULL,
+ imported_category TEXT CHECK(imported_category IS NULL OR (implementation IN ('deluge','flood','rtorrent','utorrent','transmission') AND length(imported_category) BETWEEN 1 AND 64)),
+ directory TEXT CHECK(directory IS NULL OR (implementation IN ('deluge','rtorrent') AND length(directory) BETWEEN 1 AND 1024)),
+ completed_directory TEXT CHECK(completed_directory IS NULL OR ((implementation='deluge' OR (implementation='utorrent' AND imported_category IS NOT NULL)) AND length(completed_directory) BETWEEN 1 AND 1024)),
+ seed_ratio_percent INTEGER CHECK(seed_ratio_percent IS NULL OR (implementation='deluge' AND typeof(seed_ratio_percent)='integer' AND seed_ratio_percent BETWEEN 1 AND 100000)),
+ utorrent_initial_state TEXT CHECK(utorrent_initial_state IS NULL OR (implementation='utorrent' AND utorrent_initial_state IN ('forced','paused'))),
+ use_inactive_seeding_time INTEGER NOT NULL DEFAULT 0 CHECK(use_inactive_seeding_time=0 OR (use_inactive_seeding_time=1 AND implementation='qbittorrent' AND media_type='tv')),
+ upload_nzb INTEGER NOT NULL DEFAULT 0 CHECK(upload_nzb=0 OR (upload_nzb=1 AND implementation IN ('sabnzbd','nzbget'))),
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
@@ -2301,6 +2325,7 @@ CREATE INDEX blocklist_order ON blocklist_entries(occurred_at DESC,application,f
 CREATE INDEX blocklist_series ON blocklist_entries(series_id,occurred_at DESC);
 CREATE INDEX blocklist_title_order ON blocklist_entries(source_title,application,fingerprint,source_id DESC);
 CREATE UNIQUE INDEX candidate_search_result ON rss_candidates(search_result_id) WHERE search_result_id IS NOT NULL;
+CREATE INDEX client_controls_ready ON client_controls(status,id);
 CREATE UNIQUE INDEX collection_refresh_active ON collection_refresh_commands((1)) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX collection_refresh_history ON collection_refresh_commands(created_at,id);
 CREATE INDEX collection_search_commands_movie ON collection_search_commands(movie_id);
@@ -2611,6 +2636,16 @@ CREATE TRIGGER clear_notification_outages AFTER UPDATE OF revision ON notificati
 WHEN NEW.revision<>OLD.revision BEGIN
  DELETE FROM notification_outages WHERE notification_id=NEW.id;
 END;
+CREATE TRIGGER client_control_after_import AFTER UPDATE OF status ON download_processing
+WHEN OLD.status!='imported' AND NEW.status='imported' BEGIN
+ INSERT INTO client_controls(candidate_id,automatic,action)
+ SELECT r.id,1,'mark_imported' FROM rss_candidates r
+ JOIN providers p ON p.id=r.client_id AND p.revision=r.client_revision AND p.enabled=1
+ JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type
+ LEFT JOIN download_scope_options o ON o.provider_id=s.provider_id AND o.media_type=s.media_type
+ WHERE r.id=NEW.candidate_id AND r.status='observed' AND coalesce(s.imported_category,o.imported_category) IS NOT NULL
+ ON CONFLICT(candidate_id,automatic) DO NOTHING;
+END;
 CREATE TRIGGER collection_members_insert BEFORE INSERT ON movie_collection_members BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM movie_collection_members WHERE collection_id=NEW.collection_id AND metadata_id=NEW.metadata_id) AND ((SELECT count(*) FROM movie_collection_members WHERE collection_id=NEW.collection_id)>=1000 OR (SELECT count(*) FROM movie_collection_members)>=100000) THEN RAISE(ABORT,'collection_member_limit') END;
  SELECT CASE WHEN NEW.metadata_revision!=(SELECT metadata_revision FROM movie_collections WHERE id=NEW.collection_id) THEN RAISE(ABORT,'collection_member_revision') END;
@@ -2826,6 +2861,15 @@ CREATE TRIGGER download_client_tags_admit BEFORE INSERT ON download_client_tags 
  SELECT CASE WHEN (SELECT count(*) FROM download_client_tags WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type)>=200 THEN RAISE(ABORT,'download client tag capacity reached') END;
 END;
 CREATE TRIGGER download_client_tags_immutable BEFORE UPDATE ON download_client_tags BEGIN SELECT RAISE(ABORT,'replace download client tags explicitly'); END;
+CREATE TRIGGER download_options_immutable BEFORE UPDATE ON download_scope_options BEGIN
+ SELECT RAISE(ABORT,'replace download scope options with the scope');
+END;
+CREATE TRIGGER download_options_scope BEFORE INSERT ON download_scope_options BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND implementation=NEW.implementation)
+  OR EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND category=NEW.imported_category COLLATE NOCASE)
+  OR EXISTS(SELECT 1 FROM download_scope_options WHERE provider_id=NEW.provider_id AND imported_category=NEW.imported_category COLLATE NOCASE)
+ THEN RAISE(ABORT,'conflicting download scope') END;
+END;
 CREATE TRIGGER downloaded_scan_admit BEFORE INSERT ON downloaded_scan_commands BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
  SELECT CASE WHEN NEW.status!='queued' OR NEW.attempts!=0 OR NEW.run_generation!=0 OR NEW.cancel_requested!=0 OR NEW.inventory_revision!=0 OR NEW.inventory_count!=0 OR NEW.inventory_bytes!=0 OR NEW.inventory_json IS NOT NULL OR NEW.candidate_id IS NOT NULL OR NEW.cleanup_json IS NOT NULL OR NEW.cleanup_resume_generation!=0 OR NEW.cleanup_resume_requested!=0 OR NEW.ready_order_at!=NEW.created_at THEN RAISE(ABORT,'scan must be queued without resolved authority') END;

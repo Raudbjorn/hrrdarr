@@ -1,5 +1,6 @@
-import type {FeedScope,HealthSnapshot,IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,TorrentPlacement,TrackerScope,TvIndexerScope} from './api.generated';
+import type {DownloadScope,FeedScope,HealthSnapshot,IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,TorrentLabelScope,TorrentPlacement,TrackerScope,TransmissionScope,TvIndexerScope} from './api.generated';
 export type PendingProvider = Omit<ProviderInput,'credentials'>;
+const encoder=new TextEncoder();
 // Compare structured public settings regardless of JSON object key order; arrays retain order.
 function canonical(value:unknown):unknown {
   if(Array.isArray(value))return value.map(canonical);
@@ -94,6 +95,8 @@ export function scopeSummary(provider:Provider,domain:MediaDomain):string {
   }else parts.push('Downloads');
   if('category' in scope)parts.push(`Category: ${scope.category}`);
   if('placement' in scope)parts.push(scope.placement.strategy==='category'?`Category: ${scope.placement.category}`:`Directory: ${scope.placement.directory}`);
+  if('imported_category' in scope&&scope.imported_category)parts.push(`After import: ${scope.imported_category}`);
+  if('upload_nzb' in scope&&scope.upload_nzb)parts.push('NZB file upload');
   if('categories' in scope&&scope.categories?.length)parts.push(`Categories: ${scope.categories.join(', ')}`);
   if('anime_categories' in scope&&scope.anime_categories?.length)parts.push(`Anime: ${scope.anime_categories.join(', ')}`);
   if('anime_standard_format_search' in scope&&scope.anime_standard_format_search)parts.push('Anime by season and episode');
@@ -160,7 +163,7 @@ export const transmissionRpcUrl=(endpoint:string)=>`${endpoint.replace(/\/+$/,''
 export const validTransmissionCategory=(value:string)=>/^[A-Za-z0-9._-]{1,64}$/.test(value)&&value!=='.'&&value!=='..';
 export function validTransmissionDirectory(value:string):boolean{
   const drive=/^[A-Za-z]:[\\/]/.test(value);
-  if(value.length>1024||!(drive||value.startsWith('/'))||/[\u0000-\u001f\u007f-\u009f]/.test(value))return false;
+  if(encoder.encode(value).length>1024||!(drive||value.startsWith('/'))||/[\u0000-\u001f\u007f-\u009f]/.test(value))return false;
   const rest=value.slice(drive?3:1);
   return rest.length>0&&!rest.includes(':')&&rest.split(/[\\/]/).every(part=>part&&part!=='.'&&part!=='..');
 }
@@ -174,6 +177,89 @@ export function transmissionPlacementProblem(placement:TorrentPlacement):string|
 export function transmissionPlacementConflict(tv:TorrentPlacement,movies:TorrentPlacement):string|null{
   if(tv.strategy==='category'&&movies.strategy==='category'&&tv.category.toLowerCase()===movies.category.toLowerCase())return 'TV and movie categories must differ so each domain only sees its own torrents.';
   if(tv.strategy==='directory'&&movies.strategy==='directory'&&(nests(tv.directory,movies.directory)||nests(movies.directory,tv.directory)))return 'TV and movie download directories must not be the same or nested.';
+  return null;
+}
+
+type QbitDraft=Omit<Required<DownloadScope>,'category'|'tags'|'imported_category'>&{imported_category:string};
+export function qbitDraft(scope?:Omit<DownloadScope,'category'>|null):QbitDraft{
+  return {
+    imported_category:scope?.imported_category??'',
+    recent_priority:scope?.recent_priority??0,older_priority:scope?.older_priority??0,
+    initial_state:scope?.initial_state??'started',content_layout:scope?.content_layout??'default',
+    sequential_order:scope?.sequential_order??false,first_last_first:scope?.first_last_first??false,
+    add_tags:scope?.add_tags??false,use_inactive_seeding_time:scope?.use_inactive_seeding_time??false,
+  };
+}
+
+export type LabelDraft={imported:string;directory:string;completed:string;ratio:number|undefined;initial:string};
+export function labelDraft(scope?:TorrentLabelScope|null):LabelDraft{
+  return {
+    imported:scope?.imported_category??'',directory:scope?.directory??'',completed:scope?.completed_directory??'',
+    ratio:scope?.seed_ratio_percent,initial:scope?.utorrent_initial_state??(scope?.add_paused?'stopped':'started'),
+  };
+}
+
+export function labelScope(kind:ProviderImplementation,draft:LabelDraft,base:TorrentLabelScope):{scope:TorrentLabelScope}|{problem:string}{
+  const imported=draft.imported.trim(),{directory,completed,ratio,initial}=draft;
+  if((['aria2','downloadstation','rqbit','tribler','utorrent'].includes(kind)&&['.','..'].includes(base.category))||
+     (kind==='utorrent'&&['.','..'].includes(imported)))
+    return {problem:'A download folder cannot be a dot segment. Choose a distinct folder name.'};
+  if((kind==='flood'||kind==='downloadstation')&&(base.recent_priority==='first'||base.older_priority==='first'))
+    return {problem:'This client cannot move new downloads to the front. Use client queue order.'};
+  if(imported&&(!['deluge','rtorrent','utorrent','flood'].includes(kind)||!/^[a-z0-9._-]{1,64}$/.test(imported)))
+    return {problem:'Use an imported label of up to 64 lowercase letters, digits, dots, underscores or hyphens.'};
+  if(directory&&kind==='rtorrent'&&(!/^\/[A-Za-z0-9._/-]+$/.test(directory)||!validTransmissionDirectory(directory)))
+    return {problem:'Use an absolute rTorrent directory with only letters, digits, slashes, dots, underscores or hyphens. Avoid dot segments and trailing slashes.'};
+  if(directory&&(!['deluge','rtorrent'].includes(kind)||!validTransmissionDirectory(directory)))
+    return {problem:'Use an absolute download directory without dot segments or a trailing slash.'};
+  if(completed&&(!['deluge','utorrent'].includes(kind)||!validTransmissionDirectory(completed)))
+    return {problem:'Use an absolute completed directory without dot segments or a trailing slash.'};
+  if(completed&&kind==='utorrent'&&!imported)return {problem:'A completed directory requires an imported label.'};
+  if(ratio!=null&&(kind!=='deluge'||!Number.isInteger(ratio)||ratio<1||ratio>100000))
+    return {problem:'Enter a whole seed ratio percentage between 1 and 100,000.'};
+  const scope:TorrentLabelScope={...base};
+  if(imported)scope.imported_category=imported;
+  if(directory)scope.directory=directory;
+  if(completed)scope.completed_directory=completed;
+  if(ratio!=null)scope.seed_ratio_percent=ratio;
+  if(kind==='utorrent'){
+    if(!['started','stopped','forced','paused'].includes(initial))return {problem:'Choose a uTorrent initial state.'};
+    scope.add_paused=initial==='stopped'||initial==='paused';
+    if(initial==='forced'||initial==='paused')scope.utorrent_initial_state=initial;
+  }
+  return {scope};
+}
+
+// Compare only scopes being submitted. A hidden directory/category draft must not claim a namespace.
+type TorrentScope=DownloadScope|TransmissionScope|TorrentLabelScope;
+export function torrentScopeConflict(kind:ProviderImplementation,tv:TorrentScope|null,movies:TorrentScope|null):string|null {
+  const names:string[]=[],roots:string[]=[];
+  for(const scope of [tv,movies]){
+    if(!scope)continue;
+    const current='placement' in scope?(scope.placement.strategy==='category'?scope.placement.category:null):scope.category;
+    for(const name of [current,scope.imported_category]){
+      if(name==null)continue;
+      if(kind==='qbittorrent'){
+        if(!name.trim()||encoder.encode(name).length>64||/[\u0000-\u001f\u007f-\u009f\\]|\/\/|^\/|\/$/.test(name))
+          return 'Use nonempty qBittorrent categories up to 64 bytes, without backslashes or empty subfolders.';
+        if(names.some(other=>name===other||name.startsWith(other+'/')||other.startsWith(name+'/')))
+          return 'Download and imported categories must not overlap. Choose distinct, non-nested names for both libraries.';
+        names.push(name);
+      }else if(kind==='transmission'){
+        if(!validTransmissionCategory(name))return 'Use a single folder name for each imported category, without spaces or slashes.';
+        if(names.includes(name.toLowerCase()))return 'Download and imported categories must differ across TV and movies.';
+        names.push(name.toLowerCase());
+      }else{
+        if(names.includes(name))return 'Download and imported labels must differ across TV and movies.';
+        names.push(name);
+      }
+    }
+    for(const path of ['directory' in scope?scope.directory:null,'completed_directory' in scope?scope.completed_directory:null]){
+      if(!path)continue;
+      if(roots.some(other=>nests(path,other)||nests(other,path)))return 'Download and completed directories must not overlap. Use separate folders for each library.';
+      roots.push(path);
+    }
+  }
   return null;
 }
 

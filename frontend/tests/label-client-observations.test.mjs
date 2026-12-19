@@ -4,7 +4,7 @@ import {assertLabelReads} from './label-client-observations.mjs';
 
 for(const client of ['deluge','downloadstation']){
   const ds=client==='downloadstation';
-  const open=ds?['login','getinfo','getconfig','list']:['auth.login','web.connected','daemon.get_version','core.get_config_value','label.get_labels'];
+  const open=ds?['login','query','getinfo','getconfig','list']:['auth.login','web.connected','daemon.get_version','core.get_config_value','label.get_labels'];
   const reads=ds?'list':'core.get_torrents_status';
   function flow(probe,labels){
     return [...open.map(rpc=>({probe,rpc,rate:rpc==='list'?probe*10:undefined})),

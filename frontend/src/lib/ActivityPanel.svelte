@@ -1,5 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
+  import ClientActions from './ClientActions.svelte';
+  import type { ClientControlInput, ClientControlResult, QueueObservation } from './api.generated';
+  import { controlDownload, type Result } from './api';
   import DownloadProcessingPanel from './DownloadProcessingPanel.svelte';
   import QueueOverview from './QueueOverview.svelte';
   import SearchActivityPanel from './SearchActivityPanel.svelte';
@@ -107,17 +111,61 @@
   });
   async function filters() {++version; commandOffset = 0; selectedCommand = null; confirmDelete = null; await read();}
   async function inspect(command: Command) {if (reading || mutating) return; selectedCommand = command; confirmDelete = null; await read();}
-  async function mutate(action: 'refresh' | 'cancel' | 'deleteCommand' | 'saveSchedule' | 'deleteSchedule' | 'inheritSchedule') {
+  // Both tables can show the same receipt. A reread, filter or navigation must not
+  // unlock that receipt on the same observation, even if the POST reply was lost.
+  const attempts = new SvelteMap<string, Result<ClientControlResult> | null>();
+  const storageKey = (receipt: string) => `hrrdarr:client-control:${receipt}`;
+  function attemptFor(receipt: string | null, command: string | null): Result<ClientControlResult> | null | undefined {
+    if (!receipt || !command) return;
+    const key = `${receipt}:${command}`;
+    if (attempts.has(key)) return attempts.get(key);
+    try {
+      if (sessionStorage.getItem(storageKey(receipt)) === command)
+        return { ok: false, error: 'No acknowledgement was saved for this request.' };
+    } catch { /* Tab storage is optional; the server also fences each receipt and command. */ }
+  }
+  async function control(receipt: string, input: ClientControlInput) {
+    if (!active || reading || locked || attemptFor(receipt, input.command_id) !== undefined) return;
+    const key = `${receipt}:${input.command_id}`;
+    mutating = true;
+    clearTimeout(timer);
+    notice = error = '';
+    attempts.set(key, null);
+    try { sessionStorage.setItem(storageKey(receipt), input.command_id); }
+    catch { notice = 'This tab cannot save the pending action across a page reload.'; }
+    const result = await controlDownload(receipt, input);
+    attempts.set(key, result);
+    if (result.ok || (result.status !== undefined && result.status >= 400 && result.status < 500)) {
+      try { sessionStorage.removeItem(storageKey(receipt)); }
+      catch { /* A retained marker only blocks the old observation. */ }
+    }
+    mutating = false;
+    schedulePoll();
+  }
+  async function mutate(action: 'refresh' | 'cancel' | 'deleteCommand' | 'saveSchedule' | 'deleteSchedule' | 'inheritSchedule',
+      scope?: Pick<QueueSnapshot, 'target' | 'provider_revision'>) {
     if (reading || locked) return;
-    if (action === 'refresh' && (!target || !provider || !canRefresh)) return;
+    if (action === 'refresh' && !scope && (!target || !provider || !canRefresh)) return;
     if ((action === 'cancel' || action === 'deleteCommand') && !selectedCommand) return;
     if ((action === 'saveSchedule' || action === 'deleteSchedule' || action === 'inheritSchedule') && (!target || !provider || !scheduleReady || scheduleStale || providerMissing)) return;
     if(action==='inheritSchedule'&&scheduleDirty&&!window.confirm('Replace this schedule draft with the automatic 60-second schedule?'))return;
     const token = version; mutating = true; clearTimeout(timer); error = ''; notice = '';
-    const result = action === 'refresh' ? await createCommand({name:'refresh_downloads',target:target!,provider_revision:provider!.revision,priority:'normal'}) : action === 'cancel' ? await cancelCommand(selectedCommand!.id) : action === 'deleteCommand' ? await deleteCommand(selectedCommand!.id) : action === 'saveSchedule' ? await saveRefreshSchedule({target:target!,revision:scheduleRevision,provider_revision:scheduleProviderRevision!,enabled:scheduleEnabled,interval_seconds:interval}) : action==='inheritSchedule'?await inheritRefreshSchedule({target:target!,revision:scheduleRevision,provider_revision:scheduleProviderRevision!}):await deleteRefreshSchedule({target:target!,revision:scheduleRevision!});
+    const result = action === 'refresh' ? await createCommand({
+      name: 'refresh_downloads', target: scope?.target ?? target!,
+      provider_revision: scope?.provider_revision ?? provider!.revision, priority: 'normal'
+    }) : action === 'cancel' ? await cancelCommand(selectedCommand!.id) : action === 'deleteCommand' ? await deleteCommand(selectedCommand!.id) : action === 'saveSchedule' ? await saveRefreshSchedule({target:target!,revision:scheduleRevision,provider_revision:scheduleProviderRevision!,enabled:scheduleEnabled,interval_seconds:interval}) : action==='inheritSchedule'?await inheritRefreshSchedule({target:target!,revision:scheduleRevision,provider_revision:scheduleProviderRevision!}):await deleteRefreshSchedule({target:target!,revision:scheduleRevision!});
     if (!alive || token !== version) {mutating = false; return;}
     mutating = false; confirmDelete = null;
-    if (!result.ok) {error = `${result.error}${result.code ? ` (${result.code})` : ''}`; uncertain = result.status===undefined||result.status>=500; if (uncertain) {error += ' The request may have committed. Reload activity to inspect saved state before another action.'; mediaFilter = ''; statusFilter = ''; commandOffset = 0;} if (action === 'saveSchedule' || action === 'deleteSchedule' || action === 'inheritSchedule') scheduleReady = false;if(result.status===409)scheduleStale=true;}
+    if (!result.ok) {
+      error = `${result.error}${result.code ? ` (${result.code})` : ''}`;
+      uncertain = result.status === undefined || result.status >= 500;
+      if (uncertain) {
+        error += ' The request may have committed. Reload activity to inspect saved state before another action.';
+        mediaFilter = ''; statusFilter = ''; commandOffset = 0;
+      }
+      if (action === 'saveSchedule' || action === 'deleteSchedule' || action === 'inheritSchedule') scheduleReady = false;
+      if (result.status === 409 && (!scope || (scope.target.provider_id === provider?.id && scope.target.media_type === media))) scheduleStale = true;
+    }
     else {
       notice = action === 'refresh' ? 'Refresh command accepted. Enabled import policies can process confirmed completed downloads.' : action === 'cancel' ? 'Command cancellation recorded. No download was cancelled.' : action === 'deleteCommand' ? 'Terminal command history deleted. Downloads and media were not deleted.' : action === 'saveSchedule' ? 'Refresh schedule saved.' : action==='inheritSchedule'?'Automatic schedule restored.':'Automatic observation suppressed. Existing imports remain.';
       if (action === 'refresh' || action === 'cancel') selectedCommand = result.data as Command;
@@ -142,7 +190,13 @@
   {#if navigationNotice}<p role="status">{navigationNotice}</p>{/if}
   <div class="heading"><div><h1 id="activity-heading">Activity</h1><p>Download observations, refresh schedules and completed-download imports. Only confirmed submissions with an enabled import policy can be processed automatically.</p></div><button disabled={reading || mutating} onclick={reloadSettings}>Reload activity</button></div>
   {#if reading}<p role="status">Reading activity…</p>{/if}{#if mutating}<p role="status">Saving request…</p>{/if}{#if error}<p class="error" role="alert">{error}</p>{/if}{#if readError}<p class="error" role="alert">{readError}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
-  {#if active}<QueueOverview {providerVersion} />{/if}
+  {#snippet clientControls(source: QueueSnapshot, item: QueueObservation, client: string, busy: boolean)}
+    <ClientActions snapshot={source} {item} {client} disabled={busy || reading || locked}
+      attempt={attemptFor(item.receipt_id, source.command_id)} oncontrol={control} />
+  {/snippet}
+  {#if active}
+    <QueueOverview {providerVersion} {clientControls} disabled={reading || locked} onrefresh={scope => mutate('refresh', scope)} />
+  {/if}
   <SearchActivityPanel {active} />
   <section class="surface" aria-labelledby="cdh-heading"><h2 id="cdh-heading" tabindex="-1">Completed-download handling</h2>
     <label>Completed-download media<select value={media} disabled={reading||locked} onchange={event=>{const el=event.currentTarget;void changeScope(el.value as MediaDomain).then(()=>el.value=media);}}><option value="tv">TV</option><option value="movies">Movies</option></select></label>
@@ -156,9 +210,33 @@
     <div class="controls"><label>Download client<select value={provider?.id ?? ''} disabled={reading || locked} onchange={(event) => {const el=event.currentTarget;if(el.value) void chooseProvider(el.value).then(()=>el.value=provider?.id ?? '');else el.value=provider?.id ?? '';}}><option value="">Select a download client</option>{#if provider && !providers?.items.some(item => item.id === provider?.id)}<option value={provider.id}>{provider.name}</option>{/if}{#each providers?.items.filter(isDownloadClient) ?? [] as item (item.id)}<option value={item.id}>{item.name}{item.enabled ? '' : ' (disabled)'}</option>{/each}</select></label><label>Refresh media<select value={media} disabled={reading || locked} onchange={(event) => {const el=event.currentTarget;void changeScope(el.value as MediaDomain).then(()=>el.value=media);}}><option value="tv">TV</option><option value="movies">Movies</option></select></label></div>
     {#if providers && (providers.total > providers.limit || providers.offset)}<div class="actions"><button disabled={reading || mutating || providers.offset === 0} onclick={() => loadProviders(Math.max(0,providers!.offset-25))}>Previous clients</button><button disabled={reading || mutating || providers.offset + providers.limit >= providers.total} onclick={() => loadProviders(providers!.offset+providers!.limit)}>Next clients</button><span>Providers {providers.offset + 1}–{Math.min(providers.total,providers.offset+providers.limit)} of {providers.total}; only download clients shown.</span></div>{/if}
     {#if provider}<p>Provider revision {provider.revision}; {provider.enabled ? 'enabled' : 'disabled'}. {provider.settings[media] ? `${media} scope configured.` : `${media} scope is not configured.`}</p>{/if}
-    <button class="primary" disabled={reading || mutating || uncertain || !canRefresh} onclick={() => mutate('refresh')}>Refresh downloads</button>
+    <button class="primary" disabled={reading || locked || !canRefresh} onclick={() => mutate('refresh')}>Refresh downloads</button>
     <h3>Latest successful snapshot</h3>{#if snapshot}<p>Observed {date(snapshot.observed_at)}, provider revision {snapshot.provider_revision}. {snapshot.total} downloads. {snapshot.command_id ? `Command ${snapshot.command_id}` : 'Originating command history is unavailable.'}</p><p>This dated observation may be stale. Unassociated downloads have no known library target.</p><!-- svelte-ignore a11y_no_noninteractive_tabindex (The wide client table needs independent keyboard scrolling.) -->
-    <div class="scroll" role="region" aria-label="Selected scope observations" tabindex="0"><table><thead><tr><th>Name</th><th>Scope / category</th><th>Status</th><th>Client progress</th><th>Library association</th></tr></thead><tbody>{#each snapshot.items as item (item.download.hash)}<tr><td>{item.download.name}<small>{item.download.hash}</small></td><td>{item.download.domain} / {item.download.category}</td><td>{item.download.status}{item.download.diagnostic ? ` (${item.download.diagnostic})` : ''}</td><td>{Math.round(item.download.progress * 100)}%</td><td>{item.association ? `${item.association.media_type} ${item.association.id}` : 'Unknown / unassociated'}</td></tr>{:else}<tr><td colspan="5">Successful observation contains no downloads on this page.</td></tr>{/each}</tbody></table></div>{#if snapshot.total>snapshot.limit||queueOffset}<div class="actions"><button disabled={reading || mutating || queueOffset === 0} onclick={() => {queueOffset = Math.max(0,queueOffset-25); void read();}}>Previous downloads</button><button disabled={reading || mutating || queueOffset+25>=snapshot.total} onclick={() => {queueOffset+=25; void read();}}>Next downloads</button></div>{/if}{:else}<p>{snapshotMessage}</p>{/if}
+    <div class="scroll" role="region" aria-label="Selected scope observations" tabindex="0">
+      <table>
+        <thead><tr><th>Name</th><th>Scope / category</th><th>Status</th><th>Client progress</th><th>Library association</th><th>Client actions</th></tr></thead>
+        <tbody>
+          {#each snapshot.items as item (item.download.hash)}
+            <tr>
+              <td>{item.download.name}<small>{item.download.hash}</small></td>
+              <td>{item.download.domain} / {item.download.category}</td>
+              <td>{item.download.status}{item.download.diagnostic ? ` (${item.download.diagnostic})` : ''}</td>
+              <td>{Math.round(item.download.progress * 100)}%</td>
+              <td>{item.association ? `${item.association.media_type} ${item.association.id}` : 'Unknown / unassociated'}</td>
+              <td>
+                {#if provider && canRefresh && snapshot.target.provider_id === provider.id && snapshot.target.media_type === media && snapshot.provider_revision === provider.revision}
+                  {@render clientControls(snapshot, item, provider.name, false)}
+                {:else}
+                  <small>Client disabled or changed. Check its settings and refresh downloads.</small>
+                {/if}
+              </td>
+            </tr>
+          {:else}
+            <tr><td colspan="6">Successful observation contains no downloads on this page.</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>{#if snapshot.total>snapshot.limit||queueOffset}<div class="actions"><button disabled={reading || mutating || queueOffset === 0} onclick={() => {queueOffset = Math.max(0,queueOffset-25); void read();}}>Previous downloads</button><button disabled={reading || mutating || queueOffset+25>=snapshot.total} onclick={() => {queueOffset+=25; void read();}}>Next downloads</button></div>{/if}{:else}<p>{snapshotMessage}</p>{/if}
   </section>
   {#if provider}{#key `${provider.id}:${media}`}<DownloadProcessingPanel {provider} {media} {active} currentPolicy={policies[media]??null} relatedWrite={reading||mutating||writeReadback?'busy':uncertain?'uncertain':relatedWrite} onreload={()=>read(true,false,true)} onwrite={state=>childWrite=state} ondirty={value=>childDirty=value} {onscan} />{/key}{/if}
   <section class="surface" aria-labelledby="schedule-heading"><h2 id="schedule-heading">Refresh schedules</h2><p>Enabled schedules become due immediately. Last accepted run records command admission, not download-refresh success.</p>

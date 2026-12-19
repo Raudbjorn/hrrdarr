@@ -155,6 +155,13 @@ than echoing potentially private names or values.
 
 Generic RSS, Nyaa, IPTorrents, FileList, HDBits and the domain-specific trackers use their own settings and credentials. Feed query values and cookies go into sealed credentials, not the public endpoint. A source path that may contain a passkey, an unsupported flag or a binding the target cannot represent is reported instead of creating a less restricted provider. See [indexer contracts](indexer-breadth.md).
 
+Download client activation maps compatible qBittorrent, Aria2, Deluge, Download
+Station torrent, Flood, NZBGet, rTorrent, SABnzbd, Transmission and classic
+uTorrent settings to single-domain configurations. The importer reports
+unsupported ownership layouts rather than discarding path information or
+remote labels. For example, Aria2 XML-RPC and arbitrary absolute directories
+are not interchangeable with JSON-RPC clients using domain subfolders.
+
 Mapped configuration includes names/priorities; indexer endpoint/API path,
 media-specific categories, anime-format/movie-year flags and additional parameters;
 qBittorrent endpoint, scoped categories/priorities, initial state, content layout,

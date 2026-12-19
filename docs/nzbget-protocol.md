@@ -1,14 +1,16 @@
 # NZBGet protocol
 
-NZBGet is a usenet download client for TV and movies. It talks to NZBGet's JSON-RPC API (`POST <endpoint>/jsonrpc`) through the same bounded provider transport as qBittorrent, SABnzbd and Transmission. It shares the usenet path with SABnzbd: protocol-aware client selection (Newznab indexers only), the durable submission journal, RSS claims, download refresh snapshots, completed-download processing, remote path mapping and import.
+NZBGet is a Usenet download client for TV and movies. It talks to NZBGet's JSON-RPC API (`POST <endpoint>/jsonrpc`) through the same bounded provider transport as qBittorrent, SABnzbd and Transmission. It shares the Usenet path with SABnzbd: protocol-aware client selection, the durable submission journal, RSS claims, download refresh snapshots, completed-download processing, remote path mapping and import.
 
-Protocol source: NZBGet's published API reference (`version`, `config`, `status`, `listgroups`, `history`, `append`, `editqueue`). The mocks in `tests/nzbget_protocol.rs`, `tests/nzbget_automation.rs` and `frontend/tests/nzbget-provider-browser.mjs` are written from that reference. None of this is evidence from a live-client run.
+Protocol sources: NZBGet's [append](https://nzbget.com/documentation/api/append/) and [editqueue](https://nzbget.com/documentation/api/editqueue/) references, [12.0 RPC contract](https://github.com/nzbget/nzbget/blob/v12.0/XmlRpc.cpp), [queue cleanup](https://github.com/nzbget/nzbget/blob/develop/daemon/queue/QueueEditor.cpp) and [history cleanup](https://github.com/nzbgetcom/nzbget/blob/develop/daemon/queue/HistoryCoordinator.cpp). The fixtures in `tests/providers_suite/nzbget_protocol.rs`, `tests/providers_suite/nzbget_automation.rs` and `frontend/tests/nzbget-provider-browser.mjs` are not live-client evidence.
 
-Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/Nzbget/` in Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`: host/port/SSL/URL base and credentials, a category and recent/older priority per domain, add paused, the version floor, the category and `KeepHistory` checks, the status rules for queue and history entries, and the sizes split into 32-bit halves. The implementation is independent of both.
+Requirements: `src/NzbDrone.Core/Download/Clients/Nzbget/` at the [December Sonarr and Radarr pins](parity-ledger.md#december-scope-override). The implementation is independent of both.
 
 ## Configuration
 
-`ProviderSettings::Nzbget { endpoint, tv, movies }`, stored by migration 0064.
+`ProviderSettings::Nzbget { endpoint, tv, movies }` configures both domains independently.
+
+- `upload_nzb` is off by default. Enable it for a domain to have hrrdarr fetch and validate each NZB and upload its bytes, rather than give the indexer URL to NZBGet. The NZB must be UTF-8 XML with a file and a nonempty segment, at most 1 MiB. Redirects and invalid documents stop the grab before submission; there is no fallback to URL forwarding.
 
 - `endpoint` is the NZBGet base URL, including any URL base, for example `http://nzbget.example:6789`. The client appends `/jsonrpc`.
 - Each scope (`NzbgetScope`) has `category` (1-64 characters, trimmed, no control characters, `,`, `*`, `/`, `\`, `{` or `}`), `recent_priority` and `older_priority` (`very_low`, `low`, `normal`, `high`, `very_high`, `force`, sent as NZBGet's -100, -50, 0, 50, 100, 900), `add_paused` and optional eligibility `tags`. "Recent" uses the same thresholds as SABnzbd.
@@ -24,7 +26,7 @@ Each call is `{"jsonrpc":"2.0","method","params","id"}`; a response `id`, when p
 
 `POST /api/v1/providers/{id}/test` and `test-draft`:
 
-1. `version`: the number before the first `-` must be 13 or later (`UnsupportedVersion` otherwise; `append`'s nine-argument form exists from 13). A `testing-...` build warns `testing_version`.
+1. `version`: the number before the first `-` must be 12 or later (`UnsupportedVersion` otherwise). A `testing-...` build warns `testing_version`.
 2. `config`: `KeepHistory` 0 is 422 `nzbget_keep_history_zero` and more than 25000 is `nzbget_keep_history_over_max`; each configured category must exist among `Category<N>.Name` (case-insensitive, N up to 99), else 422 `nzbget_category_missing`. Fewer than 2 days of history warns `short_history_retention`.
 3. `status`, `listgroups` and `history` prove the credentials can read jobs within the size bounds.
 
@@ -55,15 +57,20 @@ Remote identity is the SHA-1 of `nzbget-nzb:<NZBID>`; the NZBID is the same in q
 `prepare` derives a deterministic token from provider, settings fingerprint, typed target and release URL (no network I/O) and names the job `<release title>.hrrdarr-<token>`. Submission:
 
 1. Verify version, then that the category exists (an unknown category would land in the default destination).
-2. Search queue and history for the token. Present in this domain: `AlreadyPresent`; present in another category: `ScopeConflict`. Nothing is added.
-3. `append(<name>.nzb, <url>, category, priority, false, add_paused, "", 0, "FORCE")`: NZBGet downloads the NZB itself from the URL, so no NZB bytes pass through hrrdarr and no 1 MiB body limit applies. `FORCE` disables NZBGet's own duplicate handling; duplicates are prevented by the token.
-4. A result of 0 or false is a definite refusal (`Rejected`, nothing submitted). Any other failure after dispatch is `MutationUnknown` and never retried. A positive id is verified in queue or history for category and token.
+2. Search queue and history for the token. Present in this domain: `AlreadyPresent`; present in another category: `ScopeConflict`. On version 12 a separate URL queue can still be fetching the NZB. A matching pending URL blocks a second submission but its provisional ID cannot confirm the download.
+3. From version 13, `append` receives a filename, either the original URL or base64-encoded NZB bytes, the category, priority, add-to-top disabled, add-paused setting and duplicate options. Version 12 uses `appendurl` for URLs and `append` for bytes, with the payload after category, priority and add-to-top. `FORCE` disables NZBGet's own duplicate handling; hrrdarr checks the token.
+4. A nonpositive result or false is a refusal. Success requires the exact marker and category in queue or history, plus the returned NZBID from version 13 onward. A version 12 boolean alone is not an identity. Missing or contradictory confirmation leaves the mutation uncertain and never triggers a second append.
 
 Reconciliation searches by token and never resubmits; as for the other clients a lost response whose job is found becomes `needs_attention` / `presence_unconfirmed`, and repeated RSS for the release does not add it again.
 
 ## Controls
 
-`nzbget::control` implements Pause (`GroupPause`), Resume (`GroupResume`), Priority (`GroupMoveTop`/`GroupMoveBottom`) and Remove (`GroupFinalDelete`, or `HistoryDelete` for a finished job without deleting files) through `editqueue(Command, 0, "", [id])`, each followed by a verifying read. Deleting files of a finished job, imported categories and file priorities are `UnsupportedFeature`. No API route or UI invokes controls yet.
+Queue actions require a current receipt, matching provider revision and refresh command. The adapter resolves one job by NZBID and category across both lists, edits it once, then checks both lists again. Version 12 edits use the queue `LastID` or history `ID`, not the receipt's NZBID. Before version 18 the request includes the legacy offset. A client-wide pause is not confirmation of an individual pause.
+
+- Active jobs: `GroupPause`, `GroupResume` and protocol-level `GroupMoveTop`/`GroupMoveBottom`. Only an explicit request to delete data permits `GroupFinalDelete`. **Keep files is not available in the active queue**: `GroupDelete` also cleans up data, even though it keeps a history record.
+- Imported jobs: **Remove and keep files** hides the completed job using `HistoryDelete`. It does not remove the imported library file. Deleting a completed download's files is unsupported.
+- Failed jobs: `HistoryDelete` can clean up a failed download's directory. A delete request requires a confirmed PAR or unpack failure, disk cleanup enabled and a job-specific destination under the configured category root. An ambiguous path, conflicting final directory or a keep-files request is refused.
+- Imported categories, seeding and per-file priorities do not apply. A missing acknowledgement or failed readback is not success. A confirmed removal verifies the client's job listing, not the remote filesystem.
 
 ## Protocol routing
 
@@ -72,8 +79,6 @@ Migration 0064 registers `nzbget | download_client | usenet` and replaces the sc
 ## Not claimed
 
 - Live NZBGet compatibility was not exercised. Every observation comes from owned mocks written from the API reference on 127.0.0.1; no installed or default-port (6789) NZBGet was contacted.
-- Adding by URL assumes NZBGet keeps a job's NZBID and name when it finishes fetching the NZB. The references upload NZB bytes instead; that path is not implemented. If a real server changes the id, tracked receipts for URL-added jobs would not match.
-- The `editqueue` four-argument form and the nine-argument `append` were taken from the API reference, not observed. Versions before 13 are refused.
+- URL submission requires a stable NZBID and marker. A still-fetching URL with no matching marker cannot confirm a receipt. Versions before 12 are refused.
 - Large histories (over about 1 MiB or 8192 entries) fail refresh closed; there is no paging in NZBGet.
-- Controls exist at the protocol layer only. Snapshot import of Sonarr/Radarr NZBGet clients, failed-download redownload (`HistoryRedownload`) and the health classifier (still reports kind Other) are not implemented.
-- Migration 0064 follows 0063 (notifications); the autotag lane renumbers after it.
+- Failed-download replacement searches are separate from NZBGet's `HistoryRedownload` command.

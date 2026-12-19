@@ -19,9 +19,11 @@ const PASSWORD_ORIGINAL='dg-browser-pass-original-5e1b',PASSWORD_ROTATED='dg-bro
 const READ_ONLY_METHODS=new Set(['auth.login','web.connected','daemon.get_version','core.get_config_value','label.get_labels','core.get_torrents_status']);
 const mock={password:PASSWORD_ORIGINAL,labelPlugin:true,observations:[],unexpected:[],torrents:[]};
 const names={tv:{active:'Dg.Browser.Show.S01E01.720p.WEB-DL',done:'Dg.Browser.Show.S01E02.1080p.WEB-DL'},movies:{active:'Dg.Browser.Movie.2024.720p.WEB-DL',done:'Dg.Browser.Movie.2023.1080p.BluRay'}};
-const torrent=(n,name,label,state,done)=>[String(n).padStart(40,'0'),{name,state,progress:done/1048576*100,total_wanted:1048576,total_done:done,save_path:'/srv/dg',download_payload_rate:1024,upload_payload_rate:0,eta:30,ratio:0,seeding_time:0,label,is_finished:done===1048576}];
+const torrent=(n,name,label,state,done)=>[String(n).padStart(40,'0'),{name,state,progress:done/1048576*100,total_wanted:1048576,total_done:done,save_path:`/srv/dg/${label}/${done===1048576?'complete':'active'}`,download_payload_rate:1024,upload_payload_rate:0,eta:30,ratio:0,seeding_time:0,label,is_finished:done===1048576}];
 function seed(){
  mock.torrents=[torrent(1,names.tv.active,'tv-dg','Downloading',524288),torrent(2,names.tv.done,'tv-dg','Seeding',1048576),torrent(3,names.movies.active,'movies-dg','Downloading',524288),torrent(4,names.movies.done,'movies-dg','Seeding',1048576),torrent(5,'Foreign.Job.2020','other-app','Downloading',524288),torrent(6,'Foreign.Done.2020','other-app','Seeding',1048576)];
+ const wrongRoot=torrent(7,'Foreign.WrongRoot.2020','tv-dg','Seeding',1048576);
+ wrongRoot[1].save_path='/srv/dg/movies-dg/complete';mock.torrents.push(wrongRoot);
 }
 // Each successful mock login gets a separate ordinal so concurrent health
 // probes cannot be mistaken for RPCs from the selected provider operation.
@@ -55,7 +57,7 @@ const server=createServer((request,response)=>{
    'daemon.get_version':()=> '2.1.1',
    'core.get_config_value':()=> '/srv/dg',
    'label.get_labels':()=>['tv-dg','movies-dg'],
-   'core.get_torrents_status':()=>Object.fromEntries(mock.torrents.filter(([,t])=>t.label===body.params[0].label).map(([hash,t])=>[hash,{...t,download_payload_rate:rate}])),
+   'core.get_torrents_status':()=>Object.fromEntries(mock.torrents.filter(([,t])=>label===undefined||t.label===label).map(([hash,t])=>[hash,{...t,download_payload_rate:rate}])),
   }[row.rpc]();
   return reply(200,{result,error:null,id:body.id});
  });
@@ -150,18 +152,41 @@ try{
  assert.equal((await api('get','/api/v1/providers')).total,before,'Rejected drafts must not be saved');
  assert.equal(mock.observations.length,0,'Client-side rejections must not contact the client');
  await field('Movie download category').fill('movies-dg');
+ const options={
+  'TV imported label':'done-tv','TV download directory':'/srv/dg/tv-dg/active','TV completed directory':'/srv/dg/tv-dg/complete','TV seed ratio (%)':'125',
+  'Movie imported label':'done-films','Movie download directory':'/srv/dg/movies-dg/active','Movie completed directory':'/srv/dg/movies-dg/complete','Movie seed ratio (%)':'200',
+ };
+ for(const [key,value] of Object.entries(options))await field(key).fill(value);
+ const probe=editor.getByRole('button',{name:'Test draft',exact:true});
+ await field('Movie imported label').fill('tv-dg');await probe.click();
+ await page.getByRole('alert').filter({hasText:/imported labels must differ/i}).waitFor();
+ await field('Movie imported label').fill('done-films');
+ await field('Movie completed directory').fill('/srv/dg/tv-dg/active/sub');await probe.click();
+ await page.getByRole('alert').filter({hasText:/directories must not overlap/i}).waitFor();
+ assert.equal(mock.observations.length,0);
+ await field('Movie completed directory').fill(options['Movie completed directory']);
+ await field('Movie scope').uncheck();await field('Movie scope').check();
+ await field('TV seed ratio (%)').fill('0');assert.equal(await field('TV seed ratio (%)').evaluate(el=>el.validity.rangeUnderflow),true);
+ await field('TV seed ratio (%)').fill('125');
+ const draftResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/providers/test-draft');
+ await probe.click();
+ const draftReply=await draftResponse;assert.equal(draftReply.status(),200);
+ const draftSettings=draftReply.request().postDataJSON().config.settings;
+ await page.getByText('Draft test passed. No settings were saved or enabled.',{exact:true}).waitFor();
+ assert.equal((await api('get','/api/v1/providers')).total,before);
  await screenshot('editor-draft');
  const created=await save('POST');
  await disableSchedules(created);
  assert.equal(created.settings.implementation,'deluge');assert.equal(created.settings.endpoint,endpoint);assert.equal(created.has_credentials,true);assert.equal(created.enabled,true);assert.equal(created.test_status,'never_tested');
  let stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(scopes(stored),{
-  tv:{category:'tv-dg',recent_priority:'first',older_priority:'last',add_paused:false,tags:[]},
-  movies:{category:'movies-dg',recent_priority:'last',older_priority:'first',add_paused:true,tags:[]},
+  tv:{category:'tv-dg',recent_priority:'first',older_priority:'last',add_paused:false,tags:[],imported_category:'done-tv',directory:'/srv/dg/tv-dg/active',completed_directory:'/srv/dg/tv-dg/complete',seed_ratio_percent:125},
+  movies:{category:'movies-dg',recent_priority:'last',older_priority:'first',add_paused:true,tags:[],imported_category:'done-films',directory:'/srv/dg/movies-dg/active',completed_directory:'/srv/dg/movies-dg/complete',seed_ratio_percent:200},
  });
  assert.equal(stored.has_credentials,true);assert.equal(stored.revision,created.revision);
  await page.reload();await openProvider(created);
- const savedValues={'TV download category':'tv-dg','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-dg','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
+ assert.deepEqual(draftSettings,stored.settings,'Draft and persisted options must match');
+ const savedValues={...options,'TV download category':'tv-dg','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-dg','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
  await expectEditor(savedValues);
  // 2a. Saved Test: login, daemon attach check, version, config, labels, then each domain's torrent list.
  seed();
@@ -196,12 +221,14 @@ try{
  // 3. Edit only the movie scope; TV scope, endpoint and credentials are preserved.
  const beforeEdit=await api('get',`/api/v1/providers/${created.id}`);
  await field('Movie recent priority').selectOption('first');await field('Movie add paused').uncheck();
+ await field('Movie imported label').fill('');await field('Movie seed ratio (%)').fill('');
  const edited=await save('PUT');assert.equal(edited.revision,replaced.revision+1);
  stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(stored.settings.tv,beforeEdit.settings.tv,'TV scope must be preserved');
- assert.deepEqual(stored.settings.movies,{...beforeEdit.settings.movies,recent_priority:'first',add_paused:false});
+ const {imported_category,seed_ratio_percent,...kept}=beforeEdit.settings.movies;
+ assert.deepEqual(stored.settings.movies,{...kept,recent_priority:'first',add_paused:false});
  assert.equal(stored.has_credentials,true);assert.equal(stored.settings.endpoint,endpoint);
- await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'first','Movie add paused':false});
+ await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'first','Movie add paused':false,'Movie imported label':'','Movie seed ratio (%)':''});
  // Draft Test (API only) writes nothing.
  const mark0=mock.observations.length;
  const draft=await api('post','/api/v1/providers/test-draft',{source:null,config:{name:'Unsaved Deluge draft',enabled:stored.enabled,priority:stored.priority,settings:stored.settings,credentials:{kind:'api_key',api_key:PASSWORD_ROTATED}}});
@@ -226,14 +253,15 @@ try{
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
   // Concurrent root and communication probes can straddle the click. Check
   // the exact login and scoped list whose synthetic rate this command stored.
-  backgroundConnections+=assertLabelReads('deluge',calls,[category],snapshot.items);
+  // A configured imported label requires reading both labels and filtering locally.
+  backgroundConnections+=assertLabelReads('deluge',calls,[domain==='tv'?undefined:category],snapshot.items);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);
   // The overview also renders these jobs; check the explicitly selected scope here.
   const table=activity.getByRole('region',{name:'Download refresh',exact:true}).getByRole('table');
   for(const name of [names[domain].active,names[domain].done]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(new RegExp(`^${domain} / ${category}\\s*$`)).waitFor();}
-  for(const foreign of ['Foreign.Job.2020','Foreign.Done.2020'])assert.equal(await table.getByRole('row').filter({hasText:foreign}).count(),0,'Foreign torrents must not render');
+  for(const foreign of ['Foreign.Job.2020','Foreign.Done.2020','Foreign.WrongRoot.2020'])assert.equal(await table.getByRole('row').filter({hasText:foreign}).count(),0,'Foreign torrents must not render');
   await activity.getByText(new RegExp(`Command ${command.id}`)).waitFor();
   await screenshot(`activity-${domain}`);
  }

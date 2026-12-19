@@ -516,7 +516,7 @@ impl ProviderSettings {
         }
     }
     /// A label-torrent client by registry name (one arm per client of the family).
-    pub(super) fn from_label_parts(
+    pub(crate) fn from_label_parts(
         implementation: &str,
         endpoint: String,
         tv: Option<TorrentLabelScope>,

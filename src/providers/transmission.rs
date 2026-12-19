@@ -34,8 +34,6 @@ type Result<T> = std::result::Result<T, TransmissionError>;
 /// Transmission 2.40 (RPC 14) introduced the 0–6 status codes, queues and `queue-move-*`; the
 /// pinned references reject anything older.
 pub const MIN_RPC_VERSION: u64 = 14;
-/// The torrent `labels` field exists from RPC 16 (Transmission 3.00).
-const LABEL_FIELD_RPC_VERSION: u64 = 16;
 /// Labels are relied on for domain ownership from Transmission 4.0 (RPC 17), as observed in both
 /// references; earlier servers are isolated by download directory only.
 pub const LABELS_RPC_VERSION: u64 = 17;
@@ -87,9 +85,6 @@ const DOWNLOAD_WAIT: u64 = 3;
 const DOWNLOADING: u64 = 4;
 const SEED_WAIT: u64 = 5;
 const SEEDING: u64 = 6;
-/// `error` codes: 1 tracker warning, 2 tracker error, 3 local error.
-const TRACKER_ERROR: u64 = 2;
-const LOCAL_ERROR: u64 = 3;
 
 #[derive(Serialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -333,7 +328,7 @@ impl<'o, 'a> Rpc<'o, 'a> {
                     QbitError::InvalidResponse
                 });
             }
-            let value: Value =
+            let mut value: Value =
                 serde_json::from_slice(&response.body).map_err(|_| QbitError::InvalidResponse)?;
             if value.get("tag").and_then(Value::as_u64) != Some(self.tag) {
                 return Err(QbitError::InvalidResponse);
@@ -344,8 +339,8 @@ impl<'o, 'a> Rpc<'o, 'a> {
                 .filter(|r| !r.is_empty() && r.len() <= 1024)
                 .ok_or(QbitError::InvalidResponse)?
                 .to_owned();
-            let arguments = match value.get("arguments") {
-                Some(Value::Object(_)) => value["arguments"].clone(),
+            let arguments = match value.get_mut("arguments") {
+                Some(args @ Value::Object(_)) => args.take(),
                 None | Some(Value::Null) => json!({}),
                 Some(_) => return Err(QbitError::InvalidResponse),
             };
@@ -386,6 +381,8 @@ impl<'o, 'a> Rpc<'o, 'a> {
             None | Some(Value::Null) => "unknown".to_owned(),
             Some(_) => return Err(QbitError::InvalidResponse),
         };
+        // Vuze reports its plugin's RPC version, not a Transmission application release.
+        let labels_supported = !self.vuze && transmission_labels(&version, rpc_version)?;
         let download_dir = match value.get("download-dir") {
             None | Some(Value::Null) => String::new(),
             Some(Value::String(v)) if v.len() <= 4096 && !v.chars().any(char::is_control) => {
@@ -394,7 +391,7 @@ impl<'o, 'a> Rpc<'o, 'a> {
             Some(_) => return Err(QbitError::InvalidResponse),
         };
         Ok(Session {
-            vuze: self.vuze,
+            labels_supported,
             rpc_version,
             version: self.redact(version),
             download_dir,
@@ -407,10 +404,10 @@ impl<'o, 'a> Rpc<'o, 'a> {
         if let Some(ids) = ids {
             arguments["ids"] = json!(ids);
         }
-        let value = self.call("torrent-get", arguments).await?;
+        let mut value = self.call("torrent-get", arguments).await?;
         let list = value
-            .get("torrents")
-            .and_then(Value::as_array)
+            .get_mut("torrents")
+            .and_then(Value::as_array_mut)
             .ok_or(QbitError::InvalidResponse)?;
         if list.len() > MAX_LISTED_TORRENTS || ids.is_some_and(|ids| list.len() > ids.len()) {
             return Err(QbitError::InvalidResponse);
@@ -418,7 +415,7 @@ impl<'o, 'a> Rpc<'o, 'a> {
         if list.iter().any(|t| !t.is_object()) {
             return Err(QbitError::InvalidResponse);
         }
-        Ok(list.clone())
+        Ok(std::mem::take(list))
     }
 }
 fn optional_bool(value: &Value, key: &str) -> Result<Option<bool>> {
@@ -428,8 +425,31 @@ fn optional_bool(value: &Value, key: &str) -> Result<Option<bool>> {
         Some(_) => Err(QbitError::InvalidResponse),
     }
 }
+/// Check the release itself, not a parenthesized build number or RPC compatibility claim.
+fn transmission_labels(version: &str, rpc_version: u64) -> Result<bool> {
+    let mut parts = version
+        .split([' ', '-', '+'])
+        .next()
+        .unwrap_or_default()
+        .split('.');
+    let mut component = || {
+        parts
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .ok_or(QbitError::InvalidResponse)
+    };
+    let release = (component()?, component()?);
+    if parts.next().is_some_and(|v| v.parse::<u32>().is_err()) || parts.next().is_some() {
+        return Err(QbitError::InvalidResponse);
+    }
+    if release < (2, 40) {
+        return Err(QbitError::UnsupportedVersion);
+    }
+    Ok(release >= (4, 0) && rpc_version >= LABELS_RPC_VERSION)
+}
+
 struct Session {
-    vuze: bool,
+    labels_supported: bool,
     rpc_version: u64,
     version: String,
     download_dir: String,
@@ -437,12 +457,9 @@ struct Session {
     queue: Option<bool>,
 }
 impl Session {
-    fn labels_supported(&self) -> bool {
-        !self.vuze && self.rpc_version >= LABELS_RPC_VERSION
-    }
     fn fields(&self, base: &[&'static str]) -> Vec<&'static str> {
         let mut fields = base.to_vec();
-        if !self.vuze && self.rpc_version >= LABEL_FIELD_RPC_VERSION {
+        if self.labels_supported {
             fields.push("labels");
         }
         fields
@@ -450,29 +467,49 @@ impl Session {
 }
 
 /// How one configured domain is placed on, and recognised in, a shared client.
-struct Owner {
+struct Owner<'a> {
     directory: String,
-    label: Option<String>,
-    labels_supported: bool,
+    label: Option<&'a str>,
+    imported: Option<&'a str>,
 }
-impl Owner {
-    fn owns(&self, directory: &str, labels: &[String]) -> bool {
-        if let (Some(label), true) = (&self.label, self.labels_supported)
-            && !labels.is_empty()
-        {
-            return labels.iter().any(|l| l.eq_ignore_ascii_case(label));
+impl<'a> Owner<'a> {
+    fn category(&self, directory: &str, labels: &[&str]) -> Result<Option<&'a str>> {
+        let inside = within(directory, &self.directory);
+        let Some(active) = self.label else {
+            return Ok(inside.then_some(""));
+        };
+        if labels.is_empty() {
+            // An unlabelled legacy job cannot distinguish active from imported.
+            return Ok((inside && self.imported.is_none()).then_some(active));
         }
-        within(directory, &self.directory)
+        let mut matched = None;
+        for label in labels {
+            let category = if label.eq_ignore_ascii_case(active) {
+                active
+            } else if let Some(imported) = self.imported.filter(|v| label.eq_ignore_ascii_case(v)) {
+                imported
+            } else {
+                continue;
+            };
+            if !inside || matched.replace(category).is_some() {
+                return Err(QbitError::ScopeConflict);
+            }
+        }
+        Ok(matched)
     }
 }
-struct Owners {
-    tv: Option<Owner>,
-    movies: Option<Owner>,
+struct Owners<'a> {
+    tv: Option<Owner<'a>>,
+    movies: Option<Owner<'a>>,
+    labels_supported: bool,
 }
-fn owner(
-    scope: &TransmissionScope,
+fn owner<'a>(
+    scope: &'a TransmissionScope,
     session: &Session,
-) -> std::result::Result<Owner, TransmissionTestFailure> {
+) -> std::result::Result<Owner<'a>, TransmissionTestFailure> {
+    if scope.imported_category.is_some() && !session.labels_supported {
+        return Err(QbitError::UnsupportedFeature.into());
+    }
     Ok(match &scope.placement {
         TorrentPlacement::Category { category } => {
             let base = &session.download_dir;
@@ -484,20 +521,20 @@ fn owner(
             }
             Owner {
                 directory: join(base, category),
-                label: Some(category.clone()),
-                labels_supported: session.labels_supported(),
+                label: Some(category),
+                imported: scope.imported_category.as_deref(),
             }
         }
         TorrentPlacement::Directory { directory } => Owner {
             directory: directory.clone(),
             label: None,
-            labels_supported: session.labels_supported(),
+            imported: None,
         },
     })
 }
-impl Owners {
+impl<'a> Owners<'a> {
     fn new(
-        settings: &ProviderSettings,
+        settings: &'a ProviderSettings,
         session: &Session,
     ) -> std::result::Result<Self, TransmissionTestFailure> {
         let (ProviderSettings::Transmission { tv, movies, .. }
@@ -515,37 +552,49 @@ impl Owners {
                 problem: Some(TransmissionProblem::DomainsOverlap),
             });
         }
-        Ok(Self { tv, movies })
+        Ok(Self {
+            tv,
+            movies,
+            labels_supported: session.labels_supported,
+        })
     }
-    fn plain(settings: &ProviderSettings, session: &Session) -> Result<Self> {
+    fn plain(settings: &'a ProviderSettings, session: &Session) -> Result<Self> {
         Self::new(settings, session).map_err(|failure| match failure.problem {
             Some(TransmissionProblem::DownloadDirInvalid) => QbitError::UnsupportedFeature,
             Some(TransmissionProblem::DomainsOverlap) => QbitError::ScopeConflict,
             None => failure.error,
         })
     }
-    fn get(&self, domain: MediaDomain) -> Result<&Owner> {
+    fn get(&self, domain: MediaDomain) -> Result<&Owner<'a>> {
         match domain {
             MediaDomain::Tv => self.tv.as_ref(),
             MediaDomain::Movies => self.movies.as_ref(),
         }
         .ok_or(QbitError::ScopeConflict)
     }
-    /// The single domain owning a torrent; a torrent claimed by both is a scope conflict.
-    fn classify(&self, torrent: &Value) -> Result<Option<MediaDomain>> {
+    /// Preserve the actual lifecycle category; it never grants access outside the owned root.
+    fn classify(&self, torrent: &Value) -> Result<Option<(MediaDomain, &'a str)>> {
         let directory = text(torrent, "downloadDir", 4096)?;
-        let labels = labels(torrent)?;
-        let tv = self.tv.as_ref().is_some_and(|o| o.owns(directory, &labels));
-        let movies = self
-            .movies
-            .as_ref()
-            .is_some_and(|o| o.owns(directory, &labels));
-        match (tv, movies) {
-            (true, true) => Err(QbitError::ScopeConflict),
-            (true, false) => Ok(Some(MediaDomain::Tv)),
-            (false, true) => Ok(Some(MediaDomain::Movies)),
-            (false, false) => Ok(None),
+        validate_remote_path(directory)?;
+        let labels = if self.labels_supported {
+            labels(torrent)?
+        } else {
+            Vec::new()
+        };
+        let mut matched = None;
+        for (domain, owner) in [
+            (MediaDomain::Tv, &self.tv),
+            (MediaDomain::Movies, &self.movies),
+        ] {
+            let Some(owner) = owner else { continue };
+            let Some(category) = owner.category(directory, &labels)? else {
+                continue;
+            };
+            if matched.replace((domain, category)).is_some() {
+                return Err(QbitError::ScopeConflict);
+            }
         }
+        Ok(matched)
     }
 }
 
@@ -586,7 +635,7 @@ fn torrent_hash(value: &Value) -> Result<String> {
     }
     Ok(raw.to_ascii_lowercase())
 }
-fn labels(value: &Value) -> Result<Vec<String>> {
+fn labels(value: &Value) -> Result<Vec<&str>> {
     match value.get("labels") {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(list)) if list.len() <= MAX_LABELS => list
@@ -594,7 +643,6 @@ fn labels(value: &Value) -> Result<Vec<String>> {
             .map(|v| {
                 v.as_str()
                     .filter(|s| s.len() <= 256 && !s.chars().any(char::is_control))
-                    .map(str::to_owned)
                     .ok_or(QbitError::InvalidResponse)
             })
             .collect(),
@@ -608,7 +656,7 @@ fn item(
     rpc: &Rpc<'_, '_>,
     value: &Value,
     domain: MediaDomain,
-    owner: &Owner,
+    category: &str,
 ) -> Result<DownloadItem> {
     let hash = torrent_hash(value)?;
     let code = number(value, "status")?;
@@ -625,9 +673,16 @@ fn item(
         return Err(QbitError::InvalidResponse);
     }
     let error = optional_number(value, "error")?.unwrap_or(0);
+    let warning = match value.get("errorString") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(message)) => !message.trim().is_empty(),
+        Some(_) => return Err(QbitError::InvalidResponse),
+    };
     let stalled = optional_bool(value, "isStalled")?.unwrap_or(false);
     let data_complete = left == 0 && percent >= 1.0 && size > 0 && metadata >= 1.0;
-    let (status, diagnostic) = if metadata < 1.0 || size == 0 {
+    let (status, diagnostic) = if error != 0 || warning {
+        (DownloadStatus::Warning, Some(DownloadDiagnostic::Error))
+    } else if metadata < 1.0 || size == 0 {
         (
             if code == STOPPED {
                 DownloadStatus::Paused
@@ -636,8 +691,6 @@ fn item(
             },
             Some(DownloadDiagnostic::Metadata),
         )
-    } else if error == LOCAL_ERROR || (error == TRACKER_ERROR && !data_complete) {
-        (DownloadStatus::Warning, Some(DownloadDiagnostic::Error))
     } else {
         match code {
             CHECK_WAIT | CHECK => (DownloadStatus::Queued, None),
@@ -669,7 +722,7 @@ fn item(
         hash,
         domain,
         name: rpc.redact(text(value, "name", 1024)?.to_owned()),
-        category: owner.label.clone().unwrap_or_default(),
+        category: category.to_owned(),
         status,
         diagnostic,
         progress: percent,
@@ -698,7 +751,6 @@ async fn observe(
 ) -> Result<Vec<DownloadItem>> {
     let session = rpc.session().await?;
     let owners = Owners::plain(settings, &session)?;
-    let owner = owners.get(domain)?;
     let mut hashes = Vec::new();
     let mut seen = BTreeSet::new();
     for torrent in rpc.torrents(None, &session.fields(&LIST_FIELDS)).await? {
@@ -706,7 +758,7 @@ async fn observe(
         if !seen.insert(hash.clone()) {
             return Err(QbitError::InvalidResponse);
         }
-        if owners.classify(&torrent)? == Some(domain) {
+        if owners.classify(&torrent)?.is_some_and(|(d, _)| d == domain) {
             if hashes.len() == MAX_DOMAIN_ITEMS {
                 return Err(HttpError::ResponseTooLarge.into());
             }
@@ -723,10 +775,10 @@ async fn observe(
         .await?
     {
         // A torrent moved between the two reads is reported by whichever domain now owns it.
-        if owners.classify(&torrent)? != Some(domain) {
+        let Some((_, category)) = owners.classify(&torrent)?.filter(|(d, _)| *d == domain) else {
             continue;
-        }
-        let item = item(rpc, &torrent, domain, owner)?;
+        };
+        let item = item(rpc, &torrent, domain, category)?;
         if !hashes.contains(&item.hash) || !observed.insert(item.hash.clone()) {
             return Err(QbitError::InvalidResponse);
         }
@@ -754,7 +806,7 @@ pub async fn refresh_pages(
     operation.ensure_active()?;
     Ok(items)
 }
-/// Public scoped page view over the same bounded observation. There is no imported category.
+/// Queue snapshots include both categories; explicit queries select one before pagination.
 pub async fn query(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
@@ -764,11 +816,14 @@ pub async fn query(
     if !(1..=500).contains(&request.limit) || request.offset > i32::MAX as u32 {
         return Err(QbitError::InvalidRequest);
     }
-    scope(settings, request.domain)?;
-    if request.imported {
+    let configured = scope(settings, request.domain)?;
+    if request.imported && configured.imported_category.is_none() {
         return Err(QbitError::ScopeConflict);
     }
     let mut all = refresh_pages(operation, settings, credentials, request.domain).await?;
+    if let Some(imported) = configured.imported_category.as_deref() {
+        all.retain(|item| (item.category == imported) == request.imported);
+    }
     all.sort_by(|a, b| a.hash.cmp(&b.hash));
     let start = (request.offset as usize).min(all.len());
     let end = start.saturating_add(request.limit as usize).min(all.len());
@@ -784,14 +839,14 @@ pub async fn query(
 
 /// Looks up one info hash. Present in this domain → `Some`; present elsewhere (other domain or
 /// unowned) is a visible conflict, never absence that could authorize another submission.
-async fn find(
+async fn find_owned<'a>(
     rpc: &mut Rpc<'_, '_>,
     session: &Session,
-    owners: &Owners,
+    owners: &Owners<'a>,
     domain: MediaDomain,
     hash: &str,
     fields: &[&'static str],
-) -> Result<Option<Value>> {
+) -> Result<Option<(Value, &'a str)>> {
     let ids = [hash.to_owned()];
     let mut list = rpc.torrents(Some(&ids), &session.fields(fields)).await?;
     match list.len() {
@@ -801,12 +856,31 @@ async fn find(
             if torrent_hash(&torrent)? != hash {
                 return Err(QbitError::InvalidResponse);
             }
-            if owners.classify(&torrent)? != Some(domain) {
-                return Err(QbitError::ScopeConflict);
-            }
-            Ok(Some(torrent))
+            let (_, category) = owners
+                .classify(&torrent)?
+                .filter(|(d, _)| *d == domain)
+                .ok_or(QbitError::ScopeConflict)?;
+            Ok(Some((torrent, category)))
         }
         _ => Err(QbitError::InvalidResponse),
+    }
+}
+
+/// An imported item still belongs to its receipt, never to a fresh submission.
+async fn find(
+    rpc: &mut Rpc<'_, '_>,
+    session: &Session,
+    owners: &Owners<'_>,
+    domain: MediaDomain,
+    hash: &str,
+    fields: &[&'static str],
+) -> Result<Option<Value>> {
+    match find_owned(rpc, session, owners, domain, hash, fields).await? {
+        Some((_, category)) if owners.get(domain)?.imported == Some(category) => {
+            Err(QbitError::ScopeConflict)
+        }
+        Some((torrent, _)) => Ok(Some(torrent)),
+        None => Ok(None),
     }
 }
 
@@ -837,7 +911,7 @@ pub async fn test_connection(
     }
     let scopes: Vec<&TransmissionScope> = tv.iter().chain(movies.iter()).collect();
     let mut warnings = Vec::new();
-    if !session.labels_supported()
+    if !session.labels_supported
         && scopes
             .iter()
             .any(|s| matches!(s.placement, TorrentPlacement::Category { .. }))
@@ -857,7 +931,7 @@ pub async fn test_connection(
         .filter(|d| owners.get(*d).is_ok())
         .collect();
     Ok(TransmissionTest {
-        labels_supported: session.labels_supported(),
+        labels_supported: session.labels_supported,
         rpc_version: session.rpc_version as u32,
         transmission_version: session.version,
         domains,
@@ -1047,8 +1121,8 @@ async fn submit_inner(
         AddSource::Torrent { bytes, .. } => arguments["metainfo"] = json!(BASE64.encode(bytes)),
         AddSource::Url(_) => return Err(QbitError::InvalidRequest),
     }
-    let labelled = owner.label.is_some() && session.labels_supported();
-    if let (Some(label), true) = (&owner.label, labelled) {
+    let labelled = owner.label.is_some() && session.labels_supported;
+    if let (Some(label), true) = (owner.label, labelled) {
         arguments["labels"] = json!([label]);
     }
     let first = if recent {
@@ -1139,12 +1213,7 @@ async fn submit_inner(
             && !labels(&after)
                 .map_err(|_| QbitError::MutationUnknown)?
                 .iter()
-                .any(|l| {
-                    owner
-                        .label
-                        .as_deref()
-                        .is_some_and(|c| l.eq_ignore_ascii_case(c))
-                }))
+                .any(|l| owner.label.is_some_and(|c| l.eq_ignore_ascii_case(c))))
     {
         return Err(QbitError::MutationUnknown);
     }
@@ -1175,13 +1244,12 @@ pub async fn details(
     let mut rpc = Rpc::new(operation, settings, credentials)?;
     let session = rpc.session().await?;
     let owners = Owners::plain(settings, &session)?;
-    let owner = owners.get(domain)?;
     let mut fields = ITEM_FIELDS.to_vec();
     fields.extend(["files", "fileStats"]);
-    let torrent = find(&mut rpc, &session, &owners, domain, &expected, &fields)
+    let (torrent, category) = find_owned(&mut rpc, &session, &owners, domain, &expected, &fields)
         .await?
         .ok_or(QbitError::NotFound)?;
-    let item = item(&rpc, &torrent, domain, owner)?;
+    let item = item(&rpc, &torrent, domain, category)?;
     let save_path = text(&torrent, "downloadDir", 4096)?.to_owned();
     validate_remote_path(&save_path)?;
     if !rooted(&save_path) {
@@ -1297,7 +1365,7 @@ pub async fn client_status(
     }
 }
 /// Explicit queue/state controls. A caller must persist target + identity + intent first.
-/// Imported-category and per-file controls are not supported by this client.
+/// Marking imported changes one label; it never changes a download directory or moves bytes.
 pub async fn control(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
@@ -1307,7 +1375,7 @@ pub async fn control(
     action: Control,
 ) -> Result<()> {
     let domain = target_domain(target)?;
-    scope(settings, domain)?;
+    let configured = scope(settings, domain)?;
     let expected = qbittorrent::hash(expected)?;
     if expected.len() != 40 {
         return Err(QbitError::InvalidRequest);
@@ -1321,15 +1389,49 @@ pub async fn control(
         ),
         Control::Priority { first: true } => ("queue-move-top", json!({})),
         Control::Priority { first: false } => ("queue-move-bottom", json!({})),
+        Control::MarkImported if configured.imported_category.is_some() => {
+            ("torrent-set", json!({}))
+        }
         _ => return Err(QbitError::UnsupportedFeature),
     };
     arguments["ids"] = json!([expected]);
     let mut rpc = Rpc::new(operation, settings, credentials)?;
     let session = rpc.session().await?;
     let owners = Owners::plain(settings, &session)?;
-    find(&mut rpc, &session, &owners, domain, &expected, &LIST_FIELDS)
+    if matches!(action, Control::Priority { .. }) && session.queue == Some(false) {
+        return Err(QbitError::UnsupportedFeature);
+    }
+    let fields: &[_] = if matches!(action, Control::MarkImported) {
+        &ITEM_FIELDS
+    } else {
+        &LIST_FIELDS
+    };
+    let (before, category) = find_owned(&mut rpc, &session, &owners, domain, &expected, fields)
         .await?
         .ok_or(QbitError::NotFound)?;
+    let mut requested_labels = Vec::new();
+    if matches!(action, Control::MarkImported) {
+        let imported = configured
+            .imported_category
+            .as_deref()
+            .ok_or(QbitError::UnsupportedFeature)?;
+        if !item(&rpc, &before, domain, category)?.completed {
+            return Err(QbitError::Rejected);
+        }
+        if category == imported {
+            // A previous attempt may have lost its reply. The exact hash, root and label
+            // were just observed, so no second write is needed.
+            return Ok(());
+        }
+        requested_labels = labels(&before)?;
+        let active = requested_labels
+            .iter_mut()
+            .find(|label| label.eq_ignore_ascii_case(category))
+            .ok_or(QbitError::ScopeConflict)?;
+        *active = imported;
+        arguments["labels"] = json!(requested_labels);
+        requested_labels.sort_unstable();
+    }
     rpc.call(method, arguments)
         .await
         .map_err(|error| match error {
@@ -1343,23 +1445,42 @@ pub async fn control(
             ) => error,
             _ => QbitError::MutationUnknown,
         })?;
-    let after = find(&mut rpc, &session, &owners, domain, &expected, &ITEM_FIELDS)
+    let after = find_owned(&mut rpc, &session, &owners, domain, &expected, &ITEM_FIELDS)
         .await
         .map_err(|_| QbitError::MutationUnknown)?;
-    let status = after
-        .as_ref()
-        .and_then(|t| t.get("status"))
-        .and_then(Value::as_u64);
+    let status = after.as_ref().and_then(|(t, _)| t["status"].as_u64());
     let position = after
         .as_ref()
-        .and_then(|t| t.get("queuePosition"))
-        .and_then(Value::as_u64);
+        .and_then(|(t, _)| t["queuePosition"].as_u64());
     let confirmed = match action {
         Control::Remove { .. } => after.is_none(),
         Control::Pause => status == Some(STOPPED),
-        Control::Resume => status.is_some_and(|s| s != STOPPED),
+        Control::Resume => matches!(status, Some(CHECK_WAIT..=SEEDING)),
         Control::Priority { first: true } => position == Some(0),
-        Control::Priority { first: false } => after.is_some(),
+        Control::Priority { first: false } => {
+            // Queue positions are global and zero-based, not relative to this domain.
+            let queue = rpc
+                .torrents(None, &["hashString", "queuePosition"])
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+            position.is_some_and(|pos| {
+                pos.checked_add(1) == Some(queue.len() as u64)
+                    && queue.iter().any(|row| {
+                        row["queuePosition"] == pos
+                            && row["hashString"]
+                                .as_str()
+                                .is_some_and(|h| h.eq_ignore_ascii_case(&expected))
+                    })
+            })
+        }
+        Control::MarkImported => {
+            let (row, category) = after.as_ref().ok_or(QbitError::MutationUnknown)?;
+            let mut observed = labels(row).map_err(|_| QbitError::MutationUnknown)?;
+            observed.sort_unstable();
+            Some(*category) == configured.imported_category.as_deref()
+                && row["downloadDir"] == before["downloadDir"]
+                && observed == requested_labels
+        }
         _ => false,
     };
     if confirmed {

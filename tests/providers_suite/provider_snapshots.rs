@@ -5,6 +5,9 @@ use hrrdarr::{
 };
 use libsql::{Connection, params};
 use std::path::{Path, PathBuf};
+
+mod clients;
+
 // The importer has a process-wide admission gate, even for separate scratch databases.
 static IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

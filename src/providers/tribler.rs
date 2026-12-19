@@ -198,9 +198,6 @@ impl Wire for TriblerWire<'_, '_> {
     async fn ensure_label(&mut self, _: &str) -> Result<()> {
         Ok(())
     }
-    async fn adopt(&mut self, _: &str, _: &str, _: bool) -> Result<()> {
-        Err(QbitError::ScopeConflict)
-    }
     async fn add(&mut self, r: &AddRequest<'_>) -> Result<AddReply> {
         let AddSource::Magnet(uri) = r.source else {
             return Err(QbitError::UnsupportedFeature);

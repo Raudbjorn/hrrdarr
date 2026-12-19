@@ -58,6 +58,7 @@ type Call = (String, String, Vec<(String, String)>);
 #[derive(Clone)]
 struct Task {
     id: String,
+    kind: &'static str,
     title: String,
     status: &'static str,
     destination: String,
@@ -74,6 +75,7 @@ struct Task {
 fn mk_task(id: &str, title: &str, destination: &str, uri: &str, status: &'static str) -> Task {
     Task {
         id: id.into(),
+        kind: "bt",
         title: title.into(),
         status,
         destination: destination.into(),
@@ -87,6 +89,11 @@ fn mk_task(id: &str, title: &str, destination: &str, uri: &str, status: &'static
 }
 struct Mock {
     version: &'static str,
+    task_api: Value,
+    list_total: Option<usize>,
+    detail_override: Option<Task>,
+    control_error: i64,
+    created_id: Option<String>,
     config_destination: Option<&'static str>,
     tasks: Vec<Task>,
     /// (api, method, params) of every call after login.
@@ -183,7 +190,7 @@ fn view(t: &Task, additional: &str) -> Value {
         add.insert("file".into(), json!(t.files.iter().map(|(name, s, d, p)| json!({"filename":name,"size":n(*s),"size_downloaded":n(*d),"priority":p})).collect::<Vec<_>>()));
     }
     let size = if t.bad_size { json!("12x") } else { n(t.size) };
-    json!({"id":t.id,"title":t.title,"size":size,"status":t.status,"type":"bt","username":USER,"additional":add})
+    json!({"id":t.id,"title":t.title,"size":size,"status":t.status,"type":t.kind,"username":USER,"additional":add})
 }
 fn fail(code: i64) -> Response {
     axum::Json(json!({"success":false,"error":{"code":code}})).into_response()
@@ -254,7 +261,17 @@ async fn handler(
     }
     params.retain(|(k, _)| k != "_sid");
     m.calls.push((api.clone(), call.clone(), params.clone()));
+    if api == "SYNO.DownloadStation.Task" {
+        assert_eq!(uri.path(), "/webapi/owned/task.cgi");
+        assert_eq!(param(&params, "version"), "2");
+    }
     match (api.as_str(), call.as_str()) {
+        ("SYNO.API.Info", "query") => {
+            assert_eq!(uri.path(), "/webapi/query.cgi");
+            assert_eq!(param(&params, "version"), "1");
+            assert_eq!(param(&params, "query"), "SYNO.DownloadStation.Task");
+            good(json!({"SYNO.DownloadStation.Task":m.task_api}))
+        }
         ("SYNO.DownloadStation.Info", "getinfo") => {
             good(json!({"version":3825,"version_string":m.version,"is_manager":true}))
         }
@@ -265,12 +282,16 @@ async fn handler(
         ("SYNO.DownloadStation.Task", "list") => {
             let additional = param(&params, "additional").to_owned();
             let tasks: Vec<Value> = m.tasks.iter().map(|t| view(t, &additional)).collect();
-            good(json!({"total":tasks.len(),"offset":0,"tasks":tasks}))
+            good(json!({"total":m.list_total.unwrap_or(tasks.len()),"offset":0,"tasks":tasks}))
         }
         ("SYNO.DownloadStation.Task", "getinfo") => {
             let ids = param(&params, "id").to_owned();
             let additional = param(&params, "additional").to_owned();
-            match m.tasks.iter().find(|t| t.id == ids) {
+            match m
+                .detail_override
+                .as_ref()
+                .or_else(|| m.tasks.iter().find(|t| t.id == ids))
+            {
                 Some(t) => good(json!({"tasks":[view(t, &additional)]})),
                 None => fail(404),
             }
@@ -323,7 +344,16 @@ async fn handler(
                     .iter()
                     .find(|(b, h)| *h == hash && body.windows(b.len()).any(|w| w == b.as_slice()));
                 assert!(found.is_some(), "the .torrent is uploaded verbatim");
-                ("Uploaded".to_owned(), "release.torrent".to_owned())
+                let filename = String::from_utf8_lossy(&body)
+                    .split_once("filename=\"")
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                assert_eq!(filename, format!("hrrdarr-{hash}.torrent"));
+                ("Uploaded".to_owned(), filename)
             } else {
                 ("Added".to_owned(), param(&params, "uri").to_owned())
             };
@@ -335,13 +365,16 @@ async fn handler(
             if m.lose_add_response {
                 return StatusCode::BAD_GATEWAY.into_response();
             }
-            good(json!({"task_id":[id]}))
+            good(json!({"task_id":[m.created_id.as_ref().unwrap_or(&id)]}))
         }
         ("SYNO.DownloadStation.Task", "pause" | "resume" | "delete") => {
             let id = param(&params, "id").to_owned();
             let Some(i) = m.tasks.iter().position(|t| t.id == id) else {
                 return fail(404);
             };
+            if m.control_error != 0 {
+                return good(json!([{"id":id,"error":m.control_error}]));
+            }
             match call.as_str() {
                 "pause" => m.tasks[i].status = "paused",
                 "resume" => m.tasks[i].status = "downloading",
@@ -357,6 +390,11 @@ async fn handler(
 async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
     let fixture = Fixture(Arc::new(Mutex::new(Mock {
         version: "3.8.16-3825",
+        task_api: json!({"minVersion":1,"maxVersion":3,"path":"owned/task.cgi"}),
+        list_total: None,
+        detail_override: None,
+        control_error: 0,
+        created_id: None,
         config_destination: Some(ROOT),
         tasks: vec![],
         calls: vec![],
@@ -382,6 +420,11 @@ async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
 fn scope(label: &str, paused: bool) -> TorrentLabelScope {
     TorrentLabelScope {
         category: label.into(),
+        imported_category: None,
+        directory: None,
+        completed_directory: None,
+        seed_ratio_percent: None,
+        utorrent_initial_state: None,
         recent_priority: TorrentQueuePriority::Last,
         older_priority: TorrentQueuePriority::Last,
         add_paused: paused,
@@ -438,9 +481,10 @@ async fn login_session_lifecycle_and_configuration_reads() {
             "every operation ends by logging out"
         );
         assert!(
-            m.calls
-                .iter()
-                .all(|(_, method, _)| matches!(method.as_str(), "getinfo" | "getconfig" | "list")),
+            m.calls.iter().all(|(_, method, _)| matches!(
+                method.as_str(),
+                "query" | "getinfo" | "getconfig" | "list"
+            )),
             "Test never mutates: {:?}",
             m.calls.iter().map(|c| c.1.clone()).collect::<Vec<_>>()
         );
@@ -490,6 +534,49 @@ async fn login_session_lifecycle_and_configuration_reads() {
             .error,
         QbitError::UnsupportedFeature
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn discovery_requires_a_local_task_cgi_supporting_version_two() {
+    let (f, endpoint, task) = fixture().await;
+    let settings = settings(&endpoint);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    for (api, error) in [
+        (
+            json!({"minVersion":1,"maxVersion":1,"path":"task.cgi"}),
+            QbitError::UnsupportedVersion,
+        ),
+        (
+            json!({"minVersion":3,"maxVersion":4,"path":"task.cgi"}),
+            QbitError::UnsupportedVersion,
+        ),
+        (
+            json!({"minVersion":1,"maxVersion":2,"path":"../task.cgi"}),
+            QbitError::InvalidResponse,
+        ),
+        (
+            json!({"minVersion":1,"maxVersion":2,"path":"//nas.invalid/entry.cgi"}),
+            QbitError::InvalidResponse,
+        ),
+        (
+            json!({"minVersion":1,"maxVersion":2,"path":"%2e%2e/task.cgi"}),
+            QbitError::InvalidResponse,
+        ),
+    ] {
+        f.0.lock().unwrap().task_api = api;
+        assert_eq!(
+            label_client::test_connection(&op, &settings, Some(&login()))
+                .await
+                .unwrap_err()
+                .error,
+            error
+        );
+        assert!(f.calls("list").is_empty());
+    }
+    let mock = f.0.lock().unwrap();
+    assert_eq!((mock.logins, mock.logouts), (5, 5));
     task.abort();
 }
 
@@ -605,7 +692,7 @@ async fn adds_magnet_and_torrent_into_hash_destinations() {
         "dbid_900",
         &format!("leak.{PASSWORD}.{SID}"),
         &dest("tv-hrr", "5555555555555555555555555555555555555555"),
-        "",
+        &magnet("5555555555555555555555555555555555555555"),
         "downloading",
     );
     leak.size = 10;
@@ -756,7 +843,13 @@ async fn status_mapping_isolation_details_and_controls() {
     let operation = client.operation(Uuid::new_v4()).unwrap();
     let h = |n: u8| format!("{:040}", n);
     let mk = |n: u8, name: &str, label: &str, status: &'static str| {
-        mk_task(&format!("dbid_{n}"), name, &dest(label, &h(n)), "", status)
+        mk_task(
+            &format!("dbid_{n}"),
+            name,
+            &dest(label, &h(n)),
+            &magnet(&h(n)),
+            status,
+        )
     };
     f.put(mk(1, "Downloading", "tv-hrr", "downloading"));
     let mut seeding = mk(2, "Seeding", "tv-hrr", "seeding");
@@ -771,6 +864,16 @@ async fn status_mapping_isolation_details_and_controls() {
     f.put(finished);
     f.put(mk(8, "Foreign", "other-app", "downloading"));
     f.put(mk(9, "MovieOne", "movies-hrr", "downloading"));
+    let mut nzb = mk(12, "Not a torrent", "movies-hrr", "finished");
+    nzb.kind = "nzb";
+    nzb.done = nzb.size;
+    f.put(nzb);
+    let mut finishing = mk(13, "Finalizing", "tv-hrr", "finishing");
+    finishing.done = finishing.size;
+    f.put(finishing);
+    let mut waiting = mk(14, "Queued for seeding", "tv-hrr", "waiting");
+    waiting.done = waiting.size;
+    f.put(waiting);
     let mut meta = mk(10, "Magnet", "tv-hrr", "downloading");
     (meta.size, meta.done, meta.files) = (0, 0, vec![]);
     f.put(meta);
@@ -811,13 +914,17 @@ async fn status_mapping_isolation_details_and_controls() {
             .unwrap()
     };
     assert_eq!(status(1), (&DownloadStatus::Downloading, &None, false));
+    let partial = page.items.iter().find(|i| i.hash == h(1)).unwrap();
+    assert_eq!((partial.ratio, partial.eta_seconds), (1.0, Some(256)));
     assert_eq!(status(2), (&DownloadStatus::Completed, &None, true));
+    let seed = page.items.iter().find(|i| i.hash == h(2)).unwrap();
+    assert_eq!((seed.ratio, seed.upload_bytes_per_second), (0.5, 64));
     assert_eq!(status(3), (&DownloadStatus::Paused, &None, false));
     assert_eq!(status(4), (&DownloadStatus::Queued, &None, false));
     assert_eq!(
         status(5),
         (
-            &DownloadStatus::Warning,
+            &DownloadStatus::Failed,
             &Some(DownloadDiagnostic::Error),
             false
         )
@@ -833,7 +940,9 @@ async fn status_mapping_isolation_details_and_controls() {
     );
     assert!(page.items.iter().any(|i| i.hash == h(6)));
     assert!(page.items.iter().all(|i| ![h(8), h(9)].contains(&i.hash)));
-    assert_eq!(page.items.len(), 9);
+    assert_eq!(status(13), (&DownloadStatus::Queued, &None, false));
+    assert_eq!(status(14), (&DownloadStatus::Completed, &None, true));
+    assert_eq!(page.items.len(), 11);
     let movies = label_client::query(
         &operation,
         &settings,
@@ -901,6 +1010,11 @@ async fn status_mapping_isolation_details_and_controls() {
         Ok(())
     );
     assert_eq!(f.by_hash(&h(1)).unwrap().status, "downloading");
+    for (action, state) in [(Control::Pause, "paused"), (Control::Resume, "downloading")] {
+        control(MediaTarget::Movie(1), h(9), action).await.unwrap();
+        assert_eq!(f.by_hash(&h(9)).unwrap().status, state);
+        assert_eq!(f.by_hash(&h(1)).unwrap().status, "downloading");
+    }
     assert_eq!(
         control(MediaTarget::Movie(1), h(1), Control::Pause).await,
         Err(QbitError::ScopeConflict)
@@ -938,6 +1052,116 @@ async fn status_mapping_isolation_details_and_controls() {
         Ok(())
     );
     assert!(f.by_hash(&h(1)).is_none());
+    assert_eq!(param(&f.calls("delete")[0], "force_complete"), "false");
+    assert_eq!(f.by_hash(&h(8)).unwrap().status, "downloading");
+    assert_eq!(f.by_hash(&h(9)).unwrap().status, "downloading");
+    task.abort();
+}
+
+#[tokio::test]
+async fn hash_folder_alone_or_an_ambiguous_task_never_authorizes_an_effect() {
+    let (f, endpoint, task) = fixture().await;
+    let settings = settings(&endpoint);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let hash = "a".repeat(40);
+    for (target, label) in [
+        (MediaTarget::Episode(1), "tv-hrr"),
+        (MediaTarget::Movie(1), "movies-hrr"),
+    ] {
+        let owned = mk_task(
+            "dbid_7",
+            "Owned",
+            &dest(label, &hash),
+            &magnet(&hash),
+            "downloading",
+        );
+        let attempt = || {
+            let (op, settings, target, hash) = (&op, &settings, &target, &hash);
+            async move {
+                label_client::control(op, settings, Some(&login()), target, hash, Control::Pause)
+                    .await
+            }
+        };
+        for uri in ["".into(), "release.torrent".into(), magnet(&"b".repeat(40))] {
+            let mut other = owned.clone();
+            other.uri = uri;
+            f.0.lock().unwrap().tasks = vec![other];
+            assert_eq!(attempt().await, Err(QbitError::ScopeConflict));
+        }
+        let mut other = owned.clone();
+        other.id = "dbid_7,dbid_8".into();
+        f.0.lock().unwrap().tasks = vec![other.clone()];
+        assert_eq!(attempt().await, Err(QbitError::InvalidResponse));
+        other.id = "dbid_8".into();
+        f.0.lock().unwrap().tasks = vec![owned.clone(), other.clone()];
+        assert_eq!(attempt().await, Err(QbitError::ScopeConflict));
+        // A per-task read returned another id under the same destination.
+        {
+            let mut m = f.0.lock().unwrap();
+            m.tasks = vec![owned];
+            m.detail_override = Some(other);
+        }
+        assert!(attempt().await.is_err());
+        assert!(
+            label_client::details(&op, &settings, Some(&login()), &target, &hash)
+                .await
+                .is_err()
+        );
+        f.0.lock().unwrap().detail_override = None;
+        assert!(f.calls("pause").is_empty());
+        // Never strip an absolute prefix to reinterpret a foreign file as a relative one.
+        f.0.lock().unwrap().tasks[0].files[0].0 = "/downloads/other/Owned.mkv".into();
+        assert_eq!(
+            label_client::details(&op, &settings, Some(&login()), &target, &hash)
+                .await
+                .err(),
+            Some(QbitError::InvalidResponse)
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn truncated_inventory_and_misidentified_creates_cannot_dispatch_or_pause_other_tasks() {
+    let (f, endpoint, task) = fixture().await;
+    let settings = settings(&endpoint);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let hash = "c".repeat(40);
+    f.0.lock().unwrap().list_total = Some(1);
+    let first = prepared(&op, &settings, MediaTarget::Movie(1), &hash).await;
+    assert_eq!(
+        label_client::submit(&op, &settings, Some(&login()), first).await,
+        Err(QbitError::Unstable)
+    );
+    assert!(f.folder_calls().is_empty() && f.calls("create").is_empty());
+    {
+        let mut m = f.0.lock().unwrap();
+        m.list_total = None;
+        m.created_id = Some("dbid_999".into());
+    }
+    let second = prepared(&op, &settings, MediaTarget::Movie(1), &hash).await;
+    assert_eq!(
+        label_client::submit(&op, &settings, Some(&login()), second).await,
+        Err(QbitError::MutationUnknown)
+    );
+    assert_eq!(f.calls("create").len(), 1);
+    assert!(f.calls("pause").is_empty());
+    // Even a top-level success may contain a rejection for the individual task.
+    f.0.lock().unwrap().control_error = 407;
+    assert_eq!(
+        label_client::control(
+            &op,
+            &settings,
+            Some(&login()),
+            &MediaTarget::Movie(1),
+            &hash,
+            Control::Resume
+        )
+        .await,
+        Err(QbitError::MutationUnknown)
+    );
     task.abort();
 }
 
@@ -953,7 +1177,7 @@ async fn byte_counts_are_read_as_documented_strings_and_malformed_values_fail_cl
         "dbid_1",
         "StringsDone",
         &dest("tv-hrr", &h(1)),
-        "",
+        &magnet(&h(1)),
         "finished",
     );
     done.strings = true;
@@ -986,7 +1210,13 @@ async fn byte_counts_are_read_as_documented_strings_and_malformed_values_fail_cl
     assert_eq!(details.files.len(), 1);
     assert_eq!(details.files[0].size_bytes, 1048576);
     // A present but unparseable size is a malformed response, not a silent zero.
-    let mut bad = mk_task("dbid_2", "BadSize", &dest("tv-hrr", &h(2)), "", "finished");
+    let mut bad = mk_task(
+        "dbid_2",
+        "BadSize",
+        &dest("tv-hrr", &h(2)),
+        &magnet(&h(2)),
+        "finished",
+    );
     bad.bad_size = true;
     f.put(bad);
     let result = label_client::query(

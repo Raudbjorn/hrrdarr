@@ -52,6 +52,7 @@ pub enum HttpRequestBody {
     /// A serialized JSON document POSTed as `application/json` (bounded by [`MAX_JSON_BYTES`]).
     Json(Vec<u8>),
     JsonPut(Vec<u8>),
+    JsonPatch(Vec<u8>),
     JsonDelete(Vec<u8>),
     /// A serialized XML-RPC call POSTed as `text/xml` (bounded by [`MAX_JSON_BYTES`]).
     Xml(Vec<u8>),
@@ -466,12 +467,21 @@ impl<'a> HttpOperation<'a> {
             body,
             HttpRequestBody::Json(_)
                 | HttpRequestBody::JsonPut(_)
+                | HttpRequestBody::JsonPatch(_)
                 | HttpRequestBody::JsonDelete(_)
                 | HttpRequestBody::Xml(_)
         ) {
             MAX_JSON_BYTES as u64
         } else {
             MAX_MULTIPART_BYTES
+        };
+        let json = |request: reqwest::RequestBuilder, bytes: Vec<u8>| {
+            if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
+                return Err(HttpError::InvalidRequest);
+            }
+            Ok(request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes))
         };
         let request = match body {
             HttpRequestBody::Empty => self.client.client.get(url),
@@ -530,31 +540,10 @@ impl<'a> HttpOperation<'a> {
                 }
                 self.client.client.post(url).multipart(form)
             }
-            HttpRequestBody::JsonPut(ref bytes) | HttpRequestBody::JsonDelete(ref bytes) => {
-                if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
-                    return Err(HttpError::InvalidRequest);
-                }
-                let method = if matches!(body, HttpRequestBody::JsonPut(_)) {
-                    reqwest::Method::PUT
-                } else {
-                    reqwest::Method::DELETE
-                };
-                self.client
-                    .client
-                    .request(method, url)
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(bytes.clone())
-            }
-            HttpRequestBody::Json(bytes) => {
-                if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
-                    return Err(HttpError::InvalidRequest);
-                }
-                self.client
-                    .client
-                    .post(url)
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(bytes)
-            }
+            HttpRequestBody::Json(bytes) => json(self.client.client.post(url), bytes)?,
+            HttpRequestBody::JsonPut(bytes) => json(self.client.client.put(url), bytes)?,
+            HttpRequestBody::JsonPatch(bytes) => json(self.client.client.patch(url), bytes)?,
+            HttpRequestBody::JsonDelete(bytes) => json(self.client.client.delete(url), bytes)?,
             HttpRequestBody::Xml(bytes) => {
                 if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
                     return Err(HttpError::InvalidRequest);
@@ -976,6 +965,14 @@ mod tests {
                 .await,
             Err(HttpError::InvalidRequest)
         ));
+        for bytes in [Vec::new(), vec![0; MAX_JSON_BYTES + 1]] {
+            assert!(matches!(
+                operation
+                    .request(&base, &[], &[], HttpRequestBody::JsonPatch(bytes))
+                    .await,
+                Err(HttpError::InvalidRequest)
+            ));
+        }
         for status in [400, 404] {
             let response = operation
                 .request(

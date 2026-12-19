@@ -104,25 +104,57 @@ async fn upstream(
             .collect();
     match uri.path() {
         "/api/v2/app/webapiVersion" => {
-            if state.mode.load(Ordering::SeqCst) == 2 { state.started.notify_one(); state.release.notified().await; }
-            "2.8.3".into_response()
-        },
+            if state.mode.load(Ordering::SeqCst) == 2 {
+                state.started.notify_one();
+                state.release.notified().await;
+            }
+            "2.9.2".into_response()
+        }
         "/api/v2/app/version" => "v4.6.0".into_response(),
         // Explicit disabled retention settings keep this authentication/scope fixture safe under connection validation.
         "/api/v2/app/preferences" => {
             let unsafe_retention = state.mode.load(Ordering::SeqCst) == 3;
             axum::Json(json!({"queueing_enabled":true,"max_ratio_enabled":unsafe_retention,"max_ratio":if unsafe_retention {1} else {-1},"max_seeding_time_enabled":false,"max_seeding_time":-1,"max_ratio_act":if unsafe_retention {1} else {0},"dht":false,"private_unused_value":SECRET})).into_response()
-        },
-        "/api/v2/torrents/categories" => axum::Json(json!({"tv":{"savePath":"/private/tv"},"movies":{"savePath":"/private/movies"}})).into_response(),
+        }
+        "/api/v2/torrents/categories" => axum::Json(
+            json!({"tv":{"savePath":"/private/tv"},"movies":{"savePath":"/private/movies"}}),
+        )
+        .into_response(),
         "/api/v2/torrents/info" => {
-            let category = args.get("category").map(String::as_str).unwrap_or("tv");
+            let requested = args
+                .get("hashes")
+                .and_then(|h| h.as_bytes().first())
+                .copied();
+            let category = args
+                .get("category")
+                .map(String::as_str)
+                .unwrap_or(match requested {
+                    Some(b'b') => "movies",
+                    Some(b'c') => "tv-done",
+                    Some(b'd') => "movies-done",
+                    _ if state.mode.load(Ordering::SeqCst) == 6 => "movies",
+                    _ => "tv",
+                });
             if state.mode.load(Ordering::SeqCst) == 4 {
                 let rows: Vec<Value> = ["error", "missingFiles", "stalledDL", "metaDL", "raw_private_state"].iter().enumerate().map(|(i, remote)| json!({"hash":format!("{:040x}", i + 1),"category":category,"name":format!("Title {SECRET}"),"state":remote,"progress":0.5,"size":10,"amount_left":5,"dlspeed":0,"upspeed":0,"ratio":0,"eta":8640000,"message":SECRET,"error":SECRET})).collect();
                 return axum::Json(rows).into_response();
             }
-            axum::Json(json!([{"hash":"a".repeat(40),"category":category,"name":format!("Title {SECRET}"),"state":"uploading","progress":1.0,"size":10,"amount_left":0,"dlspeed":0,"upspeed":1,"ratio":1.0}])).into_response()
-        },
-        "/api/v2/torrents/files" => axum::Json(json!([{"index":0,"name":format!("Folder/{SECRET}.mkv"),"size":10,"progress":1.0,"priority":1}])).into_response(),
+            let hash = match category {
+                "tv" => "a",
+                "movies" if requested == Some(b'a') => "a",
+                "movies" => "b",
+                "tv-done" => "c",
+                "movies-done" => "d",
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            };
+            axum::Json(json!([{"hash":hash.repeat(40),"category":category,"name":format!("Title {SECRET}"),"state":"uploading","progress":1.0,"size":10,"amount_left":0,"dlspeed":0,"upspeed":1,"ratio":1.0}])).into_response()
+        }
+        "/api/v2/torrents/files" => {
+            if state.mode.load(Ordering::SeqCst) == 5 {
+                state.mode.store(6, Ordering::SeqCst);
+            }
+            axum::Json(json!([{"index":3,"name":format!("Folder/{SECRET}.mkv"),"size":10,"progress":1.0,"priority":1}])).into_response()
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -158,6 +190,10 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
     input["settings"]["tv"]["sequential_order"] = json!(true);
     input["settings"]["tv"]["first_last_first"] = json!(true);
     input["settings"]["tv"]["add_tags"] = json!(true);
+    input["settings"]["tv"]["use_inactive_seeding_time"] = json!(true);
+    input["settings"]["tv"]["imported_category"] = json!("tv-done");
+    input["settings"]["movies"]["imported_category"] = json!("movies-done");
+    input["settings"]["movies"]["content_layout"] = json!("original");
     let (status, created) = request(address, "POST", "/api/v1/providers", &input.to_string()).await;
     assert_eq!(status, 201, "{created}");
     assert_eq!(created["test_supported"], true);
@@ -170,6 +206,35 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
     assert_eq!(status, 200, "{result}");
     assert_eq!(result["result"]["domains"], json!(["tv", "movies"]));
     assert!(result["result"].get("capabilities").is_none());
+    assert_eq!(
+        result["result"]["missing_categories"],
+        json!(["tv-done", "movies-done"])
+    );
+    for (domain, hash) in [("tv", "c".repeat(40)), ("movies", "d".repeat(40))] {
+        let (status, page) = request(
+            address,
+            "POST",
+            &format!("{route}/downloads"),
+            &json!({"domain":domain,"offset":0,"limit":10,"imported":true}).to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{page}");
+        let row = &page["page"]["items"][0];
+        assert_eq!(row["category"], format!("{domain}-done"));
+        assert_eq!(row["hash"], hash);
+        let (status, files) = request(
+            address,
+            "POST",
+            &format!("{route}/files"),
+            &json!({"domain":domain,"hash":hash}).to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{files}");
+        assert_eq!(files["result"]["domain"], domain);
+        assert_eq!(files["result"]["files"][0]["index"], 3);
+        assert_eq!(files["result"]["files"][0]["progress"], 1.0);
+        assert!(!files.to_string().contains(SECRET));
+    }
     for domain in ["tv", "movies"] {
         let (status, page) = request(
             address,
@@ -234,6 +299,12 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
         status, 400,
         "A hash found in TV must not become movie-owned"
     );
+    // A category reassignment between the ownership lookup and the file reply invalidates it.
+    state.mode.store(5, Ordering::SeqCst);
+    let (status, error) = request(address, "POST", &format!("{route}/files"), &files_input).await;
+    assert_eq!(status, 400, "{error}");
+    assert!(!error.to_string().contains(SECRET));
+    state.mode.store(0, Ordering::SeqCst);
     let reopened = db.clone();
     let (other, other_server) = serve(reopened, Some(key.clone())).await;
     let (_, persisted) = request(other, "GET", &route, "").await;
@@ -332,6 +403,14 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
         400
     );
     invalid["settings"]["movies"]["category"] = json!("movies");
+    invalid["settings"]["movies"]["use_inactive_seeding_time"] = json!(true);
+    assert_eq!(
+        request(address, "POST", "/api/v1/providers", &invalid.to_string())
+            .await
+            .0,
+        400
+    );
+    invalid["settings"]["movies"]["use_inactive_seeding_time"] = json!(false);
     invalid["settings"]["movies"]["add_tags"] = json!(true);
     assert_eq!(
         request(address, "POST", "/api/v1/providers", &invalid.to_string())
@@ -358,6 +437,18 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
     let (_, persisted) = request(address, "GET", &route, "").await;
     assert_eq!(persisted["test_status"], "success");
     assert_eq!(persisted["settings"]["tv"]["initial_state"], "forced");
+    assert_eq!(
+        persisted["settings"]["tv"]["use_inactive_seeding_time"],
+        true
+    );
+    assert_eq!(
+        persisted["settings"]["movies"]["content_layout"],
+        "original"
+    );
+    assert_eq!(
+        persisted["settings"]["movies"]["imported_category"],
+        "movies-done"
+    );
     server.abort();
     let _ = server.await;
     Ok(())

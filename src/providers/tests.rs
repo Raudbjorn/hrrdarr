@@ -122,8 +122,10 @@ fn directory_client_categories_reject_dot_components_in_both_domains() {
                 let mut value = serde_json::json!({"implementation":implementation,"endpoint":"http://127.0.0.1:1/","tv":null,"movies":null});
                 value[media] = serde_json::json!({"category":category});
                 let settings: ProviderSettings = serde_json::from_value(value).unwrap();
-                let directory_escape = matches!(implementation, "aria2" | "downloadstation")
-                    && matches!(category, "." | "..");
+                // uTorrent can append the label to the completed directory (dir_add_label).
+                let directory_escape =
+                    matches!(implementation, "aria2" | "downloadstation" | "utorrent")
+                        && matches!(category, "." | "..");
                 assert_eq!(
                     settings.validate().is_ok(),
                     !directory_escape,
