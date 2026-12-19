@@ -1,12 +1,13 @@
 //! Independent adapters for archived provider configuration; never invoke a provider.
+mod clients;
+
 use super::*;
 use crate::{
     library::Change,
     providers::{
-        Credentials, DownloadContentLayout, DownloadInitialState, DownloadScope, FeedScope,
-        ImportOutcome, ImportSource, IndexerParameter, MovieIndexerScope, ProviderInput,
-        ProviderSettings, TrackerKind, TrackerScope, TvIndexerScope, UsenetPriority, UsenetScope,
-        administration::MAX_SCOPE_TAGS,
+        Credentials, FeedScope, ImportOutcome, ImportSource, IndexerParameter, MovieIndexerScope,
+        ProviderInput, ProviderSettings, TrackerKind, TrackerScope, TvIndexerScope, UsenetPriority,
+        UsenetScope, administration::MAX_SCOPE_TAGS,
     },
 };
 use serde_json::{Map, Value as Json};
@@ -561,6 +562,7 @@ pub(super) fn read(
             }
             let implementation = text(row, "Implementation")?;
             let tracker = tracker_kind(implementation);
+            let client = clients::native_kind(implementation);
             let supported = if table_name == "Indexers" {
                 matches!(implementation, "Torznab" | "Newznab" | "TorrentRssIndexer")
                     || tracker.is_some_and(|kind| {
@@ -568,15 +570,16 @@ pub(super) fn read(
                         if tv { series } else { movies }
                     })
             } else {
-                matches!(
-                    implementation,
-                    "QBittorrent"
-                        | "NzbVortex"
-                        | "Hadouken"
-                        | "TorrentBlackhole"
-                        | "UsenetBlackhole"
-                        | "Pneumatic"
-                ) || (tv && implementation == "TriblerDownloadClient")
+                client.is_some()
+                    || matches!(
+                        implementation,
+                        "NzbVortex"
+                            | "Hadouken"
+                            | "TorrentBlackhole"
+                            | "UsenetBlackhole"
+                            | "Pneumatic"
+                    )
+                    || (tv && implementation == "TriblerDownloadClient")
             };
             if !supported {
                 unsupported.push(Unsupported {
@@ -594,10 +597,10 @@ pub(super) fn read(
             if output.len() >= 256 {
                 return Err(ImportError("snapshot exceeds supported provider limit"));
             }
-            let contract = if implementation == "TriblerDownloadClient" {
-                "TriblerDownload"
-            } else {
-                implementation
+            let contract = match implementation {
+                "TriblerDownloadClient" => "TriblerDownload",
+                "TorrentDownloadStation" => "DownloadStation",
+                other => other,
             };
             if row.get("ConfigContract").is_some_and(|v| {
                 !matches!(v, Value::Text(name) if name.strip_suffix("Settings") == Some(contract))
@@ -667,6 +670,19 @@ pub(super) fn read(
                         table: table_name.into(),
                         rows: 1,
                         columns: vec!["Settings (unsupported indexer configuration; indexer not reconstructed)".into()],
+                    });
+                    continue;
+                };
+                configuration
+            } else if let Some(kind) = client {
+                let Some(configuration) = clients::read(kind, settings, tv, &mut used)? else {
+                    unsupported.push(Unsupported {
+                        table: table_name.into(),
+                        rows: 1,
+                        columns: vec![
+                            "Settings (unsupported client configuration; client not reconstructed)"
+                                .into(),
+                        ],
                     });
                     continue;
                 };
@@ -784,68 +800,17 @@ pub(super) fn read(
                     used = vec![
                         "host", "port", "urlBase", "useSsl", "category", "username", "password",
                     ];
-                } else if vortex {
+                } else {
                     used.extend(["host", "port", "urlBase", "tvCategory"]);
-                } else {
-                    used.extend([
-                        "host",
-                        "port",
-                        "useSsl",
-                        "urlBase",
-                        "username",
-                        "password",
-                        "initialState",
-                        "contentLayout",
-                        "sequentialOrder",
-                        "firstAndLast",
-                    ]);
                 }
-                let host = if settings.contains_key("host") {
-                    string(settings, "host")?.ok_or(INVALID)?
+                let port = if vortex {
+                    4321
+                } else if tribler {
+                    20100
                 } else {
-                    "localhost"
+                    7070
                 };
-                if host.is_empty() || host.contains(['/', '?', '#', '@', '\\']) {
-                    return Err(INVALID);
-                }
-                let port = u16::try_from(number(
-                    settings,
-                    "port",
-                    if vortex {
-                        4321
-                    } else if tribler {
-                        20100
-                    } else if hadouken {
-                        7070
-                    } else {
-                        8080
-                    },
-                )?)
-                .ok()
-                .filter(|p| *p > 0)
-                .ok_or(INVALID)?;
-                let host = if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
-                    format!("[{ip}]")
-                } else if host.starts_with('[') && host.ends_with(']') {
-                    format!(
-                        "[{}]",
-                        host[1..host.len() - 1]
-                            .parse::<std::net::Ipv6Addr>()
-                            .map_err(|_| INVALID)?
-                    )
-                } else if host.contains(':') {
-                    return Err(INVALID);
-                } else {
-                    host.into()
-                };
-                let base = format!(
-                    "{}://{host}:{port}",
-                    if vortex || flag(settings, "useSsl")? {
-                        "https"
-                    } else {
-                        "http"
-                    }
-                );
+                let base = clients::base_url(settings, "localhost", port, vortex)?;
                 let url = endpoint(&base, string(settings, "urlBase")?.unwrap_or(""))?;
                 if tribler {
                     let directory = nonempty(string(settings, "tvDirectory")?);
@@ -870,10 +835,7 @@ pub(super) fn read(
                         !settings.contains_key("safeSeeding") || flag(settings, "safeSeeding")?;
                     let scope = crate::providers::TorrentLabelScope {
                         category: category.unwrap_or_else(|| "tribler".into()),
-                        recent_priority: Default::default(),
-                        older_priority: Default::default(),
-                        add_paused: false,
-                        tags: None,
+                        ..Default::default()
                     };
                     let api_key = nonempty(string(settings, "apiKey")?).ok_or(INVALID)?;
                     (
@@ -892,10 +854,7 @@ pub(super) fn read(
                         category: string(settings, "category")?
                             .unwrap_or(if tv { "sonarr-tv" } else { "radarr" })
                             .into(),
-                        recent_priority: Default::default(),
-                        older_priority: Default::default(),
-                        add_paused: false,
-                        tags: None,
+                        ..Default::default()
                     };
                     let credentials = match (
                         nonempty(string(settings, "username")?),
@@ -915,7 +874,7 @@ pub(super) fn read(
                         },
                         credentials,
                     )
-                } else if vortex {
+                } else {
                     // Both pinned contracts store the group as tvCategory, including Radarr.
                     let (recent, older, default_group) = if tv {
                         ("recentTvPriority", "olderTvPriority", "TV Shows")
@@ -935,7 +894,7 @@ pub(super) fn read(
                             .to_owned(),
                         recent_priority: priority(recent)?,
                         older_priority: priority(older)?,
-                        tags: None,
+                        ..Default::default()
                     };
                     let config = ProviderSettings::NzbVortex {
                         endpoint: url,
@@ -947,75 +906,6 @@ pub(super) fn read(
                         nonempty(string(settings, "apiKey")?)
                             .map(|api_key| Credentials::ApiKey { api_key }),
                     )
-                } else {
-                    let (category, imported, recent, older) = if tv {
-                        (
-                            "tvCategory",
-                            "tvImportedCategory",
-                            "recentTvPriority",
-                            "olderTvPriority",
-                        )
-                    } else {
-                        (
-                            "movieCategory",
-                            "movieImportedCategory",
-                            "recentMoviePriority",
-                            "olderMoviePriority",
-                        )
-                    };
-                    used.extend([category, imported, recent, older]);
-                    if tv {
-                        used.push("addSeriesTags")
-                    }
-                    let scope = DownloadScope {
-                        category: if settings.contains_key(category) {
-                            string(settings, category)?.ok_or(INVALID)?
-                        } else if tv {
-                            "tv-sonarr"
-                        } else {
-                            "radarr"
-                        }
-                        .into(),
-                        imported_category: nonempty(string(settings, imported)?),
-                        recent_priority: i8::try_from(number(settings, recent, 0)?)
-                            .map_err(|_| INVALID)?,
-                        older_priority: i8::try_from(number(settings, older, 0)?)
-                            .map_err(|_| INVALID)?,
-                        initial_state: match number(settings, "initialState", 0)? {
-                            0 => DownloadInitialState::Started,
-                            1 => DownloadInitialState::Forced,
-                            2 => DownloadInitialState::Stopped,
-                            _ => return Err(INVALID),
-                        },
-                        content_layout: match number(settings, "contentLayout", 0)? {
-                            0 => DownloadContentLayout::Default,
-                            1 => DownloadContentLayout::Original,
-                            2 => DownloadContentLayout::Subfolder,
-                            _ => return Err(INVALID),
-                        },
-                        sequential_order: flag(settings, "sequentialOrder")?,
-                        first_last_first: flag(settings, "firstAndLast")?,
-                        add_tags: tv && flag(settings, "addSeriesTags")?,
-                        tags: None,
-                    };
-                    let config = ProviderSettings::Qbittorrent {
-                        endpoint: url,
-                        tv: tv.then(|| scope.clone()),
-                        movies: (!tv).then_some(scope),
-                    };
-                    let api_key = nonempty(string(settings, "apiKey")?);
-                    let username = nonempty(string(settings, "username")?);
-                    let password = nonempty(string(settings, "password")?);
-                    let secret = match (api_key, username, password) {
-                        (Some(api_key), None, None) => Some(Credentials::ApiKey { api_key }),
-                        (None, Some(username), Some(password)) => {
-                            Some(Credentials::UsernamePassword { username, password })
-                        }
-                        (None, None, None) => None,
-                        // Do not silently choose one of multiple supplied auth methods.
-                        _ => return Err(INVALID),
-                    };
-                    (config, secret)
                 }
             };
             let tags = source_tags(row)?;
@@ -1532,6 +1422,95 @@ mod tests {
                 snapshot.tables.get_mut("Indexers").unwrap().rows[0]
                     .insert("EnableRss".into(), invalid);
                 assert!(read(&snapshot, app, &mut vec![]).is_err());
+            }
+        }
+    }
+    #[test]
+    fn client_snapshots_preserve_start_stop_and_directory_only_ownership() {
+        for (app, media, directory, current, opposite) in [
+            (
+                Application::Sonarr,
+                "tv",
+                "tvDirectory",
+                "tvCategory",
+                "movieCategory",
+            ),
+            (
+                Application::Radarr,
+                "movies",
+                "movieDirectory",
+                "movieCategory",
+                "tvCategory",
+            ),
+        ] {
+            let export = serde_json::json!({(directory):"/media/complete", (current):""});
+            let rows = read(
+                &source("DownloadClients", "Transmission", &export.to_string()),
+                app,
+                &mut vec![],
+            )
+            .unwrap();
+            let settings = serde_json::to_value(&rows[0].input.settings).unwrap();
+            assert_eq!(
+                settings[media]["placement"],
+                serde_json::json!({
+                    "strategy":"directory", "directory":"/media/complete"
+                })
+            );
+            for (state, paused) in [(0, false), (3, true)] {
+                let export =
+                    serde_json::json!({"intialState":state,"username":"user","password":"PRIVATE"});
+                let rows = read(
+                    &source("DownloadClients", "UTorrent", &export.to_string()),
+                    app,
+                    &mut vec![],
+                )
+                .unwrap();
+                let settings = serde_json::to_value(&rows[0].input.settings).unwrap();
+                assert_eq!(settings[media]["add_paused"], paused);
+                assert!(settings[media]["utorrent_initial_state"].is_null());
+            }
+            let rows = read(&source("DownloadClients", "Flood", "{}"), app, &mut vec![]).unwrap();
+            let settings = serde_json::to_value(&rows[0].input.settings).unwrap();
+            assert_eq!(settings[media]["add_paused"], false);
+            assert_eq!(settings[media]["category"], app.name());
+
+            // Neither an unknown account nor the sibling's placement can become a default
+            // anonymous client; no contradictory initial state can silently start a torrent.
+            for (client, export) in [
+                ("Transmission", serde_json::json!({(opposite):"sibling"})),
+                ("Transmission", serde_json::json!({"apiKey":"PRIVATE"})),
+                (
+                    "UTorrent",
+                    serde_json::json!({"initialState":3,"username":"user","password":"PRIVATE"}),
+                ),
+                (
+                    "Flood",
+                    serde_json::json!({"startOnAdd":false,"addPaused":false}),
+                ),
+                (
+                    "Flood",
+                    serde_json::json!({"urlBase":"https://PRIVATE@example.org"}),
+                ),
+            ] {
+                let mut unsupported = vec![];
+                let rows = read(
+                    &source("DownloadClients", client, &export.to_string()),
+                    app,
+                    &mut unsupported,
+                )
+                .unwrap();
+                assert!(rows.is_empty());
+                assert!(
+                    unsupported
+                        .iter()
+                        .any(|u| u.columns.iter().any(|s| s.contains("not reconstructed")))
+                );
+                assert!(
+                    !serde_json::to_string(&unsupported)
+                        .unwrap()
+                        .contains("PRIVATE")
+                );
             }
         }
     }

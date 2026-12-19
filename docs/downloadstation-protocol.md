@@ -1,14 +1,16 @@
 # Download Station protocol
 
-Synology Download Station is a torrent download client for TV and movies here. It talks to DSM's Web API (`<endpoint>/webapi/auth.cgi`, `/webapi/DownloadStation/info.cgi`, `/webapi/DownloadStation/task.cgi`) through the same bounded provider transport as the other clients, as the sixth wire on the shared label-torrent engine described in [deluge-protocol.md](deluge-protocol.md) (`src/providers/label_client.rs`; this wire is `src/providers/label_client/downloadstation.rs`).
+Synology Download Station is a torrent download client for TV and movies. The adapter in `src/providers/label_client/downloadstation.rs` uses DSM's Web API through the bounded provider transport and the shared [label-torrent engine](deluge-protocol.md).
 
-Protocol source: Synology's Download Station Web API guide as understood from its documentation (`SYNO.API.Auth` login/logout with `session=DownloadStation&format=sid`, `SYNO.DownloadStation.Info` `getinfo`/`getconfig`, `SYNO.DownloadStation.Task` `list`/`getinfo`/`create`/`pause`/`resume`/`delete`, the `additional=detail,transfer,file` expansions and the numeric error codes). The mocks in `tests/downloadstation_protocol.rs`, `tests/downloadstation_automation.rs` and `frontend/tests/downloadstation-provider-browser.mjs` are written from that description. None of this is evidence from a live-DSM run.
+Protocol source: Synology's Download Station Web API guide (`SYNO.API.Auth`, `SYNO.API.Info`, `SYNO.DownloadStation.Info`, `SYNO.DownloadStation.Task`, the `additional=detail,transfer,file` expansions and numeric errors). The mocks in `tests/providers_suite/downloadstation_protocol.rs`, `tests/providers_suite/downloadstation_automation.rs` and `frontend/tests/downloadstation-provider-browser.mjs` are independent fixtures, not evidence from a live DSM run.
 
-Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/DownloadStation/` in Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`: host/port/SSL, user name and password, a destination folder per domain. The implementation is independent of both.
+Requirements: `src/NzbDrone.Core/Download/Clients/DownloadStation/` in Sonarr `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` and Radarr `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`. The implementation is independent of both.
 
-## Why the destination carries the identity
+## Ownership
 
-Download Station reports tasks by its own ids (`dbid_...`) and never an info hash, while the engine identifies a download by hash across restarts. A magnet task does carry its hash in `additional.detail.uri`, but an uploaded `.torrent` does not. So each torrent is created with the destination `<default destination>/<label>/<info hash>` (relative to the shared folders, as DSM expects). A task belongs to a domain when its destination has exactly that shape, and its hash is the last component. A task elsewhere whose magnet URI names a hash is reported with no label, so a grab of a hash someone already added by hand is a visible `ScopeConflict` rather than a duplicate. Tasks with neither (plain HTTP downloads, other folders without a magnet) are ignored. The visible consequence is one folder per torrent below the domain folder on the NAS; the importer sees `/<destination>` as the save path and reads files relative to it.
+A BitTorrent task needs both `<default destination>/<label>/<info hash>` and the same hash in `additional.detail.uri`, either from a magnet or the uploaded filename `hrrdarr-<hash>.torrent`. Only `type=bt` participates. A moved task, a legacy upload named `release.torrent` or a DSM that does not echo the filename cannot grant ownership based on its folder. A known hash still blocks a second submission. A truncated inventory, duplicate task ID or ambiguous hash never authorizes an add or a control.
+
+The importer sees `/<destination>` as the save path. The scoped health root is `/<default destination>/<label>`. Before a file read or control, `getinfo` must return exactly one BitTorrent task with the same ID, destination and source hash as the scoped listing. Task IDs cannot contain list separators.
 
 Download Station rejects task creation when the destination does not exist (task error 403 "Destination does not exist"), so the wire creates `<default destination>/<label>/<info hash>` first. See [Destination folders](#destination-folders). The mocks model that rejection; they do not establish real-NAS behavior.
 
@@ -24,15 +26,17 @@ Download Station rejects task creation when the destination does not exist (task
 
 Every operation logs in (`SYNO.API.Auth` version 6) and, whether it succeeded or not, logs out afterwards through the engine's `Wire::finish` hook, so sessions do not accumulate on the NAS. All calls are form POSTs without a query string, so secrets never appear in URLs or access logs. Login error codes 400-410 and session errors (105-107, 119, 120) map to `authentication`; task id 404 is `not_found`.
 
-`POST /api/v1/providers/{id}/test` and `test-draft` log in, read `getinfo` (`version_string` is the reported version) and `getconfig` (`default_destination`, required: without it domains cannot be isolated and the result is `unsupported`), list tasks and each domain's downloads. Test never creates anything.
+Torrent operations discover `SYNO.DownloadStation.Task` via `/webapi/query.cgi` (`SYNO.API.Info`, `query`) after login. The advertised range must include **version 2**; the returned relative CGI path must stay under `/webapi/` on the same endpoint. Task calls, including multipart uploads, use that path and version. This is distinct from `SYNO.DownloadStation2.Task` and from the separate NZB client's API.
+
+`POST /api/v1/providers/{id}/test` and `test-draft` also read `getinfo` (`version_string` is the application version), require a safe `getconfig` default destination and list tasks for each domain. Test never creates anything.
 
 ## Status mapping
 
-`waiting` is `queued`; `paused`; `error`; `hash_checking`/`extracting` are `checking`; `finished`/`seeding`/`finishing` and `downloading` with every byte present are completed; `downloading` with size 0 is a magnet awaiting metadata (`queued` / `metadata`); other statuses are `unknown`. File names come from `getinfo&additional=file` and are relative to the destination; `priority: skip` is unwanted.
+`waiting` is queued unless the full file is present. `paused` remains paused unless complete. `error` is failed. `hash_checking`, `extracting` and `finishing` do not authorize import; `seeding` and `finished` require complete byte counts. A size-zero download is awaiting metadata. Transfer rates supply the ETA and uploaded/downloaded byte ratio, not a seed duration. File names must be relative to the destination; `priority: skip` is unwanted.
 
 ## Submission
 
-Same flow as the other label clients (lookup by info hash first; never a second add). `create` with `uri` (magnet) or a multipart `file` upload (fields before the file) and the `destination`; the wire then waits until the task is listed (15 polls, 200 ms apart) and pauses it when the scope adds paused. A pause that fails after the create is `MutationUnknown`. The destination is part of the create request, so a lost reply needs no repair: reconcile finds the task by hash. `adopt` is not supported.
+After a lookup by info hash, `create` sends a magnet `uri` or multipart `file` and the destination. The wire waits up to 15 polls, 200 ms apart, for one matching task. If the creation reply includes a task ID it must agree before a configured pause. A failed pause or a lost create reply is an unknown outcome. Recovery finds the hash and source marker without submitting again. Rediscovery alone leaves `needs_attention` / `presence_unconfirmed`, not permission to import.
 
 ## Destination folders
 
@@ -40,12 +44,12 @@ Before the task is created (after the lookup-by-hash that finds an existing down
 
 - **Path safety.** The label is validated at configuration time and the hash must be a valid info hash; the default destination read from the NAS is re-checked segment by segment. An empty, `.`/`..`, control-character, backslash or reserved-character segment is refused (`invalid_request`) before any File Station call. A reply that names a folder other than the requested one is refused (`invalid_response`).
 - **Failure mapping** (all before the add, so the submission is a definite non-submission and no task exists): API, method or version absent (102-104) is `unsupported`; permission failures (105, 403-405, 407) and a rejected session (106, 107, 119, 120) are `authentication`; any other code (408 missing share, 414-420 name/path problems, 1100/1101, a full or read-only volume) and malformed replies are an invalid response; transport errors and timeouts are the usual transport outcomes. None of them is reported as a submission.
-- **Retries.** A lost folder reply leaves at most an empty folder. At the wire, the next attempt looks the hash up again, repeats the idempotent folder call and creates exactly one task (`tests/downloadstation_protocol.rs`). In the RSS grab path a failure here is a definite non-submission, but a candidate whose stored selection is the legacy fixed client is settled conservatively as an unconfirmed submission for any failure; it surfaces for reconciliation by hash and is never reported as accepted (`tests/downloadstation_automation.rs`). Task creation itself is unchanged: ambiguity after the create is `MutationUnknown` and is reconciled by hash, never resubmitted.
+- **Retries.** A lost folder reply leaves at most an empty folder. A new wire attempt checks the hash again and repeats only the idempotent folder call before creating the task. RSS legacy fixed-client selections still settle conservatively as unconfirmed on any failure; they are never reported as accepted.
 - **Requirements on the NAS.** The account needs File Station access with write permission on the default destination's shared folder, and the shared folder must exist. The session is the one created with `session=DownloadStation`; this wire does not log in a second time for File Station.
 
 ## Controls
 
-Pause, Resume and Remove (`delete` with `force_complete=false`), each followed by a verifying read. Priority and deleting downloaded data are `unsupported_feature`: Download Station has no API for either. No API route or UI invokes controls yet.
+Activity offers pause/resume for eligible active tasks and remove-keep for an imported or failed task. The task API must acknowledge the exact ID without a per-task error, followed by a verifying read. Removal uses `delete` with `force_complete=false`. Queue priority (including stored `first` selections), deleting downloaded data and post-import relabelling are unsupported.
 
 ## Not claimed
 
@@ -54,5 +58,5 @@ Pause, Resume and Remove (`delete` with `force_complete=false`), each followed b
 
 - Live DSM compatibility was not exercised. Every observation comes from owned mocks on 127.0.0.1 over plain HTTP; no NAS was contacted. API names, parameters, `additional` shapes, status strings (DSM may report numeric statuses on newer versions, which would map to `unknown`), error codes and the destination semantics (relative to shared folders) come from the documentation, not a live run.
 - The save path reported to the importer is the shared-folder path with a leading slash (for example `/downloads/tv/<hash>`); mapping it to the host's real volume path is the job of a remote path mapping. The real volume path is not read from DSM.
-- Two-factor accounts, queue placement, seeding limits and the health classifier are not implemented. The `SYNO.API.Info` path discovery is not performed; the documented fixed paths are used.
+- Two-factor accounts, `SYNO.DownloadStation2.Task`, queue placement and seeding limits are not supported by this adapter. Authentication, Download Station Info and File Station use their documented fixed paths.
 - Migration file `0074` is ordered by the registry in `src/db/mod.rs`; its filename prefix is not the schema version.

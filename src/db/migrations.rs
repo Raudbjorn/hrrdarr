@@ -541,4 +541,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "unissued_legacy_grab",
         include_str!("../../migrations/0146_unissued_legacy_grab.sql"),
     ),
+    (
+        "client_controls",
+        include_str!("../../migrations/0147_client_controls.sql"),
+    ),
 ];

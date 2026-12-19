@@ -83,6 +83,7 @@ struct Item {
     size: i64,
     permille: i64,
     label: String,
+    secondary_label: Option<String>,
     path: String,
     /// (name, size, downloaded, priority)
     files: Vec<(String, i64, i64, i64)>,
@@ -95,6 +96,7 @@ fn item(hash: &str, name: &str, label: &str) -> Item {
         size: 1048576,
         permille: 500,
         label: label.into(),
+        secondary_label: None,
         path: format!("/downloads/{name}"),
         files: vec![(name.into(), 1048576, 524288, 2)],
     }
@@ -107,6 +109,9 @@ struct Mock {
     delay_listings: u32,
     pending: Vec<(u32, Item)>,
     lose_add_response: bool,
+    concurrent_label: String,
+    ignore_priority: bool,
+    wrong_file_identity: bool,
     uploads: Vec<(Vec<u8>, String)>,
     token_html: Option<String>,
     cookie_required: bool,
@@ -150,7 +155,7 @@ impl Fixture {
         self.0.lock().unwrap().torrents.push(item);
     }
 }
-fn row(t: &Item) -> Value {
+fn row((position, t): (usize, &Item)) -> Value {
     let mut cells = vec![Value::Null; 27];
     cells[0] = json!(t.hash);
     cells[1] = json!(t.status);
@@ -164,9 +169,11 @@ fn row(t: &Item) -> Value {
     cells[9] = json!(2048);
     cells[10] = json!(42);
     cells[11] = json!(t.label);
-    for i in 12..=18 {
+    for i in 12..=16 {
         cells[i] = json!(0);
     }
+    cells[17] = json!(position + 1);
+    cells[18] = json!(t.size - t.size * t.permille / 1000);
     for i in 19..=22 {
         cells[i] = json!("");
     }
@@ -224,7 +231,7 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
             }
             m.torrents.extend(ready);
             ok(
-                json!({"build":build,"label":[],"torrents":m.torrents.iter().map(row).collect::<Vec<_>>(),"torrentc":"1"}),
+                json!({"build":build,"label":[],"torrents":m.torrents.iter().enumerate().map(row).collect::<Vec<_>>(),"torrentc":"1"}),
             )
         }
         Some("getsettings") => ok(json!({"build":build,"settings":[
@@ -236,7 +243,12 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
             match find(&m, hash) {
                 Some(i) => {
                     let t = &m.torrents[i];
-                    ok(json!({"build":build,"files":[t.hash,
+                    let reported = if m.wrong_file_identity {
+                        "f".repeat(40)
+                    } else {
+                        t.hash.clone()
+                    };
+                    ok(json!({"build":build,"files":[reported,
                         t.files.iter().map(|(n,s,d,p)| json!([n,s,d,p,0,0,0])).collect::<Vec<_>>()]}))
                 }
                 None => ok(json!({"build":build,"files":[hash,[]]})),
@@ -263,7 +275,7 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
                     .iter()
                     .any(|(_, p)| p.hash.eq_ignore_ascii_case(&hash))
             {
-                let t = item(&hash, "Added", "");
+                let t = item(&hash, "Added", &m.concurrent_label);
                 if m.delay_listings > 0 {
                     let n = m.delay_listings;
                     m.pending.push((n, t));
@@ -282,15 +294,46 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
             };
             match action {
                 "setprops" => {
-                    assert_eq!(query.get("s").map(String::as_str), Some("label"));
-                    m.torrents[i].label = query["v"].clone();
+                    let props: Vec<_> =
+                        url::form_urlencoded::parse(uri.query().unwrap().as_bytes())
+                            .into_owned()
+                            .filter(|(k, _)| k == "s" || k == "v")
+                            .collect();
+                    let t = &mut m.torrents[i];
+                    if query["v"].is_empty() {
+                        assert_eq!(
+                            props,
+                            [
+                                ("s".into(), "label".into()),
+                                ("v".into(), t.label.clone()),
+                                ("s".into(), "label".into()),
+                                ("v".into(), String::new()),
+                            ]
+                        );
+                        t.label = t.secondary_label.take().unwrap();
+                    } else if t.label.is_empty() {
+                        assert_eq!(query["s"], "label");
+                        t.label = query["v"].clone();
+                    } else {
+                        assert_eq!(query["s"], "label");
+                        t.secondary_label = Some(query["v"].clone());
+                    }
                 }
-                "stop" => m.torrents[i].status &= !1,
-                "start" => m.torrents[i].status |= 1,
+                "stop" => m.torrents[i].status &= !(1 | 32 | 64),
+                "start" => m.torrents[i].status |= 1 | 64,
+                "forcestart" => m.torrents[i].status = 1 | 8 | 128,
                 "pause" => m.torrents[i].status |= 32,
                 "unpause" => m.torrents[i].status &= !32,
                 "remove" | "removedata" => {
                     m.torrents.remove(i);
+                }
+                "queuetop" | "queuebottom" if !m.ignore_priority => {
+                    let torrent = m.torrents.remove(i);
+                    if action == "queuetop" {
+                        m.torrents.insert(0, torrent);
+                    } else {
+                        m.torrents.push(torrent);
+                    }
                 }
                 "queuetop" | "queuebottom" => {}
                 other => panic!("unexpected action {other}"),
@@ -308,6 +351,9 @@ async fn fixture(path: &str) -> (Fixture, String, tokio::task::JoinHandle<()>) {
         delay_listings: 0,
         pending: vec![],
         lose_add_response: false,
+        concurrent_label: String::new(),
+        ignore_priority: false,
+        wrong_file_identity: false,
         uploads: vec![],
         token_html: None,
         cookie_required: true,
@@ -321,6 +367,11 @@ async fn fixture(path: &str) -> (Fixture, String, tokio::task::JoinHandle<()>) {
 fn scope(label: &str, recent: TorrentQueuePriority, paused: bool) -> TorrentLabelScope {
     TorrentLabelScope {
         category: label.into(),
+        imported_category: Some(format!("{label}-done")),
+        directory: None,
+        completed_directory: None,
+        seed_ratio_percent: None,
+        utorrent_initial_state: None,
         recent_priority: recent,
         older_priority: TorrentQueuePriority::Last,
         add_paused: paused,
@@ -416,8 +467,8 @@ async fn token_cookie_credentials_and_response_hardening() {
         );
     }
     f.0.lock().unwrap().token_html = None;
-    // A build of zero is not a usable Web UI.
-    f.0.lock().unwrap().build = 0;
+    // Older rows lack the root path needed for safe completion.
+    f.0.lock().unwrap().build = 25405;
     assert_eq!(
         label_client::test_connection(&operation, &settings, Some(&login()))
             .await
@@ -425,7 +476,10 @@ async fn token_cookie_credentials_and_response_hardening() {
             .error,
         QbitError::UnsupportedVersion
     );
-    f.0.lock().unwrap().build = 43000;
+    f.0.lock().unwrap().build = 25406;
+    label_client::test_connection(&operation, &settings, Some(&login()))
+        .await
+        .unwrap();
     // A wrong URL base is a connection failure.
     let wrong_base = ProviderSettings::Utorrent {
         endpoint: endpoint.replace("/gui", "/elsewhere"),
@@ -517,6 +571,8 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_stop_and_queue_top() {
             (movie_hash.clone(), "movies-hrr".to_owned())
         ]
     );
+    assert_eq!(f.calls("start").len(), 1);
+    assert_eq!(f.calls("start")[0]["hash"], tv_hash.to_uppercase());
     assert_eq!(f.calls("stop").len(), 1);
     assert_eq!(f.calls("stop")[0]["hash"], movie_hash.to_uppercase());
     assert_eq!(f.calls("queuetop").len(), 1);
@@ -569,7 +625,7 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_stop_and_queue_top() {
     // Credentials and the session token never reach a projected name.
     f.put(item(
         "5555555555555555555555555555555555555555",
-        &format!("leak.{PASSWORD}.{USER}.{TOKEN}"),
+        &format!("leak.{PASSWORD}.{USER}.{TOKEN}.{COOKIE}"),
         "tv-hrr",
     ));
     let page = label_client::query(
@@ -581,7 +637,9 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_stop_and_queue_top() {
     .await
     .unwrap();
     let text = serde_json::to_string(&page).unwrap();
-    assert!(!text.contains(PASSWORD) && !text.contains(USER) && !text.contains(TOKEN));
+    for secret in [PASSWORD, USER, TOKEN, "PRIVATE_UT_GUID"] {
+        assert!(!text.contains(secret));
+    }
     task.abort();
 }
 
@@ -640,8 +698,8 @@ async fn duplicates_and_lost_responses_reconcile_by_hash_without_a_second_add() 
     );
     assert_eq!(f.calls("add-url").len(), 1);
 
-    // Lost response: uTorrent added the torrent (unlabelled) but the reply never arrived. The
-    // engine labels the stranded torrent so a later reconcile observes it in this domain.
+    // A lost response leaves no proof that this request created the unlabelled torrent.
+    // In particular, a concurrent user add could have won the race.
     let lost_hash = "2222222222222222222222222222222222222222";
     f.0.lock().unwrap().lose_add_response = true;
     let lost = prepare(MediaTarget::Episode(2), lost_hash).await;
@@ -659,23 +717,16 @@ async fn duplicates_and_lost_responses_reconcile_by_hash_without_a_second_add() 
         QbitError::MutationUnknown
     );
     f.0.lock().unwrap().lose_add_response = false;
-    assert_eq!(f.get(lost_hash).label, "tv-hrr");
+    assert!(f.get(lost_hash).label.is_empty());
+    assert_eq!(f.calls("setprops").len(), 1, "only the acknowledged add");
     assert_eq!(
-        label_client::reconcile(&operation, &settings, Some(&login()), &lost_identity)
-            .await
-            .unwrap(),
-        Reconciliation::Observed {
-            hash: lost_hash.into()
-        }
+        label_client::reconcile(&operation, &settings, Some(&login()), &lost_identity).await,
+        Err(QbitError::ScopeConflict)
     );
     let retry = prepare(MediaTarget::Episode(2), lost_hash).await;
     assert_eq!(
-        label_client::submit(&operation, &settings, Some(&login()), retry)
-            .await
-            .unwrap(),
-        AddOutcome::AlreadyPresent {
-            hash: lost_hash.into()
-        }
+        label_client::submit(&operation, &settings, Some(&login()), retry).await,
+        Err(QbitError::ScopeConflict)
     );
     assert_eq!(f.calls("add-url").len(), 2, "never a second add");
     // An unlabelled torrent with a fresh grab's hash is a visible conflict, never adopted.
@@ -712,6 +763,19 @@ async fn duplicates_and_lost_responses_reconcile_by_hash_without_a_second_add() 
         QbitError::Http(HttpError::Authentication)
     );
     assert_eq!(f.calls("add-url").len(), 2);
+    // A movie client wins the race between the preflight lookup and our add.
+    let raced = "a".repeat(40);
+    f.0.lock().unwrap().concurrent_label = "movies-hrr".into();
+    let prepared = prepare(MediaTarget::Episode(5), &raced).await;
+    assert_eq!(
+        label_client::submit(&operation, &settings, Some(&login()), prepared).await,
+        Err(QbitError::ScopeConflict)
+    );
+    let winner = f.get(&raced);
+    assert_eq!(winner.label, "movies-hrr");
+    assert!(winner.secondary_label.is_none());
+    assert_eq!(f.calls("setprops").len(), 1);
+    assert_eq!(f.calls("start").len(), 1);
     task.abort();
 }
 
@@ -754,6 +818,10 @@ async fn status_mapping_isolation_details_and_controls() {
         ("Subs\\sample.srt".into(), 576, 0, 0),
     ];
     f.put(multi);
+    let mut unchecked = item(&h(13), "Awaiting.Check", "tv-hrr");
+    unchecked.status &= !8;
+    unchecked.permille = 1000;
+    f.put(unchecked);
 
     let page = label_client::query(
         &operation,
@@ -784,6 +852,11 @@ async fn status_mapping_isolation_details_and_controls() {
     );
     assert_eq!(status(6), (&DownloadStatus::Queued, &None, false));
     assert_eq!(status(7), (&DownloadStatus::Completed, &None, true));
+    assert!(!status(13).2, "the checked bit is required to import");
+    assert_eq!(
+        page.items.iter().find(|i| i.hash == h(2)).unwrap().ratio,
+        0.25
+    );
     assert_eq!(
         status(11),
         (
@@ -848,6 +921,21 @@ async fn status_mapping_isolation_details_and_controls() {
     .unwrap();
     assert_eq!(single.save_path, "/downloads");
     assert_eq!(single.files[0].name, "Seeding");
+    f.0.lock().unwrap().wrong_file_identity = true;
+    assert_eq!(
+        label_client::details(
+            &operation,
+            &settings,
+            Some(&login()),
+            &MediaTarget::Episode(1),
+            &h(2)
+        )
+        .await
+        .err(),
+        Some(QbitError::InvalidResponse),
+        "getfiles must describe the requested hash"
+    );
+    f.0.lock().unwrap().wrong_file_identity = false;
     assert_eq!(
         label_client::details(
             &operation,
@@ -900,6 +988,28 @@ async fn status_mapping_isolation_details_and_controls() {
     );
     assert_eq!(f.calls("queuetop").last().unwrap()["hash"], h(1));
     assert_eq!(
+        control(
+            MediaTarget::Episode(1),
+            h(1),
+            Control::Priority { first: false }
+        )
+        .await,
+        Ok(())
+    );
+    assert_eq!(f.calls("queuebottom").len(), 1);
+    assert_eq!(f.calls("queuebottom")[0]["hash"], h(1));
+    f.0.lock().unwrap().ignore_priority = true;
+    assert_eq!(
+        control(
+            MediaTarget::Episode(1),
+            h(1),
+            Control::Priority { first: true }
+        )
+        .await,
+        Err(QbitError::MutationUnknown),
+        "a silently ignored priority change must not be confirmed"
+    );
+    assert_eq!(
         control(MediaTarget::Movie(1), h(1), Control::Pause).await,
         Err(QbitError::ScopeConflict)
     );
@@ -926,5 +1036,127 @@ async fn status_mapping_isolation_details_and_controls() {
         Ok(())
     );
     assert_eq!(f.calls("remove").len(), 1);
+    for (action, n) in [
+        ("pause", 1),
+        ("unpause", 1),
+        ("start", 1),
+        ("removedata", 2),
+        ("remove", 3),
+    ] {
+        let calls = f.calls(action);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["hash"], h(n));
+    }
+    assert_eq!(f.get(&h(8)).label, "other");
+    assert_eq!(f.get(&h(9)).label, "movies-hrr");
+    task.abort();
+}
+
+#[tokio::test]
+async fn forced_and_paused_are_distinct_from_start_and_stop() {
+    let (f, endpoint, task) = fixture("/gui").await;
+    let mut settings = settings(&endpoint);
+    let ProviderSettings::Utorrent { tv, movies, .. } = &mut settings else {
+        unreachable!()
+    };
+    tv.as_mut().unwrap().utorrent_initial_state = Some("forced".into());
+    movies.as_mut().unwrap().utorrent_initial_state = Some("paused".into());
+    let client = HttpClient::new().unwrap();
+    let operation = client.operation(Uuid::new_v4()).unwrap();
+    for (target, hash, state) in [
+        (MediaTarget::Episode(1), "a".repeat(40), "forcestart"),
+        (MediaTarget::Movie(1), "b".repeat(40), "pause"),
+    ] {
+        let prepared = label_client::prepare(
+            &operation,
+            &settings,
+            target,
+            AddSource::Magnet(magnet(&hash)),
+            false,
+            QbitOptions::default(),
+        )
+        .await
+        .unwrap();
+        label_client::submit(&operation, &settings, Some(&login()), prepared)
+            .await
+            .unwrap();
+        assert_eq!(f.calls(state).len(), 1);
+        assert_eq!(f.calls(state)[0]["hash"], hash.to_uppercase());
+    }
+    assert!(f.calls("start").is_empty());
+    assert!(f.calls("stop").is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn imported_label_requires_the_relocated_payload_and_explicitly_retires_the_old_label() {
+    let (f, endpoint, task) = fixture("/gui").await;
+    let mut settings = settings(&endpoint);
+    let ProviderSettings::Utorrent { tv, .. } = &mut settings else {
+        unreachable!()
+    };
+    tv.as_mut().unwrap().completed_directory = Some("/completed/tv".into());
+    let client = HttpClient::new().unwrap();
+    let operation = client.operation(Uuid::new_v4()).unwrap();
+    let hash = "a".repeat(40);
+    let mut job = item(&hash, "Done.mkv", "tv-hrr");
+    job.permille = 1000;
+    job.files[0].2 = job.size;
+    f.put(job);
+    f.put(item(&"b".repeat(40), "Keep", "movies-hrr"));
+    let mark = || async {
+        label_client::control(
+            &operation,
+            &settings,
+            Some(&login()),
+            &MediaTarget::Episode(1),
+            &hash,
+            Control::MarkImported,
+        )
+        .await
+    };
+    assert_eq!(
+        label_client::details(
+            &operation,
+            &settings,
+            Some(&login()),
+            &MediaTarget::Episode(1),
+            &hash,
+        )
+        .await
+        .err(),
+        Some(QbitError::ScopeConflict),
+        "stale active directory cannot select a completed file"
+    );
+    assert_eq!(mark().await, Err(QbitError::ScopeConflict));
+    assert!(f.calls("setprops").is_empty());
+    f.0.lock().unwrap().torrents[0].path = "/completed/tv/Done.mkv".into();
+    let details = label_client::details(
+        &operation,
+        &settings,
+        Some(&login()),
+        &MediaTarget::Episode(1),
+        &hash,
+    )
+    .await
+    .unwrap();
+    assert_eq!(details.save_path, "/completed/tv");
+    assert_eq!(details.files[0].name, "Done.mkv");
+    mark().await.unwrap();
+    mark().await.unwrap();
+    let labels = f.calls("setprops");
+    assert_eq!(labels.len(), 2);
+    assert!(labels.iter().all(|q| q["hash"] == hash.to_uppercase()));
+    assert_eq!(labels[0]["v"], "tv-hrr-done");
+    assert!(labels[1]["v"].is_empty());
+    assert_eq!(f.get(&hash).label, "tv-hrr-done");
+    assert_eq!(f.get(&"b".repeat(40)).label, "movies-hrr");
+    let mut imported = query(MediaDomain::Tv);
+    imported.imported = true;
+    let page = label_client::query(&operation, &settings, Some(&login()), &imported)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].hash, hash);
     task.abort();
 }

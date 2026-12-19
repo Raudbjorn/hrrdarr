@@ -1,11 +1,18 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import PendingReleases from './PendingReleases.svelte';
   import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
 
-  type Scope = { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
-  let { providerVersion }: { providerVersion: number } = $props();
+  type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'>;
+  type Scope = RefreshScope & { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
+  let { providerVersion, clientControls, disabled, onrefresh }: {
+    providerVersion: number;
+    clientControls: Snippet<[QueueSnapshot, QueueObservation, string, boolean]>;
+    disabled: boolean;
+    onrefresh: (scope: RefreshScope) => void;
+  } = $props();
   let scopes = $state<Scope[]>([]), error = $state(''), busy = $state(false);
   let offset = $state(0), total = $state(0), limit = $state(0), refresh = $state(0);
   let marking = $state(false), markError = $state(''), markNotice = $state('');
@@ -65,8 +72,9 @@
           .filter(domain => client.settings[domain])
           .map(async (domain): Promise<Scope> => {
             const key = `${client.id}:${client.revision}:${domain}`;
-            const scope = { domain, key, name: client.name, media: domain === 'tv' ? 'TV' : 'Movies' };
-            const response = await getQueueSnapshot({ provider_id: client.id, media_type: domain }, positions.get(key));
+            const scope = { domain, key, name: client.name, media: domain === 'tv' ? 'TV' : 'Movies',
+              target: { provider_id: client.id, media_type: domain }, provider_revision: client.revision };
+            const response = await getQueueSnapshot(scope.target, positions.get(key));
             if (!response.ok) return response.code === 'queue_snapshot_unavailable' ? scope : { ...scope, error: response.error };
             const snapshot = response.data;
             if (snapshot.provider_revision !== client.revision || snapshot.target.provider_id !== client.id || snapshot.target.media_type !== domain)
@@ -105,27 +113,34 @@
     {#if busy}<p role="status">Reading client downloads…</p>
     {:else}<p>No enabled download clients. <a href={hashFor('providers')}>Configure a client</a></p>{/if}
   {:else}
+    <p>Reload reads saved results. Refresh checks the client and can start enabled imports.
+      Actions depend on client support and transfer state. Removal requires a completed import or a confirmed failure.</p>
     {#if !visible.length}<p role="status">No matching clients on this page.</p>{/if}
     {#each visible as scope (scope.key)}
       {@const snapshot = scope.snapshot}
       {@const label = `${scope.name} · ${scope.media}`}
+      <header class="scope">
+        <h3>{label}{#if snapshot}<small>Observed {new Date(snapshot.observed_at * 1000).toLocaleString()}</small>{/if}</h3>
+        <button type="button" disabled={disabled || busy || marking} aria-label={`Refresh ${scope.media} downloads for ${scope.name}`}
+          onclick={() => onrefresh(scope)}>Refresh {scope.media} downloads</button>
+      </header>
       {#if scope.error}<p role="alert">{label} unavailable: {scope.error}</p>
       {:else if !snapshot}<p>{label}: no successful observation yet.</p>
       {:else}
-        <h3>{label} <small>Observed {new Date(snapshot.observed_at * 1000).toLocaleString()}</small></h3>
         {@const matches = snapshot.items.filter(item => !term || [scope.name,item.download.name,item.download.status,item.download.category].some(value => value?.toLocaleLowerCase().includes(term)))}
         {#if matches.length}
           <table aria-label={label}>
-            <thead><tr><th>Download</th><th>Client status</th><th>Library</th></tr></thead>
-            <tbody>{#each matches as item}
+            <thead><tr><th>Download</th><th>Client status</th><th>Library</th><th>Client actions</th></tr></thead>
+            <tbody>{#each matches as item (item.download.hash)}
               <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
                   <a href={receiptHash(item.receipt_id)}>{item.association.media_type} {item.association.id} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.can_mark_failed}
-                    <button type="button" disabled={busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
+                    <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
                   {/if}
                 {:else}Unassociated{/if}</td>
+                <td>{@render clientControls(snapshot, item, scope.name, busy || marking)}</td>
               </tr>
             {/each}</tbody>
           </table>
@@ -152,9 +167,17 @@
 <style>
   section{background:white;border:1px solid #cbd5de;padding:clamp(.8rem,2vw,1.25rem);margin:1rem 0;overflow-wrap:anywhere}
   header,footer,div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem}footer,div{margin-top:1rem}
-  h2{margin:0}h3{margin:1.25rem 0 .35rem;font-size:1rem}small{display:block;color:#485f72;font-weight:400}
+  h2{margin:0}.scope{margin:1.25rem 0 .35rem}h3{margin:0;font-size:1rem}small{display:block;color:#485f72;font-weight:400}
   label{min-width:0;max-width:100%}input,select{min-width:0;width:100%}
-  table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:42%}
+  table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:30%}th:last-child{width:32%}
   a{color:#194a8e;text-underline-offset:.15em}[role=alert]{color:#86232e}
-  @media(max-width:560px){table{font-size:.9rem}th:first-child{width:36%}th,td{padding:.55rem .2rem}}
+  @media(max-width:740px){
+    table{font-size:.9rem}
+    tr{display:grid;grid-template-columns:36% 32% 32%}
+    th:first-child,th:last-child{width:auto}
+    th,td{padding:.55rem .2rem}
+    tbody th,td:not(:last-child){border:0}
+    td:last-child{grid-column:1/-1;padding-top:0}
+    thead th:last-child{position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0}
+  }
 </style>

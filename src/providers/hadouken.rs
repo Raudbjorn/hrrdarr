@@ -235,9 +235,6 @@ impl Wire for HadoukenWire<'_, '_> {
     async fn ensure_label(&mut self, _label: &str) -> Result<()> {
         Ok(())
     }
-    async fn adopt(&mut self, _hash: &str, _label: &str, _first: bool) -> Result<()> {
-        Err(QbitError::ScopeConflict)
-    }
     async fn add(&mut self, r: &AddRequest<'_>) -> Result<AddReply> {
         let (kind, data) = match r.source {
             AddSource::Magnet(uri) => ("url", uri.clone()),

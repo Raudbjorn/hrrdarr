@@ -493,6 +493,107 @@ async fn provider_config_http_secrets_scopes_revisions_and_reopen() -> Result<()
 }
 
 #[tokio::test]
+async fn protocol_options_reopen_scoped_and_reject_colliding_or_foreign_settings()
+-> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let path = scratch.0.join("db");
+    let key = Arc::new(providers::CredentialKey::from_hex(&"12".repeat(32)).unwrap());
+    let (address, server) = serve(
+        Arc::new(Database::open_local(&path).await?),
+        Some(key.clone()),
+    )
+    .await;
+    let mut expected = Vec::new();
+    for (kind, tv, movies) in [
+        (
+            "deluge",
+            json!({"category":"shows","imported_category":"shows_done","directory":"/queue/tv","completed_directory":"/done/tv","seed_ratio_percent":125}),
+            json!({"category":"films"}),
+        ),
+        (
+            "rtorrent",
+            json!({"category":"shows","imported_category":"shows_done","directory":"/media/tv"}),
+            json!({"category":"films"}),
+        ),
+        (
+            "utorrent",
+            json!({"category":"shows","utorrent_initial_state":"paused","add_paused":true}),
+            json!({"category":"films","utorrent_initial_state":"forced","imported_category":"films_done","completed_directory":"/done/movies"}),
+        ),
+        (
+            "flood",
+            json!({"category":"tv","imported_category":"done"}),
+            json!({"category":"movies","add_paused":true}),
+        ),
+        (
+            "transmission",
+            json!({"placement":{"strategy":"category","category":"shows"},"imported_category":"finished"}),
+            json!({"placement":{"strategy":"category","category":"films"}}),
+        ),
+        (
+            "qbittorrent",
+            json!({"category":"tv","recent_priority":1,"older_priority":0,"add_tags":true,"use_inactive_seeding_time":true,"imported_category":null}),
+            json!({"category":"movies","recent_priority":0,"older_priority":0,"imported_category":"done"}),
+        ),
+        (
+            "sabnzbd",
+            json!({"category":"shows","upload_nzb":true}),
+            json!({"category":"films"}),
+        ),
+        (
+            "nzbget",
+            json!({"category":"shows"}),
+            json!({"category":"films","upload_nzb":true}),
+        ),
+    ] {
+        let mut input = json!({"name":kind,"priority":2,"enabled":false,"settings":{"implementation":kind,"endpoint":format!("http://{address}/private"),"tv":tv,"movies":movies}});
+        if kind == "sabnzbd" {
+            input["credentials"] = json!({"kind":"username_password","username":"fixture","password":"SAB_PRIVATE_VALUE"});
+        }
+        let (status, body) =
+            request(address, "POST", "/api/v1/providers", &input.to_string()).await;
+        assert_eq!(status, 201, "{kind} {body}");
+        assert!(!body.to_string().contains("SAB_PRIVATE_VALUE"));
+        for media in ["tv", "movies"] {
+            for (name, value) in input["settings"][media].as_object().unwrap() {
+                assert_eq!(
+                    &body["settings"][media][name], value,
+                    "{kind} {media} {name}"
+                );
+            }
+        }
+        let detail = format!("/api/v1/providers/{}", body["id"].as_str().unwrap());
+        input["revision"] = json!(1);
+        // An edit that aliases the other domain or invents unsupported options must be atomic.
+        let invalid = match kind {
+            "deluge" => json!({"directory":"/done/tv/children"}),
+            "rtorrent" => json!({"directory":"/safe,d.stop="}),
+            "utorrent" => json!({"imported_category":".."}),
+            "flood" => json!({"imported_category":"tv"}),
+            "transmission" => json!({"imported_category":"FINISHED"}),
+            "qbittorrent" => json!({"use_inactive_seeding_time":true}),
+            _ => json!({"category":"SHOWS"}),
+        };
+        input["settings"]["movies"]
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        let (status, error) = request(address, "PUT", &detail, &input.to_string()).await;
+        assert_eq!(status, 400, "{kind} {error}");
+        expected.push((detail, body));
+    }
+    server.abort();
+    let _ = server.await;
+    let (address, server) = serve(Arc::new(Database::open_local(&path).await?), Some(key)).await;
+    for (detail, want) in expected {
+        let (status, stored) = request(address, "GET", &detail, "").await;
+        assert_eq!(status, 200);
+        assert_eq!(stored, want);
+    }
+    server.abort();
+    Ok(())
+}
+#[tokio::test]
 async fn download_client_tags_are_scoped_retained_and_revision_guarded() {
     let scratch = Sandbox::new();
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());

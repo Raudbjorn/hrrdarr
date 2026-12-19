@@ -1,5 +1,5 @@
 // HTTP + worker end-to-end flow through an owned Newznab + SABnzbd mock on 127.0.0.1:0:
-// release → grab → addurl → queue/history refresh → completed handoff → import, for one TV
+// release → grab → submit → queue/history refresh → completed handoff → import, for one TV
 // episode and one movie that share native ID 1. No live services or real media are used.
 use axum::{
     extract::{OriginalUri, State},
@@ -20,6 +20,10 @@ use std::{
 
 const KEY: &str = "fedcba9876543210fedcba9876543210";
 const FILE_BYTES: usize = 1_048_576;
+const SAB_USER: &str = "PRIVATE_SAB_USER";
+const SAB_PASSWORD: &str = "PRIVATE_SAB_PASSWORD";
+
+include!("usenet_controls.rs");
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -41,6 +45,7 @@ struct Remote {
     queue: Mutex<Vec<Value>>,
     history: Mutex<Vec<Value>>,
     adds: Mutex<Vec<HashMap<String, String>>>,
+    removals: Mutex<Vec<String>>,
     lose_add_response: AtomicBool,
     pending_visibility: AtomicBool,
     next_id: AtomicU32,
@@ -76,7 +81,10 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
     if mode == "version" {
         return axum::Json(json!({"version":"4.5.1"})).into_response();
     }
-    if q.get("apikey").map(String::as_str) != Some(KEY) {
+    if q.get("apikey").map(String::as_str) != Some(KEY)
+        && !(q.get("ma_username").is_some_and(|v| v == SAB_USER)
+            && q.get("ma_password").is_some_and(|v| v == SAB_PASSWORD))
+    {
         return "error: API Key Incorrect\n".into_response();
     }
     match mode {
@@ -99,12 +107,23 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
             let slots: Vec<_> = s.queue.lock().unwrap().iter().filter(|v| matches(v, q, "cat", "filename")).cloned().collect();
             axum::Json(json!({"queue":{"status":"Downloading","paused":false,"noofslots":slots.len(),"slots":slots}})).into_response()
         }
+        "history" if q.get("name").is_some_and(|v| v == "delete") => {
+            assert_eq!(q["del_files"], "0");
+            assert_eq!(q["archive"], "1");
+            s.removals.lock().unwrap().push(q["value"].clone());
+            s.history.lock().unwrap().retain(|slot| slot["nzo_id"] != q["value"]);
+            axum::Json(json!({"status":true})).into_response()
+        }
         "history" => {
             let slots: Vec<_> = s.history.lock().unwrap().iter().filter(|v| matches(v, q, "category", "name")).cloned().collect();
             axum::Json(json!({"history":{"noofslots":slots.len(),"slots":slots}})).into_response()
         }
-        "addurl" => {
-            assert!(q["name"].contains("PRIVATE_RSS_LOCATOR"), "the release locator is passed through");
+        "addurl" | "addfile" => {
+            if mode == "addurl" {
+                assert!(q["name"].contains("PRIVATE_RSS_LOCATOR"), "the release locator is passed through");
+            } else {
+                assert!(!q.contains_key("name") && !q.values().any(|v| v.contains("PRIVATE_RSS_LOCATOR")));
+            }
             let category = q["cat"].clone();
             let name = q["nzbname"].clone();
             let (stem, _) = name.rsplit_once(".hrrdarr-").expect("job name carries the marker");
@@ -153,6 +172,17 @@ async fn remote(
         path if path.starts_with("/webapi/")=>dsm_request(&s,path,&body),
         "/sabnzbd/api" => {
             assert_eq!(q.get("output").map(String::as_str), Some("json"));
+            assert!(!q.contains_key("ma_username") && !q.contains_key("ma_password"));
+            let mut q = q;
+            if q["mode"] == "addfile" {
+                let raw = std::str::from_utf8(&body).unwrap();
+                assert!(raw.contains("name=\"name\"; filename=\""));
+                assert!(raw.contains("application/x-nzb"));
+                assert!(raw.contains("<segment bytes='1' number='1'>sample@invalid</segment>"));
+                assert!(!raw.contains("PRIVATE_RSS_LOCATOR"));
+            } else if !body.is_empty() {
+                q.extend(url::form_urlencoded::parse(&body).into_owned());
+            }
             sabnzbd(&s, &q)
         }
         // Newznab endpoints are addressed at their configured base (here the origin root).
@@ -205,7 +235,7 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
         .unwrap();
     let status = response.status().as_u16();
     let text = response.text().await.unwrap();
-    for private in ["PRIVATE_RSS_GUID", "PRIVATE_RSS_LOCATOR", KEY] {
+    for private in ["PRIVATE_RSS_GUID", "PRIVATE_RSS_LOCATOR", KEY, SAB_USER, SAB_PASSWORD] {
         assert!(
             !text.contains(private),
             "{private} cannot enter API responses: {method} {path}: {text}"
@@ -412,6 +442,9 @@ async fn count(db: &Database, sql: &str) -> i64 {
 
 async fn usenet_flow(client: UsenetFixture) {
     let mut app = usenet_app("flow", client).await;
+    if client == UsenetFixture::Sab {
+        enable_upload(&mut app).await;
+    }
     let base = &app.base.clone();
     // The SABnzbd connection test validates key, version and both domain categories.
     let (code, tested) = request(
@@ -490,6 +523,9 @@ async fn usenet_flow(client: UsenetFixture) {
 
     let adds = app.state.adds.lock().unwrap().clone();
     assert_eq!(adds.len(), 2);
+    if client == UsenetFixture::Sab {
+        assert!(adds.iter().all(|add| add["mode"] == "addfile"));
+    }
     if client != UsenetFixture::Dsm {
         let by_cat = |c: &str| adds.iter().find(|a| a["cat"] == c).unwrap().clone();
         // Both targets aired/released long ago, so each domain's older priority applies.
@@ -581,6 +617,10 @@ async fn usenet_flow(client: UsenetFixture) {
     );
     runtime.shutdown().await;
 
+    if client == UsenetFixture::Sab {
+        cleanup_after_import(&app).await;
+        return;
+    }
     // Restarting the worker observes again without resubmitting either job.
     let restarted =
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
@@ -601,6 +641,11 @@ async fn usenet_flow(client: UsenetFixture) {
 
 async fn lost_usenet_response(client: UsenetFixture) {
     let app = usenet_app("lost", client).await;
+    if client == UsenetFixture::Sab {
+        restart_before_reconciliation(&app).await;
+        assert!(app.state.adds.lock().unwrap().iter().all(|add| add["mode"] == "addurl"));
+        return;
+    }
     let base = &app.base;
     app.state.lose_add_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.sab, "tv")).await;

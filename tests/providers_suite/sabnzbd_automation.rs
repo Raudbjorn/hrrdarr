@@ -161,13 +161,30 @@ async fn provider_api_validates_and_tests_sabnzbd_configuration() {
     // Shared categories would let one domain import the other's downloads.
     let (code, v) = create(sab("tv", "TV"), Value::Null).await;
     assert_eq!(code, 400, "{v}");
-    // SABnzbd authenticates by API key only.
-    let (code, v) = create(
+    // Username/password is an alternative, not a second credential sent with the API key.
+    let (code, login) = create(
         sab("tv", "movies"),
-        json!({"kind":"username_password","username":"u","password":"p"}),
+        json!({"kind":"username_password","username":SAB_USER,"password":SAB_PASSWORD}),
     )
     .await;
-    assert_eq!(code, 400, "{v}");
+    assert_eq!(code, 201, "{login}");
+    assert_eq!(login["has_credentials"], true);
+    let path = format!("/api/v1/providers/{}", login["id"].as_str().unwrap());
+    let (code, updated) = request(
+        base,
+        "PUT",
+        &path,
+        json!({
+            "revision":login["revision"],"name":"renamed","enabled":true,
+            "priority":2,"settings":login["settings"]
+        }),
+    )
+    .await;
+    assert_eq!(code, 200, "{updated}");
+    assert_eq!(updated["has_credentials"], true);
+    let (code, v) = request(base, "POST", &format!("{path}/test"), Value::Null).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["result"]["domains"], json!(["tv", "movies"]));
     // Out-of-range priority strings are rejected by the closed enum.
     let (code, v) = create(json!({"implementation":"sabnzbd","endpoint":format!("{origin}/sabnzbd"),"tv":{"category":"tv","recent_priority":"urgent"},"movies":null}), Value::Null).await;
     assert_eq!(code, 400, "{v}");

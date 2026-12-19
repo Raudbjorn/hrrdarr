@@ -81,6 +81,10 @@ struct Mock {
     torrents: Vec<(String, Value)>,
     calls: Vec<(String, Value, bool)>,
     lose_add_response: bool,
+    lose_label_response: bool,
+    ignore_label: bool,
+    reassigned_during_declaration: Option<String>,
+    ignore_ratio: bool,
     race_add: bool,
     metainfo: Vec<(String, String)>,
     queue: Vec<String>,
@@ -197,6 +201,10 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
                 return err("Label already exists", 4);
             }
             m.labels.push(label);
+            if let Some(hash) = m.reassigned_during_declaration.take() {
+                let (_, t) = m.torrents.iter_mut().find(|(h, _)| *h == hash).unwrap();
+                t["label"] = json!("another-owner");
+            }
             ok(Value::Null)
         }
         "label.set_torrent" => {
@@ -205,10 +213,15 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
             if !m.labels.iter().any(|l| label == l.as_str()) {
                 return err("Unknown Label", 4);
             }
-            for (h, t) in m.torrents.iter_mut() {
-                if *h == hash {
-                    t["label"] = label.clone();
+            if !m.ignore_label {
+                for (h, t) in m.torrents.iter_mut() {
+                    if *h == hash {
+                        t["label"] = label.clone();
+                    }
                 }
+            }
+            if m.lose_label_response {
+                return StatusCode::BAD_GATEWAY.into_response();
             }
             ok(Value::Null)
         }
@@ -271,15 +284,21 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
                 return err("Torrent already in session", 5);
             }
             let paused = options["add_paused"].as_bool().unwrap();
-            m.torrents.push((
-                hash.clone(),
-                record(
-                    "Added",
-                    "",
-                    if paused { "Paused" } else { "Downloading" },
-                    524288,
-                ),
-            ));
+            let mut added = record(
+                "Added",
+                "",
+                if paused { "Paused" } else { "Downloading" },
+                524288,
+            );
+            if let Some(dir) = options.get("download_location") {
+                added["save_path"] = dir.clone();
+            }
+            if !m.ignore_ratio {
+                for key in ["stop_at_ratio", "stop_ratio", "remove_at_ratio"] {
+                    added[key] = options[key].clone();
+                }
+            }
+            m.torrents.push((hash.clone(), added));
             m.queue.push(hash.clone());
             if m.lose_add_response {
                 return StatusCode::BAD_GATEWAY.into_response();
@@ -325,6 +344,10 @@ async fn fixture(base: &str) -> (Fixture, String, tokio::task::JoinHandle<()>) {
         torrents: vec![],
         calls: vec![],
         lose_add_response: false,
+        lose_label_response: false,
+        ignore_label: false,
+        reassigned_during_declaration: None,
+        ignore_ratio: false,
         race_add: false,
         metainfo: vec![],
         queue: vec![],
@@ -339,6 +362,11 @@ async fn fixture(base: &str) -> (Fixture, String, tokio::task::JoinHandle<()>) {
 fn scope(label: &str, recent: TorrentQueuePriority, paused: bool) -> TorrentLabelScope {
     TorrentLabelScope {
         category: label.into(),
+        imported_category: None,
+        directory: None,
+        completed_directory: None,
+        seed_ratio_percent: None,
+        utorrent_initial_state: None,
         recent_priority: recent,
         older_priority: TorrentQueuePriority::Last,
         add_paused: paused,
@@ -488,7 +516,20 @@ async fn login_daemon_attach_version_gate_and_label_plugin() {
 #[tokio::test]
 async fn adds_magnet_and_torrent_per_domain_with_labels_and_queue_placement() {
     let (f, endpoint, task) = fixture("/deluge").await;
-    let settings = settings(&endpoint);
+    let mut settings = settings(&endpoint);
+    if let ProviderSettings::Deluge {
+        tv: Some(tv),
+        movies: Some(movies),
+        ..
+    } = &mut settings
+    {
+        tv.directory = Some("/incoming/tv".into());
+        tv.completed_directory = Some("/ready/tv".into());
+        tv.seed_ratio_percent = Some(125);
+        movies.directory = Some("/incoming/movies".into());
+        movies.completed_directory = Some("/ready/movies".into());
+        movies.seed_ratio_percent = Some(210);
+    }
     let client = HttpClient::new().unwrap();
     let operation = client.operation(Uuid::new_v4()).unwrap();
     let tv_hash = "0123456789abcdef0123456789abcdef01234567";
@@ -566,12 +607,20 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_and_queue_placement() {
     let magnets = f.calls("core.add_torrent_magnet");
     assert_eq!(
         magnets,
-        vec![json!([magnet(tv_hash), {"add_paused":false}])]
+        vec![json!([magnet(tv_hash), {
+            "add_paused":false, "download_location":"/incoming/tv",
+            "move_completed":true, "move_completed_path":"/ready/tv",
+            "stop_at_ratio":true, "stop_ratio":1.25, "remove_at_ratio":false
+        }])]
     );
     let files = f.calls("core.add_torrent_file");
     assert_eq!(
         files,
-        vec![json!(["film.torrent", b64(&bytes), {"add_paused":true}])]
+        vec![json!(["film.torrent", b64(&bytes), {
+            "add_paused":true, "download_location":"/incoming/movies",
+            "move_completed":true, "move_completed_path":"/ready/movies",
+            "stop_at_ratio":true, "stop_ratio":2.1, "remove_at_ratio":false
+        }])]
     );
     assert_eq!(
         f.calls("label.set_torrent"),
@@ -662,6 +711,7 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_and_queue_placement() {
         "Downloading",
         1,
     );
+    f.0.lock().unwrap().torrents.last_mut().unwrap().1["save_path"] = json!("/incoming/tv");
     let page = label_client::query(
         &operation,
         &settings,
@@ -670,7 +720,26 @@ async fn adds_magnet_and_torrent_per_domain_with_labels_and_queue_placement() {
     )
     .await
     .unwrap();
+    assert_eq!(page.items.len(), 2);
     assert!(!serde_json::to_string(&page).unwrap().contains(PASSWORD));
+
+    // A daemon or Label rule that ignored the ratio must not produce a confirmed add.
+    f.0.lock().unwrap().ignore_ratio = true;
+    let ignored = label_client::prepare(
+        &operation,
+        &settings,
+        MediaTarget::Episode(9),
+        AddSource::Magnet(magnet(&"a".repeat(40))),
+        true,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        label_client::submit(&operation, &settings, Some(&login()), ignored).await,
+        Err(QbitError::MutationUnknown)
+    );
+    assert_eq!(f.calls("core.add_torrent_magnet").len(), 2);
     task.abort();
 }
 
@@ -732,9 +801,9 @@ async fn duplicates_and_lost_responses_reconcile_by_hash_without_a_second_add() 
     );
     assert_eq!(f.calls("core.add_torrent_magnet").len(), 1);
 
-    // Lost response: the client accepted the torrent but the reply never arrived.
+    // The add was acknowledged, then the label landed but its acknowledgement was lost.
     let lost_hash = "2222222222222222222222222222222222222222";
-    f.0.lock().unwrap().lose_add_response = true;
+    f.0.lock().unwrap().lose_label_response = true;
     let lost = prepare(MediaTarget::Episode(2), lost_hash).await;
     let lost_identity = reparse(lost.identity());
     assert_eq!(
@@ -750,9 +819,7 @@ async fn duplicates_and_lost_responses_reconcile_by_hash_without_a_second_add() 
         QbitError::MutationUnknown
     );
     assert_eq!(f.calls("core.add_torrent_magnet").len(), 2);
-    f.0.lock().unwrap().lose_add_response = false;
-    // The add landed but its reply was lost: the engine labelled the stranded torrent, so a later
-    // reconcile observes it in this domain instead of reporting absence.
+    f.0.lock().unwrap().lose_label_response = false;
     assert_eq!(
         f.calls("label.set_torrent").last(),
         Some(&json!([lost_hash, "tv-hrr"]))
@@ -779,6 +846,32 @@ async fn duplicates_and_lost_responses_reconcile_by_hash_without_a_second_add() 
         2,
         "never a second add"
     );
+
+    // A lost add acknowledgement before labelling is indistinguishable from a racing
+    // unlabelled download. Neither submission nor reconciliation may take it over.
+    f.clear();
+    f.0.lock().unwrap().lose_add_response = true;
+    let stranded_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let stranded = prepare(MediaTarget::Movie(1), stranded_hash).await;
+    let identity_without_label = reparse(stranded.identity());
+    assert_eq!(
+        label_client::submit(&operation, &settings, Some(&login()), stranded).await,
+        Err(QbitError::MutationUnknown)
+    );
+    assert_eq!(
+        label_client::reconcile(
+            &operation,
+            &settings,
+            Some(&login()),
+            &identity_without_label
+        )
+        .await,
+        Err(QbitError::ScopeConflict)
+    );
+    assert_eq!(f.torrent(stranded_hash)["label"], "");
+    assert!(f.calls("label.set_torrent").is_empty());
+    assert_eq!(f.calls("core.add_torrent_magnet").len(), 1);
+    f.0.lock().unwrap().lose_add_response = false;
 
     // A concurrent add of the same hash elsewhere is not ours: a conflict, nothing mutated.
     f.0.lock().unwrap().race_add = true;
@@ -842,6 +935,145 @@ async fn duplicates_and_lost_responses_reconcile_by_hash_without_a_second_add() 
             .await
             .is_ok()
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn imported_labels_seed_facts_and_removal_are_owned_per_domain() {
+    let (f, endpoint, task) = fixture("/deluge").await;
+    let mut settings = settings(&endpoint);
+    if let ProviderSettings::Deluge { tv, movies, .. } = &mut settings {
+        for scope in [tv, movies].into_iter().flatten() {
+            scope.imported_category = Some(format!("{}-done", scope.category));
+            scope.directory = Some(format!("/partial/{}", scope.category));
+            scope.completed_directory = Some(format!("/ready/{}", scope.category));
+        }
+    }
+    let client = HttpClient::new().unwrap();
+    let operation = client.operation(Uuid::new_v4()).unwrap();
+    for (domain, target, label, digit) in [
+        (MediaDomain::Tv, MediaTarget::Episode(7), "tv-hrr", "a"),
+        (
+            MediaDomain::Movies,
+            MediaTarget::Movie(7),
+            "movies-hrr",
+            "b",
+        ),
+    ] {
+        let hash = digit.repeat(40);
+        let dir = format!("/ready/{label}");
+        let mut completed = record("Owned", label, "Seeding", 1048576);
+        completed["save_path"] = json!(dir);
+        completed["ratio"] = json!(1.75);
+        completed["seeding_time"] = json!(700);
+        let mut foreign = completed.clone();
+        foreign["save_path"] = json!(format!("{dir}-other"));
+        let mut unfinished = completed.clone();
+        unfinished["is_finished"] = json!(false);
+        let other = format!("0{}", &hash[1..]);
+        let partial = format!("1{}", &hash[1..]);
+        let keep = format!("2{}", &hash[1..]);
+        let failed = format!("3{}", &hash[1..]);
+        let mut errored = completed.clone();
+        errored["state"] = json!("Error");
+        let mut downloading = record("Active", label, "Downloading", 524288);
+        downloading["save_path"] = json!(format!("/partial/{label}"));
+        f.0.lock().unwrap().torrents.extend([
+            (hash.clone(), completed),
+            (other.clone(), foreign),
+            (partial.clone(), unfinished),
+            (keep.clone(), downloading),
+            (failed.clone(), errored),
+        ]);
+        f.clear();
+        let control = |hash: String, action: Control| {
+            let (op, settings, target) = (&operation, &settings, &target);
+            async move {
+                label_client::control(op, settings, Some(&login()), target, &hash, action).await
+            }
+        };
+        assert_eq!(
+            control(other.clone(), Control::MarkImported).await,
+            Err(QbitError::ScopeConflict)
+        );
+        for not_ready in [partial, failed.clone()] {
+            assert_eq!(
+                control(not_ready, Control::MarkImported).await,
+                Err(QbitError::ScopeConflict)
+            );
+        }
+        assert!(f.calls("label.set_torrent").is_empty());
+        let page = label_client::query(&operation, &settings, Some(&login()), &query(domain))
+            .await
+            .unwrap();
+        assert!(page.items.iter().all(|item| item.hash != other));
+        let error = page.items.iter().find(|item| item.hash == failed).unwrap();
+        assert_eq!(error.diagnostic, Some(DownloadDiagnostic::Error));
+        assert!(!error.completed);
+        let seeded = page.items.iter().find(|item| item.hash == hash).unwrap();
+        assert!(seeded.completed);
+        assert_eq!((seeded.ratio, seeded.seeding_seconds), (1.75, Some(700)));
+
+        // A plugin changed ownership between the initial read and declaring the new label.
+        let imported = format!("{label}-done");
+        f.0.lock().unwrap().reassigned_during_declaration = Some(hash.clone());
+        assert_eq!(
+            control(hash.clone(), Control::MarkImported).await,
+            Err(QbitError::ScopeConflict)
+        );
+        assert!(f.calls("label.set_torrent").is_empty());
+        assert_eq!(f.torrent(&hash)["label"], "another-owner");
+        {
+            let mut m = f.0.lock().unwrap();
+            let (_, t) = m.torrents.iter_mut().find(|(h, _)| *h == hash).unwrap();
+            t["label"] = json!(label);
+            m.ignore_label = true;
+        }
+        assert_eq!(
+            control(hash.clone(), Control::MarkImported).await,
+            Err(QbitError::MutationUnknown)
+        );
+        f.0.lock().unwrap().ignore_label = false;
+        control(hash.clone(), Control::MarkImported).await.unwrap();
+        control(hash.clone(), Control::MarkImported).await.unwrap();
+        assert_eq!(f.calls("label.add"), [json!([imported])]);
+        assert_eq!(
+            f.calls("label.set_torrent"),
+            [json!([hash, imported]), json!([hash, imported])]
+        );
+        assert_eq!(f.torrent(&hash)["label"], imported);
+        assert_eq!(f.torrent(&other)["label"], label);
+
+        let mut query = query(domain);
+        query.imported = true;
+        let imported_page = label_client::query(&operation, &settings, Some(&login()), &query)
+            .await
+            .unwrap();
+        assert_eq!(imported_page.items.len(), 1);
+        assert_eq!(imported_page.items[0].hash, hash);
+        assert_eq!(imported_page.items[0].category, imported);
+
+        control(keep.clone(), Control::Pause).await.unwrap();
+        control(keep.clone(), Control::Resume).await.unwrap();
+        control(
+            keep.clone(),
+            Control::Remove {
+                delete_files: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.calls("core.pause_torrent"), [json!([[keep]])]);
+        assert_eq!(f.calls("core.resume_torrent"), [json!([[keep]])]);
+        control(hash.clone(), Control::Remove { delete_files: true })
+            .await
+            .unwrap();
+        assert_eq!(
+            f.calls("core.remove_torrent"),
+            [json!([keep, false]), json!([hash, true])]
+        );
+        assert_eq!(f.torrent(&other)["label"], label);
+    }
     task.abort();
 }
 

@@ -372,9 +372,6 @@ impl Wire for FreeboxWire<'_, '_> {
     async fn ensure_label(&mut self, label: &str) -> Result<()> {
         self.destination(label).map(|_| ())
     }
-    async fn adopt(&mut self, _: &str, _: &str, _: bool) -> Result<()> {
-        Err(QbitError::ScopeConflict)
-    }
     async fn add(&mut self, r: &AddRequest<'_>) -> Result<AddReply> {
         let directory = self.destination(r.label)?;
         let mut fields = vec![("download_dir".into(), STANDARD.encode(&directory))];

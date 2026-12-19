@@ -177,16 +177,24 @@ async fn upgrade77_preserves_test_evidence_domains_and_reopens() -> Result<(), E
     c.execute("PRAGMA foreign_keys=ON", ()).await?;
     seed(&c).await?;
     let mut before = witness(&c).await;
-    // 0079 appends a NULL movie last-search timestamp without changing predecessor fields.
-    const MOVIE_ROWS: usize = 5;
-    for row in &mut before[MOVIE_ROWS] {
-        row.push_str("|Null");
+    // 0079 adds a movie search timestamp and 0144 a series IMDb ID. Neither
+    // may infer a value for predecessor rows when upgrading client authority.
+    for table in [3, 5] {
+        for row in &mut before[table] {
+            row.push_str("|Null");
+        }
     }
     drop(c);
     drop(raw);
     let db = Database::open_local(s.database()).await?;
     assert!(db.migration_backup().is_some());
     let c = db.connect().await?;
+    // Upgrading to 0147 must not opt existing clients into uploads or remote actions.
+    assert_eq!(
+        number(&c, "SELECT count(*) FROM download_scope_options").await,
+        0
+    );
+    assert_eq!(number(&c, "SELECT count(*) FROM client_controls").await, 0);
     assert_eq!(witness(&c).await, before);
     // 0113 must not invent certification for existing catalog entries.
     assert_eq!(

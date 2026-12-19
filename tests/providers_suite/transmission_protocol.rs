@@ -85,6 +85,8 @@ struct Mock {
     calls: Vec<(String, Value, bool)>,
     paths: Vec<String>,
     lose_add_response: bool,
+    lose_label_response: bool,
+    ignore_labels: bool,
     race_add: bool,
     metainfo: Vec<(String, String)>,
     next_id: u64,
@@ -239,6 +241,9 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
             ok(json!({"torrent-added":{"id":m.next_id,"name":"Added","hashString":hash}}))
         }
         "torrent-set" => {
+            if m.ignore_labels && arguments.get("labels").is_some() {
+                return ok(json!({}));
+            }
             for t in m.torrents.iter_mut().filter(|t| selected(t)) {
                 for key in [
                     "seedRatioLimit",
@@ -251,6 +256,9 @@ async fn handler(State(f): State<Fixture>, uri: Uri, headers: HeaderMap, body: B
                         t[key] = v.clone();
                     }
                 }
+            }
+            if m.lose_label_response && arguments.get("labels").is_some() {
+                return StatusCode::BAD_GATEWAY.into_response();
             }
             ok(json!({}))
         }
@@ -290,6 +298,8 @@ async fn fixture(base: &str) -> (Fixture, String, tokio::task::JoinHandle<()>) {
         calls: vec![],
         paths: vec![],
         lose_add_response: false,
+        lose_label_response: false,
+        ignore_labels: false,
         race_add: false,
         metainfo: vec![],
         next_id: 0,
@@ -306,6 +316,7 @@ fn category(name: &str) -> TransmissionScope {
         placement: TorrentPlacement::Category {
             category: name.into(),
         },
+        imported_category: None,
         recent_priority: TorrentQueuePriority::First,
         older_priority: TorrentQueuePriority::Last,
         add_paused: false,
@@ -317,6 +328,7 @@ fn directory(path: &str) -> TransmissionScope {
         placement: TorrentPlacement::Directory {
             directory: path.into(),
         },
+        imported_category: None,
         recent_priority: TorrentQueuePriority::Last,
         older_priority: TorrentQueuePriority::Last,
         add_paused: true,
@@ -328,6 +340,17 @@ fn settings(endpoint: &str) -> ProviderSettings {
         endpoint: endpoint.into(),
         tv: Some(category("tv-sonarr")),
         movies: Some(directory("/srv/movies")),
+    }
+}
+fn with_imports(endpoint: &str) -> ProviderSettings {
+    let scope = |name: &str| TransmissionScope {
+        imported_category: Some(format!("{name}-done")),
+        ..category(name)
+    };
+    ProviderSettings::Transmission {
+        endpoint: endpoint.into(),
+        tv: Some(scope("tv")),
+        movies: Some(scope("films")),
     }
 }
 fn login() -> Credentials {
@@ -529,6 +552,105 @@ async fn handshake_authentication_url_base_and_version_gate() {
 }
 fn settings_at(endpoint: &str) -> ProviderSettings {
     settings(endpoint)
+}
+
+#[tokio::test]
+async fn application_version_and_rpc_level_both_gate_labels_before_any_effect() {
+    let (f, endpoint, task) = fixture("/transmission").await;
+    let client = HttpClient::new().unwrap();
+    let auth = login();
+    let ordinary = settings(&endpoint);
+    let imported = with_imports(&endpoint);
+    let hash = "a".repeat(40);
+    for (version, rpc, error) in [
+        ("2.39 (12400)", 17, QbitError::UnsupportedVersion),
+        ("unavailable (4.0.6)", 17, QbitError::InvalidResponse),
+        ("4.0.0", 13, QbitError::UnsupportedVersion),
+    ] {
+        {
+            let mut m = f.0.lock().unwrap();
+            m.version = version.into();
+            m.rpc_version = rpc;
+        }
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        let failure = transmission::test_connection(&op, &ordinary, Some(&auth))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error, error, "{version} / {rpc}");
+    }
+    assert!(f.calls("torrent-get").is_empty());
+    for (version, rpc) in [
+        ("2.40 (12435)", 14),
+        ("3.00 (owned)", 16),
+        ("3.00", 17),
+        ("4.0.6", 16),
+    ] {
+        f.clear();
+        {
+            let mut m = f.0.lock().unwrap();
+            m.version = version.into();
+            m.rpc_version = rpc;
+            m.torrents.clear();
+        }
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        let test = transmission::test_connection(&op, &ordinary, Some(&auth))
+            .await
+            .unwrap();
+        assert!(!test.labels_supported);
+        assert_eq!(test.warnings, [TransmissionTestWarning::LabelsUnsupported]);
+        let target = MediaTarget::Episode(1);
+        let prepare = |config| {
+            transmission::prepare(
+                &op,
+                config,
+                MediaTarget::Episode(1),
+                AddSource::Magnet(magnet(&hash)),
+                false,
+                QbitOptions::default(),
+            )
+        };
+        assert_eq!(
+            transmission::test_connection(&op, &imported, Some(&auth))
+                .await
+                .unwrap_err()
+                .error,
+            QbitError::UnsupportedFeature
+        );
+        let prepared = prepare(&imported).await.unwrap();
+        assert_eq!(
+            transmission::submit(&op, &imported, Some(&auth), prepared).await,
+            Err(QbitError::UnsupportedFeature)
+        );
+        assert!(f.calls("torrent-add").is_empty());
+        let prepared = prepare(&ordinary).await.unwrap();
+        transmission::submit(&op, &ordinary, Some(&auth), prepared)
+            .await
+            .unwrap();
+        assert_eq!(
+            transmission::control(
+                &op,
+                &imported,
+                Some(&auth),
+                &target,
+                &hash,
+                Control::MarkImported
+            )
+            .await,
+            Err(QbitError::UnsupportedFeature)
+        );
+        assert!(f.calls("torrent-set").is_empty());
+        assert_eq!(
+            f.calls("torrent-add")[0]["download-dir"],
+            "/downloads/tv-sonarr"
+        );
+        assert!(f.calls("torrent-add")[0].get("labels").is_none());
+        assert!(
+            f.calls("torrent-get")
+                .iter()
+                .all(|a| { !a["fields"].as_array().unwrap().contains(&json!("labels")) })
+        );
+    }
+    task.abort();
 }
 
 #[tokio::test]
@@ -1042,16 +1164,18 @@ async fn status_mapping_isolation_details_and_controls() {
         ),
         "tracker error while incomplete"
     );
-    assert_eq!(
-        state('3'),
-        (&DownloadStatus::Completed, None, true),
-        "tracker error after the data completed"
-    );
-    assert_eq!(
-        state('4'),
-        (&DownloadStatus::Downloading, None, false),
-        "tracker warnings do not change state"
-    );
+    // Both clients treat the warning as unresolved even when all bytes are present.
+    // A tracker warning is neither proof of completion nor a permanent failure.
+    for key in ['3', '4'] {
+        assert_eq!(
+            state(key),
+            (
+                &DownloadStatus::Warning,
+                Some(DownloadDiagnostic::Error),
+                false
+            )
+        );
+    }
     assert_eq!(
         state('5'),
         (
@@ -1220,6 +1344,19 @@ async fn status_mapping_isolation_details_and_controls() {
     .await
     .unwrap();
     assert_eq!(f.torrent(&h('b'))["queuePosition"], 0);
+    // This fixture acknowledges but ignores queue-move-bottom.
+    assert_eq!(
+        transmission::control(
+            &operation,
+            &settings,
+            Some(&login()),
+            &target,
+            &h('b'),
+            Control::Priority { first: false }
+        )
+        .await,
+        Err(QbitError::MutationUnknown)
+    );
     assert_eq!(
         transmission::control(
             &operation,
@@ -1288,6 +1425,227 @@ async fn status_mapping_isolation_details_and_controls() {
     task.abort();
 }
 
+#[tokio::test]
+async fn relabel_once_per_owned_complete_hash_and_reconcile_a_lost_reply() {
+    let (f, endpoint, task) = fixture("/transmission").await;
+    let settings = with_imports(&endpoint);
+    let auth = login();
+    let client = HttpClient::new().unwrap();
+    let foreign = record(&"f".repeat(40), "other", "/elsewhere", &["other"], 4);
+    f.0.lock().unwrap().torrents.push(foreign.clone());
+    for (domain, target, sibling, name, hash, delete_files) in [
+        (
+            MediaDomain::Tv,
+            MediaTarget::Episode(7),
+            MediaTarget::Movie(7),
+            "tv",
+            "a".repeat(40),
+            false,
+        ),
+        (
+            MediaDomain::Movies,
+            MediaTarget::Movie(7),
+            MediaTarget::Episode(7),
+            "films",
+            "b".repeat(40),
+            true,
+        ),
+    ] {
+        f.clear();
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        let prepared = transmission::prepare(
+            &op,
+            &settings,
+            match domain {
+                MediaDomain::Tv => MediaTarget::Episode(7),
+                MediaDomain::Movies => MediaTarget::Movie(7),
+            },
+            AddSource::Magnet(magnet(&hash)),
+            false,
+            QbitOptions {
+                ratio_limit: Some(2.5),
+                seeding_minutes: Some(45),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let identity = reparse(prepared.identity());
+        transmission::submit(&op, &settings, Some(&auth), prepared)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.calls("torrent-set"),
+            [json!({"ids":[hash],"seedRatioMode":1,"seedRatioLimit":2.5,
+                "seedIdleMode":1,"seedIdleLimit":45})]
+        );
+        let control =
+            |action| transmission::control(&op, &settings, Some(&auth), &target, &hash, action);
+        control(Control::Pause).await.unwrap();
+        control(Control::Resume).await.unwrap();
+        assert_eq!(f.calls("torrent-stop"), [json!({"ids":[hash]})]);
+        assert_eq!(f.calls("torrent-start"), [json!({"ids":[hash]})]);
+        assert_eq!(
+            control(Control::MarkImported).await,
+            Err(QbitError::Rejected)
+        );
+        assert_eq!(f.calls("torrent-set").len(), 1);
+        let imported = format!("{name}-done");
+        {
+            let mut m = f.0.lock().unwrap();
+            let row = m.torrents.last_mut().unwrap();
+            row["labels"] = json!(["private", name.to_ascii_uppercase(), "keep"]);
+            row["status"] = json!(6);
+            row["leftUntilDone"] = json!(0);
+            row["percentDone"] = json!(1.0);
+            row["secondsSeeding"] = json!(120);
+            row["uploadRatio"] = json!(1.25);
+            row["errorString"] = json!(format!("tracker warning {TRACKER_SECRET}"));
+            m.lose_label_response = domain == MediaDomain::Tv;
+        }
+        let warning = transmission::refresh_pages(&op, &settings, Some(&auth), domain)
+            .await
+            .unwrap();
+        assert_eq!(warning[0].status, DownloadStatus::Warning);
+        assert!(
+            !serde_json::to_string(&warning)
+                .unwrap()
+                .contains(TRACKER_SECRET)
+        );
+        assert_eq!(
+            control(Control::MarkImported).await,
+            Err(QbitError::Rejected)
+        );
+        f.0.lock().unwrap().torrents.last_mut().unwrap()["errorString"] = json!("");
+        assert_eq!(
+            transmission::control(
+                &op,
+                &settings,
+                Some(&auth),
+                &sibling,
+                &hash,
+                Control::MarkImported
+            )
+            .await,
+            Err(QbitError::ScopeConflict)
+        );
+        let result = control(Control::MarkImported).await;
+        if domain == MediaDomain::Tv {
+            assert_eq!(result, Err(QbitError::MutationUnknown));
+        } else {
+            result.unwrap();
+        }
+        // A new transport has no in-memory session or previous operation state.
+        let restarted = HttpClient::new().unwrap();
+        let fresh = restarted.operation(Uuid::new_v4()).unwrap();
+        let config: ProviderSettings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        let run =
+            |action| transmission::control(&fresh, &config, Some(&auth), &target, &hash, action);
+        run(Control::MarkImported).await.unwrap();
+        assert_eq!(
+            f.calls("torrent-set").len(),
+            2,
+            "one seed policy, one label change"
+        );
+        let changed = &f.calls("torrent-set")[1];
+        assert_eq!(changed["ids"], json!([hash]));
+        let mut labels = changed["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect::<Vec<_>>();
+        labels.sort_unstable();
+        let mut expected = ["private", "keep", imported.as_str()];
+        expected.sort_unstable();
+        assert_eq!(labels, expected);
+        assert!(f.calls("torrent-set-location").is_empty());
+        let details = transmission::details(&fresh, &config, Some(&auth), &target, &hash)
+            .await
+            .unwrap();
+        assert_eq!(details.save_path, format!("/downloads/{name}"));
+        assert_eq!(details.item.category, imported);
+        assert_eq!(details.item.seeding_seconds, Some(120));
+        assert_eq!(details.item.ratio, 1.25);
+        let mut request = query(domain);
+        assert!(
+            transmission::query(&fresh, &config, Some(&auth), &request)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        request.imported = true;
+        let page = transmission::query(&fresh, &config, Some(&auth), &request)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].category, imported);
+        assert_eq!(page.items[0].hash, hash);
+        assert_eq!(
+            transmission::reconcile(&fresh, &config, Some(&auth), &identity).await,
+            Err(QbitError::ScopeConflict),
+            "an imported torrent is not a new grab"
+        );
+        run(Control::Remove { delete_files }).await.unwrap();
+        assert_eq!(
+            run(Control::Remove { delete_files }).await,
+            Err(QbitError::NotFound)
+        );
+        assert_eq!(f.calls("torrent-add").len(), 1);
+        assert_eq!(
+            f.calls("torrent-remove"),
+            [json!({"ids":[hash],"delete-local-data":delete_files})]
+        );
+        assert_eq!(f.0.lock().unwrap().torrents, [foreign.clone()]);
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn ambiguous_labels_wrong_paths_and_unconfirmed_changes_never_authorize_cleanup() {
+    let (f, endpoint, task) = fixture("/transmission").await;
+    let settings = with_imports(&endpoint);
+    let auth = login();
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let target = MediaTarget::Episode(1);
+    let hash = "a".repeat(40);
+    let control =
+        |action| transmission::control(&op, &settings, Some(&auth), &target, &hash, action);
+    for (directory, labels) in [
+        ("/downloads/tv", vec!["tv", "tv-done"]),
+        ("/downloads/tv", vec!["tv-done", "films"]),
+        ("/downloads/films", vec!["tv"]),
+        ("/elsewhere", vec!["tv-done"]),
+        ("/downloads/tv", vec![]),
+    ] {
+        f.0.lock().unwrap().torrents = vec![record(&hash, "other", directory, &labels, 6)];
+        assert_eq!(
+            control(Control::Remove { delete_files: true }).await,
+            Err(QbitError::ScopeConflict)
+        );
+    }
+    assert!(f.calls("torrent-remove").is_empty());
+    let mut item = record(&hash, "show", "/downloads/tv", &["tv"], 6);
+    item["leftUntilDone"] = json!(0);
+    item["percentDone"] = json!(1.0);
+    {
+        let mut m = f.0.lock().unwrap();
+        m.torrents = vec![item];
+        m.ignore_labels = true;
+    }
+    assert_eq!(
+        control(Control::MarkImported).await,
+        Err(QbitError::MutationUnknown),
+        "RPC success without the new label cannot confirm an import"
+    );
+    assert_eq!(f.calls("torrent-set").len(), 1);
+    assert_eq!(f.torrent(&hash)["labels"], json!(["tv"]));
+    task.abort();
+}
+
 #[test]
 fn settings_reject_unsafe_or_shared_placements() {
     let make = |tv: TransmissionScope, movies: TransmissionScope| ProviderSettings::Transmission {
@@ -1327,8 +1685,21 @@ fn settings_reject_unsafe_or_shared_placements() {
         directory("C:\\Downloads\\TV"),
         directory("C:/Downloads/Movies")
     )));
+    let imported = |scope: TransmissionScope, name: &str| TransmissionScope {
+        imported_category: Some(name.into()),
+        ..scope
+    };
+    assert!(valid(&with_imports("http://127.0.0.1:1/transmission")));
     for (tv, movies) in [
         (category("tv"), category("TV")),
+        (imported(category("tv"), "TV"), category("films")),
+        (imported(category("tv"), "FILMS"), category("films")),
+        (
+            imported(category("tv"), "done"),
+            imported(category("films"), "DONE"),
+        ),
+        (imported(directory("/remote/tv"), "done"), category("films")),
+        (imported(category("tv"), "bad/name"), category("films")),
         (category("tv/x"), category("movies")),
         (category("tv,hd"), category("movies")),
         (category(".."), category("movies")),
@@ -1347,4 +1718,10 @@ fn settings_reject_unsafe_or_shared_placements() {
             movies.placement
         );
     }
+    let vuze = ProviderSettings::Vuze {
+        endpoint: "http://127.0.0.1:1/transmission".into(),
+        tv: Some(imported(category("tv"), "done")),
+        movies: None,
+    };
+    assert!(!valid(&vuze));
 }

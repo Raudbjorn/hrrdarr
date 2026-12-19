@@ -533,6 +533,7 @@ impl Credentials {
                 matches!(
                     implementation,
                     "qbittorrent"
+                        | "sabnzbd"
                         | "transmission"
                         | "vuze"
                         | "nzbget"

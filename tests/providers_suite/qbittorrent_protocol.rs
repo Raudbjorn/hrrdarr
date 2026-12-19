@@ -47,10 +47,16 @@ struct FixtureState {
     scope_fault: bool,
     legacy_seed_response: bool,
     file_response: Option<Value>,
+    files_after_priority: Option<Value>,
     category_create_fault: u8,
+    lose_move_reply: bool,
+    incomplete_after_move: bool,
+    pause_state: Option<&'static str>,
 }
 fn item(hash: &str, category: &str, state: &str) -> Value {
-    json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"safe item","state":state,"progress":if state.ends_with("UP"){1.0}else{0.5},"size":100,"amount_left":if state.ends_with("UP"){0}else{50},"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"save_path":"/remote","content_path":"/remote/item","priority":5,"force_start":false,"file_priority":1,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":"external"})
+    // Uploading is a complete transfer too, even though its wire name lacks the UP suffix.
+    let complete = state.ends_with("UP") || state == "uploading";
+    json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"safe item","state":state,"progress":if complete{1.0}else{0.5},"size":100,"amount_left":if complete{0}else{50},"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"save_path":"/remote","content_path":"/remote/item","priority":5,"force_start":false,"file_priority":1,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":"external"})
 }
 async fn handler(
     State(f): State<Fixture>,
@@ -396,6 +402,7 @@ async fn handler(
                     f.items[0]["progress"] = json!(0.5);
                     f.items[0]["amount_left"] = json!(50);
                 }
+                3 => f.items[0]["category"] = json!("tv-done"),
                 _ => {}
             }
             if f.unknown_add {
@@ -415,6 +422,14 @@ async fn handler(
         if path.ends_with("/delete") || path.ends_with("deletePerm") {
             f.items.retain(|i| i["hash"] != h)
         }
+        if (path.ends_with("filePrio") || path.ends_with("setFilePrio"))
+            && let Some(files) = f.files_after_priority.take()
+        {
+            f.file_response = Some(files);
+        }
+        let pause_state = f.pause_state.unwrap_or("stoppedDL");
+        let moving = path.ends_with("setCategory") || path.ends_with("setLabel");
+        let incomplete = f.incomplete_after_move;
         for item in f.items.iter_mut().filter(|i| i["hash"] == h) {
             if path.ends_with("addTags") {
                 let tags = pairs.iter().find(|(k, _)| k == "tags").unwrap().1.as_ref();
@@ -446,12 +461,16 @@ async fn handler(
                 }
             }
             if path.ends_with("/stop") || path.ends_with("/pause") {
-                item["state"] = json!("stoppedDL")
+                item["state"] = json!(pause_state)
             }
             if path.ends_with("/start") || path.ends_with("/resume") {
                 item["state"] = json!("downloading")
             }
-            if path.ends_with("setCategory") || path.ends_with("setLabel") {
+            if moving {
+                if incomplete {
+                    item["amount_left"] = json!(1);
+                    item["progress"] = json!(0.99);
+                }
                 item["category"] = json!(
                     pairs
                         .iter()
@@ -461,6 +480,9 @@ async fn handler(
                         .as_ref()
                 )
             }
+        }
+        if moving && f.lose_move_reply {
+            return StatusCode::BAD_GATEWAY.into_response();
         }
         return "".into_response();
     }
@@ -490,7 +512,11 @@ async fn fixture(legacy: bool) -> (Fixture, String, tokio::task::JoinHandle<()>)
         scope_fault: false,
         legacy_seed_response: false,
         file_response: None,
+        files_after_priority: None,
         category_create_fault: 0,
+        lose_move_reply: false,
+        incomplete_after_move: false,
+        pause_state: None,
     })));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -728,6 +754,98 @@ async fn add_controls_and_ambiguous_submission_never_cross_categories_or_retry()
 }
 
 #[tokio::test]
+async fn controls_preserve_shared_peer_and_require_exact_stop_states() {
+    for (version, stop, start, delete) in [
+        (
+            "15",
+            "/command/pause",
+            "/command/resume",
+            "/command/deletePerm",
+        ),
+        (
+            "2.9.2",
+            "/api/v2/torrents/pause",
+            "/api/v2/torrents/resume",
+            "/api/v2/torrents/delete",
+        ),
+        (
+            "2.11.0",
+            "/api/v2/torrents/stop",
+            "/api/v2/torrents/start",
+            "/api/v2/torrents/delete",
+        ),
+    ] {
+        let legacy = version == "15";
+        let (f, url, task) = fixture(legacy).await;
+        let settings = settings(url);
+        let credentials = credentials();
+        let client = HttpClient::new().unwrap();
+        let peer = item(TV_HASH, "tv", "pausedUP");
+        {
+            let mut state = f.0.lock().unwrap();
+            state.version = version.into();
+            state.items = vec![peer.clone(), item(MOVIE_HASH, "movies", "downloading")];
+            state.pause_state = Some("pausedUnexpected");
+        }
+        let target = MediaTarget::Movie(7);
+        let control = async |action| {
+            let op = client.operation(Uuid::new_v4()).unwrap();
+            qbittorrent::control(
+                &op,
+                &settings,
+                Some(&credentials),
+                &target,
+                MOVIE_HASH,
+                action,
+            )
+            .await
+        };
+        assert_eq!(
+            control(Control::Pause).await,
+            Err(QbitError::MutationUnknown)
+        );
+        assert_eq!(control(Control::Resume).await, Err(QbitError::Rejected));
+        {
+            let mut state = f.0.lock().unwrap();
+            state.pause_state = Some(if version == "2.11.0" {
+                "stoppedDL"
+            } else {
+                "pausedDL"
+            });
+            state.items[1]["state"] = json!("downloading");
+        }
+        for _ in 0..2 {
+            control(Control::Pause).await.unwrap();
+        }
+        for _ in 0..2 {
+            control(Control::Resume).await.unwrap();
+        }
+        control(Control::Remove { delete_files: true })
+            .await
+            .unwrap();
+        let state = f.0.lock().unwrap();
+        assert_eq!(state.items, vec![peer]);
+        for (path, count) in [(stop, 2), (start, 1), (delete, 1)] {
+            let calls = state.calls.iter().filter(|(p, _, _)| p == path);
+            assert_eq!(calls.clone().count(), count);
+            for (_, _, body) in calls {
+                let key = if legacy && path != delete {
+                    "hash"
+                } else {
+                    "hashes"
+                };
+                assert!(body.contains(&format!("{key}={MOVIE_HASH}")));
+                if path == delete && !legacy {
+                    assert!(body.contains("deleteFiles=true"));
+                }
+            }
+        }
+        drop(state);
+        task.abort();
+    }
+}
+
+#[tokio::test]
 async fn url_upload_validates_identity_before_client_submission_and_exposes_pending() {
     let (f, url, task) = fixture(false).await;
     let source = format!("{url}/source?passkey=a%2Bb%26c");
@@ -758,6 +876,117 @@ async fn url_upload_validates_identity_before_client_submission_and_exposes_pend
     assert!(upload.2.contains("name=\"torrents\""));
     assert!(upload.2.contains("filename=\"download.torrent\""));
     task.abort();
+}
+
+#[tokio::test]
+async fn tv_inactive_seed_time_is_inline_and_never_changes_movie_options() {
+    for version in ["2.9.1", "2.9.2"] {
+        let (f, url, task) = fixture(false).await;
+        f.0.lock().unwrap().version = version.into();
+        let mut settings = settings(url);
+        let ProviderSettings::Qbittorrent { tv: Some(tv), .. } = &mut settings else {
+            unreachable!()
+        };
+        tv.use_inactive_seeding_time = true;
+        tv.add_tags = true;
+        let client = HttpClient::new().unwrap();
+        let credentials = credentials();
+        let conflict = qbittorrent::prepare(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &settings,
+            MediaTarget::Episode(9),
+            AddSource::Magnet(format!("magnet:?xt=urn:btih:{TV_HASH}")),
+            false,
+            QbitOptions {
+                seeding_minutes: Some(33),
+                inactive_seeding_minutes: Some(1),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(matches!(conflict, Err(QbitError::InvalidRequest)));
+        let result = qbittorrent::test_connection(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &settings,
+            Some(&credentials),
+        )
+        .await;
+        if version == "2.9.1" {
+            assert!(matches!(result, Err(QbitError::UnsupportedFeature)));
+        } else {
+            result.unwrap();
+        }
+        for (target, hash, key) in [
+            (MediaTarget::Episode(9), TV_HASH, "inactiveSeedingTimeLimit"),
+            (MediaTarget::Movie(9), MOVIE_HASH, "seedingTimeLimit"),
+        ] {
+            let op = client.operation(Uuid::new_v4()).unwrap();
+            let result = submit_source(
+                &op,
+                &settings,
+                Some(&credentials),
+                &target,
+                AddSource::Magnet(format!("magnet:?xt=urn:btih:{hash}")),
+                false,
+                QbitOptions {
+                    seeding_minutes: Some(33),
+                    tags: vec!["family".into()],
+                    ..Default::default()
+                },
+            )
+            .await;
+            if hash == TV_HASH && version == "2.9.1" {
+                assert_eq!(result, Err(QbitError::UnsupportedFeature));
+                assert!(
+                    f.0.lock()
+                        .unwrap()
+                        .calls
+                        .iter()
+                        .all(|(p, _, _)| !p.ends_with("/add"))
+                );
+                continue;
+            }
+            assert_eq!(result, Ok(AddOutcome::Observed { hash: hash.into() }));
+            let details = qbittorrent::details(&op, &settings, Some(&credentials), &target, hash)
+                .await
+                .unwrap();
+            let policy = details.seed_policy;
+            if hash == TV_HASH {
+                assert_eq!(
+                    policy.inactive_minutes.raw,
+                    qbittorrent::SeedLimit::Limited(33)
+                );
+                assert_eq!(policy.seeding_minutes.raw, qbittorrent::SeedLimit::Inherit);
+            } else {
+                assert_eq!(
+                    policy.seeding_minutes.raw,
+                    qbittorrent::SeedLimit::Limited(33)
+                );
+                assert_eq!(
+                    policy.inactive_minutes.raw,
+                    qbittorrent::SeedLimit::Unlimited
+                );
+            }
+            let state = f.0.lock().unwrap();
+            let (_, _, body) = state
+                .calls
+                .iter()
+                .rev()
+                .find(|(p, _, _)| p.ends_with("/add"))
+                .unwrap();
+            assert!(body.contains(&format!("{key}=33")));
+            assert_eq!(body.contains("tags=family"), hash == TV_HASH);
+            assert_eq!(body.contains("seedingTimeLimit="), hash == MOVIE_HASH);
+            assert_eq!(body.contains("inactiveSeedingTimeLimit="), hash == TV_HASH);
+            assert!(
+                !state
+                    .calls
+                    .iter()
+                    .any(|(p, _, _)| p.ends_with("setShareLimits"))
+            );
+        }
+        task.abort();
+    }
 }
 
 #[tokio::test]
@@ -1113,6 +1342,56 @@ async fn controls_require_observed_postconditions_in_each_domain() {
     let _ = task.await;
 }
 #[tokio::test]
+async fn file_priority_cannot_confirm_a_different_file_at_the_same_index() {
+    for (legacy, version, index, path) in [
+        (true, "15", 0, "/command/setFilePrio"),
+        (false, "2.11.0", 5, "/api/v2/torrents/filePrio"),
+    ] {
+        let (f, url, task) = fixture(legacy).await;
+        let settings = settings(url);
+        let client = HttpClient::new().unwrap();
+        let credentials = credentials();
+        let file = |name: &str, priority: u8| json!([{"index":5,"name":name,"size":100,"progress":0.5,"priority":priority}]);
+        let priority = async || {
+            let op = client.operation(Uuid::new_v4()).unwrap();
+            qbittorrent::control(
+                &op,
+                &settings,
+                Some(&credentials),
+                &MediaTarget::Episode(1),
+                TV_HASH,
+                Control::FilePriority {
+                    indexes: vec![index],
+                    priority: 7,
+                },
+            )
+            .await
+        };
+        {
+            let mut state = f.0.lock().unwrap();
+            state.version = version.into();
+            state.items = vec![item(TV_HASH, "tv", "downloading")];
+            state.file_response = Some(file("folder/./show.mkv", 1));
+        }
+        assert_eq!(priority().await, Err(QbitError::InvalidResponse));
+        {
+            let mut state = f.0.lock().unwrap();
+            state.file_response = Some(file("folder/show.mkv", 1));
+            state.files_after_priority = Some(file("folder/other.mkv", 7));
+        }
+        assert_eq!(priority().await, Err(QbitError::MutationUnknown));
+        let state = f.0.lock().unwrap();
+        let mut calls = state.calls.iter().filter(|(p, _, _)| p == path);
+        let (_, _, body) = calls.next().unwrap();
+        assert!(body.contains(&format!("id={index}")));
+        assert!(body.contains(&format!("hash={TV_HASH}")));
+        assert!(calls.next().is_none());
+        drop(state);
+        task.abort();
+    }
+}
+
+#[tokio::test]
 async fn versioned_options_use_supported_wire_fields_and_reject_ignored_features() {
     for (legacy, version, layout, expect_field) in [
         (
@@ -1217,6 +1496,12 @@ async fn versioned_options_use_supported_wire_fields_and_reject_ignored_features
         };
         let client = HttpClient::new().unwrap();
         let operation = client.operation(Uuid::new_v4()).unwrap();
+        if matches!(kind, "tags" | "original") {
+            assert!(matches!(
+                qbittorrent::test_connection(&operation, &settings, Some(&credentials())).await,
+                Err(QbitError::UnsupportedFeature)
+            ));
+        }
         assert_eq!(
             submit_source(
                 &operation,
@@ -2003,7 +2288,7 @@ async fn tv_tags_use_versioned_additive_wire_and_observed_effects_for_both_paylo
 #[tokio::test]
 async fn tags_fail_closed_and_do_not_mutate_existing_or_movie_torrents() {
     for version in ["2.3.0", "2.6.2"] {
-        for fault in 0..5 {
+        for fault in 0..6 {
             let (f, url, task) = fixture(false).await;
             let mut settings = settings(url);
             if let ProviderSettings::Qbittorrent {
@@ -2019,9 +2304,11 @@ async fn tags_fail_closed_and_do_not_mutate_existing_or_movie_torrents() {
                 state.items.clear();
                 state.version = version.into();
                 state.ignore_mutations = fault == 0;
-                state.tag_fault = fault.min(3);
-                if fault == 4 {
-                    state.added_category = Some("movies".into());
+                if fault < 4 {
+                    state.tag_fault = fault;
+                } else {
+                    state.added_category =
+                        Some(if fault == 4 { "movies" } else { "tv-done" }.into());
                 }
             }
             let operation = client.operation(Uuid::new_v4()).unwrap();
@@ -2054,7 +2341,7 @@ async fn tags_fail_closed_and_do_not_mutate_existing_or_movie_torrents() {
                     .iter()
                     .filter(|(p, _, _)| p.ends_with("addTags"))
                     .count(),
-                usize::from(version == "2.3.0" && fault != 4)
+                usize::from(version == "2.3.0" && fault < 4)
             );
             drop(state);
             task.abort();
@@ -3317,6 +3604,129 @@ async fn native_diagnostics_and_eta_preserve_unknown_facts_for_both_domains() {
 }
 
 #[tokio::test]
+async fn imported_moves_reconcile_lost_replies_without_repeating_any_write() {
+    for (legacy, version, path) in [
+        (true, "7", "/command/setLabel"),
+        (true, "16", "/command/setCategory"),
+        (false, "2.11.0", "/api/v2/torrents/setCategory"),
+    ] {
+        let (f, url, task) = fixture(legacy).await;
+        let mut settings = settings(url);
+        let ProviderSettings::Qbittorrent {
+            movies: Some(movies),
+            ..
+        } = &mut settings
+        else {
+            unreachable!()
+        };
+        movies.imported_category = Some("movies-done".into());
+        {
+            let mut state = f.0.lock().unwrap();
+            state.version = version.into();
+            state.items = vec![
+                item(TV_HASH, "tv", "uploading"),
+                item(MOVIE_HASH, "movies", "pausedUP"),
+            ];
+            state.category_response = Some(json!(["tv", "movies", "tv-done", "movies-done"]));
+            state.lose_move_reply = true;
+        }
+        let credentials = credentials();
+        let client = HttpClient::new().unwrap();
+        for (index, target, hash, imported) in [
+            (0, MediaTarget::Episode(1), TV_HASH, "tv-done"),
+            (1, MediaTarget::Movie(1), MOVIE_HASH, "movies-done"),
+        ] {
+            let peer = f.0.lock().unwrap().items[1 - index].clone();
+            let mark = async || {
+                let op = client.operation(Uuid::new_v4()).unwrap();
+                qbittorrent::control(
+                    &op,
+                    &settings,
+                    Some(&credentials),
+                    &target,
+                    hash,
+                    Control::MarkImported,
+                )
+                .await
+            };
+            assert_eq!(mark().await, Err(QbitError::MutationUnknown));
+            // The client already applied the change. Even an absent registry must not cause creation.
+            f.0.lock().unwrap().category_response = Some(json!(["tv", "movies"]));
+            mark().await.unwrap();
+            let mut state = f.0.lock().unwrap();
+            assert_eq!(state.items[index]["category"], imported);
+            assert_eq!(state.items[1 - index], peer);
+            assert_eq!(
+                state
+                    .calls
+                    .iter()
+                    .filter(|(p, _, b)| p == path && b.contains(hash))
+                    .count(),
+                1
+            );
+            assert!(
+                state
+                    .calls
+                    .iter()
+                    .all(|(p, _, _)| !p.ends_with("createCategory") && !p.ends_with("addCategory"))
+            );
+            state.category_response = Some(json!(["tv", "movies", "tv-done", "movies-done"]));
+        }
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn category_change_during_provisioning_or_completion_loss_is_not_replayed() {
+    let (f, url, task) = fixture(false).await;
+    let settings = settings(url);
+    let credentials = credentials();
+    let client = HttpClient::new().unwrap();
+    {
+        let mut state = f.0.lock().unwrap();
+        state.items = vec![item(TV_HASH, "tv", "uploading")];
+        state.category_response = Some(json!({"tv": {}}));
+        state.category_create_fault = 3;
+    }
+    let mark = async || {
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        qbittorrent::control(
+            &op,
+            &settings,
+            Some(&credentials),
+            &MediaTarget::Episode(1),
+            TV_HASH,
+            Control::MarkImported,
+        )
+        .await
+    };
+    mark().await.unwrap();
+    {
+        let mut state = f.0.lock().unwrap();
+        assert!(
+            !state
+                .calls
+                .iter()
+                .any(|(p, _, _)| p.ends_with("setCategory"))
+        );
+        state.items[0]["category"] = json!("tv");
+        state.incomplete_after_move = true;
+    }
+    assert_eq!(mark().await, Err(QbitError::MutationUnknown));
+    assert_eq!(mark().await, Err(QbitError::Rejected));
+    assert_eq!(
+        f.0.lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(p, _, _)| p.ends_with("setCategory"))
+            .count(),
+        1
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn imported_category_is_confirmed_before_scoped_move() {
     for movie in [false, true] {
         for fault in 0..8 {
@@ -3441,6 +3851,84 @@ async fn imported_category_is_confirmed_before_scoped_move() {
 }
 
 #[tokio::test]
+async fn refresh_tracks_imported_hashes_but_submission_cannot_reclaim_them() {
+    let (f, url, task) = fixture(false).await;
+    let settings = settings(url);
+    let credentials = credentials();
+    let client = HttpClient::new().unwrap();
+    let peer = item(MOVIE_HASH, "movies", "stoppedUP");
+    let active = item(&"3".repeat(40), "tv", "downloading");
+    f.0.lock().unwrap().items = vec![
+        peer.clone(),
+        active.clone(),
+        item(TV_HASH, "tv-done", "uploading"),
+    ];
+    let refresh = async || {
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        qbittorrent::refresh_pages(&op, &settings, Some(&credentials), MediaDomain::Tv).await
+    };
+    let rows = refresh().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|i| i.hash == TV_HASH && i.category == "tv-done" && i.completed)
+    );
+    assert!(
+        rows.iter()
+            .any(|i| i.hash == "3".repeat(40) && i.category == "tv")
+    );
+    f.0.lock()
+        .unwrap()
+        .items
+        .push(item(TV_HASH, "tv", "uploading"));
+    assert!(matches!(refresh().await, Err(QbitError::InvalidResponse)));
+    f.0.lock().unwrap().items.pop();
+    let target = MediaTarget::Episode(1);
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    let outcome = submit_source(
+        &op,
+        &settings,
+        Some(&credentials),
+        &target,
+        AddSource::Magnet(format!("magnet:?xt=urn:btih:{TV_HASH}")),
+        false,
+        QbitOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        Ok(AddOutcome::AlreadyPresent {
+            hash: TV_HASH.into()
+        })
+    );
+    qbittorrent::control(
+        &op,
+        &settings,
+        Some(&credentials),
+        &target,
+        TV_HASH,
+        Control::Remove {
+            delete_files: false,
+        },
+    )
+    .await
+    .unwrap();
+    let state = f.0.lock().unwrap();
+    assert_eq!(state.items, vec![peer, active]);
+    assert!(state.calls.iter().all(|(p, _, _)| !p.ends_with("/add")));
+    let mut deletes = state
+        .calls
+        .iter()
+        .filter(|(p, _, _)| p.ends_with("/delete"));
+    let body = &deletes.next().unwrap().2;
+    assert!(body.contains(&format!("hashes={TV_HASH}")));
+    assert!(body.contains("deleteFiles=false"));
+    assert!(deletes.next().is_none());
+    drop(state);
+    task.abort();
+}
+
+#[tokio::test]
 async fn refresh_pages_share_auth_redaction_and_enforce_complete_bounds() {
     #[derive(Default)]
     struct Pages {
@@ -3478,6 +3966,10 @@ async fn refresh_pages_share_auth_redaction_and_enforce_complete_bounds() {
                 .into_owned()
                 .collect();
         let offset: usize = args["offset"].parse().unwrap();
+        if args["category"] == "tv-done" {
+            assert_eq!(offset, 0);
+            return axum::Json(json!([])).into_response();
+        }
         if offset == 500 && !s.denied {
             s.denied = true;
             return StatusCode::FORBIDDEN.into_response();

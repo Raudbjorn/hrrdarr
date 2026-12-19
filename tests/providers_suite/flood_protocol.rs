@@ -80,6 +80,7 @@ struct Tr {
     status: Vec<&'static str>,
     size: u64,
     done: u64,
+    finished: Option<i64>,
     /// (path, size, percent, priority)
     files: Vec<(String, u64, f64, i64)>,
 }
@@ -92,6 +93,7 @@ fn tr(hash: &str, name: &str, directory: &str, tags: &[&str], status: &[&'static
         status: status.to_vec(),
         size: 1048576,
         done: 524288,
+        finished: None,
         files: vec![(name.into(), 1048576, 50.0, 1)],
     }
 }
@@ -102,6 +104,7 @@ struct Mock {
     /// (method, path, body)
     calls: Vec<(String, String, Value)>,
     lose_add_response: bool,
+    ignore_tags: bool,
     metainfo: Vec<(String, String)>,
 }
 #[derive(Clone)]
@@ -145,7 +148,7 @@ impl Fixture {
 fn view(t: &Tr) -> Value {
     json!({"hash":t.hash,"name":t.name,"directory":t.directory,"tags":t.tags,"status":t.status,
         "sizeBytes":t.size,"bytesDone":t.done,"percentComplete":t.done as f64*100.0/t.size.max(1) as f64,
-        "downRate":2048,"upRate":64,"eta":30,"ratio":0.5})
+        "downRate":2048,"upRate":64,"eta":30,"ratio":0.5,"dateFinished":t.finished})
 }
 async fn handler(
     State(f): State<Fixture>,
@@ -256,6 +259,18 @@ async fn handler(
             }
             ok(json!({}))
         }
+        ("PATCH", "/api/torrents/tags") => {
+            assert_eq!(headers["content-type"], "application/json");
+            let hashes = json_body["hashes"].as_array().unwrap();
+            assert_eq!(hashes.len(), 1);
+            if !m.ignore_tags {
+                let Some(t) = m.torrents.iter_mut().find(|t| hashes[0] == t.hash) else {
+                    return StatusCode::NOT_FOUND.into_response();
+                };
+                t.tags = serde_json::from_value(json_body["tags"].clone()).unwrap();
+            }
+            ok(json!({}))
+        }
         ("POST", "/api/torrents/start")
         | ("POST", "/api/torrents/stop")
         | ("POST", "/api/torrents/delete") => {
@@ -288,6 +303,7 @@ async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
         torrents: vec![],
         calls: vec![],
         lose_add_response: false,
+        ignore_tags: false,
         metainfo: vec![],
     })));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -300,6 +316,11 @@ async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
 fn scope(label: &str, recent: TorrentQueuePriority, paused: bool) -> TorrentLabelScope {
     TorrentLabelScope {
         category: label.into(),
+        imported_category: Some(format!("{label}-done")),
+        directory: None,
+        completed_directory: None,
+        seed_ratio_percent: None,
+        utorrent_initial_state: None,
         recent_priority: recent,
         older_priority: TorrentQueuePriority::Last,
         add_paused: paused,
@@ -682,6 +703,8 @@ async fn status_mapping_tag_isolation_details_and_controls() {
         &["complete", "seeding", "active"],
     );
     seeding.done = seeding.size;
+    let finished = chrono::Utc::now().timestamp() - 3600;
+    seeding.finished = Some(finished);
     f.put(seeding);
     f.put(tr(
         &h(3),
@@ -763,9 +786,10 @@ async fn status_mapping_tag_isolation_details_and_controls() {
         &["complete", "seeding"],
     );
     skipped.done = skipped.size - 576;
+    skipped.finished = Some(i64::MAX);
     skipped.files = vec![
-        ("episode.mkv".into(), skipped.size - 576, 100.0, 1),
-        ("sample.mkv".into(), 576, 0.0, 0),
+        ("Disc 1\\episode.mkv".into(), skipped.size - 576, 100.0, 1),
+        ("Disc 1/sample.mkv".into(), 576, 0.0, 0),
     ];
     f.put(skipped);
 
@@ -786,6 +810,14 @@ async fn status_mapping_tag_isolation_details_and_controls() {
     };
     assert_eq!(status(1), (&DownloadStatus::Downloading, &None, false));
     assert_eq!(status(2), (&DownloadStatus::Completed, &None, true));
+    let seed = page.items.iter().find(|i| i.hash == h(2)).unwrap();
+    assert_eq!(seed.ratio, 0.5);
+    let elapsed = (chrono::Utc::now().timestamp() - finished) as u64;
+    assert!((3600..=elapsed).contains(&seed.seeding_seconds.unwrap()));
+    for n in [12, 14] {
+        let item = page.items.iter().find(|i| i.hash == h(n)).unwrap();
+        assert_eq!(item.seeding_seconds, None, "missing or future finish time");
+    }
     assert_eq!(status(3), (&DownloadStatus::Paused, &None, false));
     assert_eq!(
         status(5),
@@ -868,23 +900,22 @@ async fn status_mapping_tag_isolation_details_and_controls() {
             .collect::<Vec<_>>(),
         vec!["episode.mkv"]
     );
-    // Flood's own completion indication decides when bytes were skipped on purpose.
+    let skipped = label_client::details(
+        &operation,
+        &settings,
+        Some(&login()),
+        &MediaTarget::Episode(1),
+        &h(14),
+    )
+    .await
+    .unwrap();
     assert!(
-        label_client::query(
-            &operation,
-            &settings,
-            Some(&login()),
-            &query(MediaDomain::Tv)
-        )
-        .await
-        .unwrap()
-        .items
-        .iter()
-        .find(|i| i.hash == h(14))
-        .unwrap()
-        .completed,
-        "a torrent Flood reports complete is complete even with skipped bytes"
+        skipped.item.completed,
+        "skipped bytes do not prevent completion"
     );
+    assert_eq!(skipped.save_path, "/downloads/Skipped.Sample");
+    assert_eq!(skipped.files[0].name, "Disc 1/episode.mkv");
+    assert_eq!(skipped.files[1].priority, 0);
     assert_eq!(
         label_client::details(
             &operation,
@@ -918,7 +949,9 @@ async fn status_mapping_tag_isolation_details_and_controls() {
         control(MediaTarget::Movie(1), h(1), Control::Pause).await,
         Err(QbitError::ScopeConflict)
     );
-    // Queue order needs PATCH, which the transport never sends: explicit refusal, no request.
+    assert_eq!(f.posts("/api/torrents/stop"), [json!({"hashes":[h(1)]})]);
+    assert_eq!(f.posts("/api/torrents/start"), [json!({"hashes":[h(1)]})]);
+    // Flood priority is not a portable queue-placement control.
     f.clear();
     assert_eq!(
         control(
@@ -956,8 +989,121 @@ async fn status_mapping_tag_isolation_details_and_controls() {
         Ok(())
     );
     assert_eq!(
-        f.posts("/api/torrents/delete").last().unwrap()["deleteData"],
-        false
+        f.posts("/api/torrents/delete"),
+        [
+            json!({"hashes":[h(1)],"deleteData":true}),
+            json!({"hashes":[h(2)],"deleteData":false}),
+        ]
     );
+    assert!(f.by_hash(&h(2)).is_none());
+    assert_eq!(f.by_hash(&h(10)).unwrap().tags, ["movies-hrr"]);
+    assert_eq!(f.by_hash(&h(8)).unwrap().tags, ["other-app"]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn import_appends_one_tag_only_to_an_unambiguous_owner_and_checks_readback() {
+    let (f, endpoint, task) = fixture().await;
+    let settings = settings(&endpoint);
+    let client = HttpClient::new().unwrap();
+    let operation = client.operation(Uuid::new_v4()).unwrap();
+    let hash = |n: u8| format!("{n:040x}");
+    for (n, tags) in [
+        (10, vec!["keep", "TV-HRR", "archive"]),
+        (11, vec!["movies-hrr"]),
+        (12, vec!["movies-hrr", "tv-hrr"]),
+        (13, vec!["tv-hrr", "movies-hrr-done"]),
+        (14, vec!["tv-hrr-done"]),
+        (15, vec!["unrelated"]),
+    ] {
+        f.put(tr(
+            &hash(n),
+            "Film",
+            "/media",
+            &tags,
+            &["complete", "seeding"],
+        ));
+    }
+    f.put(tr(
+        &hash(16),
+        "Incomplete",
+        "/media",
+        &["movies-hrr"],
+        &["stopped"],
+    ));
+    let mut full = tr(&hash(17), "Full", "/media", &["movies-hrr"], &["complete"]);
+    full.tags.extend((1..64).map(|n| format!("keep-{n}")));
+    f.put(full);
+    let mark = |target: MediaTarget, n| {
+        let (operation, settings) = (&operation, &settings);
+        let hash = hash(n);
+        async move {
+            label_client::control(
+                operation,
+                settings,
+                Some(&login()),
+                &target,
+                &hash,
+                Control::MarkImported,
+            )
+            .await
+        }
+    };
+    let patches = || {
+        f.0.lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(m, _, _)| m == "PATCH")
+            .map(|(_, _, body)| body.clone())
+            .collect::<Vec<_>>()
+    };
+    for n in [11, 12, 13, 14, 15] {
+        assert_eq!(
+            mark(MediaTarget::Episode(7), n).await,
+            Err(QbitError::ScopeConflict),
+        );
+    }
+    assert_eq!(
+        mark(MediaTarget::Movie(7), 16).await,
+        Err(QbitError::ScopeConflict)
+    );
+    assert_eq!(
+        mark(MediaTarget::Movie(7), 17).await,
+        Err(QbitError::UnsupportedFeature),
+        "do not discard a user tag to fit an import marker"
+    );
+    assert!(patches().is_empty());
+    mark(MediaTarget::Episode(7), 10).await.unwrap();
+    mark(MediaTarget::Episode(7), 10).await.unwrap();
+    assert_eq!(
+        patches(),
+        [
+            json!({"hashes":[hash(10).to_uppercase()],"tags":["keep","TV-HRR","archive","tv-hrr-done"]})
+        ]
+    );
+    let mut request = query(MediaDomain::Tv);
+    for imported in [false, true] {
+        request.imported = imported;
+        let page = label_client::query(&operation, &settings, Some(&login()), &request)
+            .await
+            .unwrap();
+        if imported {
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].hash, hash(10));
+            assert_eq!(page.items[0].category, "tv-hrr-done");
+        } else {
+            assert!(page.items.is_empty());
+        }
+    }
+    f.0.lock().unwrap().ignore_tags = true;
+    assert_eq!(
+        mark(MediaTarget::Movie(7), 11).await,
+        Err(QbitError::MutationUnknown),
+        "HTTP success is not evidence that the post-import tag was retained"
+    );
+    assert_eq!(patches().len(), 2);
+    assert_eq!(f.by_hash(&hash(11)).unwrap().tags, ["movies-hrr"]);
+    assert_eq!(f.by_hash(&hash(15)).unwrap().tags, ["unrelated"]);
     task.abort();
 }

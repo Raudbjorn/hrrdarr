@@ -308,6 +308,9 @@ pub struct DownloadScope {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub add_tags: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub use_inactive_seeding_time: bool,
     #[serde(
         default,
         deserialize_with = "selection::tags_input",
@@ -356,6 +359,9 @@ impl UsenetPriority {
 #[derive(Clone, Default, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct UsenetScope {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub upload_nzb: bool,
     pub category: String,
     #[serde(default)]
     #[ts(as = "Option<UsenetPriority>", optional)]
@@ -421,6 +427,9 @@ impl NzbgetPriority {
 #[derive(Clone, Default, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct NzbgetScope {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub upload_nzb: bool,
     pub category: String,
     #[serde(default)]
     #[ts(as = "Option<NzbgetPriority>", optional)]
@@ -468,6 +477,21 @@ impl TorrentQueuePriority {
 #[derive(Clone, Default, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct TorrentLabelScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub imported_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub completed_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub utorrent_initial_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seed_ratio_percent: Option<u32>,
     pub category: String,
     #[serde(default)]
     #[ts(as = "Option<TorrentQueuePriority>", optional)]
@@ -510,6 +534,9 @@ pub enum TorrentPlacement {
 #[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct TransmissionScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub imported_category: Option<String>,
     pub placement: TorrentPlacement,
     #[serde(default)]
     #[ts(as = "Option<TorrentQueuePriority>", optional)]

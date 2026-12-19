@@ -94,6 +94,7 @@ struct Remote {
     torrents: Mutex<Vec<Item>>,
     /// (path, body) of every add call.
     adds: Mutex<Vec<(String, Value)>>,
+    tag_updates: Mutex<Vec<Value>>,
     lose_add_response: AtomicBool,
     password: Mutex<String>,
 }
@@ -160,6 +161,16 @@ fn flood(s: &Remote, method: &Method, path: &str, headers: &HeaderMap, body: &[u
                 None => StatusCode::NOT_FOUND.into_response(),
             }
         }
+        ("PATCH", "/api/torrents/tags") => {
+            s.tag_updates.lock().unwrap().push(json_body.clone());
+            let hash = json_body["hashes"][0].as_str().unwrap();
+            let t = torrents
+                .iter_mut()
+                .find(|t| t.hash.eq_ignore_ascii_case(hash))
+                .unwrap();
+            t.tags = serde_json::from_value(json_body["tags"].clone()).unwrap();
+            ok(json!({}))
+        }
         ("POST", "/api/torrents/add-urls") | ("POST", "/api/torrents/add-files") => {
             s.adds
                 .lock()
@@ -182,13 +193,15 @@ fn flood(s: &Remote, method: &Method, path: &str, headers: &HeaderMap, body: &[u
                 );
                 (MOVIE_HASH.to_owned(), false)
             };
-            let tags: Vec<String> = json_body["tags"]
+            let mut tags: Vec<String> = json_body["tags"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|t| t.as_str().unwrap().to_owned())
                 .collect();
             assert_eq!(tags.len(), 1, "exactly the domain tag is applied");
+            // A tag added by a user after submission must survive the import.
+            tags.insert(0, "keep".into());
             // The client "downloads" beneath its download directory, which the remote path
             // mapping for that domain exposes locally. The TV torrent is multi-file (a folder).
             let name = title(tv);
@@ -332,8 +345,8 @@ struct App {
 }
 fn flood_settings(origin: &str) -> Value {
     json!({"implementation":"flood","endpoint":origin.to_string(),
-        "tv":{"category":"tv-hrrdarr","recent_priority":"first","older_priority":"last"},
-        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"first"}})
+        "tv":{"category":"tv-hrrdarr","imported_category":"tv-imported","recent_priority":"last","older_priority":"last"},
+        "movies":{"category":"movies-hrrdarr","imported_category":"movies-imported","recent_priority":"last","older_priority":"last"}})
 }
 async fn app(label: &str) -> App {
     let scratch = Scratch(
@@ -462,25 +475,26 @@ async fn enqueue(base: &str, target: Value) -> (u16, Value) {
     )
     .await
 }
-async fn wait_command(base: &str, id: &Value, status: &str) -> Value {
+async fn wait_command(base: &str, id: &Value, collection: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let (code, v) = request(
                 base,
                 "GET",
-                &format!("/api/v1/rss/commands/{}", id.as_str().unwrap()),
+                &format!("/api/v1/{collection}/{}", id.as_str().unwrap()),
                 Value::Null,
             )
             .await;
             assert_eq!(code, 200, "{v}");
-            if v["status"] == status {
+            if v["status"] == "succeeded" {
                 return v;
             }
+            assert_ne!(v["status"], "failed", "{v}");
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
     .await
-    .expect("rss command deadline")
+    .expect("command deadline")
 }
 async fn count(db: &Database, sql: &str) -> i64 {
     let c = db.connect().await.unwrap();
@@ -498,7 +512,15 @@ async fn count(db: &Database, sql: &str) -> i64 {
 #[tokio::test]
 async fn torznab_to_flood_grab_refresh_and_import_for_both_domains() {
     let app = app("flow").await;
-    let base = &app.base.clone();
+    app.state.torrents.lock().unwrap().push(Item {
+        hash: "f".repeat(40),
+        name: "Private.mkv".into(),
+        directory: "/outside".into(),
+        tags: vec!["personal".into()],
+        complete: true,
+        files: vec![("Private.mkv".into(), FILE_BYTES as i64)],
+    });
+    let base = &app.base;
     let id = app.flood["id"].as_str().unwrap().to_owned();
     // The saved Test checks the connection and reads the default directory for both domains.
     let (code, tested) = request(
@@ -542,14 +564,17 @@ async fn torznab_to_flood_grab_refresh_and_import_for_both_domains() {
             .await
             .unwrap();
     for command in &pending {
-        wait_command(base, &command["id"], "succeeded").await;
+        wait_command(base, &command["id"], "rss/commands").await;
     }
     tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let (_, v) = request(base, "GET", "/api/v1/download-processing", Value::Null).await;
             if v["items"].as_array().is_some_and(|rows| {
                 rows.len() == 2 && rows.iter().all(|r| r["status"] == "imported")
-            }) {
+            }) && count(
+                &app.db,
+                "SELECT count(*) FROM client_controls c JOIN rss_candidate_imports i ON i.candidate_id=c.candidate_id JOIN import_history h ON h.operation_id=i.operation_id WHERE c.automatic=1 AND c.action='mark_imported' AND c.status='confirmed'",
+            ).await == 2 {
                 break;
             }
             if let Some(rows) = v["items"].as_array() {
@@ -590,12 +615,23 @@ async fn torznab_to_flood_grab_refresh_and_import_for_both_domains() {
         request(base, "GET", "/api/v1/movies/files?movie_ids=1", Value::Null).await;
     assert_eq!(code, 200, "{movies}");
     assert_eq!(movies["total"], 1);
-    // Queue projection per domain shows only its own torrent, completed, by info hash.
+    // Refresh after the automatic handoff, rather than reading the pre-import queue cache.
     let tv_hash = tv_torrent().1;
     for (media, hash, category) in [
-        ("tv", tv_hash.as_str(), "tv-hrrdarr"),
-        ("movies", MOVIE_HASH, "movies-hrrdarr"),
+        ("tv", tv_hash.as_str(), "tv-imported"),
+        ("movies", MOVIE_HASH, "movies-imported"),
     ] {
+        let patch = json!({"hashes":[hash.to_uppercase()],"tags":["keep",format!("{media}-hrrdarr"),category]});
+        assert!(app.state.tag_updates.lock().unwrap().contains(&patch));
+        let (code, command) = request(
+            base,
+            "POST",
+            "/api/v1/commands",
+            json!({"name":"refresh_downloads","target":{"provider_id":id,"media_type":media},"provider_revision":saved["revision"],"priority":"normal"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{command}");
+        wait_command(base, &command["id"], "commands").await;
         let (code, page) = request(
             base,
             "GET",
@@ -649,7 +685,7 @@ async fn torznab_to_flood_grab_refresh_and_import_for_both_domains() {
     for media in ["tv", "movies"] {
         let (code, v) = enqueue(base, target(&app.indexer, &app.flood, media)).await;
         assert_eq!(code, 202, "{v}");
-        wait_command(base, &v["id"], "succeeded").await;
+        wait_command(base, &v["id"], "rss/commands").await;
     }
     runtime.shutdown().await;
     assert_eq!(
@@ -657,6 +693,8 @@ async fn torznab_to_flood_grab_refresh_and_import_for_both_domains() {
         2,
         "repeated RSS must not resubmit downloads"
     );
+    assert_eq!(app.state.tag_updates.lock().unwrap().len(), 2);
+    assert_eq!(app.state.torrents.lock().unwrap()[0].tags, ["personal"]);
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
@@ -670,6 +708,24 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     app.state.lose_add_response.store(true, Ordering::SeqCst);
     let (code, command) = enqueue(base, target(&app.indexer, &app.flood, "movies")).await;
     assert_eq!(code, 202, "{command}");
+    let runtime =
+        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
+            .await
+            .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while count(
+            &app.db,
+            "SELECT count(*) FROM rss_candidates WHERE status='reconciling'",
+        )
+        .await
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("lost response must leave a durable reconciliation intent");
+    runtime.shutdown().await;
     let runtime =
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
@@ -704,7 +760,7 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     app.state.lose_add_response.store(false, Ordering::SeqCst);
     let (code, again) = enqueue(base, target(&app.indexer, &app.flood, "movies")).await;
     assert_eq!(code, 202, "{again}");
-    wait_command(base, &again["id"], "succeeded").await;
+    wait_command(base, &again["id"], "rss/commands").await;
     assert_eq!(
         app.state.adds.lock().unwrap().len(),
         1,
@@ -738,6 +794,15 @@ async fn provider_api_validates_and_tests_flood_configuration() {
     ] {
         let (code, v) = create(labels(tv, movies), login.clone()).await;
         assert_eq!(code, 400, "{tv}/{movies}: {v}");
+    }
+    for (key, value) in [
+        ("imported_category", "movies-hrrdarr"),
+        ("imported_category", "movies-imported"),
+        ("recent_priority", "first"),
+    ] {
+        let mut settings = flood_settings(&origin);
+        settings["tv"][key] = json!(value);
+        assert_eq!(create(settings, login.clone()).await.0, 400);
     }
     // Flood authenticates with a user name and password only, never an API key.
     let (code, v) = create(
@@ -878,7 +943,7 @@ async fn stored_cross_protocol_binding_is_rejected_at_dispatch_without_submissio
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    wait_command(base, &command["id"], "succeeded").await;
+    wait_command(base, &command["id"], "rss/commands").await;
     tokio::time::timeout(Duration::from_secs(30), async {
         while app.state.adds.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(40)).await;

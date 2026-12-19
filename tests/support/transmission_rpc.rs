@@ -1,7 +1,7 @@
 //! HTTP + worker end-to-end flow through owned Torznab and torrent client mocks on
 //! 127.0.0.1:0: release → grab → torrent-add → torrent-get refresh → completed handoff → import,
-//! for one TV episode (category placement, `.torrent` upload) and one movie (directory placement,
-//! magnet) that share native ID 1. No live services, port 9091 or real media are used.
+//! for one TV episode (`.torrent` upload) and one movie (magnet) that share native ID 1.
+//! No live services, port 9091 or real media are used.
 use axum::{
     body::Bytes,
     extract::{OriginalUri, State},
@@ -89,6 +89,7 @@ fn tv_torrent() -> (Vec<u8>, String) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Client {
     Transmission,
+    TransmissionImported,
     Vuze,
     Rqbit,
     Hadouken,
@@ -96,6 +97,9 @@ pub enum Client {
 #[derive(Default)]
 struct Remote {
     vuze: bool,
+    imported_labels: bool,
+    label_changes: Mutex<Vec<Value>>,
+    removals: Mutex<Vec<Value>>,
     origin: Mutex<String>,
     /// Local directories the `/remote` Transmission root maps to, per domain.
     local_roots: Mutex<Vec<(String, PathBuf)>>,
@@ -205,28 +209,22 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
             );
             assert_eq!(
                 arguments.get("labels"),
-                (tv && !s.vuze).then(|| json!(["tv-hrrdarr"])).as_ref(),
+                if tv && !s.vuze {
+                    Some(json!(["tv-hrrdarr"]))
+                } else if s.imported_labels {
+                    Some(json!(["films"]))
+                } else {
+                    None
+                }
+                .as_ref(),
                 "only Transmission can label a category placement"
             );
             // The client "downloads" beneath its download directory, which the remote path
             // mapping for that domain exposes locally.
             let name = title(tv);
-            let local = s
-                .local_roots
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|(d, _)| d == if tv { "tv" } else { "movies" })
-                .unwrap()
-                .1
-                .join(dir.trim_start_matches("/remote/"))
-                .join(name);
-            std::fs::create_dir_all(&local).unwrap();
-            std::fs::write(
-                local.join(format!("{name}.mkv")),
-                vec![if tv { 1 } else { 2 }; FILE_BYTES],
-            )
-            .unwrap();
+            let local = source_file(s, tv);
+            std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+            std::fs::write(local, vec![if tv { 1 } else { 2 }; FILE_BYTES]).unwrap();
             let id = s.next_id.fetch_add(1, Ordering::SeqCst) + 1;
             s.torrents.lock().unwrap().push(json!({"id":id,"hashString":hash,"name":name,"downloadDir":if s.vuze {format!("{dir}/{name}")} else {dir},"labels":arguments.get("labels").cloned().unwrap_or(json!([])),
                 "status":if arguments["paused"]==true {0} else {4},"totalSize":FILE_BYTES,"sizeWhenDone":FILE_BYTES,"leftUntilDone":FILE_BYTES/2,"percentDone":0.5,"metadataPercentComplete":1.0,
@@ -239,10 +237,49 @@ fn transmission(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
             }
             ok(json!({"torrent-added":{"id":id,"name":name,"hashString":hash}}))
         }
+        "torrent-set" if s.imported_labels && arguments.get("labels").is_some() => {
+            s.label_changes.lock().unwrap().push(arguments.clone());
+            for row in s.torrents.lock().unwrap().iter_mut() {
+                if arguments["ids"] == json!([row["hashString"]]) {
+                    row["labels"] = arguments["labels"].clone();
+                }
+            }
+            ok(json!({}))
+        }
+        "torrent-remove" if s.imported_labels => {
+            s.removals.lock().unwrap().push(arguments.clone());
+            let mut torrents = s.torrents.lock().unwrap();
+            if let Some(index) = torrents
+                .iter()
+                .position(|row| arguments["ids"] == json!([row["hashString"]]))
+            {
+                let row = torrents.remove(index);
+                if arguments["delete-local-data"] == true {
+                    let tv = row["hashString"] == tv_torrent().1;
+                    assert!(tv || row["hashString"] == MOVIE_HASH);
+                    std::fs::remove_file(source_file(s, tv)).unwrap();
+                }
+            }
+            ok(json!({}))
+        }
         "torrent-set" | "queue-move-top" => ok(json!({})),
         _ => axum::Json(json!({"result":"method name not recognized","arguments":{},"tag":tag}))
             .into_response(),
     }
+}
+fn source_file(remote: &Remote, tv: bool) -> PathBuf {
+    let name = title(tv);
+    remote
+        .local_roots
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(media, _)| media == if tv { "tv" } else { "movies" })
+        .unwrap()
+        .1
+        .join(if tv { "tv-hrrdarr" } else { "films" })
+        .join(name)
+        .join(format!("{name}.mkv"))
 }
 async fn remote(
     State(s): State<Arc<Remote>>,
@@ -426,6 +463,11 @@ fn rpc_settings(origin: &str, client: Client) -> Value {
         "tv":{"category":"tv-hrrdarr","recent_priority":"last","older_priority":"last"},
         "movies":{"category":"films","recent_priority":"last","older_priority":"last"}});
     }
+    if client == Client::TransmissionImported {
+        return json!({"implementation":"transmission","endpoint":format!("{origin}/transmission"),
+            "tv":{"placement":{"strategy":"category","category":"tv-hrrdarr"},"imported_category":"tv-done","recent_priority":"first","older_priority":"last"},
+            "movies":{"placement":{"strategy":"category","category":"films"},"imported_category":"films-done","recent_priority":"last","older_priority":"first"}});
+    }
     let vuze = client == Client::Vuze;
     // TV by category (subfolder + label), movies by explicit directory, on one shared client.
     json!({"implementation":if vuze {"vuze"} else {"transmission"},"endpoint":format!("{origin}/transmission"),
@@ -441,6 +483,7 @@ async fn rpc_app(label: &str, client_kind: Client) -> App {
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
     let state = Arc::new(Remote {
         vuze: client_kind == Client::Vuze,
+        imported_labels: client_kind == Client::TransmissionImported,
         ..Default::default()
     });
     *state.password.lock().unwrap() = PASSWORD.into();
@@ -596,6 +639,86 @@ async fn count(db: &Database, sql: &str) -> i64 {
         .unwrap()
 }
 
+async fn wait_count(db: &Database, sql: &str, expected: i64) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while count(db, sql).await != expected {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("did not observe {expected} matching rows: {sql}"));
+}
+
+async fn remove_imported(app: &App) {
+    let tv_hash = tv_torrent().1;
+    for (media, hash, category, action) in [
+        ("tv", tv_hash.as_str(), "tv-done", "remove_delete"),
+        ("movies", MOVIE_HASH, "films-done", "remove_keep"),
+    ] {
+        let provider_id = app.transmission["id"].as_str().unwrap();
+        let target = json!({"provider_id":provider_id,"media_type":media});
+        let revision = &app.transmission["revision"];
+        let (code, command) = request(
+            &app.base,
+            "POST",
+            "/api/v1/commands",
+            json!({"name":"refresh_downloads","target":target,"provider_revision":revision,"priority":"high"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{command}");
+        let path = format!("/api/v1/queue?provider_id={provider_id}&media_type={media}");
+        let page = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let (code, page) = request(&app.base, "GET", &path, Value::Null).await;
+                assert_eq!(code, 200, "{page}");
+                if page["command_id"] == command["id"] {
+                    break page;
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .expect("fresh snapshot after relabel and worker restart");
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{page}");
+        assert_eq!(items[0]["download"]["hash"], hash);
+        assert_eq!(items[0]["download"]["category"], category);
+        assert_eq!(items[0]["processing"], "imported");
+        let receipt = items[0]["receipt_id"].as_str().unwrap();
+        let (code, control) = request(
+            &app.base,
+            "POST",
+            &format!("/api/v1/queue/{receipt}/control"),
+            json!({"target":target,"provider_revision":revision,"command_id":page["command_id"],"action":action}),
+        )
+        .await;
+        assert_eq!(code, 200, "{control}");
+        assert_eq!(control["status"], "pending");
+        assert_eq!(control["action"], action);
+    }
+    wait_count(
+        &app.db,
+        "SELECT count(*) FROM client_controls WHERE action IN ('remove_keep','remove_delete') AND status='confirmed'",
+        2,
+    )
+    .await;
+    let removals = app.state.removals.lock().unwrap();
+    assert_eq!(removals.len(), 2);
+    assert!(removals.contains(&json!({"ids":[tv_hash],"delete-local-data":true})));
+    assert!(removals.contains(&json!({"ids":[MOVIE_HASH],"delete-local-data":false})));
+    assert!(!source_file(&app.state, true).exists());
+    assert_eq!(
+        std::fs::read(source_file(&app.state, false)).unwrap(),
+        vec![2; FILE_BYTES]
+    );
+    for (index, tv) in [true, false].into_iter().enumerate() {
+        assert_eq!(
+            std::fs::read(app.roots[index].join(format!("{}.mkv", title(tv)))).unwrap(),
+            vec![if tv { 1 } else { 2 }; FILE_BYTES]
+        );
+    }
+}
+
 pub async fn mixed_import(client_kind: Client) {
     let app = rpc_app("flow", client_kind).await;
     let base = &app.base.clone();
@@ -619,7 +742,10 @@ pub async fn mixed_import(client_kind: Client) {
         assert_eq!(tested["result"]["domains"], json!(["tv", "movies"]));
         assert_eq!(
             tested["result"]["labels_supported"],
-            client_kind == Client::Transmission
+            matches!(
+                client_kind,
+                Client::Transmission | Client::TransmissionImported
+            )
         );
     }
     // The stored password is write-only.
@@ -694,6 +820,19 @@ pub async fn mixed_import(client_kind: Client) {
         request(base, "GET", "/api/v1/movies/files?movie_ids=1", Value::Null).await;
     assert_eq!(code, 200, "{movies}");
     assert_eq!(movies["total"], 1);
+    // Verify the typed receipt's relabel, not just a successful remote acknowledgement.
+    if app.state.imported_labels {
+        wait_count(
+            &app.db,
+            "SELECT count(*) FROM client_controls c JOIN download_processing d ON d.candidate_id=c.candidate_id WHERE c.action='mark_imported' AND c.status='confirmed' AND d.status='imported'",
+            2,
+        )
+        .await;
+        let changes = app.state.label_changes.lock().unwrap();
+        assert_eq!(changes.len(), 2);
+        assert!(changes.contains(&json!({"ids":[tv_torrent().1],"labels":["tv-done"]})));
+        assert!(changes.contains(&json!({"ids":[MOVIE_HASH],"labels":["films-done"]})));
+    }
     // Queue projection per domain shows only its own torrent, completed, by info hash.
     let tv_hash = tv_torrent().1;
     for (media, hash, category) in [
@@ -701,7 +840,10 @@ pub async fn mixed_import(client_kind: Client) {
         (
             "movies",
             MOVIE_HASH,
-            if matches!(client_kind, Client::Rqbit | Client::Hadouken) {
+            if matches!(
+                client_kind,
+                Client::Rqbit | Client::Hadouken | Client::TransmissionImported
+            ) {
                 "films"
             } else {
                 ""
@@ -719,6 +861,17 @@ pub async fn mixed_import(client_kind: Client) {
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{page}");
         let download = &items[0]["download"];
+        // The initial snapshot can predate the mark; remove_imported requires a new one.
+        let imported = if media == "tv" {
+            "tv-done"
+        } else {
+            "films-done"
+        };
+        let category = if app.state.imported_labels && download["category"] == imported {
+            imported
+        } else {
+            category
+        };
         assert_eq!(
             (
                 download["hash"].as_str(),
@@ -746,7 +899,11 @@ pub async fn mixed_import(client_kind: Client) {
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    if app.state.imported_labels {
+        remove_imported(&app).await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
     restarted.shutdown().await;
     assert_eq!(
         app.state.adds.lock().unwrap().len(),
@@ -769,6 +926,10 @@ pub async fn mixed_import(client_kind: Client) {
         2,
         "repeated RSS must not resubmit downloads"
     );
+    if app.state.imported_labels {
+        assert_eq!(app.state.label_changes.lock().unwrap().len(), 2);
+        assert_eq!(app.state.removals.lock().unwrap().len(), 2);
+    }
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
@@ -785,6 +946,23 @@ pub async fn lost_response(client_kind: Client) {
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
+    // Stop between the uncertain add and its due observation. The restarted worker gets
+    // only the durable receipt; a new torrent-add is never authorized by the lost reply.
+    let runtime = if client_kind == Client::Transmission {
+        wait_count(
+            &app.db,
+            "SELECT count(*) FROM rss_candidates WHERE status='reconciling'",
+            1,
+        )
+        .await;
+        runtime.shutdown().await;
+        assert_eq!(app.state.adds.lock().unwrap().len(), 1);
+        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
+            .await
+            .unwrap()
+    } else {
+        runtime
+    };
     // Reconciliation runs after the bounded uncertainty delay, never immediately.
     let receipt = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
@@ -1037,7 +1215,7 @@ pub async fn cross_protocol(client_kind: Client) {
             assert_eq!(adds[0][11], "tv-hrrdarr");
             assert_eq!(adds[0][26], "/remote/tv-hrrdarr");
         }
-        Client::Transmission | Client::Vuze => {
+        Client::Transmission | Client::TransmissionImported | Client::Vuze => {
             assert_eq!(adds[0]["download-dir"], "/remote/tv-hrrdarr");
         }
     }

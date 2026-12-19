@@ -1,0 +1,482 @@
+use super::*;
+
+const MEDIA: [&str; 2] = ["tv", "movies"];
+const HASHES: [&str; 2] = [TV, MOVIE];
+const UNRELATED: [&str; 2] = [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+];
+const NAMES: [&str; 2] = [
+    "Harbor.S01E01.1080p.WEB-DL.mkv",
+    "Harbor.2020.1080p.WEB-DL.mkv",
+];
+
+// Count every attempted write, including repeats against an already absent job. Only the
+// fixture registers local paths; no path supplied by a request can select a file to unlink.
+pub(super) fn mutate(state: &Remote, path: &str, body: &[u8]) -> StatusCode {
+    let form: std::collections::HashMap<_, _> =
+        url::form_urlencoded::parse(body).into_owned().collect();
+    state.controls.lock().unwrap().push(json!(form));
+    let Some(hash) = form.get("hashes") else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let mut jobs = state.items.lock().unwrap();
+    let Some(pos) = jobs.iter().position(|job| job["hash"] == hash.as_str()) else {
+        return StatusCode::NOT_FOUND;
+    };
+    if path == "/api/v2/torrents/setCategory" {
+        let Some(category) = form.get("category") else {
+            return StatusCode::BAD_REQUEST;
+        };
+        jobs[pos]["category"] = json!(category);
+    } else {
+        match form.get("deleteFiles").map(String::as_str) {
+            Some("true") => {
+                let files = state.client_files.lock().unwrap();
+                let Some(source) = files.get(hash) else {
+                    return StatusCode::NOT_FOUND;
+                };
+                std::fs::remove_file(source).unwrap();
+            }
+            Some("false") => {}
+            _ => return StatusCode::BAD_REQUEST,
+        }
+        jobs.remove(pos);
+    }
+    StatusCode::OK
+}
+
+fn by_hash<'a>(snapshot: &'a Value, hash: &str) -> &'a Value {
+    snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["download"]["hash"] == hash)
+        .unwrap_or_else(|| panic!("missing {hash} in {snapshot}"))
+}
+
+fn assert_bytes(path: PathBuf, byte: u8) {
+    let data = std::fs::read(&path).unwrap();
+    assert_eq!(data.len(), 1048576, "{path:?}");
+    assert!(data.iter().all(|b| *b == byte), "{path:?}");
+}
+
+async fn settle(worker: &commands::Driver) {
+    // Controls run in a subsequent iteration, not in the import or HTTP request.
+    for _ in 0..32 {
+        if !worker.step().await.unwrap() && !worker.step().await.unwrap() {
+            return;
+        }
+    }
+    panic!("mixed client did not settle");
+}
+
+impl MixedClient {
+    async fn worker(&self) -> commands::Driver {
+        let worker = commands::start_driven_with_metadata(
+            self.db.clone(),
+            self.client.clone(),
+            self.metadata.clone(),
+        )
+        .await
+        .unwrap();
+        // Only operator refreshes may replace the command IDs under test. The default
+        // cadence is exercised separately by cdh_default_flow.
+        self.db
+            .connect()
+            .await
+            .unwrap()
+            .execute_batch(
+                "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600;
+                 UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL;",
+            )
+            .await
+            .unwrap();
+        worker
+    }
+
+    async fn reopen(self, worker: commands::Driver) -> Self {
+        drop(worker);
+        self._api.stop().await;
+        drop(self.client);
+        assert_eq!(Arc::strong_count(&self.db), 1);
+        drop(self.db);
+        let db = Arc::new(
+            Database::open_local(self.scratch.0.join("db"))
+                .await
+                .unwrap(),
+        );
+        let key = Arc::new(providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
+        let (router, client) = providers::router_with_refresh(db.clone(), Some(key));
+        let (base, api) = serve(
+            router
+                .merge(commands::router(db.clone()))
+                .merge(hrrdarr::history::router(db.clone())),
+        )
+        .await;
+        Self {
+            db,
+            client,
+            base,
+            _api: api,
+            ..self
+        }
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let (code, value) = request(&self.base, "GET", path, Value::Null).await;
+        assert_eq!(code, 200, "{path}: {value}");
+        value
+    }
+
+    async fn grab_both(&self, worker: &commands::Driver) -> [String; 2] {
+        let mut receipts = [String::new(), String::new()];
+        for (i, media) in MEDIA.into_iter().enumerate() {
+            self.state
+                .items
+                .lock()
+                .unwrap()
+                .push(item(UNRELATED[i], media));
+            self.state
+                .client_files
+                .lock()
+                .unwrap()
+                .insert(HASHES[i].to_owned(), self.sources[i].join(NAMES[i]));
+            let command = enqueue(&self.base, target(&self.indexer, &self.download, media)).await;
+            let id = command["id"].as_str().unwrap();
+            // A prepared receipt is intentionally not runnable until the next RSS tick.
+            // An idle step is not command completion.
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    if !worker.step().await.unwrap() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    let status = self.get(&format!("/api/v1/rss/commands/{id}")).await;
+                    match status["status"].as_str() {
+                        Some("succeeded") => break,
+                        Some("queued" | "running" | "retry_wait") => {}
+                        _ => panic!("RSS grab failed: {status}"),
+                    }
+                }
+            })
+            .await
+            .expect("RSS command deadline");
+            let rows = self
+                .get(&format!("/api/v1/rss/candidates?command_id={id}"))
+                .await;
+            assert_eq!(rows["items"][0]["status"], "observed", "{rows}");
+            receipts[i] = rows["items"][0]["id"].as_str().unwrap().to_owned();
+        }
+        assert_ne!(receipts[0], receipts[1]);
+        self.state.completed.store(1, Ordering::SeqCst);
+        receipts
+    }
+
+    async fn queue(&self, i: usize) -> Value {
+        let snapshot = self
+            .get(&format!(
+                "/api/v1/queue?provider_id={}&media_type={}",
+                self.download["id"].as_str().unwrap(),
+                MEDIA[i]
+            ))
+            .await;
+        let other = by_hash(&snapshot, UNRELATED[i]);
+        assert!(other["receipt_id"].is_null());
+        assert!(other["association"].is_null());
+        assert_eq!(other["client_actions"], json!([]));
+        snapshot
+    }
+
+    async fn refresh(&self, worker: &commands::Driver, i: usize) -> Value {
+        let target = json!({"provider_id":self.download["id"],"media_type":MEDIA[i]});
+        let (code, queued) = request(
+            &self.base,
+            "POST",
+            "/api/v1/commands",
+            json!({"name":"refresh_downloads","target":target,
+                "provider_revision":self.download["revision"],"priority":"high"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{queued}");
+        let path = format!("/api/v1/commands/{}", queued["id"].as_str().unwrap());
+        for _ in 0..16 {
+            worker.step().await.unwrap();
+            let command = self.get(&path).await;
+            if command["status"] == "succeeded" {
+                let snapshot = self.queue(i).await;
+                assert_eq!(snapshot["target"], target);
+                assert_eq!(snapshot["provider_revision"], self.download["revision"]);
+                assert_eq!(snapshot["command_id"], queued["id"]);
+                return snapshot;
+            }
+            assert_ne!(command["status"], "failed", "{command}");
+        }
+        panic!("refresh did not settle: {queued}");
+    }
+
+    async fn control(&self, receipt: &str, snapshot: &Value, action: &str) -> (u16, Value) {
+        request(
+            &self.base,
+            "POST",
+            &format!("/api/v1/queue/{receipt}/control"),
+            json!({"target":snapshot["target"], "provider_revision":snapshot["provider_revision"],
+                "command_id":snapshot["command_id"], "action":action}),
+        )
+        .await
+    }
+
+    async fn refuse(&self, receipt: &str, snapshot: &Value) {
+        let (code, result) = self.control(receipt, snapshot, "remove_delete").await;
+        assert_eq!(code, 409, "{result}");
+    }
+
+    async fn import(&self, worker: &commands::Driver, i: usize, receipt: &str) -> Value {
+        let snapshot = self.refresh(worker, i).await;
+        let row = by_hash(&snapshot, HASHES[i]);
+        assert_eq!(row["receipt_id"], receipt);
+        assert_eq!(row["download"]["completed"], true);
+        assert_eq!(
+            row["association"],
+            json!({"media_type":if i == 0 {"episode"} else {"movie"}, "id":1})
+        );
+        // A completed torrent is not yet an imported file. Neither a stale screen nor
+        // a direct caller should be able to discard its only copy during processing.
+        let actions = row["client_actions"].as_array().unwrap();
+        for name in ["remove_keep", "remove_delete", "mark_imported"] {
+            assert!(!actions.iter().any(|v| v == name), "{row}");
+        }
+        self.refuse(receipt, &snapshot).await;
+        let path = format!("/api/v1/download-processing/{receipt}");
+        // File publication runs outside the worker and the follow-up poll has a due time.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while tokio::time::Instant::now() < deadline {
+            if !worker.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let processing = self.get(&path).await;
+            assert!(
+                !self
+                    .state
+                    .controls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["hashes"] == HASHES[i]),
+                "the control must follow a committed import"
+            );
+            if processing["status"] == "imported" {
+                assert_eq!(processing["import_phase"], "complete");
+                assert_eq!(processing["remote_id"], HASHES[i]);
+                assert_bytes(self.roots[i].join(NAMES[i]), i as u8 + 1);
+                return processing["operation_id"].clone();
+            }
+            assert_ne!(processing["status"], "blocked", "{processing}");
+        }
+        panic!("import did not settle: {receipt}");
+    }
+
+    async fn assert_owned(
+        &self,
+        receipts: &[String; 2],
+        operations: &[Value; 2],
+        actions: [&str; 2],
+    ) {
+        let history = self.get("/api/v1/history").await;
+        assert_eq!(history["total"], 2);
+        let c = self.db.connect().await.unwrap();
+        for (i, media) in MEDIA.into_iter().enumerate() {
+            let id = &receipts[i];
+            let candidate = self.get(&format!("/api/v1/rss/candidates/{id}")).await;
+            assert_eq!(candidate["status"], "observed");
+            assert_eq!(candidate["source"]["client_id"], self.download["id"]);
+            assert_eq!(
+                candidate["target"],
+                if i == 0 {
+                    json!({"media_type":"tv","series_id":1,"episode_ids":[1]})
+                } else {
+                    json!({"media_type":"movies","movie_id":1})
+                }
+            );
+            let event = history["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == operations[i])
+                .unwrap();
+            assert_eq!(event["file"]["media_type"], media);
+            let destination = self.roots[i].join(NAMES[i]);
+            assert_eq!(event["destination"], destination.to_str().unwrap());
+            assert_bytes(destination, i as u8 + 1);
+            let mut rows = c
+                .query(
+                    "SELECT h.hash, i.operation_id, a.action, a.status FROM rss_hash_claims h
+                     JOIN rss_candidate_imports i ON i.candidate_id=h.candidate_id
+                     JOIN client_controls a ON a.candidate_id=h.candidate_id
+                     WHERE h.candidate_id=? AND h.client_id=?",
+                    [id.as_str(), self.download["id"].as_str().unwrap()],
+                )
+                .await
+                .unwrap();
+            let row = rows.next().await.unwrap().expect("durable client effect");
+            assert_eq!(row.get::<String>(0).unwrap(), HASHES[i]);
+            assert_eq!(operations[i], row.get::<String>(1).unwrap());
+            assert_eq!(row.get::<String>(2).unwrap(), actions[i]);
+            assert_eq!(row.get::<String>(3).unwrap(), "confirmed");
+            assert!(rows.next().await.unwrap().is_none());
+            assert!(
+                self.state
+                    .items
+                    .lock()
+                    .unwrap()
+                    .contains(&item(UNRELATED[i], media))
+            );
+        }
+        assert_eq!(self.state.adds.lock().unwrap().as_slice(), [TV, MOVIE]);
+    }
+}
+
+#[tokio::test]
+async fn imported_categories_follow_committed_mixed_receipts_once_across_reopen() {
+    let app = mixed_client(true).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    let tv = app.import(&worker, 0, &receipts[0]).await;
+    assert_eq!(
+        by_hash(&app.queue(0).await, TV)["last_control"],
+        json!({"action":"mark_imported","status":"pending"})
+    );
+    // Reopen between the TV file commit and its first client-control tick.
+    let app = app.reopen(worker).await;
+    let worker = app.worker().await;
+    settle(&worker).await;
+    let movie = app.import(&worker, 1, &receipts[1]).await;
+    settle(&worker).await;
+    let expected = [
+        json!({"hashes":TV,"category":"tv-done"}),
+        json!({"hashes":MOVIE,"category":"movies-done"}),
+    ];
+    assert_eq!(app.state.controls.lock().unwrap().as_slice(), expected);
+    let app = app.reopen(worker).await;
+    let worker = app.worker().await;
+    for (i, name) in NAMES.into_iter().enumerate() {
+        app.refresh(&worker, i).await;
+        assert_bytes(app.sources[i].join(name), i as u8 + 1);
+        let jobs = app.state.items.lock().unwrap();
+        let job = jobs.iter().find(|v| v["hash"] == HASHES[i]).unwrap();
+        assert_eq!(job["category"], expected[i]["category"]);
+    }
+    settle(&worker).await;
+    app.assert_owned(&receipts, &[tv, movie], ["mark_imported"; 2])
+        .await;
+    assert_eq!(app.state.controls.lock().unwrap().as_slice(), expected);
+}
+
+#[tokio::test]
+async fn removal_requires_fresh_owned_snapshot_and_preserves_library_bytes() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    let tv = app.import(&worker, 0, &receipts[0]).await;
+    let movie = app.import(&worker, 1, &receipts[1]).await;
+    settle(&worker).await;
+    let mut stale = app.queue(0).await;
+    let fresh = [app.refresh(&worker, 0).await, app.refresh(&worker, 1).await];
+    assert_ne!(stale["command_id"], fresh[0]["command_id"]);
+    app.refuse(&receipts[0], &stale).await;
+    app.refuse(&receipts[1], &fresh[0]).await;
+    app.refuse(&receipts[0], &fresh[1]).await;
+    stale["command_id"] = fresh[1]["command_id"].clone();
+    app.refuse(&receipts[0], &stale).await;
+    stale["command_id"] = fresh[0]["command_id"].clone();
+    stale["provider_revision"] = json!(app.download["revision"].as_i64().unwrap() + 1);
+    app.refuse(&receipts[0], &stale).await;
+    assert!(app.state.controls.lock().unwrap().is_empty());
+
+    let actions = ["remove_keep", "remove_delete"];
+    for (i, action) in actions.into_iter().enumerate() {
+        let entry = by_hash(&fresh[i], HASHES[i]);
+        assert_eq!(entry["receipt_id"], receipts[i]);
+        let authorized = entry["client_actions"].as_array().unwrap();
+        assert!(authorized.iter().any(|v| v == action), "{entry}");
+        let (code, result) = app.control(&receipts[i], &fresh[i], action).await;
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result, json!({"action":action,"status":"pending"}));
+        assert_eq!(app.state.controls.lock().unwrap().len(), i);
+        let pending = app.queue(i).await;
+        assert_eq!(by_hash(&pending, HASHES[i])["last_control"], result);
+        assert_eq!(by_hash(&pending, HASHES[i])["client_actions"], json!([]));
+        settle(&worker).await;
+        let confirmed = app.queue(i).await;
+        let entry = by_hash(&confirmed, HASHES[i]);
+        assert_eq!(
+            entry["last_control"],
+            json!({"action":action,"status":"confirmed"})
+        );
+        assert_eq!(entry["client_actions"], json!([]));
+        // In particular, a consumed keep-files command cannot be upgraded to delete.
+        app.refuse(&receipts[i], &fresh[i]).await;
+    }
+    let app = app.reopen(worker).await;
+    let worker = app.worker().await;
+    for i in 0..2 {
+        let remaining = app.refresh(&worker, i).await;
+        assert_eq!(remaining["total"], 1, "only the unrelated job remains");
+    }
+    settle(&worker).await;
+    app.assert_owned(&receipts, &[tv, movie], actions).await;
+    assert_eq!(
+        app.state.controls.lock().unwrap().as_slice(),
+        [
+            json!({"hashes":TV,"deleteFiles":"false"}),
+            json!({"hashes":MOVIE,"deleteFiles":"true"}),
+        ]
+    );
+    assert_bytes(app.sources[0].join(NAMES[0]), 1);
+    assert!(!app.sources[1].join(NAMES[1]).try_exists().unwrap());
+}
+
+#[tokio::test]
+async fn lost_removal_acknowledgement_reopens_unknown_without_repeating_the_effect() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    app.import(&worker, 0, &receipts[0]).await;
+    let fresh = app.refresh(&worker, 0).await;
+    let (code, result) = app.control(&receipts[0], &fresh, "remove_keep").await;
+    assert_eq!(code, 200, "{result}");
+    app.state.mode.store(13, Ordering::SeqCst);
+    // Cancel the worker future only when the fake has applied the mutation and is
+    // withholding the HTTP reply. Recovery cannot assume a failed or confirmed call.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            () = app.state.control_applied.notified() => {}
+            step = worker.step() => panic!("control settled before the response: {step:?}"),
+        }
+    })
+    .await
+    .expect("qBittorrent did not receive removal");
+    app.state.mode.store(0, Ordering::SeqCst);
+    app.state.release_control.notify_one();
+    let app = app.reopen(worker).await;
+    let worker = app.worker().await;
+    settle(&worker).await;
+    let previous = app.queue(0).await;
+    let entry = by_hash(&previous, TV);
+    assert_eq!(
+        entry["last_control"],
+        json!({"action":"remove_keep","status":"unknown"})
+    );
+    assert_eq!(entry["client_actions"], json!([]));
+    app.refuse(&receipts[0], &fresh).await;
+    assert_eq!(app.refresh(&worker, 0).await["total"], 1);
+    settle(&worker).await;
+    assert_eq!(
+        app.state.controls.lock().unwrap().as_slice(),
+        [json!({"hashes":TV,"deleteFiles":"false"})]
+    );
+    assert_eq!(app.state.adds.lock().unwrap().as_slice(), [TV, MOVIE]);
+    assert_bytes(app.sources[0].join(NAMES[0]), 1);
+    assert_bytes(app.roots[0].join(NAMES[0]), 1);
+    assert_bytes(app.sources[1].join(NAMES[1]), 2);
+    assert!(!app.roots[1].join(NAMES[1]).try_exists().unwrap());
+}

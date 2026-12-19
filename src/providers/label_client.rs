@@ -54,6 +54,7 @@ pub(crate) enum RawState {
     Seeding,
     Paused,
     Error,
+    Failed,
     Unknown,
 }
 /// One torrent as read from a client. `label` is empty when unlabelled.
@@ -88,6 +89,7 @@ pub(crate) struct WireInfo {
     pub labels_supported: bool,
 }
 pub(crate) struct AddRequest<'a> {
+    pub scope: &'a TorrentLabelScope,
     pub source: &'a AddSource,
     pub hash: &'a str,
     pub label: &'a str,
@@ -129,13 +131,24 @@ pub(crate) trait Wire {
     /// Adds the torrent, then applies label, paused state and queue position.
     fn add(&mut self, request: &AddRequest<'_>) -> impl Future<Output = Result<AddReply>> + Send;
     fn control(&mut self, hash: &str, action: &Control) -> impl Future<Output = Result<()>> + Send;
-    /// Labels and places a torrent that is already in the client without a label.
-    fn adopt(
+    fn mark_imported(
         &mut self,
-        hash: &str,
-        label: &str,
-        first: bool,
-    ) -> impl Future<Output = Result<()>> + Send;
+        _hash: &str,
+        _scope: &TorrentLabelScope,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Err(QbitError::UnsupportedFeature) }
+    }
+    fn nested_directory(&self) -> bool {
+        false
+    }
+    fn output_root(&self, default_dir: String, scope: &TorrentLabelScope) -> String {
+        scope
+            .completed_directory
+            .as_ref()
+            .or(scope.directory.as_ref())
+            .cloned()
+            .unwrap_or(default_dir)
+    }
     /// Repair a split add only after the journal and remote ownership checks.
     fn recover_add(
         &mut self,
@@ -275,6 +288,7 @@ fn item<W: Wire>(wire: &W, torrent: &RawTorrent, domain: MediaDomain) -> Result<
     let (status, diagnostic) = match torrent.state {
         RawState::Metadata => (DownloadStatus::Queued, Some(DownloadDiagnostic::Metadata)),
         RawState::Error => (DownloadStatus::Warning, Some(DownloadDiagnostic::Error)),
+        RawState::Failed => (DownloadStatus::Failed, Some(DownloadDiagnostic::Error)),
         RawState::Checking | RawState::Queued => (DownloadStatus::Queued, None),
         RawState::Stalled if !data_complete => {
             (DownloadStatus::Warning, Some(DownloadDiagnostic::Stalled))
@@ -335,6 +349,28 @@ fn checked(torrents: Vec<RawTorrent>) -> Result<Vec<RawTorrent>> {
     Ok(torrents)
 }
 
+fn matches_path(scope: &TorrentLabelScope, torrent: &RawTorrent) -> bool {
+    let path = torrent.save_path.trim_end_matches(['/', '\\']);
+    let same = |root: &String| path.split(['/', '\\']).eq(root.split(['/', '\\']));
+    if torrent.size_bytes > 0
+        && torrent.downloaded_bytes >= torrent.size_bytes
+        && let Some(root) = &scope.completed_directory
+    {
+        return same(root);
+    }
+    scope.directory.as_ref().is_none_or(same)
+}
+
+fn owned_path(wire: &impl Wire, scope: &TorrentLabelScope, torrent: &RawTorrent) -> bool {
+    matches_path(scope, torrent)
+        || wire.nested_directory()
+            && validate_remote_path(&torrent.save_path).is_ok()
+            && scope
+                .directory
+                .as_ref()
+                .is_some_and(|root| super::transmission::within(&torrent.save_path, root))
+}
+
 async fn observe<W: Wire>(
     wire: &mut W,
     settings: &ProviderSettings,
@@ -343,8 +379,18 @@ async fn observe<W: Wire>(
     let configured = scope(settings, domain)?;
     wire.connect().await?;
     let mut items = Vec::new();
-    for torrent in checked(wire.list(Some(&configured.category)).await?)? {
-        if !same_label(&torrent.label, &configured.category) {
+    let filter = configured
+        .imported_category
+        .is_none()
+        .then_some(configured.category.as_str());
+    for torrent in checked(wire.list(filter).await?)? {
+        if !(same_label(&torrent.label, &configured.category)
+            || configured
+                .imported_category
+                .as_deref()
+                .is_some_and(|name| same_label(name, &torrent.label)))
+            || !owned_path(wire, configured, &torrent)
+        {
             continue;
         }
         if items.len() == MAX_DOMAIN_ITEMS {
@@ -380,11 +426,17 @@ pub(crate) async fn query_with<W: Wire>(
     if !(1..=500).contains(&request.limit) || request.offset > i32::MAX as u32 {
         return Err(QbitError::InvalidRequest);
     }
-    scope(settings, request.domain)?;
-    if request.imported {
-        return Err(QbitError::ScopeConflict);
-    }
+    let configured = scope(settings, request.domain)?;
+    let label = if request.imported {
+        configured
+            .imported_category
+            .as_ref()
+            .ok_or(QbitError::ScopeConflict)?
+    } else {
+        &configured.category
+    };
     let mut all = refresh_pages_with(operation, wire, settings, request.domain).await?;
+    all.retain(|item| same_label(&item.category, label));
     all.sort_by(|a, b| a.hash.cmp(&b.hash));
     let start = (request.offset as usize).min(all.len());
     let end = start.saturating_add(request.limit as usize).min(all.len());
@@ -410,11 +462,26 @@ async fn find<W: Wire>(
             if torrent.hash != hash {
                 return Err(QbitError::InvalidResponse);
             }
-            if !same_label(&torrent.label, &configured.category) {
+            if !same_label(&torrent.label, &configured.category)
+                || !owned_path(wire, configured, &torrent)
+            {
                 return Err(QbitError::ScopeConflict);
             }
             Ok(Some(torrent))
         }
+    }
+}
+
+pub(super) fn supports_priorities(settings: &ProviderSettings) -> bool {
+    match settings {
+        ProviderSettings::Flood { tv, movies, .. }
+        | ProviderSettings::Downloadstation { tv, movies, .. } => {
+            tv.iter().chain(movies).all(|s| {
+                s.recent_priority == TorrentQueuePriority::Last
+                    && s.older_priority == TorrentQueuePriority::Last
+            })
+        }
+        _ => true,
     }
 }
 
@@ -423,6 +490,9 @@ pub(crate) async fn test_with<W: Wire>(
     settings: &ProviderSettings,
 ) -> std::result::Result<LabelClientTest, LabelTestFailure> {
     settings.validate().map_err(|_| QbitError::InvalidRequest)?;
+    if !supports_priorities(settings) {
+        return Err(QbitError::UnsupportedFeature.into());
+    }
     let info = wire.connect().await?;
     let mut domains = Vec::new();
     let mut warnings = Vec::new();
@@ -467,6 +537,9 @@ pub async fn prepare(
 ) -> Result<PreparedTorrent> {
     let domain = target_domain(&target)?;
     let configured = scope(settings, domain)?;
+    if !supports_priorities(settings) {
+        return Err(QbitError::UnsupportedFeature);
+    }
     // The Tribler REST contract accepts magnets only. Reject unsupported input
     // before fetching a release URL or journaling a potentially submitted add.
     if matches!(settings, ProviderSettings::Tribler { .. })
@@ -626,6 +699,7 @@ async fn submit_inner<W: Wire>(
     operation.arm_add();
     let reply = wire
         .add(&AddRequest {
+            scope: configured,
             source: &source,
             hash: &hash,
             label: &configured.category,
@@ -644,17 +718,8 @@ async fn submit_inner<W: Wire>(
                 _ => QbitError::MutationUnknown,
             });
         }
-        Err(_) => {
-            // The add may have landed with its reply (or the labelling that follows it) lost.
-            // An unlabelled torrent with exactly this hash right after our own attempt is ours:
-            // finish labelling it so a later reconcile observes it in this domain.
-            if let Ok(Some(torrent)) = wire.get(&hash).await {
-                if torrent.label.is_empty() {
-                    let _ = wire.adopt(&hash, &configured.category, first).await;
-                }
-            }
-            return Err(QbitError::MutationUnknown);
-        }
+        // A lost reply cannot prove that a concurrent, unlabelled job is ours.
+        Err(_) => return Err(QbitError::MutationUnknown),
     };
     operation.confirming_add();
     let after = match find(wire, configured, &hash).await {
@@ -749,9 +814,10 @@ pub(crate) async fn client_status_snapshot_with<W: Wire>(
     settings: &ProviderSettings,
     domain: MediaDomain,
 ) -> Result<ClientStatusSnapshot> {
-    scope(settings, domain)?;
+    let configured = scope(settings, domain)?;
     let locality = endpoint_locality(settings.endpoint())?;
-    let info = wire.connect().await?;
+    let mut info = wire.connect().await?;
+    info.default_dir = wire.output_root(info.default_dir, configured);
     if info.default_dir.is_empty() {
         return Ok(ClientStatusSnapshot::OutputMissing(locality));
     }
@@ -783,14 +849,56 @@ pub(crate) async fn control_with<W: Wire>(
     }
     if !matches!(
         action,
-        Control::Pause | Control::Resume | Control::Remove { .. } | Control::Priority { .. }
+        Control::Pause
+            | Control::Resume
+            | Control::Remove { .. }
+            | Control::Priority { .. }
+            | Control::MarkImported
     ) {
         return Err(QbitError::UnsupportedFeature);
     }
+    let mark = matches!(action, Control::MarkImported);
+    if mark && configured.imported_category.is_none() {
+        return Err(QbitError::UnsupportedFeature);
+    }
     wire.connect().await?;
-    find(wire, configured, &expected)
-        .await?
-        .ok_or(QbitError::NotFound)?;
+    let before = wire.get(&expected).await?.ok_or(QbitError::NotFound)?;
+    let imported = configured.imported_category.as_deref();
+    let already_imported = imported.is_some_and(|name| same_label(&before.label, name));
+    if before.hash != expected
+        || !owned_path(wire, configured, &before)
+        || !(same_label(&before.label, &configured.category) || already_imported)
+    {
+        return Err(QbitError::ScopeConflict);
+    }
+    if mark {
+        let label = imported.ok_or(QbitError::UnsupportedFeature)?;
+        if !item(wire, &before, domain)?.completed {
+            return Err(QbitError::ScopeConflict);
+        }
+        if already_imported {
+            return Ok(());
+        }
+        wire.ensure_label(label).await?;
+        wire.mark_imported(&expected, configured)
+            .await
+            .map_err(|e| match e {
+                QbitError::UnsupportedFeature
+                | QbitError::InvalidRequest
+                | QbitError::ScopeConflict => e,
+                _ => QbitError::MutationUnknown,
+            })?;
+        return match wire.get(&expected).await {
+            Ok(Some(t))
+                if t.hash == expected
+                    && same_label(&t.label, label)
+                    && owned_path(wire, configured, &t) =>
+            {
+                Ok(())
+            }
+            _ => Err(QbitError::MutationUnknown),
+        };
+    }
     wire.control(&expected, &action)
         .await
         .map_err(|error| match error {
@@ -805,9 +913,17 @@ pub(crate) async fn control_with<W: Wire>(
             ) => error,
             _ => QbitError::MutationUnknown,
         })?;
-    let after = find(wire, configured, &expected)
+    let after = wire
+        .get(&expected)
         .await
         .map_err(|_| QbitError::MutationUnknown)?;
+    if after.as_ref().is_some_and(|t| {
+        t.hash != expected
+            || !same_label(&t.label, &before.label)
+            || !owned_path(wire, configured, t)
+    }) {
+        return Err(QbitError::MutationUnknown);
+    }
     let confirmed = match action {
         Control::Remove { .. } => after.is_none(),
         Control::Pause => after.is_some_and(|t| t.state == RawState::Paused),
@@ -867,7 +983,7 @@ macro_rules! with_wire {
                 let labels = [tv, movies]
                     .into_iter()
                     .flatten()
-                    .map(|scope| scope.category.clone())
+                    .map(|scope| (scope.category.clone(), scope.imported_category.clone()))
                     .collect();
                 let mut $wire = $crate::providers::label_client::flood::FloodWire::new(
                     $operation,

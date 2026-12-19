@@ -130,6 +130,8 @@ try{
  await field('Name').fill('Aria2 browser client');await field('Endpoint').fill(endpoint);
  await field('Movie scope').check();
  await field('TV download category').fill('tv-aria2');
+ assert.equal(await field('TV imported label').count(),0);
+ assert.equal(await field('Movie completed directory').count(),0);
  await field('TV recent priority').selectOption('first');await field('TV older priority').selectOption('last');
  await field('Movie recent priority').selectOption('last');await field('Movie older priority').selectOption('first');
  await field('Movie add paused').check();
@@ -138,6 +140,9 @@ try{
  await field('Movie download category').fill('Movies');
  await ready(editor.getByRole('button',{name:'Save and enable',exact:true}));await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
  await page.getByRole('alert').filter({hasText:'Movie label: use 1 to 64 lowercase letters'}).waitFor();
+ await field('Movie download category').fill('..');
+ await editor.getByRole('button',{name:'Test draft',exact:true}).click();
+ await page.getByRole('alert').filter({hasText:/cannot be a dot segment/i}).waitFor();
  await field('Movie download category').fill('tv-aria2');
  await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
  await page.getByRole('alert').filter({hasText:'TV and movie labels must differ so each domain only sees its own downloads.'}).waitFor();

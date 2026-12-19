@@ -1118,6 +1118,7 @@ fn provider_router() -> Router {
 async fn provider_mock(
     State(state): State<Arc<ProviderObservations>>,
     OriginalUri(uri): OriginalUri,
+    method: Method,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1125,9 +1126,13 @@ async fn provider_mock(
         url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
             .into_owned()
             .collect();
+    let control = matches!(
+        uri.path(),
+        "/api/v2/torrents/pause" | "/api/v2/torrents/resume" | "/api/v2/torrents/delete"
+    );
     {
         let mut seen = state.0.lock().unwrap();
-        if seen.len() < 256 {
+        if seen.len() < 256 && !control {
             seen.push(json!({"path":uri.path(),"category":query.get("cat").or_else(||query.get("category")),"private_tv":query.get("private_tv").is_some_and(|v|v=="fixture-tv"),"private_movie":query.get("private_movie").is_some_and(|v|v=="fixture-movie")}));
         }
     }
@@ -1325,6 +1330,39 @@ async fn provider_mock(
             state.3.lock().unwrap().push(json!({"hash":hash,"category":category,"name":download_name,"state":if searching {"downloading"}else{"uploading"},"progress":if searching {0.5}else{1.0},"size":1048576,"amount_left":if searching {524288}else{0},"dlspeed":0,"upspeed":0,"ratio":0.0,"seeding_time":0,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"force_start":false,"priority":5,"tags":"","save_path":"/remote","content_path":format!("/remote/{download_name}")}));
             if state.1.load(Ordering::SeqCst) == 5 {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            return "Ok.".into_response();
+        }
+        if control {
+            let fields: HashMap<String, String> =
+                url::form_urlencoded::parse(&body).into_owned().collect();
+            let Some(hash) = fields.get("hashes").filter(|_| method == Method::POST) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let delete_files = fields.get("deleteFiles").map(String::as_str);
+            {
+                let mut seen = state.0.lock().unwrap();
+                if seen.len() < 256 {
+                    seen.push(json!({"path":uri.path(),"hash":hash,"delete_files":delete_files}));
+                }
+            }
+            let mut downloads = state.3.lock().unwrap();
+            let Some(index) = downloads
+                .iter()
+                .position(|row| row["hash"] == hash.as_str())
+            else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            match (uri.path(), delete_files) {
+                ("/api/v2/torrents/pause", None) => downloads[index]["state"] = json!("pausedDL"),
+                ("/api/v2/torrents/resume", None) => {
+                    downloads[index]["state"] = json!("downloading")
+                }
+                ("/api/v2/torrents/delete", Some("false" | "true")) => {
+                    // Only the in-memory job is removed. Never unlink a path from a request.
+                    downloads.remove(index);
+                }
+                _ => return StatusCode::BAD_REQUEST.into_response(),
             }
             return "Ok.".into_response();
         }

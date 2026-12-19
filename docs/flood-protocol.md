@@ -2,16 +2,15 @@
 
 Flood is a web front end for rTorrent, qBittorrent, Transmission or Deluge. It is a torrent download client for TV and movies here and talks to Flood's REST API (`<endpoint>/api/...`) through the same bounded provider transport as the other clients, as the fifth wire on the shared label-torrent engine described in [deluge-protocol.md](deluge-protocol.md) (`src/providers/label_client.rs`; this wire is `src/providers/label_client/flood.rs`).
 
-Protocol source: Flood's REST API as understood from its documentation and route layout (`POST /api/auth/authenticate` issuing a `jwt` cookie, `GET /api/client/connection-test`, `GET /api/client/settings`, `GET /api/torrents`, `GET /api/torrents/{hash}/contents`, `POST /api/torrents/add-urls|add-files|start|stop|delete`). The mocks in `tests/flood_protocol.rs`, `tests/flood_automation.rs` and `frontend/tests/flood-provider-browser.mjs` are written from that description. None of this is evidence from a live-client run.
-
-Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/Flood/` in Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`: host/port/URL base/SSL, user name and password, tags, add-paused and per-domain priorities. The implementation is independent of both.
+The independent fixtures in `tests/providers_suite/flood_protocol.rs`, `tests/providers_suite/flood_automation.rs` and `frontend/tests/flood-provider-browser.mjs` model the REST API, not a live client. Requirements: `src/NzbDrone.Core/Download/Clients/Flood/` in Sonarr `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` and Radarr `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`.
 
 ## Configuration
 
 `ProviderSettings::Flood { endpoint, tv, movies }`, stored by migration file 0073 (registry row only; the scope triggers and unique label index came with 0069, and 0075 reinstalls the trigger set with every lane's implementations).
 
 - `endpoint` is Flood's base URL including any URL base, for example `http://flood.example:3000`.
-- Each scope is the shared `TorrentLabelScope`; `category` is a Flood tag (1-64 of lowercase letters, digits, `.`, `_`, `-`; TV and movie tags must differ). `add_paused` adds the torrent stopped. `recent_priority`/`older_priority` are accepted and stored but not applied (see Controls).
+- Each scope has one active tag (`category`) and optionally one `imported_category` tag. Use distinct names across both domains and both stages (1–64 lowercase letters, digits, `.`, `_`, `-`). The scope's numeric `tags` are local eligibility filters, not remote Flood tags.
+- TV's start-on-add is the inverse of `add_paused`; movies use `add_paused` directly. Both default to starting the transfer. Leave `recent_priority` and `older_priority` at `last`: Flood does not expose portable first-in-queue placement for this integration.
 - Credentials are optional and are only `{"kind":"username_password"}`; `api_key` is rejected. Without credentials Flood must run with authentication disabled. The user name, password and the issued session token are redacted from projected strings.
 
 ## Session and Test
@@ -20,18 +19,24 @@ With credentials, each operation posts them to `/api/auth/authenticate` and send
 
 ## Ownership and status
 
-A torrent belongs to a domain when one of its tags equals the domain tag (case-insensitive); of several tags the configured one wins. Status flags map: `checking`, `error`, size 0 is a magnet awaiting metadata, `stopped` is paused, `complete`/`seeding` or all bytes present is completed (a torrent Flood itself reports `complete` counts as having all its bytes, since skipped files leave `bytesDone` below `sizeBytes`), `downloading` is downloading, anything else stalled. The save path is `directory` and file paths are the `/contents` paths, both exactly as reported: Flood resolves a content path with `path.join(torrent.directory, content.path)` (read from its `server/routes/api/torrents.ts`), so the pair stays correct for torrents moved to a directory whose name differs from the torrent's.
+`GET /api/torrents` supplies the hash, tags and client state. The active tag must be present, compared case-insensitively. A matching active/imported pair appears under the imported tag. An imported tag alone or any mixture of TV and movie ownership tags grants neither domain access. Other tags do not affect ownership.
+
+Checking and metadata waits are queued, errors are warnings and stopped downloads are paused. `complete` or `seeding` counts as complete even when skipped files leave `bytesDone` below `sizeBytes`. The ratio is reported by Flood. Where available, `dateFinished` (Flood 4.5+) gives elapsed seconds since completion, **not** measured time uploading. Missing, zero or future timestamps do not invent a duration.
+
+For each wanted file, join the reported `directory` and its relative `GET /api/torrents/{hash}/contents` path. This preserves nested paths and custom locations without adding a second torrent folder. Priority zero means a skipped file.
 
 ## Submission
 
-Same flow as the other label clients (lookup by info hash first; `ScopeConflict` for a hash present untagged or under another tag; never a second add). `add-urls` (magnet) or `add-files` (base64 `.torrent`) carries `tags: [<tag>]` and `start: false` for add-paused, so the tag is part of the add and a lost reply needs no repair: reconcile finds the torrent by hash. After the add the wire waits until the torrent is listed (15 polls, 200 ms apart). `adopt` is not supported.
+`POST /api/torrents/add-urls` (magnet) and `add-files` (base64 `.torrent`) carry `tags: [<category>]` and `start: !add_paused`. The client waits for visibility (up to 15 polls, 200 ms apart). An existing hash without the active scope tag is a conflict, never permission to add it again. A lost reply is reconciled by hash and tag without another add or automatic promotion to an owned import.
 
 ## Controls
 
-Pause (`stop`), Resume (`start`) and Remove (`delete`, with `deleteData`), each followed by a verifying read. Priority is `unsupported_feature`: Flood changes queue order only through PATCH requests, which the provider transport does not send. No API route or UI invokes controls yet.
+Queue controls use `POST /api/torrents/stop`, `start` or `delete` with one hash. Only an explicit delete-files request sets `deleteData: true`. Priority changes are unsupported. Each supported action requires a verifying read.
+
+After a tracked import with `imported_category` configured, the worker journals the handoff. Flood replaces the tag list, so the adapter reads the current tags, checks ownership again and sends `PATCH /api/torrents/tags` with the original tags plus the marker. At 64 tags it refuses to drop a tag to make room. The marker must appear alongside the active tag on readback. A repeat observation of the pair sends no second PATCH. This is not a compare-and-swap: a tag changed concurrently at Flood between read and write can still race.
 
 ## Not claimed
 
 - Live Flood compatibility was not exercised. Every observation comes from owned mocks on 127.0.0.1; no installed Flood was contacted. Paths, JSON shapes (including the `directory` and `contents` path semantics for multi-file torrents) and the cookie name come from the API description, not a live run. The behaviour of the different backends behind Flood is not distinguished.
-- Queue placement (`first`), tag edits on existing torrents (PATCH), seeding limits and the health classifier are not implemented.
+- Multiple configured ownership tags per domain, dynamic metadata-derived tags, a per-add destination and active seed-limit enforcement are not supported. A seed-time observation does not authorize automatic deletion.
 - Migration file `0073` is ordered by the applicable history in `src/db/mod.rs`; its filename prefix is not a universal schema version.

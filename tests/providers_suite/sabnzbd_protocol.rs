@@ -2,7 +2,10 @@
 //! `history`, `addurl`, `get_cats` and API-key errors are recorded from the public SABnzbd API
 //! reference (sabnzbd.org/wiki/configuration/4.5/api); `get_config` uses its documented
 //! section/key names. No live client is contacted.
-use axum::{Router, extract::State, http::StatusCode, http::Uri, response::IntoResponse};
+use axum::{
+    Router, body::Bytes, extract::State, http::HeaderMap, http::StatusCode, http::Uri,
+    response::IntoResponse,
+};
 use hrrdarr::{
     api::MediaDomain,
     db::MediaTarget,
@@ -10,7 +13,7 @@ use hrrdarr::{
         Credentials, ProviderSettings, UsenetPriority, UsenetScope,
         http::{HttpClient, HttpError},
         qbittorrent::{
-            AddOutcome, DownloadDiagnostic, DownloadQuery, DownloadStatus, QbitError,
+            AddOutcome, Control, DownloadDiagnostic, DownloadQuery, DownloadStatus, QbitError,
             Reconciliation,
         },
         sabnzbd::{self, SabnzbdProblem, SabnzbdTestWarning},
@@ -24,6 +27,9 @@ use std::{
 use uuid::Uuid;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
+const LOGIN: &str = "fixture+user";
+const PASSWORD: &str = "pass&word=private";
+const NZB: &str = "<nzb><file><segments><segment>fixture@invalid</segment></segments></file></nzb>";
 const NZB_URL: &str = "https://indexer.invalid/getnzb/abc.nzb?apikey=PRIVATE_INDEXER_KEY";
 
 /// Recorded `mode=queue` sample (two slots) from the API reference, trimmed of display-only keys.
@@ -40,6 +46,7 @@ struct Mock {
     paused: bool,
     calls: Vec<HashMap<String, String>>,
     lose_add_response: bool,
+    lose_control_response: bool,
     ignore_cat: bool,
     next_id: u32,
 }
@@ -50,7 +57,17 @@ impl Fixture {
         let m = self.0.lock().unwrap();
         m.calls
             .iter()
-            .filter(|c| c["mode"] == "addurl")
+            .filter(|c| matches!(c["mode"].as_str(), "addurl" | "addfile"))
+            .cloned()
+            .collect()
+    }
+    fn controls(&self) -> Vec<HashMap<String, String>> {
+        self.0
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|c| c.contains_key("value"))
             .cloned()
             .collect()
     }
@@ -95,7 +112,20 @@ fn matches(slot: &Value, q: &HashMap<String, String>, category_key: &str, name_k
         .get("nzo_ids")
         .is_none_or(|ids| ids.split(',').any(|id| slot["nzo_id"] == id))
 }
-async fn handler(State(f): State<Fixture>, uri: Uri) -> axum::response::Response {
+async fn handler(
+    State(f): State<Fixture>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
+    if uri.path() == "/release.nzb" {
+        assert!(body.is_empty() && !headers.contains_key("authorization"));
+        assert_eq!(uri.query(), Some("sig=a%20b;keep&key=indexer"));
+        return NZB.into_response();
+    }
+    if uri.path() == "/invalid.nzb" {
+        return "<html>not an NZB</html>".into_response();
+    }
     let q: HashMap<String, String> =
         url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
             .into_owned()
@@ -107,12 +137,30 @@ async fn handler(State(f): State<Fixture>, uri: Uri) -> axum::response::Response
     }
     assert_eq!(q.get("output").map(String::as_str), Some("json"));
     let mode = q.get("mode").cloned().unwrap_or_default();
+    assert!(!q.contains_key("ma_username") && !q.contains_key("ma_password"));
     if mode == "version" {
+        assert!(!q.contains_key("apikey") && body.is_empty());
         return axum::Json(json!({"version": m.version})).into_response();
     }
+    let multipart = mode == "addfile";
+    let login = if multipart {
+        let raw = std::str::from_utf8(&body).unwrap();
+        assert!(raw.contains("name=\"name\"; filename=\""));
+        assert!(raw.contains("Content-Type: application/x-nzb"));
+        assert!(raw.contains(&format!("\r\n\r\n{NZB}\r\n--")));
+        assert!(!raw.contains("sig=") && !q.contains_key("name"));
+        raw.contains(&format!("name=\"ma_username\"\r\n\r\n{LOGIN}\r\n"))
+            && raw.contains(&format!("name=\"ma_password\"\r\n\r\n{PASSWORD}\r\n"))
+    } else {
+        let form: HashMap<_, _> = url::form_urlencoded::parse(&body).into_owned().collect();
+        form.get("ma_username").is_some_and(|v| v == LOGIN)
+            && form.get("ma_password").is_some_and(|v| v == PASSWORD)
+    };
     match q.get("apikey").map(String::as_str) {
+        None if login => {}
+        None if !body.is_empty() => return "error: Username/password incorrect".into_response(),
         None => return "error: API Key Required\n".into_response(),
-        Some(KEY) => {}
+        Some(KEY) if !login => {}
         Some(_) => return "error: API Key Incorrect\n".into_response(),
     }
     let mut q = q;
@@ -131,6 +179,33 @@ async fn handler(State(f): State<Fixture>, uri: Uri) -> axum::response::Response
         items.into_iter().skip(start).take(limit).collect()
     };
     match mode.as_str() {
+        "queue" | "history" if q.contains_key("name") => {
+            let id = &q["value"];
+            let list = if mode == "queue" {
+                &mut m.queue
+            } else {
+                &mut m.history
+            };
+            match q["name"].as_str() {
+                "pause" | "resume" if mode == "queue" => {
+                    let slot = list
+                        .iter_mut()
+                        .find(|s| s["nzo_id"] == id.as_str())
+                        .unwrap();
+                    slot["status"] = json!(if q["name"] == "pause" {
+                        "Paused"
+                    } else {
+                        "Queued"
+                    });
+                }
+                "delete" => list.retain(|slot| slot["nzo_id"] != id.as_str()),
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            }
+            if m.lose_control_response {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            axum::Json(json!({"status":true,"nzo_ids":[id]})).into_response()
+        }
         "get_cats" => axum::Json(json!({"categories": m.cats})).into_response(),
         "get_config" => axum::Json(json!({"config": m.config})).into_response(),
         "fullstatus" => {
@@ -157,11 +232,10 @@ async fn handler(State(f): State<Fixture>, uri: Uri) -> axum::response::Response
             axum::Json(json!({"history":{"noofslots":slots.len(),"ppslots":0,"slots":slots}}))
                 .into_response()
         }
-        "addurl" => {
-            assert_eq!(
-                q["name"], NZB_URL,
-                "the locator is sent only as the addurl name"
-            );
+        "addurl" | "addfile" => {
+            if !multipart {
+                assert_eq!(q["name"], NZB_URL, "only addurl receives the locator");
+            }
             m.next_id += 1;
             let nzo = format!("SABnzbd_nzo_{:06}", m.next_id);
             let slot = queue_slot(&nzo, &q["nzbname"], &q["cat"], "Queued");
@@ -184,6 +258,7 @@ async fn fixture() -> (Fixture, String, tokio::task::JoinHandle<()>) {
         paused: false,
         calls: vec![],
         lose_add_response: false,
+        lose_control_response: false,
         ignore_cat: false,
         next_id: 0,
     })));
@@ -198,12 +273,14 @@ fn settings(endpoint: String) -> ProviderSettings {
         endpoint,
         tv: Some(UsenetScope {
             category: "tv".into(),
+            upload_nzb: false,
             recent_priority: UsenetPriority::High,
             older_priority: UsenetPriority::Low,
             tags: None,
         }),
         movies: Some(UsenetScope {
             category: "movies".into(),
+            upload_nzb: false,
             recent_priority: UsenetPriority::Force,
             older_priority: UsenetPriority::Default,
             tags: None,
@@ -758,6 +835,192 @@ async fn addurl_is_idempotent_per_target_and_lost_responses_never_double_submit(
     task.abort();
 }
 
+#[tokio::test]
+async fn authenticated_upload_keeps_the_locator_private_and_recovers_from_history() {
+    let (f, url, task) = fixture().await;
+    let mut s = settings(url.clone());
+    if let ProviderSettings::Sabnzbd { tv, movies, .. } = &mut s {
+        tv.as_mut().unwrap().upload_nzb = true;
+        movies.as_mut().unwrap().upload_nzb = true;
+    }
+    let credentials = Credentials::UsernamePassword {
+        username: LOGIN.into(),
+        password: PASSWORD.into(),
+    };
+    let client = HttpClient::new().unwrap();
+    let op = || client.operation(Uuid::new_v4()).unwrap();
+    sabnzbd::test_connection(&op(), &s, Some(&credentials))
+        .await
+        .unwrap();
+    let bad = Credentials::UsernamePassword {
+        username: LOGIN.into(),
+        password: "wrong".into(),
+    };
+    assert_eq!(
+        sabnzbd::test_connection(&op(), &s, Some(&bad))
+            .await
+            .unwrap_err()
+            .error,
+        QbitError::Http(HttpError::Authentication)
+    );
+    let origin = url.strip_suffix("/sabnzbd/").unwrap();
+    let provider = Uuid::new_v4();
+    let prepare = |target, path: &str| {
+        sabnzbd::prepare(
+            provider,
+            &s,
+            target,
+            format!("{origin}/{path}"),
+            "Fixture",
+            true,
+        )
+        .unwrap()
+    };
+    let invalid = prepare(MediaTarget::Episode(1), "invalid.nzb");
+    assert_eq!(
+        sabnzbd::submit(&op(), &s, Some(&credentials), invalid)
+            .await
+            .unwrap_err(),
+        QbitError::InvalidRequest
+    );
+    assert!(f.adds().is_empty());
+    for (i, category) in ["tv", "movies"].into_iter().enumerate() {
+        let target = || {
+            if i == 0 {
+                MediaTarget::Episode(1)
+            } else {
+                MediaTarget::Movie(1)
+            }
+        };
+        let path = "release.nzb?sig=a%20b;keep&key=indexer";
+        let prepared = prepare(target(), path);
+        let same = prepare(target(), path);
+        f.0.lock().unwrap().lose_add_response = true;
+        assert_eq!(
+            sabnzbd::submit(&op(), &s, Some(&credentials), prepared)
+                .await
+                .unwrap_err(),
+            QbitError::MutationUnknown
+        );
+        let id = format!("SABnzbd_nzo_{:06}", i + 1);
+        {
+            let mut m = f.0.lock().unwrap();
+            let slot = m.queue.pop().unwrap();
+            let name = slot["filename"].as_str().unwrap();
+            m.history
+                .push(history_slot(&id, name, category, "Completed", "/done", ""));
+        }
+        assert_eq!(
+            sabnzbd::reconcile(&op(), &s, Some(&credentials), same.identity())
+                .await
+                .unwrap(),
+            Reconciliation::Observed {
+                hash: sabnzbd::remote_id(&id)
+            }
+        );
+        assert_eq!(
+            sabnzbd::submit(&op(), &s, Some(&credentials), same)
+                .await
+                .unwrap(),
+            AddOutcome::AlreadyPresent {
+                hash: sabnzbd::remote_id(&id)
+            }
+        );
+        let adds = f.adds();
+        assert_eq!(adds.len(), i + 1);
+        assert_eq!(adds[i]["mode"], "addfile");
+        assert_eq!(adds[i]["cat"], category);
+    }
+    f.0.lock().unwrap().queue.push(queue_slot(
+        "n1",
+        &format!("{LOGIN}_{PASSWORD}"),
+        "tv",
+        "Queued",
+    ));
+    let items = sabnzbd::refresh_pages(&op(), &s, Some(&credentials), MediaDomain::Tv)
+        .await
+        .unwrap();
+    assert!(!items[0].name.contains(LOGIN) && !items[0].name.contains(PASSWORD));
+    task.abort();
+}
+
+#[tokio::test]
+async fn controls_use_one_scoped_id_never_a_bulk_selector_or_an_unverified_success() {
+    let (f, url, task) = fixture().await;
+    let s = settings(url);
+    let client = HttpClient::new().unwrap();
+    let credentials = key(KEY);
+    let control = async |movie, id: &str, action| {
+        let target = if movie {
+            MediaTarget::Movie(1)
+        } else {
+            MediaTarget::Episode(1)
+        };
+        sabnzbd::control(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &s,
+            Some(&credentials),
+            &target,
+            &sabnzbd::remote_id(id),
+            action,
+        )
+        .await
+    };
+    {
+        let mut m = f.0.lock().unwrap();
+        m.queue = vec![
+            queue_slot("q1", "Show", "tv", "Downloading"),
+            queue_slot("q2", "Film", "movies", "Queued"),
+            queue_slot("q3", "Unrelated", "other", "Queued"),
+        ];
+        m.history = vec![
+            history_slot("done", "Show", "tv", "Completed", "/done", ""),
+            history_slot("bad", "Film", "movies", "Failed", "", "Repair failed"),
+        ];
+    }
+    let remove = |delete_files| Control::Remove { delete_files };
+    assert!(control(true, "q1", remove(true)).await.is_err());
+    assert!(control(false, "done", remove(true)).await.is_err());
+    assert!(control(true, "bad", Control::Resume).await.is_err());
+    assert!(control(false, "q1", Control::MarkImported).await.is_err());
+    assert!(f.controls().is_empty());
+    control(false, "q1", Control::Pause).await.unwrap();
+    assert_eq!(f.0.lock().unwrap().queue[0]["status"], "Paused");
+    control(false, "q1", Control::Resume).await.unwrap();
+    control(false, "q1", remove(false)).await.unwrap();
+    control(true, "q2", remove(true)).await.unwrap();
+    control(false, "done", remove(false)).await.unwrap();
+    f.0.lock().unwrap().lose_control_response = true;
+    assert_eq!(
+        control(true, "bad", remove(true)).await,
+        Err(QbitError::MutationUnknown)
+    );
+    let calls = f.controls();
+    assert_eq!(calls.len(), 6);
+    for (i, (id, mode, delete)) in [
+        ("q1", "queue", "0"),
+        ("q2", "queue", "1"),
+        ("done", "history", "0"),
+        ("bad", "history", "1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = &calls[i + 2];
+        assert_eq!(call["mode"], mode);
+        assert_eq!(call["value"], id);
+        assert_eq!(call["del_files"], delete);
+    }
+    assert_eq!(calls[4]["archive"], "1");
+    assert_eq!(calls[5]["archive"], "0");
+    assert_eq!(f.0.lock().unwrap().queue[0]["nzo_id"], "q3");
+    for unsafe_id in ["ALL", "failed", "completed", "q3,q2"] {
+        f.0.lock().unwrap().history = vec![history_slot(unsafe_id, "x", "tv", "Failed", "", "bad")];
+        assert!(control(false, unsafe_id, remove(true)).await.is_err());
+    }
+    assert_eq!(f.controls().len(), 6);
+    task.abort();
+}
 #[test]
 fn settings_reject_shared_or_unsafe_categories() {
     let base = |tv: &str, movies: &str| ProviderSettings::Sabnzbd {

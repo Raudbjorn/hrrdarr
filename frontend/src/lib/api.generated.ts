@@ -148,6 +148,14 @@ export type ClientAttempt = { ordinal: number, selection_round: number, client_i
 
 export type ClientAttemptState = "selected" | "prepared" | "dispatching" | "definitely_not_submitted" | "observed" | "unknown";
 
+export type ClientControlAction = "pause" | "resume" | "remove_keep" | "remove_delete" | "mark_imported";
+
+export type ClientControlInput = { target: RefreshTarget, provider_revision: number, command_id: string, action: ClientControlAction, };
+
+export type ClientControlResult = { action: ClientControlAction, status: ClientControlStatus, };
+
+export type ClientControlStatus = "pending" | "confirmed" | "rejected" | "unknown";
+
 export type ClientSelection = { "kind": "default", } | { "kind": "explicit", provider_id: string, provider_revision: number, };
 
 export type ClientTest = { api_version: string, application_version: string, domains: Array<MediaDomain>, missing_categories: Array<string>, queueing_enabled: boolean, };
@@ -341,7 +349,7 @@ export type DownloadProcessing = { receipt_id: string, target: ReleaseTarget, pr
 
 export type DownloadQuery = { domain: MediaDomain, offset: number, limit: number, imported: boolean, };
 
-export type DownloadScope = { category: string, imported_category: string | null, recent_priority: number, older_priority: number, initial_state?: DownloadInitialState, content_layout?: DownloadContentLayout, sequential_order?: boolean, first_last_first?: boolean, add_tags?: boolean, tags?: Array<number>, };
+export type DownloadScope = { category: string, imported_category: string | null, recent_priority: number, older_priority: number, initial_state?: DownloadInitialState, content_layout?: DownloadContentLayout, sequential_order?: boolean, first_last_first?: boolean, add_tags?: boolean, use_inactive_seeding_time?: boolean, tags?: Array<number>, };
 
 export type DownloadStatus = "queued" | "downloading" | "paused" | "completed" | "failed" | "warning" | "stalled" | "unknown";
 
@@ -1042,7 +1050,7 @@ export type Numbering = { "kind": "episodes", season: number, episodes: Array<nu
 
 export type NzbgetPriority = "very_low" | "low" | "normal" | "high" | "very_high" | "force";
 
-export type NzbgetScope = { category: string, recent_priority?: NzbgetPriority, older_priority?: NzbgetPriority,
+export type NzbgetScope = { upload_nzb?: boolean, category: string, recent_priority?: NzbgetPriority, older_priority?: NzbgetPriority,
 /**
  * The job is added paused and must be resumed in NZBGet.
  */
@@ -1184,7 +1192,7 @@ export type QualityResetCommand = { id: string, media_type: MediaDomain, reset_t
 
 export type QualityResetInput = { media_type: MediaDomain, reset_titles: boolean, priority: CommandPriority, };
 
-export type QueueObservation = { can_mark_failed: boolean, failed: boolean, association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, download: DownloadItem, };
+export type QueueObservation = { can_mark_failed: boolean, failed: boolean, association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, limit?: number, offset?: number, };
 
@@ -1463,7 +1471,7 @@ export type TagOwnersQuery = { limit?: number, offset?: number, };
 
 export type TestStatus = "never_tested" | "success" | "failure";
 
-export type TorrentLabelScope = { category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
+export type TorrentLabelScope = { imported_category?: string, directory?: string, completed_directory?: string, utorrent_initial_state?: string, seed_ratio_percent?: number, category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 
 export type TorrentPlacement = { "strategy": "category", category: string, } | { "strategy": "directory", directory: string, };
 
@@ -1471,7 +1479,7 @@ export type TorrentQueuePriority = "last" | "first";
 
 export type TrackerScope = { enable_rss?: boolean, enable_automatic_search?: boolean | null, enable_interactive_search?: boolean | null, minimum_seeders?: number | null, categories?: Array<number>, anime_categories?: Array<number>, codecs?: Array<number>, mediums?: Array<number>, required_flags?: Array<number>, anime_standard_format_search?: boolean, };
 
-export type TransmissionScope = { placement: TorrentPlacement, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
+export type TransmissionScope = { imported_category?: string, placement: TorrentPlacement, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 
 export type TransmissionTest = { transmission_version: string, rpc_version: number, domains: Array<MediaDomain>, labels_supported: boolean, warnings: Array<TransmissionTestWarning>, };
 
@@ -1535,7 +1543,7 @@ export type UpdateStatus = { version: string, operator_managed: boolean, install
 
 export type UsenetPriority = "default" | "paused" | "low" | "normal" | "high" | "force";
 
-export type UsenetScope = { category: string, recent_priority?: UsenetPriority, older_priority?: UsenetPriority, tags?: Array<number>, };
+export type UsenetScope = { upload_nzb?: boolean, category: string, recent_priority?: UsenetPriority, older_priority?: UsenetPriority, tags?: Array<number>, };
 
 export type VersionObservation = { version: string, observed_at: number, };
 

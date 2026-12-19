@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process Transmission RPC mock on 127.0.0.1:0 only; never a live Transmission.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import {commandReads} from './label-client-observations.mjs';
 import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
@@ -42,7 +43,7 @@ const server=createServer((request,response)=>{
   let body=null;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{}
   const sessionHeader=request.headers['x-transmission-session-id'];
   // Record only classified credential/session evidence; the raw password never enters observations.
-  const row={method:request.method,path:url.pathname,rpc:typeof body?.method==='string'?body.method:null,auth:authClass(request.headers.authorization),session:sessionHeader===undefined?'none':sessionHeader===mock.session?'current':'stale',ids:Array.isArray(body?.arguments?.ids)?body.arguments.ids.length:null,fields:Array.isArray(body?.arguments?.fields)?[...body.arguments.fields]:null,content_type:request.headers['content-type']??null,status:null};
+  const row={rate:1024+mock.observations.length,method:request.method,path:url.pathname,rpc:typeof body?.method==='string'?body.method:null,auth:authClass(request.headers.authorization),session:sessionHeader===undefined?'none':sessionHeader===mock.session?'current':'stale',ids:Array.isArray(body?.arguments?.ids)?body.arguments.ids.length:null,fields:Array.isArray(body?.arguments?.fields)?[...body.arguments.fields]:null,content_type:request.headers['content-type']??null,status:null};
   const reply=(status,payload,headers)=>{row.status=status;if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);send(status,payload,headers);};
   if(overflow||request.method!=='POST'||url.pathname!==RPC_PATH||!body||typeof body.method!=='string'){mock.unexpected.push(row);return reply(404,'<h1>404: Not Found</h1>');}
   // Transmission authenticates before the CSRF handshake.
@@ -52,7 +53,7 @@ const server=createServer((request,response)=>{
   if(row.rpc==='session-get')return reply(200,{result:'success',arguments:{'rpc-version':17,'rpc-version-minimum':14,version:'4.0.6 (38c164933e)','download-dir':DOWNLOAD_DIR,'dht-enabled':true,'download-queue-enabled':mock.queueEnabled},tag:body.tag});
   const fields=Array.isArray(body.arguments?.fields)?body.arguments.fields:[];
   const selected=Array.isArray(body.arguments?.ids)?mock.torrents.filter(t=>body.arguments.ids.includes(t.hashString)):mock.torrents;
-  return reply(200,{result:'success',arguments:{torrents:selected.map(t=>Object.fromEntries(fields.filter(f=>f in t).map(f=>[f,t[f]])))},tag:body.tag});
+  return reply(200,{result:'success',arguments:{torrents:selected.map(t=>Object.fromEntries(fields.filter(f=>f in t).map(f=>[f,f==='rateDownload'?row.rate:t[f]])))},tag:body.tag});
  });
 });
 await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
@@ -139,6 +140,8 @@ try{
  await editor.getByText(`RPC URL: ${endpoint}/rpc`,{exact:true}).waitFor();
  await field('Movie scope').check();
  await field('TV download category').fill('tv-tx');
+ await field('TV imported category').fill('done-tv');
+ await field('Movie imported category').fill('done-movie');
  await field('TV recent priority').selectOption('first');await field('TV older priority').selectOption('last');
  await field('Movie recent priority').selectOption('last');await field('Movie older priority').selectOption('first');
  await field('Movie add paused').check();
@@ -147,8 +150,14 @@ try{
  await field('Movie download category').fill('TV-TX');
  await ready(editor.getByRole('button',{name:'Save and enable',exact:true}));await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
  await page.getByRole('alert').filter({hasText:'TV and movie categories must differ so each domain only sees its own torrents.'}).waitFor();
+ await field('Movie download category').fill('DONE-TV');
+ await editor.getByRole('button',{name:'Test draft',exact:true}).click();
+ await page.getByRole('alert').filter({hasText:/imported categories must differ/i}).waitFor();
  // ...and an unusable directory, with a domain-qualified explanation.
  await field('Movie placement').selectOption('directory');await field('Movie download directory').fill('relative/movies');
+ assert.equal(await field('Movie imported category').count(),0);
+ await field('Movie placement').selectOption('category');assert.equal(await field('Movie imported category').inputValue(),'done-movie');
+ await field('Movie placement').selectOption('directory');
  await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
  await page.getByRole('alert').filter({hasText:'Movie placement: Download directories must be absolute paths on the Transmission host'}).waitFor();
  assert.equal((await api('get','/api/v1/providers')).total,before,'Rejected drafts must not be saved');
@@ -161,13 +170,13 @@ try{
  assert.equal(created.settings.implementation,'transmission');assert.equal(created.settings.endpoint,endpoint);assert.equal(created.has_credentials,true);assert.equal(created.enabled,true);assert.equal(created.test_status,'never_tested');
  let stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(scopes(stored),{
-  tv:{placement:{strategy:'category',category:'tv-tx'},recent_priority:'first',older_priority:'last',add_paused:false,tags:[]},
+  tv:{placement:{strategy:'category',category:'tv-tx'},recent_priority:'first',older_priority:'last',add_paused:false,tags:[],imported_category:'done-tv'},
   movies:{placement:{strategy:'directory',directory:'/srv/tx/movies'},recent_priority:'last',older_priority:'first',add_paused:true,tags:[]},
  });
  assert.equal(stored.has_credentials,true);assert.equal(stored.revision,created.revision);
  // Reload the page: values round-trip from the server; the password is write-only.
  await page.reload();await openProvider(created);
- const savedValues={'TV placement':'category','TV download category':'tv-tx','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie placement':'directory','Movie download directory':'/srv/tx/movies','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
+ const savedValues={'TV placement':'category','TV download category':'tv-tx','TV imported category':'done-tv','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie placement':'directory','Movie download directory':'/srv/tx/movies','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
  await expectEditor(savedValues);
  // 2a. Saved Test: one 409 session handshake, then session-get and a bounded torrent listing.
  // The daemon's session id rotates between operations; the handshake picks up the new one.
@@ -211,7 +220,9 @@ try{
  assert.deepEqual(stored.settings.movies,{...beforeEdit.settings.movies,placement:{strategy:'directory',directory:'/srv/tx/films'},add_paused:false},'Only the movie placement and add-paused may change');
  assert.equal(stored.has_credentials,true);assert.equal(stored.settings.endpoint,endpoint);
  await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie download directory':'/srv/tx/films','Movie add paused':false});
- // Draft Test (API only: ProviderPanel has no draft-test control) writes no configuration or observation.
+ // The hidden imported category must not be submitted for a directory placement.
+ assert.ok(!('imported_category' in stored.settings.movies));
+ // Exercise the API's effective-root rejection separately from the local validation.
  // A movie directory inside TV's effective category folder is a Test-time overlap problem.
  const config=extra=>({name:stored.name,enabled:stored.enabled,priority:stored.priority,settings:{...stored.settings,...extra}});
  let mark=mock.observations.length;
@@ -239,11 +250,12 @@ try{
   assert.equal(command.name,'refresh_downloads');assert.deepEqual(command.target,{provider_id:created.id,media_type:domain});assert.equal(command.provider_revision,stored.revision);
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
-  const calls=since(mark).filter(c=>c.status===200);assertAuth(calls,'current');
+  const traffic=since(mark).filter(c=>c.status===200);assertAuth(traffic,'current');
+  const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
+  const calls=commandReads(traffic,snapshot.items,2,3);
   assert.deepEqual(rpcCalls(calls),[['session-get','all'],['torrent-get','all'],['torrent-get','ids']],`Refresh ${domain} must list then read its own torrents`);
   assert.equal(calls[2].ids,own.length,'Full fields are requested only for this domain');
   assert.ok(calls[1].fields.length<=4&&calls[2].fields.length===25,'Bounded field sets');
-  const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.hash,i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[own[0],domain,category,names[domain].active,'downloading',null],[own[1],domain,category,names[domain].done,'completed',null]].sort());
   assert.ok(snapshot.items.every(i=>!other.includes(i.download.hash)),'Snapshot must stay within its domain placement');

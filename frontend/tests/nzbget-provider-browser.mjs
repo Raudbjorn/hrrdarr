@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process NZBGet JSON-RPC mock on 127.0.0.1:0 only; never a live NZBGet.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import {commandReads} from './label-client-observations.mjs';
 import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
@@ -34,7 +35,7 @@ const server=createServer((request,response)=>{
  request.on('end',()=>{
   let body=null;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{}
   // Record only classified credential evidence; the raw password never enters observations.
-  const row={method:request.method,path:url.pathname,rpc:typeof body?.method==='string'?body.method:null,auth:authClass(request.headers.authorization),content_type:request.headers['content-type']};
+  const row={rate:26214400+mock.observations.length,method:request.method,path:url.pathname,rpc:typeof body?.method==='string'?body.method:null,auth:authClass(request.headers.authorization),content_type:request.headers['content-type']};
   const reply=(status,payload)=>{row.status=status;if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);send(status,payload);};
   if(overflow||request.method!=='POST'||url.pathname!==RPC_PATH||!body||typeof body.method!=='string'){mock.unexpected.push(row);return reply(404,'<h1>404: Not Found</h1>');}
   if(row.auth!=='current')return reply(401,'<h1>401: Unauthorized</h1>');
@@ -42,7 +43,7 @@ const server=createServer((request,response)=>{
   const result={
    version:()=> '21.1',
    status:()=>({DownloadPaused:false,DownloadRate:0}),
-   listgroups:()=>mock.groups,
+   listgroups:()=>mock.groups.map(g=>({...g,RemainingSizeLo:row.rate})),
    history:()=>mock.history,
    config:()=>[{Name:'MainDir',Value:'/srv/ng'},{Name:'DestDir',Value:'${MainDir}/dst'},{Name:'KeepHistory',Value:'7'},...mock.categories.flatMap((name,i)=>[{Name:`Category${i+1}.Name`,Value:name},{Name:`Category${i+1}.DestDir`,Value:`/srv/ng/${name}`}])],
   }[row.rpc]();
@@ -129,6 +130,7 @@ try{
  await field('TV recent priority').selectOption('high');await field('TV older priority').selectOption('low');
  await field('Movie recent priority').selectOption('very_high');await field('Movie older priority').selectOption('normal');
  await field('Movie add paused').check();
+ await field('Movie upload NZB file').check();
  await field('Credential action').selectOption('replace');await field('Username').fill(USER);await field('Password').fill(PASSWORD_ORIGINAL);
  // The UI rejects a shared category before sending anything.
  await field('Movie download category').fill('TV-NG');
@@ -144,11 +146,11 @@ try{
  let stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(scopes(stored),{
   tv:{category:'tv-ng',recent_priority:'high',older_priority:'low',add_paused:false,tags:[]},
-  movies:{category:'movies-ng',recent_priority:'very_high',older_priority:'normal',add_paused:true,tags:[]},
+  movies:{category:'movies-ng',recent_priority:'very_high',older_priority:'normal',add_paused:true,tags:[],upload_nzb:true},
  });
  assert.equal(stored.has_credentials,true);assert.equal(stored.revision,created.revision);
  await page.reload();await openProvider(created);
- const savedValues={'TV download category':'tv-ng','TV recent priority':'high','TV older priority':'low','TV add paused':false,'Movie download category':'movies-ng','Movie recent priority':'very_high','Movie older priority':'normal','Movie add paused':true};
+ const savedValues={'TV download category':'tv-ng','TV recent priority':'high','TV older priority':'low','TV add paused':false,'TV upload NZB file':false,'Movie download category':'movies-ng','Movie recent priority':'very_high','Movie older priority':'normal','Movie add paused':true,'Movie upload NZB file':true};
  await expectEditor(savedValues);
  // 2a. Saved Test: version, config, then authenticated reads of status and both job lists.
  seed();
@@ -182,12 +184,14 @@ try{
  // 3. Edit only the movie scope; TV scope, endpoint and credentials are preserved.
  const beforeEdit=await api('get',`/api/v1/providers/${created.id}`);
  await field('Movie recent priority').selectOption('force');await field('Movie add paused').uncheck();
+ await field('Movie upload NZB file').uncheck();
  const edited=await save('PUT');assert.equal(edited.revision,replaced.revision+1);
  stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(stored.settings.tv,beforeEdit.settings.tv,'TV scope must be preserved');
- assert.deepEqual(stored.settings.movies,{...beforeEdit.settings.movies,recent_priority:'force',add_paused:false});
+ const {upload_nzb,...kept}=beforeEdit.settings.movies;
+ assert.deepEqual(stored.settings.movies,{...kept,recent_priority:'force',add_paused:false});
  assert.equal(stored.has_credentials,true);assert.equal(stored.settings.endpoint,endpoint);
- await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'force','Movie add paused':false});
+ await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'force','Movie add paused':false,'Movie upload NZB file':false});
  // Draft Test (API only) writes nothing.
  const mark0=mock.observations.length;
  const draft=await api('post','/api/v1/providers/test-draft',{source:null,config:{name:'Unsaved NZBGet draft',enabled:stored.enabled,priority:stored.priority,settings:stored.settings,credentials:{kind:'username_password',username:USER,password:PASSWORD_ROTATED}}});
@@ -208,9 +212,10 @@ try{
   assert.equal(command.name,'refresh_downloads');assert.deepEqual(command.target,{provider_id:created.id,media_type:domain});assert.equal(command.provider_revision,stored.revision);
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
-  const calls=since(mark).filter(c=>c.status===200);assertAuth(calls,'current');
-  assert.deepEqual(rpcCalls(calls),['status','listgroups','history'],`Refresh ${domain} reads status, queue and history`);
+  const traffic=since(mark).filter(c=>c.status===200);assertAuth(traffic,'current');
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
+  const calls=commandReads(traffic,snapshot.items,1,3,'remaining_bytes');
+  assert.deepEqual(rpcCalls(calls),['status','listgroups','history'],`Refresh ${domain} reads status, queue and history`);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);

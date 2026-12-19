@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process rTorrent XML-RPC mock on 127.0.0.1:0 only; never a live rTorrent.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import {commandReads} from './label-client-observations.mjs';
 import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
@@ -25,7 +26,7 @@ function seed(){
 }
 const authClass=value=>value===undefined?'none':value===basic(mock.password)?'current':[basic(PASSWORD_ORIGINAL),basic(PASSWORD_ROTATED)].includes(value)?'stale':'other';
 const value=v=>typeof v==='number'?`<value><i8>${v}</i8></value>`:`<value><string>${String(v).replaceAll('&','&amp;').replaceAll('<','&lt;')}</string></value>`;
-const column=(t,f)=>({'d.hash=':t.hash.toUpperCase(),'d.name=':t.name,'d.custom1=':t.label,'d.directory=':'/srv/rt','d.is_multi_file=':0,'d.size_bytes=':1048576,'d.completed_bytes=':t.done,'d.state=':1,'d.is_active=':1,'d.complete=':t.complete,'d.hashing=':0,'d.message=':'','d.down.rate=':1024,'d.up.rate=':0,'d.ratio=':0})[f];
+const column=(t,f,rate)=>({'d.hash=':t.hash.toUpperCase(),'d.name=':t.name,'d.custom1=':t.label,'d.directory=':`/srv/rt/${t.label}`,'d.is_multi_file=':0,'d.size_bytes=':1048576,'d.completed_bytes=':t.done,'d.state=':1,'d.is_active=':1,'d.complete=':t.complete,'d.hashing=':0,'d.message=':'','d.down.rate=':rate,'d.up.rate=':0,'d.ratio=':0,'d.timestamp.finished=':0})[f];
 const server=createServer((request,response)=>{
  const url=new URL(request.url,'http://127.0.0.1');
  const send=(status,body,type='text/xml')=>{response.writeHead(status,{'content-type':type});response.end(body);};
@@ -36,7 +37,7 @@ const server=createServer((request,response)=>{
   const method=/<methodName>([^<]*)<\/methodName>/.exec(text)?.[1]??null;
   const params=[...text.matchAll(/<string>([^<]*)<\/string>/g)].map(m=>m[1]);
   // Record only classified credential evidence; the raw password never enters observations.
-  const row={method:request.method,path:url.pathname,rpc:method,auth:authClass(request.headers.authorization),content_type:request.headers['content-type']};
+  const row={rate:1024+mock.observations.length,method:request.method,path:url.pathname,rpc:method,auth:authClass(request.headers.authorization),content_type:request.headers['content-type']};
   const reply=(status,payload,type)=>{row.status=status;if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);send(status,payload,type);};
   if(overflow||request.method!=='POST'||url.pathname!==RPC_PATH||!method){mock.unexpected.push(row);return reply(404,'<h1>404: Not Found</h1>','text/html');}
   if(row.auth!=='current')return reply(401,'<h1>401: Unauthorized</h1>','text/html');
@@ -44,7 +45,7 @@ const server=createServer((request,response)=>{
   let body;
   if(method==='system.client_version')body=value(mock.version);
   else if(method==='directory.default')body=value('/srv/rt');
-  else{const fields=params.slice(2);body=`<value><array><data>${mock.torrents.map(t=>`<value><array><data>${fields.map(f=>value(column(t,f))).join('')}</data></array></value>`).join('')}</data></array></value>`;}
+  else{const fields=params.slice(2);body=`<value><array><data>${mock.torrents.map(t=>`<value><array><data>${fields.map(f=>value(column(t,f,row.rate))).join('')}</data></array></value>`).join('')}</data></array></value>`;}
   return reply(200,`<?xml version="1.0"?><methodResponse><params><param>${body}</param></params></methodResponse>`);
  });
 });
@@ -139,18 +140,25 @@ try{
  assert.equal((await api('get','/api/v1/providers')).total,before,'Rejected drafts must not be saved');
  assert.equal(mock.observations.length,0,'Client-side rejections must not contact the client');
  await field('Movie download category').fill('movies-rt');
+ assert.equal(await field('TV completed directory').count(),0);
+ await field('TV download directory').fill('/srv/rt/unsafe,dir');
+ await editor.getByRole('button',{name:'Test draft',exact:true}).click();
+ await page.getByRole('alert').filter({hasText:/rTorrent directory/i}).waitFor();
+ assert.equal(mock.observations.length,0);
+ const options={'TV download directory':'/srv/rt/tv-rt','Movie download directory':'/srv/rt/movies-rt','TV imported label':'done-tv','Movie imported label':'done-movies'};
+ for(const [key,value] of Object.entries(options))await field(key).fill(value);
  await screenshot('editor-draft');
  const created=await save('POST');
  await disableSchedules(created);
  assert.equal(created.settings.implementation,'rtorrent');assert.equal(created.settings.endpoint,endpoint);assert.equal(created.has_credentials,true);assert.equal(created.enabled,true);assert.equal(created.test_status,'never_tested');
  let stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(scopes(stored),{
-  tv:{category:'tv-rt',recent_priority:'first',older_priority:'last',add_paused:false,tags:[]},
-  movies:{category:'movies-rt',recent_priority:'last',older_priority:'first',add_paused:true,tags:[]},
+  tv:{category:'tv-rt',recent_priority:'first',older_priority:'last',add_paused:false,tags:[],directory:'/srv/rt/tv-rt',imported_category:'done-tv'},
+  movies:{category:'movies-rt',recent_priority:'last',older_priority:'first',add_paused:true,tags:[],directory:'/srv/rt/movies-rt',imported_category:'done-movies'},
  });
  assert.equal(stored.has_credentials,true);assert.equal(stored.revision,created.revision);
  await page.reload();await openProvider(created);
- const savedValues={'TV download category':'tv-rt','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-rt','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
+ const savedValues={...options,'TV download category':'tv-rt','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-rt','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
  await expectEditor(savedValues);
  // 2a. Saved Test: version, default directory, then each domain's torrent list.
  seed();
@@ -210,9 +218,10 @@ try{
   assert.equal(command.name,'refresh_downloads');assert.deepEqual(command.target,{provider_id:created.id,media_type:domain});assert.equal(command.provider_revision,stored.revision);
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
-  const calls=since(mark).filter(c=>c.status===200);assertAuth(calls,'current');
-  assert.deepEqual(rpcCalls(calls),['system.client_version','directory.default','d.multicall2'],`Refresh ${domain} connects then lists torrents`);
+  const traffic=since(mark).filter(c=>c.status===200);assertAuth(traffic,'current');
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
+  const calls=commandReads(traffic,snapshot.items,2,3);
+  assert.deepEqual(rpcCalls(calls),['system.client_version','directory.default','d.multicall2'],`Refresh ${domain} connects then lists torrents`);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);

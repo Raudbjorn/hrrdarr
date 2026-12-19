@@ -189,9 +189,35 @@ async function mappings(item) {
       .getByRole('status')
       .filter({ hasText: join(incoming, 'test.mkv') })
       .waitFor();
+    step('reject an ambiguous reverse path and keep the TV draft on a declined library change');
+    await button(panel, 'New mapping').click();
+    await draft('/alternative', incoming + '//');
+    const collision = await submit(save, path, 409);
+    assert.equal(collision.error.code, 'mapping_conflict');
+    await panel.getByRole('alert').filter({ hasText: /remote or local directory/ }).waitFor();
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await button(panel, 'Movie mappings').click();
+    assert.equal(await button(panel, 'TV mappings').getAttribute('aria-pressed'), 'true');
+    assert.equal(await label(panel, 'Remote directory').inputValue(), '/alternative');
     page.once('dialog', (dialog) => dialog.accept());
-    await submit(button(panel, 'Remove mapping'), key, 204, 'DELETE');
+    await button(panel, 'Edit mapping ' + first.id).click();
+    assert.equal(await label(panel, 'Remote directory').inputValue(), '/renamed');
+
+    step('reconcile a lost TV deletion without a second delete');
+    let deletes = 0;
+    await page.route('**' + key + '?revision=*', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      deletes++;
+      assert.equal((await route.fetch()).status(), 204);
+      return route.abort('failed');
+    });
+    page.once('dialog', (dialog) => dialog.accept());
+    await button(panel, 'Remove mapping').click();
+    await button(panel, 'Check mapping outcome').click();
+    await panel.getByText('The mapping is absent.').waitFor();
     await panel.getByText('No saved mappings for TV.').waitFor();
+    assert.equal(deletes, 1);
+    await page.unroute('**' + key + '?revision=*');
     await draft(incoming, incoming);
     await submit(save, path);
     await panel.getByText('Mapping saved.', { exact: true }).waitFor();
@@ -211,6 +237,7 @@ async function mappings(item) {
     await save.click();
     await button(panel, 'Check mapping outcome').waitFor();
     assert.ok(await save.isDisabled());
+    assert.ok(await button(panel, 'TV mappings').isDisabled());
     assert.equal(status, 201);
     // Use the authenticated UI readback to identify the committed mapping.
     const readback = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === path);
@@ -239,8 +266,15 @@ async function mappings(item) {
     assert.equal(writes, 2);
     assert.equal(await label(panel, 'Remote directory').inputValue(), incoming);
     await page.unroute('**' + key);
-    // A subsequent edit must use the revision recovered from the lost update.
+    // The saved configuration already matches this normalized draft, so only
+    // the revision can tell whether the client actually reached the server.
     await draft(incoming, incoming + '/');
+    await page.route('**' + key, (route) => route.abort('failed'), { times: 1 });
+    await save.click();
+    await button(panel, 'Check mapping outcome').click();
+    await panel.getByText(/Could not confirm the requested change/).waitFor();
+    assert.equal(await label(panel, 'Local directory').inputValue(), incoming + '/');
+    // An explicit retry must use the revision recovered from the previous update.
     const next = await submit(save, key, 200, 'PUT');
     assert.equal(next.revision, items[0].revision + 2);
   }

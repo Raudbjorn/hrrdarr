@@ -2,9 +2,9 @@
 
 This provider is a usenet download client for TV and movies. It talks to the SABnzbd JSON API over HTTP polling, through the same bounded provider transport as qBittorrent.
 
-Protocol source: [SABnzbd API reference (4.5)](https://sabnzbd.org/wiki/configuration/4.5/api), inspected 2026-10-17. The 4.3 page redirects there. The recorded samples in `tests/sabnzbd_protocol.rs` are taken from it: queue, history, `addurl`, `get_cats` and the API-key error text. The `get_config` fixtures use the documented section and key names, but the reference has no full response sample for them. None of this is evidence from a live-client run.
+Protocol sources: [SABnzbd's API](https://github.com/sabnzbd/sabnzbd/blob/develop/sabnzbd/api.py) and its [4.5 reference](https://sabnzbd.org/wiki/configuration/4.5/api). The fixtures in `tests/providers_suite/sabnzbd_protocol.rs` and `tests/providers_suite/sabnzbd_automation.rs` use owned loopback servers, not a live installation.
 
-Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/Sabnzbd/` in Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`, plus `RemoteEpisode.IsRecentEpisode` and `MovieMetadata.IsRecentMovie`. The implementation is independent of both.
+Requirements: `src/NzbDrone.Core/Download/Clients/Sabnzbd/` at the [December Sonarr and Radarr pins](parity-ledger.md#december-scope-override), plus `RemoteEpisode.IsRecentEpisode` and `MovieMetadata.IsRecentMovie`. The implementation is independent of both.
 
 ## Configuration
 
@@ -12,9 +12,10 @@ Requirements were inventoried from `src/NzbDrone.Core/Download/Clients/Sabnzbd/`
 - Each scope has:
   - `category`: required. It must be 1–64 bytes and trimmed, must not be `*`, and must not contain control characters or any of `, * / \ { }`.
   - `recent_priority` and `older_priority`: one of `default` (-100), `paused` (-2), `low` (-1), `normal` (0), `high` (1) or `force` (2).
+  - `upload_nzb`: off by default. Enable it to send the NZB itself, not the indexer's private download URL, to SABnzbd.
   - `tags`: optional eligibility tags, with the same semantics as qBittorrent.
 - TV and movie categories must differ, compared case-insensitively. SABnzbd compares categories case-insensitively, so a shared category would let either domain see the other's jobs.
-- Credentials are only `{"kind":"api_key"}`. The key is stored in the encrypted credential envelope, sent as the `apikey` query parameter, and redacted from projected strings. Username/password and the NZB-only key are not supported. The NZB key is rejected by `get_config`.
+- Use the full API key, not the NZB-only key, or username/password if your server supports that login. The key uses the `apikey` query parameter. The alternative sends `ma_username` and `ma_password` as POST form fields, including on uploads, not as Basic auth or in the URL. Credentials are encrypted, write-only and redacted from displayed names. A server requiring an API key will reject the alternative; no fallback or credential discovery is attempted.
 - "Recent" means one of:
   - an episode that aired within 14 days;
   - a movie with a physical or digital release within 21 days;
@@ -39,7 +40,7 @@ A wrong or missing key returns HTTP 502 with error code `authentication`, the sa
 
 ## Submission identity and idempotency
 
-SABnzbd assigns `nzo_id` only after `addurl` succeeds, so a lost response leaves no identifier to reconcile with. Preparation therefore derives a deterministic 40-hex token. The token is the first 40 hex characters of a SHA-256 over the provider UUID, the settings fingerprint (tags excluded), the typed `MediaTarget` and the NZB URL.
+SABnzbd assigns `nzo_id` at submission, so a lost response leaves no identifier to reconcile with. Preparation therefore derives a deterministic 40-hex token. The token is the first 40 hex characters of a SHA-256 over the provider UUID, the settings fingerprint (tags excluded), the typed `MediaTarget` and the NZB URL.
 
 - The token is the journaled submission hash and the `rss_hash_claims` key.
 - The job is submitted as `nzbname = "<sanitized title ≤180 B>.hrrdarr-<token>"`.
@@ -51,8 +52,8 @@ Submission runs these steps in order:
 1. `version`.
 2. `get_cats`. The category must exist, or the error is `UnsupportedFeature`. No category is ever created, and a job is never sent to Default.
 3. A marker lookup across queue and history. A match returns `AlreadyPresent`.
-4. `addurl` with `name`, `nzbname`, `cat` and `priority`.
-5. Exactly one `nzo_id` is required. Its queue or history entry must show the configured category.
+4. With URL submission, `addurl` passes the locator as `name`. With `upload_nzb`, hrrdarr fetches the signed locator without SAB credentials, validates up to 1 MiB of UTF-8 XML containing an NZB file and nonempty segment, and sends `addfile` with the `name` multipart file (`application/x-nzb`). Both forms supply `nzbname`, `cat` and `priority`. A failed fetch or validation stops before dispatch; no URL fallback occurs.
+5. Exactly one `nzo_id` is required. Its queue or history entry must show both the configured category and exact marker.
 
 Any failure after dispatch is `MutationUnknown`, except a definite authentication failure. It is never retried automatically. Reconciliation searches by marker. If the job turns up in the other domain's category, that is `ScopeConflict`, never "absent". Because the durable journal does not allow `reconciling → observed`, a lost response whose job is later found becomes `needs_attention` / `presence_unconfirmed`, and is not resubmitted.
 
@@ -75,6 +76,15 @@ Any failure after dispatch is `MutationUnknown`, except a definite authenticatio
 - The output of a completed job is its history `storage` path, widened to the enclosing folder named after the job. Only rooted POSIX, UNC or drive paths are accepted.
 - SABnzbd does not list the files of completed jobs, so the output must resolve through an explicit remote path mapping for the endpoint host. Without one, processing is blocked with `path_mapping_missing` (health `hc021_mapping_missing`). The mapped local output is enumerated on a blocking thread, bounded to 2048 files and depth 6, with symlinks and special files skipped. CDH/import then proceeds as for qBittorrent, for both domains.
 - The health and status snapshot uses `misc.complete_dir`, falling back to `fullstatus.completedir` when the configured value is relative, joined with the category folder.
+
+## Controls
+
+Actions require an owned, current receipt. The adapter resolves one ID, checks it across categories, sends one command and verifies the result with a fresh queue and history read. Bulk selectors and comma-separated IDs are refused. A global pause does not confirm an individual pause. Missing acknowledgements or uncertain readbacks do not trigger automatic retries.
+
+- Active queue: pause/resume or protocol-level single-job removal, explicitly setting `del_files` to keep or delete incomplete data.
+- Imported completion: **Remove and keep files** archives the history entry (`archive=1`, `del_files=0`). `del_files` only targets incomplete data, so deletion of completed output is not offered.
+- Failed history: remove the entry permanently (`archive=0`), with or without deleting incomplete data. In-progress post-processing is not treated as completed or failed history.
+- A confirmed removal verifies the job listing, not the remote filesystem. There is no seeding or imported category for Usenet.
 
 ## Protocol routing
 
@@ -105,8 +115,5 @@ No table rebuild is needed.
 
 ## Not supported
 
-- The `files` endpoint, imported categories and remote removal.
-- Snapshot import of SABnzbd clients.
-- Downloaded-scan tracked receipts, which are still qBittorrent-only.
-- Username/password authentication.
-- Live SABnzbd compatibility, which was not exercised.
+- The `files` endpoint, imported categories and deletion of completed output.
+- Live SABnzbd compatibility, including whether a particular installation accepts username/password API login, was not exercised.

@@ -241,6 +241,7 @@ async fn recover(db: &Database, code: &str) -> Result<()> {
     scene_refresh::recover(&c, timestamp, code).await?;
     blocklist::recover(&c, timestamp, code).await?;
     processing::recover(&c, timestamp, code).await?;
+    client_control::recover(&c).await?;
     search::recover(&c, timestamp, code).await?;
     manual_import::recover(&c, timestamp, code).await?;
     quality_reset::recover(&c, timestamp, code).await?;
@@ -292,6 +293,7 @@ enum Claimed {
     Rss(rss::RssCommand),
     RssCandidate(Uuid),
     Processing(processing::DownloadProcessing),
+    Control(client_control::Claim),
     Search(search::SearchCommand),
     ManualImport(manual_import::ManualImportCommand),
     QualityReset(quality_reset::QualityResetCommand),
@@ -324,6 +326,7 @@ async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
         metadata::schedule_due(&tx,timestamp).await?;
         backup::schedule_due(&tx,timestamp).await?;
         if let Some(command)=backup::claim_due(&tx,timestamp).await? {return Ok(Some(Claimed::Backup(command)))}
+        if let Some(control) = client_control::claim(&tx).await? { return Ok(Some(Claimed::Control(control))); }
         // Recurring polls get one minimum interval of precedence over normal work.
         // A slow client must not refill the high-priority queue ahead of an import forever.
         let row=tx.query(&format!("SELECT id,kind FROM (SELECT id,0 kind,
@@ -494,6 +497,7 @@ async fn run_claimed(
         Claimed::Rss(command) => return rss::run(db, client, command).await,
         Claimed::RssCandidate(id) => return rss::run_due(db, client, id).await,
         Claimed::Processing(item) => return processing::run(db, client, item).await,
+        Claimed::Control(control) => return client_control::run(db, client, control).await,
         Claimed::Search(item) => return search::run(db, client, item).await,
         Claimed::ManualImport(command) => return manual_import::run(db, command).await,
         Claimed::QualityReset(command) => return quality_reset::run(db, command).await,

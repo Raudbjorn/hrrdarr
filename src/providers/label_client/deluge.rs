@@ -5,7 +5,7 @@ use super::{
     Wire, WireInfo, valid_hash,
 };
 use crate::providers::{
-    Credentials,
+    Credentials, TorrentLabelScope,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{AddSource, Control, QbitError},
 };
@@ -15,10 +15,9 @@ const MIN_VERSION: (u32, u32) = (1, 3);
 const MAX_COOKIE_BYTES: usize = 512;
 const MAX_HOSTS: usize = 16;
 const MAX_LABELS: usize = 4096;
-const STATUS_KEYS: [&str; 13] = [
+const STATUS_KEYS: [&str; 12] = [
     "name",
     "state",
-    "progress",
     "total_wanted",
     "total_done",
     "save_path",
@@ -103,10 +102,8 @@ impl<'o, 'a> DelugeWire<'o, 'a> {
         }
         let mut value: Value =
             serde_json::from_slice(&response.body).map_err(|_| QbitError::InvalidResponse)?;
-        if let Some(id) = value.get("id") {
-            if id.as_u64() != Some(self.request_id) {
-                return Err(QbitError::InvalidResponse);
-            }
+        if value.get("id").and_then(Value::as_u64) != Some(self.request_id) {
+            return Err(QbitError::InvalidResponse);
         }
         if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
             // Deluge answers an expired session with code 1; surface it as authentication.
@@ -119,6 +116,14 @@ impl<'o, 'a> DelugeWire<'o, 'a> {
             .get_mut("result")
             .map(Value::take)
             .ok_or(QbitError::InvalidResponse)
+    }
+
+    async fn mutate(&mut self, method: &str, params: Value) -> Result<()> {
+        match self.call(method, params).await? {
+            Value::Null | Value::Bool(true) => Ok(()),
+            Value::Bool(false) => Err(QbitError::Rejected),
+            _ => Err(QbitError::InvalidResponse),
+        }
     }
 
     async fn login(&mut self) -> Result<()> {
@@ -230,24 +235,26 @@ fn torrent(hash: &str, value: &Value) -> Result<RawTorrent> {
             .max(0.0)
     };
     let size = unsigned("total_wanted") as u64;
-    let progress = unsigned("progress");
-    let downloaded = if progress >= 100.0 {
+    // total_done includes unwanted pieces and progress may round up before the final check.
+    let finished = value.get("is_finished").and_then(Value::as_bool) == Some(true);
+    let downloaded = if finished {
         size
     } else {
         (unsigned("total_done") as u64).min(size)
     };
     let state = match value.get("state").and_then(Value::as_str).unwrap_or("") {
+        "Error" => RawState::Error,
+        "Allocating" | "Checking" | "Moving" => RawState::Checking,
+        "Paused" if !finished && size > 0 && downloaded == size => RawState::Checking,
+        "Paused" => RawState::Paused,
+        "Downloading" | "Seeding" | "Queued" if finished => RawState::Seeding,
         "Downloading" if size == 0 => RawState::Metadata,
         "Downloading" => RawState::Downloading,
-        "Seeding" => RawState::Seeding,
-        "Paused" => RawState::Paused,
+        "Seeding" => RawState::Checking,
         "Queued" => RawState::Queued,
-        "Allocating" | "Checking" | "Moving" => RawState::Checking,
-        "Error" => RawState::Error,
         _ => RawState::Unknown,
     };
     let eta = unsigned("eta");
-    let seeding = unsigned("seeding_time");
     Ok(RawTorrent {
         hash: hash.to_owned(),
         name: text("name", 1024)?,
@@ -260,7 +267,7 @@ fn torrent(hash: &str, value: &Value) -> Result<RawTorrent> {
         upload_rate: unsigned("upload_payload_rate") as u64,
         eta_seconds: (eta > 0.0).then_some(eta as u64),
         ratio: unsigned("ratio"),
-        seeding_seconds: (seeding > 0.0).then_some(seeding as u64),
+        seeding_seconds: value.get("seeding_time").and_then(Value::as_u64),
     })
 }
 
@@ -301,7 +308,7 @@ impl Wire for DelugeWire<'_, '_> {
         let mut found = self.statuses(json!({"id": [hash]})).await?;
         match found.len() {
             0 => Ok(None),
-            1 => Ok(found.pop()),
+            1 if found[0].hash == hash => Ok(found.pop()),
             _ => Err(QbitError::InvalidResponse),
         }
     }
@@ -358,11 +365,33 @@ impl Wire for DelugeWire<'_, '_> {
         if existing.iter().any(|l| l == label) {
             return Ok(());
         }
-        self.call("label.add", json!([label])).await?;
+        self.mutate("label.add", json!([label])).await?;
+        if !self
+            .declared_labels()
+            .await?
+            .is_some_and(|labels| labels.iter().any(|l| l == label))
+        {
+            return Err(QbitError::MutationUnknown);
+        }
         Ok(())
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
-        let options = json!({"add_paused": request.paused});
+        let mut options = json!({"add_paused": request.paused, "remove_at_ratio": false});
+        if let Some(dir) = &request.scope.directory {
+            options["download_location"] = json!(dir);
+        }
+        if let Some(dir) = &request.scope.completed_directory {
+            options["move_completed"] = json!(true);
+            options["move_completed_path"] = json!(dir);
+        }
+        let ratio = request
+            .scope
+            .seed_ratio_percent
+            .map(|n| f64::from(n) / 100.0);
+        if let Some(ratio) = ratio {
+            options["stop_at_ratio"] = json!(true);
+            options["stop_ratio"] = json!(ratio);
+        }
         let added = match request.source {
             AddSource::Magnet(uri) => {
                 self.call("core.add_torrent_magnet", json!([uri, options]))
@@ -383,45 +412,94 @@ impl Wire for DelugeWire<'_, '_> {
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         };
         // Older daemons answer null for a torrent they already hold.
-        let Some(id) = added.as_str() else {
+        if added.is_null() {
             return Ok(AddReply::Duplicate);
-        };
-        if id != request.hash {
+        }
+        if added.as_str() != Some(request.hash) {
             return Err(QbitError::InvalidResponse);
         }
-        // The torrent now exists; a failure to label or place it must be reconciled, never read
-        // as a plain rejection of the add.
-        self.call("label.set_torrent", json!([request.hash, request.label]))
-            .await
-            .map_err(|_| QbitError::MutationUnknown)?;
+        // A separate label call is safe only after an acknowledged add of this hash.
+        // A plugin or another actor may have assigned a different label in between.
+        let current = self
+            .get(request.hash)
+            .await?
+            .ok_or(QbitError::MutationUnknown)?;
+        if !super::matches_path(request.scope, &current)
+            || (!current.label.is_empty() && current.label != request.label)
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        if current.label.is_empty() {
+            self.mutate("label.set_torrent", json!([request.hash, request.label]))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
+        if let Some(ratio) = ratio {
+            // The Label plugin can override add options. Never confirm a different stopping
+            // ratio, or conversion of a stop goal into automatic removal.
+            let applied = self
+                .call(
+                    "core.get_torrent_status",
+                    json!([
+                        request.hash,
+                        ["stop_at_ratio", "stop_ratio", "remove_at_ratio"]
+                    ]),
+                )
+                .await?;
+            if applied["stop_at_ratio"] != true
+                || applied["remove_at_ratio"] != false
+                || !applied["stop_ratio"]
+                    .as_f64()
+                    .is_some_and(|actual| (actual - ratio).abs() < 0.001)
+            {
+                return Err(QbitError::MutationUnknown);
+            }
+        }
         if request.first {
-            self.call("core.queue_top", json!([[request.hash]]))
+            self.mutate("core.queue_top", json!([[request.hash]]))
                 .await
                 .map_err(|_| QbitError::MutationUnknown)?;
         }
         Ok(AddReply::Added)
     }
-    async fn adopt(&mut self, hash: &str, label: &str, first: bool) -> Result<()> {
-        self.call("label.set_torrent", json!([hash, label])).await?;
-        if first {
-            self.call("core.queue_top", json!([[hash]])).await?;
+    async fn mark_imported(&mut self, hash: &str, scope: &TorrentLabelScope) -> Result<()> {
+        let label = scope
+            .imported_category
+            .as_deref()
+            .ok_or(QbitError::UnsupportedFeature)?;
+        // Label creation may have taken several RPCs; don't replace an intervening label.
+        let current = super::find(self, scope, hash)
+            .await?
+            .ok_or(QbitError::NotFound)?;
+        if !matches!(current.state, RawState::Seeding | RawState::Paused)
+            || current.size_bytes == 0
+            || current.downloaded_bytes != current.size_bytes
+        {
+            return Err(QbitError::ScopeConflict);
         }
-        Ok(())
+        self.mutate("label.set_torrent", json!([hash, label])).await
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
         match action {
-            Control::Pause => self.call("core.pause_torrent", json!([[hash]])).await,
-            Control::Resume => self.call("core.resume_torrent", json!([[hash]])).await,
+            Control::Pause => self.mutate("core.pause_torrent", json!([[hash]])).await,
+            Control::Resume => self.mutate("core.resume_torrent", json!([[hash]])).await,
             Control::Remove { delete_files } => {
-                self.call("core.remove_torrent", json!([hash, delete_files]))
-                    .await
+                match self
+                    .call("core.remove_torrent", json!([hash, delete_files]))
+                    .await?
+                {
+                    Value::Bool(true) => Ok(()),
+                    Value::Bool(false) => Err(QbitError::Rejected),
+                    _ => Err(QbitError::InvalidResponse),
+                }
             }
-            Control::Priority { first: true } => self.call("core.queue_top", json!([[hash]])).await,
+            Control::Priority { first: true } => {
+                self.mutate("core.queue_top", json!([[hash]])).await
+            }
             Control::Priority { first: false } => {
-                self.call("core.queue_bottom", json!([[hash]])).await
+                self.mutate("core.queue_bottom", json!([[hash]])).await
             }
-            _ => return Err(QbitError::UnsupportedFeature),
+            _ => Err(QbitError::UnsupportedFeature),
         }
-        .map(|_| ())
     }
 }

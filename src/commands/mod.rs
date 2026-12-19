@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 pub mod backup;
 pub mod blocklist;
+pub mod client_control;
 pub mod collection_refresh;
 mod collection_search;
 pub mod downloaded_scan;
@@ -302,6 +303,8 @@ pub struct QueueObservation {
     pub association: Option<crate::db::MediaTarget>,
     pub receipt_id: Option<Uuid>,
     pub processing: Option<processing::ProcessingStatus>,
+    pub client_actions: Vec<client_control::ClientControlAction>,
+    pub last_control: Option<client_control::ClientControlResult>,
     pub download: crate::providers::qbittorrent::DownloadItem,
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -470,6 +473,7 @@ pub fn router(db: Arc<Database>) -> Router {
             get(schedules).put(schedule).delete(delete_schedule),
         )
         .route("/api/v1/queue", get(queue))
+        .route("/api/v1/queue/{id}/control", post(client_control::request))
         .layer(DefaultBodyLimit::max(8192))
         .with_state(db)
         .merge(metadata)
@@ -731,6 +735,8 @@ async fn queue(
             association: None,
             receipt_id: None,
             processing: None,
+            client_actions: Vec::new(),
+            last_control: None,
             download,
         };
         if item.download.domain == q.media_type {
@@ -784,6 +790,9 @@ async fn queue(
                         .transpose()?;
                 }
             }
+        }
+        if let Some(id) = item.receipt_id {
+            client_control::project(&c, id, command_id, &mut item).await?;
         }
         items.push(item);
     }

@@ -1,6 +1,7 @@
 // Owned library_ui_fixture + in-process uTorrent Web UI mock on 127.0.0.1:0 only; never a live uTorrent.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
+import {commandReads} from './label-client-observations.mjs';
 import { navigate } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
@@ -24,7 +25,7 @@ function seed(){
  mock.torrents=[torrent(1,names.tv.active,'tv-ut',500),torrent(2,names.tv.done,'tv-ut',1000),torrent(3,names.movies.active,'movies-ut',500),torrent(4,names.movies.done,'movies-ut',1000),torrent(5,'Foreign.Job.2020','other-app',500),torrent(6,'Foreign.Done.2020','other-app',1000)];
 }
 const authClass=value=>value===undefined?'none':value===basic(mock.password)?'current':[basic(PASSWORD_ORIGINAL),basic(PASSWORD_ROTATED)].includes(value)?'stale':'other';
-const cells=t=>{const c=new Array(27).fill('');Object.assign(c,{0:t.hash.toUpperCase(),1:t.permille===1000?(1|8|128):(1|8|128),2:t.name,3:1048576,4:t.permille,5:1048576*t.permille/1000,6:0,7:0,8:0,9:1024,10:30,11:t.label,12:0,13:0,14:0,15:0,16:0,17:0,18:0,23:0,24:0,26:`/srv/ut/${t.name}`});return c;};
+const cells=(t,rate)=>{const c=new Array(27).fill('');Object.assign(c,{0:t.hash.toUpperCase(),1:1|8|128,2:t.name,3:1048576,4:t.permille,5:1048576*t.permille/1000,6:0,7:0,8:0,9:rate,10:30,11:t.label,12:0,13:0,14:0,15:0,16:0,17:1,18:1048576*(1000-t.permille)/1000,23:0,24:0,26:`/srv/ut/${t.label}/${t.name}`});return c;};
 const server=createServer((request,response)=>{
  const url=new URL(request.url,'http://127.0.0.1');
  const send=(status,body,headers={'content-type':'application/json'})=>{response.writeHead(status,headers);response.end(typeof body==='string'?body:JSON.stringify(body));};
@@ -32,7 +33,7 @@ const server=createServer((request,response)=>{
  request.on('end',()=>{
   const action=url.pathname===`${URL_BASE}/token.html`?'token':url.pathname===`${URL_BASE}/`?(url.searchParams.get('action')??(url.searchParams.get('list')==='1'?'list':null)):null;
   // Record only classified credential evidence; the raw password never enters observations.
-  const row={method:request.method,path:url.pathname,rpc:action,auth:authClass(request.headers.authorization),content_type:request.headers['content-type']};
+  const row={rate:1024+mock.observations.length,method:request.method,path:url.pathname,rpc:action,auth:authClass(request.headers.authorization),content_type:request.headers['content-type']};
   const reply=(status,payload,headers)=>{row.status=status;if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);send(status,payload,headers);};
   if(request.method!=='GET'||!action){mock.unexpected.push(row);return reply(404,'<h1>404: Not Found</h1>',{'content-type':'text/html'});}
   if(row.auth!=='current')return reply(401,'<h1>401: Unauthorized</h1>',{'content-type':'text/html'});
@@ -40,7 +41,7 @@ const server=createServer((request,response)=>{
   if(action==='token')return reply(200,`<html><div id='token' style='display:none;'>${TOKEN}</div></html>`,{'content-type':'text/html','set-cookie':`${COOKIE}; path=/`});
   if(url.searchParams.get('token')!==TOKEN||request.headers.cookie!==COOKIE)return reply(400,'invalid request',{'content-type':'text/plain'});
   const result={
-   list:()=>({build:mock.build,label:[],torrents:mock.torrents.map(cells)}),
+   list:()=>({build:mock.build,label:[],torrents:mock.torrents.map(t=>cells(t,row.rate))}),
    getsettings:()=>({build:mock.build,settings:[['dir_active_download',2,'/srv/ut'],['dir_completed_download_flag',1,'false']]}),
   }[action]();
   return reply(200,result);
@@ -67,7 +68,7 @@ async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+tim
 async function ready(locator){await locator.waitFor();await until(()=>locator.isEnabled(),Boolean,'Control remained disabled');}
 const idle=region=>until(()=>region.getAttribute('aria-busy'),v=>v==='false','Panel readback incomplete');
 // Wrapping <label>s include option text in a select's accessible name, so selects match by prefix.
-const SELECTS=new Set(['Provider type','Credential action','TV recent priority','TV older priority','Movie recent priority','Movie older priority']);
+const SELECTS=new Set(['Provider type','Credential action','TV recent priority','TV older priority','Movie recent priority','Movie older priority','TV initial state','Movie initial state']);
 const field=label=>SELECTS.has(label)?editor.getByLabel(new RegExp(`^${label}`)):editor.getByLabel(label,{exact:true});
 async function openProvider(provider){
  await navigate(page, 'Providers');
@@ -125,7 +126,7 @@ try{
  await field('TV download category').fill('tv-ut');
  await field('TV recent priority').selectOption('first');await field('TV older priority').selectOption('last');
  await field('Movie recent priority').selectOption('last');await field('Movie older priority').selectOption('first');
- await field('Movie add paused').check();
+ await field('TV initial state').selectOption('forced');await field('Movie initial state').selectOption('paused');
  await field('Credential action').selectOption('replace');await field('Username').fill(USER);await field('Password').fill(PASSWORD_ORIGINAL);
  // The UI rejects an invalid or shared label before sending anything.
  await field('Movie download category').fill('Movies');
@@ -137,18 +138,24 @@ try{
  assert.equal((await api('get','/api/v1/providers')).total,before,'Rejected drafts must not be saved');
  assert.equal(mock.observations.length,0,'Client-side rejections must not contact the client');
  await field('Movie download category').fill('movies-ut');
+ await field('TV completed directory').fill('/srv/ut/tv-ut');
+ await editor.getByRole('button',{name:'Test draft',exact:true}).click();
+ await page.getByRole('alert').filter({hasText:/completed directory requires an imported label/i}).waitFor();
+ assert.equal(mock.observations.length,0);
+ await field('TV imported label').fill('done-tv');await field('Movie imported label').fill('done-movies');
+ await field('Movie completed directory').fill('/srv/ut/movies-ut');
  await screenshot('editor-draft');
  const created=await save('POST');
  await disableSchedules(created);
  assert.equal(created.settings.implementation,'utorrent');assert.equal(created.settings.endpoint,endpoint);assert.equal(created.has_credentials,true);assert.equal(created.enabled,true);assert.equal(created.test_status,'never_tested');
  let stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(scopes(stored),{
-  tv:{category:'tv-ut',recent_priority:'first',older_priority:'last',add_paused:false,tags:[]},
-  movies:{category:'movies-ut',recent_priority:'last',older_priority:'first',add_paused:true,tags:[]},
+  tv:{category:'tv-ut',recent_priority:'first',older_priority:'last',add_paused:false,tags:[],utorrent_initial_state:'forced',imported_category:'done-tv',completed_directory:'/srv/ut/tv-ut'},
+  movies:{category:'movies-ut',recent_priority:'last',older_priority:'first',add_paused:true,tags:[],utorrent_initial_state:'paused',imported_category:'done-movies',completed_directory:'/srv/ut/movies-ut'},
  });
  assert.equal(stored.has_credentials,true);assert.equal(stored.revision,created.revision);
  await page.reload();await openProvider(created);
- const savedValues={'TV download category':'tv-ut','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-ut','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
+ const savedValues={'TV download category':'tv-ut','TV recent priority':'first','TV older priority':'last','TV initial state':'forced','TV imported label':'done-tv','TV completed directory':'/srv/ut/tv-ut','Movie download category':'movies-ut','Movie recent priority':'last','Movie older priority':'first','Movie initial state':'paused','Movie imported label':'done-movies','Movie completed directory':'/srv/ut/movies-ut'};
  await expectEditor(savedValues);
  // 2a. Saved Test: token page, torrent list, settings, then each domain's torrent list.
  seed();
@@ -181,13 +188,14 @@ try{
  tested=await testSaved(replaced,200);assertAuth(tested.calls,'current');
  // 3. Edit only the movie scope; TV scope, endpoint and credentials are preserved.
  const beforeEdit=await api('get',`/api/v1/providers/${created.id}`);
- await field('Movie recent priority').selectOption('first');await field('Movie add paused').uncheck();
+ await field('Movie recent priority').selectOption('first');await field('Movie initial state').selectOption('stopped');
  const edited=await save('PUT');assert.equal(edited.revision,replaced.revision+1);
  stored=await api('get',`/api/v1/providers/${created.id}`);
  assert.deepEqual(stored.settings.tv,beforeEdit.settings.tv,'TV scope must be preserved');
- assert.deepEqual(stored.settings.movies,{...beforeEdit.settings.movies,recent_priority:'first',add_paused:false});
+ const {utorrent_initial_state,...kept}=beforeEdit.settings.movies;
+ assert.deepEqual(stored.settings.movies,{...kept,recent_priority:'first',add_paused:true});
  assert.equal(stored.has_credentials,true);assert.equal(stored.settings.endpoint,endpoint);
- await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'first','Movie add paused':false});
+ await page.reload();await openProvider(created);await expectEditor({...savedValues,'Movie recent priority':'first','Movie initial state':'stopped'});
  // Draft Test (API only) writes nothing.
  const mark0=mock.observations.length;
  const draft=await api('post','/api/v1/providers/test-draft',{source:null,config:{name:'Unsaved uTorrent draft',enabled:stored.enabled,priority:stored.priority,settings:stored.settings,credentials:{kind:'username_password',username:USER,password:PASSWORD_ROTATED}}});
@@ -208,9 +216,10 @@ try{
   assert.equal(command.name,'refresh_downloads');assert.deepEqual(command.target,{provider_id:created.id,media_type:domain});assert.equal(command.provider_revision,stored.revision);
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
-  const calls=since(mark).filter(c=>c.status===200);assertAuth(calls,'current');
-  assert.deepEqual(rpcCalls(calls),['token','list','getsettings','list'],`Refresh ${domain} connects then lists torrents`);
+  const traffic=since(mark).filter(c=>c.status===200);assertAuth(traffic,'current');
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
+  const calls=commandReads(traffic,snapshot.items,3,4);
+  assert.deepEqual(rpcCalls(calls),['token','list','getsettings','list'],`Refresh ${domain} connects then lists torrents`);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);

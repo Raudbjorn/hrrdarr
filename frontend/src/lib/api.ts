@@ -1,3 +1,5 @@
+import type { ClientControlAction, ClientControlInput, ClientControlResult } from './api.generated';
+import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
@@ -439,6 +441,12 @@ export const deleteProvider = (id: string, revision: number) => validOperation(i
 export const testProviderDraft = (input: ProviderDraftInput) =>
   request<ProviderDraftResult>('/api/v1/providers/test-draft', input, 'POST', true, 40_000);
 export const testProvider = (id: string) => validOperation(id) ? request<ProviderTestResult>(`/api/v1/providers/${id}/test`, undefined, 'POST', true, 35_000) : invalidProvider<ProviderTestResult>();
+export const testAllProviders = (filter: ProviderFilter) =>
+  request<ProviderBatchResult>('/api/v1/providers/testall', filter, 'POST', true, 130_000);
+export const updateProviders = (input: ProviderBulkUpdate) =>
+  request<ProviderBulkResult>('/api/v1/providers/bulk', input, 'PUT', true);
+export const deleteProviders = (input: ProviderSelection) =>
+  request<void>('/api/v1/providers/bulk', input, 'DELETE', true);
 
 export const listCommands = (query: CommandQuery = {}) => {
   const params = new URLSearchParams({limit:String(query.limit ?? 25),offset:String(query.offset ?? 0)});
@@ -454,6 +462,21 @@ export const listRefreshSchedules = () => request<RefreshSchedule[]>('/api/v1/do
 export const saveRefreshSchedule = (input: RefreshScheduleInput) => validOperation(input.target.provider_id) && validId(input.provider_revision) && (input.revision === null || validId(input.revision)) ? request<RefreshSchedule>('/api/v1/download-refresh/schedules', input, 'PUT', true) : invalidProvider<RefreshSchedule>();
 export const deleteRefreshSchedule = (input: RefreshScheduleDelete) => validOperation(input.target.provider_id) && validId(input.revision) ? request<void>('/api/v1/download-refresh/schedules', input, 'DELETE', true) : invalidProvider<void>();
 export const getQueueSnapshot = (target: RefreshTarget, offset = 0) => validOperation(target.provider_id) ? request<QueueSnapshot>(`/api/v1/queue?${new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)})}`, undefined, undefined, true) : invalidProvider<QueueSnapshot>();
+
+export const clientControlActions: readonly ClientControlAction[] = ['pause', 'resume', 'mark_imported', 'remove_keep', 'remove_delete'];
+export function validControlSource(receipt: string | null, source: Pick<QueueSnapshot, 'target' | 'provider_revision' | 'command_id'>) {
+  return !!receipt && validOperation(receipt) && !!source.command_id && validOperation(source.command_id)
+    && validOperation(source.target.provider_id) && validId(source.provider_revision)
+    && (source.target.media_type === 'tv' || source.target.media_type === 'movies');
+}
+export async function controlDownload(receipt: string, input: ClientControlInput): Promise<Result<ClientControlResult>> {
+  if (!validControlSource(receipt, input) || !clientControlActions.includes(input.action))
+    return { ok: false, error: 'Invalid client action or download observation.' };
+  const result = await request<ClientControlResult>(`/api/v1/queue/${receipt}/control`, input, 'POST', true);
+  if (result.ok && (result.data?.action !== input.action || !['pending', 'confirmed', 'unknown', 'rejected'].includes(result.data.status)))
+    return { ok: false, error: 'Could not verify the client acknowledgement.' };
+  return result;
+}
 
 const validMetadataTarget = (target: MetadataRefreshTarget) => validId(target.media_type === 'tv' ? target.series_id : target.movie_id);
 export const getSceneRefresh = (id: number) => validId(id)

@@ -15,6 +15,8 @@ const screenshotRun=`${Date.now()}-${process.pid}`,screenshots=[];
 // ---- Owned SABnzbd mock: read-only API subset the backend uses for Test and refresh. ----
 const URL_BASE='/sabnzbd',MAX_OBSERVATIONS=512;
 const KEY_ORIGINAL='sab-browser-key-original-0f3a',KEY_ROTATED='sab-browser-key-rotated-7c21';
+const USER='browser-sab-user',PASSWORD='browser-sab-secret';
+const secrets=[KEY_ORIGINAL,KEY_ROTATED,USER,PASSWORD];
 const READ_ONLY_MODES=new Set(['version','get_config','queue','history','fullstatus','get_cats']);
 const category=name=>({name,order:1,pp:'',script:'Default',dir:name,priority:-100});
 const queueSlot=(nzo,filename,cat)=>({status:'Downloading',index:0,password:'',avg_age:'1d',script:'None',direct_unpack:null,mb:'100.00',mbleft:'25.00',mbmissing:'0.0',size:'100 MB',sizeleft:'25 MB',filename,labels:[],priority:'Normal',cat,timeleft:'0:01:40',percentage:'75',nzo_id:nzo,unpackopts:'3'});
@@ -27,17 +29,24 @@ function seedJobs(domain,cat){
 }
 const sameCategory=(a,b)=>a.toLowerCase()===b.toLowerCase();
 const keyClass=value=>value===undefined?'none':value===mock.key?'current':[KEY_ORIGINAL,KEY_ROTATED].includes(value)?'stale':'other';
-const server=createServer((request,response)=>{
+const server=createServer(async(request,response)=>{
  const url=new URL(request.url,'http://127.0.0.1'),q=Object.fromEntries(url.searchParams);
+ const chunks=[];for await (const chunk of request)chunks.push(chunk);
+ const form=new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+ const account=form.get('ma_username')===USER && form.get('ma_password')===PASSWORD;
  const send=(status,body,type='application/json')=>{response.writeHead(status,{'content-type':type});response.end(typeof body==='string'?body:JSON.stringify(body));};
  // Record only classified key evidence; the raw key never enters observations or logs.
  const row={method:request.method,path:url.pathname,mode:q.mode??null,cat:q.cat??null,start:q.start??null,limit:q.limit??null,output:q.output??null,key:keyClass(q.apikey),params:[...url.searchParams.keys()].sort()};
  if(mock.observations.length<MAX_OBSERVATIONS)mock.observations.push(row);
- if(request.method!=='GET'||url.pathname!==`${URL_BASE}/api`){mock.unexpected.push(row);return send(404,'unexpected path','text/plain');}
+ if(account)row.key='account';
+ if(request.method!==(account?'POST':'GET')||url.pathname!==`${URL_BASE}/api`||'ma_password' in q||'ma_username' in q||
+    (account&&('apikey' in q||!request.headers['content-type']?.startsWith('application/x-www-form-urlencoded')))){
+   mock.unexpected.push(row);return send(404,'unexpected authentication or path','text/plain');
+ }
  if(!READ_ONLY_MODES.has(row.mode)){mock.unexpected.push(row);return send(400,{status:false,error:'mode not supported by owned mock'});}
  if(row.mode==='version')return send(200,{version:'4.5.1'});
  if(row.key==='none')return send(200,'error: API Key Required\n','text/plain');
- if(row.key!=='current')return send(200,'error: API Key Incorrect\n','text/plain');
+ if(!account&&row.key!=='current')return send(200,'error: API Key Incorrect\n','text/plain');
  const window=items=>items.slice(Number(q.start??0),Number(q.start??0)+Number(q.limit??items.length));
  if(row.mode==='get_cats')return send(200,{categories:mock.categories.map(c=>c.name)});
  if(row.mode==='get_config')return send(200,{config:{misc:{complete_dir:'/srv/sab/complete',download_dir:'/srv/sab/incomplete',history_retention_option:'all',history_retention_number:1,enable_tv_sorting:0,tv_categories:[],enable_movie_sorting:0,movie_categories:[],enable_date_sorting:0,date_categories:[]},categories:mock.categories,sorters:[]}});
@@ -58,7 +67,7 @@ const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDef
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 // Secrets typed into the UI must never appear in an API response body.
-const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(body.includes(KEY_ORIGINAL)||body.includes(KEY_ROTATED))leaks.push(new URL(response.url()).pathname);}catch{}});
+const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(secret=>body.includes(secret)))leaks.push(new URL(response.url()).pathname);}catch{}});
 const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
 async function screenshot(name){const path=join(screenshotDirectory,`sabnzbd-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!text.includes(KEY_ORIGINAL)&&!text.includes(KEY_ROTATED),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
@@ -102,7 +111,7 @@ function assertKeyed(calls,expected){for(const row of calls){assert.equal(row.ou
 async function expectEditor(values){
  assert.equal(await field('Provider type').inputValue(),'sabnzbd');assert.equal(await field('Provider type').isDisabled(),true);
  assert.equal(await field('Endpoint').inputValue(),endpoint);assert.equal(await field('TV scope').isChecked(),true);assert.equal(await field('Movie scope').isChecked(),true);
- for(const [label,value] of Object.entries(values))assert.equal(await field(label).inputValue(),value,label);
+ for(const [label,value] of Object.entries(values))assert.equal(typeof value==='boolean'?await field(label).isChecked():await field(label).inputValue(),value,label);
  assert.equal(await field('Credential action').inputValue(),'preserve');assert.equal(await editor.getByLabel('API key',{exact:true}).count(),0,'API key input must not be prefilled after reload');
  await editor.getByText(/Credentials: stored \(write-only\)\./).waitFor();
  const html=await page.content();assert.ok(!html.includes(KEY_ORIGINAL)&&!html.includes(KEY_ROTATED),'Secret rendered into the DOM');
@@ -124,6 +133,7 @@ try{
  await field('TV download category').fill('tv-sab');await field('Movie download category').fill('movies-sab');
  await field('TV recent priority').selectOption('high');await field('TV older priority').selectOption('low');
  await field('Movie recent priority').selectOption('force');await field('Movie older priority').selectOption('paused');
+ await field('TV upload NZB file').check();
  // The UI rejects a shared category before sending anything.
  await field('Movie download category').fill('TV-SAB');await field('Credential action').selectOption('replace');await field('API key').fill(KEY_ORIGINAL);
  await ready(editor.getByRole('button',{name:'Save and enable',exact:true}));await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
@@ -142,7 +152,8 @@ try{
  const listed=(await api('get','/api/v1/providers')).items.find(p=>p.id===created.id);assert.ok(listed);assert.equal(listed.has_credentials,true);
  // Reload the page: values round-trip from the server; the key is write-only.
  await page.reload();await openProvider(created);
- const savedValues={'TV download category':'tv-sab','Movie download category':'movies-sab','TV recent priority':'high','TV older priority':'low','Movie recent priority':'force','Movie older priority':'paused'};
+ assert.equal(stored.settings.tv.upload_nzb,true);assert.ok(!('upload_nzb' in stored.settings.movies));
+ const savedValues={'TV upload NZB file':true,'Movie upload NZB file':false,'TV download category':'tv-sab','Movie download category':'movies-sab','TV recent priority':'high','TV older priority':'low','Movie recent priority':'force','Movie older priority':'paused'};
  await expectEditor(savedValues);
  // 2a. Saved Test succeeds against the owned mock for both scopes.
  let tested=await testSaved(created,200);
@@ -185,11 +196,25 @@ try{
  mock.categories.push(category('movies-sab-new'));
  tested=await testSaved(edited,200);assert.deepEqual(tested.calls.map(c=>[c.mode,c.cat]),[['version',null],['get_config',null],['queue','tv-sab'],['queue','movies-sab-new']]);
  stored=await api('get',`/api/v1/providers/${created.id}`);assert.equal(stored.test_status,'success');
- // Draft Test (API only: ProviderPanel has no draft-test control) writes no configuration or observation.
+ // A new credential bundle replaces the key, never appends the account to it.
+ await field('Credential action').selectOption('replace');await editor.getByLabel(/^Credential type/).selectOption('username_password');
+ assert.equal(await field('API key').count(),0);
+ await field('Username').fill(USER);await field('Password').fill(PASSWORD);
+ const credentialsProbe=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/providers/test-draft');
+ const accountMark=mock.observations.length;
+ await editor.getByRole('button',{name:'Test draft',exact:true}).click();
+ const testedDraft=await credentialsProbe;assert.equal(testedDraft.status(),200);
+ assertKeyed(testCalls(since(accountMark)),'account');
+ assert.deepEqual(await api('get',`/api/v1/providers/${created.id}`),stored,'Draft testing does not change the stored key');
+ const accountSaved=await save('PUT');assert.deepEqual(accountSaved.settings,stored.settings);
+ assert.equal(await field('Password').count(),0);assert.equal(await field('Username').count(),0);
+ const accountTest=await testSaved(accountSaved,200);assertKeyed(accountTest.calls,'account');
+ stored=await api('get',`/api/v1/providers/${created.id}`);
+ // A source-bound API draft reuses the saved account without returning it.
  const config=extra=>({name:stored.name,enabled:stored.enabled,priority:stored.priority,settings:{...stored.settings,...extra}});
  let mark=mock.observations.length;
  await until(async()=>{const r=await page.request.post(`${origin}/api/v1/providers/test-draft`,{data:{source:{id:stored.id,revision:stored.revision},config:config({movies:{...stored.settings.movies,category:'movies-absent'}})},timeout:40000});return [r.status(),await r.json()];},([status,body])=>status===422&&body.error.code==='sabnzbd_category_missing','Source-bound draft did not report the missing category');
- assertKeyed(testCalls(since(mark)),'current');
+ assertKeyed(testCalls(since(mark)),'account');
  assert.deepEqual(await api('get',`/api/v1/providers/${created.id}`),stored,'Draft must not change the saved provider or observation');
  mark=mock.observations.length;
  const draft=await api('post','/api/v1/providers/test-draft',{source:null,config:{...config({}),name:'Unsaved SAB draft',credentials:{kind:'api_key',api_key:KEY_ROTATED}}});
@@ -214,7 +239,7 @@ try{
   const finished=await until(()=>api('get',`/api/v1/commands/${command.id}`),c=>['succeeded','failed','cancelled'].includes(c.status),`Refresh ${domain} did not finish`);
   assert.equal(finished.status,'succeeded',JSON.stringify(finished));assert.equal(finished.items_observed,2);
   const calls=since(mark).filter(c=>c.mode==='queue'||c.mode==='history');
-  assert.ok(calls.some(c=>c.mode==='queue'&&c.cat===cat&&c.key==='current')&&calls.some(c=>c.mode==='history'&&c.cat===cat&&c.key==='current'),`Refresh ${domain} did not read scoped queue and history`);
+  assert.ok(calls.some(c=>c.mode==='queue'&&c.cat===cat&&c.key==='account')&&calls.some(c=>c.mode==='history'&&c.cat===cat&&c.key==='account'),`Refresh ${domain} did not read scoped queue and history using the stored account`);
   const snapshot=await until(()=>api('get',`/api/v1/queue?provider_id=${created.id}&media_type=${domain}&limit=25&offset=0`),s=>s.command_id===command.id,`Snapshot ${domain} not from this command`);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,cat,names[domain].history,'completed',null],[domain,cat,names[domain].queue,'downloading',null]].sort());

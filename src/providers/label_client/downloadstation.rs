@@ -1,10 +1,7 @@
 //! Synology Download Station wire (`<endpoint>/webapi/...`): `SYNO.API.Auth` session ids and the
 //! `SYNO.DownloadStation.Task`/`Info` APIs, every call a form POST so credentials and the session
-//! id never appear in URLs. Download Station reports no info hash, so identity and domain are
-//! carried by the task's destination: `<default destination>/<label>/<info hash>`. A task whose
-//! magnet URI names a hash but whose destination is elsewhere is reported unlabelled, which the
-//! engine treats as a scope conflict. Download Station rejects a task whose destination does not
-//! exist (task error 403), so that folder is provisioned through File Station before the add.
+//! id never appear in URLs. A BT task's magnet hash or upload filename must match its exact
+//! destination; neither an arbitrary task ID nor a hash-shaped directory alone is authority.
 use super::{
     AddReply, AddRequest, MAX_FILES, MAX_LISTED_TORRENTS, RawFile, RawState, RawTorrent, Result,
     Wire, WireInfo, valid_hash,
@@ -12,14 +9,15 @@ use super::{
 use crate::providers::{
     Credentials,
     http::{HttpError, HttpOperation, HttpRequestBody},
-    qbittorrent::{AddSource, Control, QbitError},
+    qbittorrent::{AddSource, Control, QbitError, magnet_hashes},
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeSet, time::Duration};
 
 const SESSION: &str = "DownloadStation";
 const AUTH_PATH: &str = "/webapi/auth.cgi";
 const TASK_PATH: &str = "/webapi/DownloadStation/task.cgi";
+const TASK_API: &str = "SYNO.DownloadStation.Task";
 const INFO_PATH: &str = "/webapi/DownloadStation/info.cgi";
 const ENTRY_PATH: &str = "/webapi/entry.cgi";
 const FOLDER_API: &str = "SYNO.FileStation.CreateFolder";
@@ -77,8 +75,10 @@ pub(crate) struct DownloadStationWire<'o, 'a> {
     sid: Option<String>,
     /// Default download destination, without leading or trailing slash (a shared folder path).
     root: String,
-    /// info hash -> task id of the last listing, for controls.
-    ids: BTreeMap<String, String>,
+    /// Torrent operations use the discovered v2 task API. NZB uploads use their own v1 contract.
+    torrent_path: Option<String>,
+    /// Task id and path from the scoped lookup in this operation.
+    observed: Option<(String, String)>,
 }
 impl<'o, 'a> DownloadStationWire<'o, 'a> {
     pub(crate) fn new(
@@ -97,12 +97,63 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
             password: password.clone(),
             sid: None,
             root: String::new(),
-            ids: BTreeMap::new(),
+            torrent_path: None,
+            observed: None,
         })
+    }
+
+    async fn discover_torrents(&mut self) -> Result<()> {
+        let data = self
+            .call(
+                "/webapi/query.cgi",
+                "SYNO.API.Info",
+                1,
+                "query",
+                &[("query", TASK_API.to_owned())],
+            )
+            .await?;
+        let task = data.get(TASK_API).ok_or(QbitError::UnsupportedFeature)?;
+        let min = task["minVersion"]
+            .as_u64()
+            .ok_or(QbitError::InvalidResponse)?;
+        let max = task["maxVersion"]
+            .as_u64()
+            .ok_or(QbitError::InvalidResponse)?;
+        if !(min..=max).contains(&2) {
+            return Err(QbitError::UnsupportedVersion);
+        }
+        // The discovered CGI may receive the session id. It must stay under this NAS's webapi.
+        let path = task["path"].as_str().ok_or(QbitError::InvalidResponse)?;
+        if path.len() > 256
+            || !path.ends_with(".cgi")
+            || !path.split('/').all(|p| {
+                safe_segment(p)
+                    && p.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            })
+        {
+            return Err(QbitError::InvalidResponse);
+        }
+        self.torrent_path = Some(format!("/webapi/{path}"));
+        Ok(())
+    }
+
+    fn task_endpoint(&self) -> (&str, u32) {
+        self.torrent_path
+            .as_deref()
+            .map_or((TASK_PATH, 1), |path| (path, 2))
+    }
+
+    async fn task_call(&self, method: &str, extra: &[(&str, String)]) -> Result<Value> {
+        let (path, version) = self.task_endpoint();
+        self.call(path, TASK_API, version, method, extra).await
     }
 
     pub(crate) async fn open_session(&mut self) -> Result<WireInfo> {
         self.login().await?;
+        self.read_info().await
+    }
+    async fn read_info(&mut self) -> Result<WireInfo> {
         let info = self
             .call(INFO_PATH, "SYNO.DownloadStation.Info", 1, "getinfo", &[])
             .await?;
@@ -134,10 +185,11 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         destination: String,
         file_name: String,
         file: Vec<u8>,
-    ) -> Result<()> {
+    ) -> Result<Value> {
+        let (path, version) = self.task_endpoint();
         let mut fields = vec![
-            ("api".to_owned(), "SYNO.DownloadStation.Task".to_owned()),
-            ("version".to_owned(), "1".to_owned()),
+            ("api".to_owned(), TASK_API.to_owned()),
+            ("version".to_owned(), version.to_string()),
             ("method".to_owned(), "create".to_owned()),
             ("destination".to_owned(), destination),
         ];
@@ -147,7 +199,7 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         let response = self
             .operation
             .request(
-                &format!("{}{TASK_PATH}", self.base),
+                &format!("{}{path}", self.base),
                 &[],
                 &[],
                 HttpRequestBody::Multipart {
@@ -158,12 +210,11 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
                 },
             )
             .await?;
-        self.parse(response.status, &response.body)?;
-        Ok(())
+        self.parse(response.status, &response.body)
     }
     /// One API call; returns the `data` member of a successful reply.
     async fn call(
-        &mut self,
+        &self,
         path: &str,
         api: &str,
         version: u32,
@@ -175,7 +226,7 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
     }
     /// [`Self::call`] with the API's own mapping for error codes that are not session errors.
     async fn call_mapped(
-        &mut self,
+        &self,
         path: &str,
         api: &str,
         version: u32,
@@ -222,9 +273,13 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
                 QbitError::InvalidResponse
             });
         }
-        let value: Value = serde_json::from_slice(body).map_err(|_| QbitError::InvalidResponse)?;
+        let mut value: Value =
+            serde_json::from_slice(body).map_err(|_| QbitError::InvalidResponse)?;
         if value.get("success").and_then(Value::as_bool) == Some(true) {
-            return Ok(value.get("data").cloned().unwrap_or(Value::Null));
+            return Ok(value
+                .get_mut("data")
+                .map(Value::take)
+                .unwrap_or(Value::Null));
         }
         let code = value
             .get("error")
@@ -276,11 +331,8 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         Ok(())
     }
     pub(crate) async fn task_rows(&mut self, require_complete: bool) -> Result<Vec<Value>> {
-        let data = self
-            .call(
-                TASK_PATH,
-                "SYNO.DownloadStation.Task",
-                1,
+        let mut data = self
+            .task_call(
                 "list",
                 &[
                     ("offset", "0".to_owned()),
@@ -289,54 +341,87 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
                 ],
             )
             .await?;
+        let total = data.get("total").and_then(Value::as_u64);
+        let offset = data.get("offset");
+        if require_complete && offset.is_some_and(|v| v.as_u64() != Some(0)) {
+            return Err(QbitError::Unstable);
+        }
         let rows = data
-            .get("tasks")
-            .and_then(Value::as_array)
+            .get_mut("tasks")
+            .and_then(Value::as_array_mut)
             .ok_or(QbitError::InvalidResponse)?;
-        if rows.len() > MAX_LISTED_TORRENTS
-            || data.get("total").and_then(Value::as_u64).unwrap_or(0) as usize > MAX_LISTED_TORRENTS
+        if rows.len() > MAX_LISTED_TORRENTS || total.is_some_and(|n| n > MAX_LISTED_TORRENTS as u64)
         {
             return Err(HttpError::ResponseTooLarge.into());
         }
-        // A truncated listing cannot authorize another NZB upload.
-        if require_complete && data.get("total").and_then(Value::as_u64) != Some(rows.len() as u64)
-        {
+        // A truncated listing does not establish absence.
+        if require_complete && total != Some(rows.len() as u64) {
             return Err(QbitError::Unstable);
         }
-        Ok(rows.clone())
+        Ok(std::mem::take(rows))
     }
     async fn tasks(&mut self) -> Result<Vec<(String, RawTorrent)>> {
-        let rows = self.task_rows(false).await?;
+        let rows = self.task_rows(true).await?;
         let mut out = Vec::new();
+        let mut ids = BTreeSet::new();
+        let mut hashes = BTreeSet::new();
         for row in &rows {
-            if let Some(task) = task(row, &self.root)? {
-                out.push(task);
+            if let Some(id) = row["id"].as_str()
+                && !ids.insert(id)
+            {
+                return Err(QbitError::ScopeConflict);
+            }
+            if let Some((id, torrent)) = task(row, &self.root)? {
+                if !hashes.insert(torrent.hash.clone()) {
+                    return Err(QbitError::ScopeConflict);
+                }
+                out.push((id, torrent));
             }
         }
-        self.ids = out
-            .iter()
-            .map(|(id, t)| (t.hash.clone(), id.clone()))
-            .collect();
         Ok(out)
     }
-    async fn id_of(&mut self, hash: &str) -> Result<String> {
-        if let Some(id) = self.ids.get(hash) {
-            return Ok(id.clone());
+
+    async fn checked_task(&self, hash: &str, files: bool) -> Result<Value> {
+        let (id, path) = self.observed.as_ref().ok_or(QbitError::NotFound)?;
+        let fields = if files {
+            "detail,transfer,file"
+        } else {
+            "detail,transfer"
+        };
+        let mut data = self
+            .task_call(
+                "getinfo",
+                &[("id", id.clone()), ("additional", fields.into())],
+            )
+            .await?;
+        let rows = data
+            .get_mut("tasks")
+            .and_then(Value::as_array_mut)
+            .ok_or(QbitError::InvalidResponse)?;
+        let [row] = rows.as_mut_slice() else {
+            return Err(QbitError::ScopeConflict);
+        };
+        let (actual, torrent) = task(row, &self.root)?.ok_or(QbitError::ScopeConflict)?;
+        if &actual != id
+            || torrent.hash != hash
+            || &torrent.save_path != path
+            || torrent.label.is_empty()
+        {
+            return Err(QbitError::ScopeConflict);
         }
-        self.tasks().await?;
-        self.ids.get(hash).cloned().ok_or(QbitError::NotFound)
+        Ok(row.take())
     }
 }
 
 fn status_state(status: &str, size: u64, done: u64) -> RawState {
     match status {
-        "hash_checking" | "extracting" => RawState::Checking,
-        "waiting" | "filehosting_waiting" => RawState::Queued,
+        "hash_checking" | "extracting" | "finishing" => RawState::Checking,
+        "waiting" | "filehosting_waiting" if size > 0 && done >= size => RawState::Seeding,
+        "waiting" | "filehosting_waiting" | "preparing" => RawState::Queued,
         "paused" => RawState::Paused,
-        "error" => RawState::Error,
-        "finished" | "seeding" | "finishing" => RawState::Seeding,
+        "error" => RawState::Failed,
+        "finished" | "seeding" => RawState::Seeding,
         "downloading" if size == 0 => RawState::Metadata,
-        "downloading" if size > 0 && done >= size => RawState::Seeding,
         "downloading" => RawState::Downloading,
         _ => RawState::Unknown,
     }
@@ -360,29 +445,46 @@ fn task(row: &Value, root: &str) -> Result<Option<(String, RawTorrent)>> {
         Ok(s.to_owned())
     };
     let id = text(row.get("id"), 128)?;
+    // The control APIs accept comma-separated lists. Only a single opaque ID is valid here.
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(QbitError::InvalidResponse);
+    }
     let title = text(row.get("title"), 1024)?;
     let status = text(row.get("status"), 64)?;
     let detail = row.get("additional").and_then(|a| a.get("detail"));
-    let destination = text(detail.and_then(|d| d.get("destination")), 4096)?
-        .trim_matches('/')
-        .to_owned();
+    let raw = text(detail.and_then(|d| d.get("destination")), 4096)?;
+    let destination = raw.strip_prefix('/').unwrap_or(&raw);
     let uri = detail
         .and_then(|d| d.get("uri"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let parts: Vec<&str> = destination.split('/').collect();
-    let (label, hash) = match parts.as_slice() {
-        [.., label, hash]
-            if !root.is_empty()
-                && destination == format!("{root}/{label}/{hash}")
-                && valid_hash(&hash.to_ascii_lowercase()) =>
-        {
-            ((*label).to_owned(), hash.to_ascii_lowercase())
+    let source = uri
+        .strip_prefix("hrrdarr-")
+        .and_then(|s| s.strip_suffix(".torrent"))
+        .filter(|hash| valid_hash(hash))
+        .map(str::to_owned)
+        .or_else(|| magnet_hashes(uri).ok()?.into_iter().find(|s| valid_hash(s)));
+    let folder = destination
+        .strip_prefix(root)
+        .and_then(|s| s.strip_prefix('/'))
+        .and_then(|s| s.split_once('/'))
+        .filter(|(label, hash)| safe_segment(label) && valid_hash(hash));
+    let (label, hash) = match (folder, source) {
+        (Some((label, expected)), Some(hash)) => {
+            if expected != hash || label.bytes().any(|b| b.is_ascii_uppercase()) {
+                return Err(QbitError::ScopeConflict);
+            }
+            (label.to_owned(), hash)
         }
-        _ => match magnet_hash(uri) {
-            Some(hash) => (String::new(), hash),
-            None => return Ok(None),
-        },
+        // An unmarked legacy upload, or a task moved out of scope, prevents duplicate
+        // submission but cannot grant import or control authority.
+        (Some((_, hash)), None) => (String::new(), hash.to_owned()),
+        (None, Some(hash)) => (String::new(), hash),
+        (None, None) => return Ok(None),
     };
     let size = bytes(row.get("size"))?;
     let transfer = row.get("additional").and_then(|a| a.get("transfer"));
@@ -402,9 +504,9 @@ fn task(row: &Value, root: &str) -> Result<Option<(String, RawTorrent)>> {
             state: status_state(&status, size, done),
             download_rate,
             upload_rate,
-            eta_seconds: None,
-            ratio: if size > 0 {
-                uploaded as f64 / size as f64
+            eta_seconds: (download_rate > 0 && size > done).then(|| (size - done) / download_rate),
+            ratio: if done > 0 {
+                uploaded as f64 / done as f64
             } else {
                 0.0
             },
@@ -425,15 +527,6 @@ pub(crate) fn bytes(value: Option<&Value>) -> Result<u64> {
         Some(_) => Err(QbitError::InvalidResponse),
     }
 }
-/// Lowercase 40-character info hash of a magnet URI, if it carries one.
-fn magnet_hash(uri: &str) -> Option<String> {
-    let rest = uri.strip_prefix("magnet:?")?;
-    let value = rest
-        .split('&')
-        .find_map(|p| p.strip_prefix("xt=urn:btih:"))?;
-    let hash = value.to_ascii_lowercase();
-    valid_hash(&hash).then_some(hash)
-}
 
 impl Wire for DownloadStationWire<'_, '_> {
     fn redact(&self, mut value: String) -> String {
@@ -451,39 +544,48 @@ impl Wire for DownloadStationWire<'_, '_> {
         value
     }
     async fn connect(&mut self) -> Result<WireInfo> {
-        let info = self.open_session().await?;
+        self.login().await?;
+        self.discover_torrents().await?;
+        let info = self.read_info().await?;
+        if !self.root.split('/').all(safe_segment) {
+            return Err(QbitError::InvalidRequest);
+        }
         self.tasks().await?;
         Ok(info)
+    }
+    fn output_root(
+        &self,
+        default_dir: String,
+        scope: &crate::providers::TorrentLabelScope,
+    ) -> String {
+        format!("{default_dir}/{}", scope.category)
     }
     async fn list(&mut self, _label: Option<&str>) -> Result<Vec<RawTorrent>> {
         Ok(self.tasks().await?.into_iter().map(|(_, t)| t).collect())
     }
     async fn get(&mut self, hash: &str) -> Result<Option<RawTorrent>> {
-        Ok(self
+        let Some((id, torrent)) = self
             .tasks()
             .await?
             .into_iter()
-            .map(|(_, t)| t)
-            .find(|t| t.hash == hash))
+            .find(|(_, t)| t.hash == hash)
+        else {
+            return Ok(None);
+        };
+        if self
+            .observed
+            .as_ref()
+            .is_some_and(|(prior, path)| prior != &id || path != &torrent.save_path)
+        {
+            return Err(QbitError::ScopeConflict);
+        }
+        self.observed = Some((id, torrent.save_path.clone()));
+        Ok(Some(torrent))
     }
     async fn files(&mut self, hash: &str) -> Result<Vec<RawFile>> {
-        let id = self.id_of(hash).await?;
-        let data = self
-            .call(
-                TASK_PATH,
-                "SYNO.DownloadStation.Task",
-                1,
-                "getinfo",
-                &[("id", id), ("additional", "file".to_owned())],
-            )
-            .await?;
-        let files = data
-            .get("tasks")
-            .and_then(Value::as_array)
-            .and_then(|t| t.first())
-            .and_then(|t| t.get("additional"))
-            .and_then(|a| a.get("file"))
-            .and_then(Value::as_array)
+        let row = self.checked_task(hash, true).await?;
+        let files = row["additional"]["file"]
+            .as_array()
             .ok_or(QbitError::InvalidResponse)?;
         if files.len() > MAX_FILES {
             return Err(QbitError::InvalidResponse);
@@ -496,7 +598,6 @@ impl Wire for DownloadStationWire<'_, '_> {
                     .and_then(Value::as_str)
                     .filter(|p| p.len() <= 4096 && !p.chars().any(char::is_control))
                     .ok_or(QbitError::InvalidResponse)?
-                    .trim_start_matches('/')
                     .to_owned();
                 let size = bytes(f.get("size"))?;
                 let done = bytes(f.get("size_downloaded"))?;
@@ -542,73 +643,83 @@ impl Wire for DownloadStationWire<'_, '_> {
             .and_then(|folders| folders.first())
             .and_then(|folder| folder.get("path"))
             .and_then(Value::as_str);
-        if created.is_some_and(|path| path != expected) {
+        if created != Some(expected.as_str()) {
             return Err(QbitError::InvalidResponse);
         }
         Ok(())
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
         let destination = format!("{}/{}/{}", self.root, request.label, request.hash);
-        match request.source {
+        let data = match request.source {
             AddSource::Magnet(uri) => {
-                self.call(
-                    TASK_PATH,
-                    "SYNO.DownloadStation.Task",
-                    1,
+                self.task_call(
                     "create",
                     &[("uri", uri.clone()), ("destination", destination)],
                 )
-                .await?;
+                .await?
             }
             AddSource::Torrent { bytes, .. } => {
-                self.upload(destination, "release.torrent".to_owned(), bytes.clone())
-                    .await?;
+                self.upload(
+                    destination,
+                    format!("hrrdarr-{}.torrent", request.hash),
+                    bytes.clone(),
+                )
+                .await?
             }
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
-        }
-        // Download Station creates tasks asynchronously; the engine verifies them once listed.
-        let mut listed = false;
-        for _ in 0..VISIBLE_ATTEMPTS {
-            if self.get(request.hash).await?.is_some() {
-                listed = true;
-                break;
+        };
+        let created = match data.get("task_id") {
+            None => None,
+            Some(Value::String(id)) => Some(id.as_str()),
+            Some(Value::Array(ids)) if ids.len() == 1 => {
+                Some(ids[0].as_str().ok_or(QbitError::MutationUnknown)?)
             }
-            tokio::time::sleep(VISIBLE_INTERVAL).await;
+            _ => return Err(QbitError::MutationUnknown),
+        };
+        // Creation is asynchronous. Confirm the exact task before any post-add pause.
+        for attempt in 0..VISIBLE_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(VISIBLE_INTERVAL).await;
+            }
+            if let Some(torrent) = self.get(request.hash).await? {
+                let (id, _) = self.observed.as_ref().ok_or(QbitError::MutationUnknown)?;
+                if torrent.label != request.label || created.is_some_and(|expected| expected != id)
+                {
+                    return Err(QbitError::MutationUnknown);
+                }
+                if request.paused && torrent.state != RawState::Paused {
+                    self.control(request.hash, &Control::Pause)
+                        .await
+                        .map_err(|_| QbitError::MutationUnknown)?;
+                }
+                return Ok(AddReply::Added);
+            }
         }
-        if request.paused && listed {
-            let id = self.id_of(request.hash).await?;
-            self.call(
-                TASK_PATH,
-                "SYNO.DownloadStation.Task",
-                1,
-                "pause",
-                &[("id", id)],
-            )
-            .await
-            .map_err(|_| QbitError::MutationUnknown)?;
-        }
-        Ok(AddReply::Added)
-    }
-    async fn adopt(&mut self, _hash: &str, _label: &str, _first: bool) -> Result<()> {
-        // The destination is part of the create request, so an unlabelled lost add cannot occur.
-        Err(QbitError::UnsupportedFeature)
+        Err(QbitError::MutationUnknown)
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
-        let (method, extra): (&str, Vec<(&str, String)>) = match action {
-            Control::Pause => ("pause", vec![]),
-            Control::Resume => ("resume", vec![]),
+        let method = match action {
+            Control::Pause => "pause",
+            Control::Resume => "resume",
             Control::Remove {
                 delete_files: false,
-            } => ("delete", vec![("force_complete", "false".to_owned())]),
-            // Download Station cannot delete downloaded data through its API.
+            } => "delete",
             _ => return Err(QbitError::UnsupportedFeature),
         };
-        let id = self.id_of(hash).await?;
-        let mut params = vec![("id", id)];
-        params.extend(extra);
-        self.call(TASK_PATH, "SYNO.DownloadStation.Task", 1, method, &params)
-            .await
-            .map(|_| ())
+        self.checked_task(hash, false).await?;
+        let (id, _) = self.observed.as_ref().ok_or(QbitError::NotFound)?;
+        let mut params = vec![("id", id.clone())];
+        if method == "delete" {
+            params.push(("force_complete", "false".to_owned()));
+        }
+        let data = self.task_call(method, &params).await?;
+        let Some([result]) = data.as_array().map(Vec::as_slice) else {
+            return Err(QbitError::MutationUnknown);
+        };
+        if result["id"].as_str() != Some(id.as_str()) || result["error"].as_i64() != Some(0) {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(())
     }
     async fn finish(&mut self) {
         if self.sid.is_some() {

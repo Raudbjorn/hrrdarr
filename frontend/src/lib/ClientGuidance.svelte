@@ -1,0 +1,61 @@
+<script lang="ts">
+  import type {ProviderImplementation} from './api.generated';
+  let {kind}:{kind:ProviderImplementation}=$props();
+  const labelClient=$derived(['deluge','rtorrent','utorrent','flood'].includes(kind));
+  const controlled=$derived(labelClient||['qbittorrent','transmission','aria2','downloadstation','sabnzbd','nzbget'].includes(kind));
+</script>
+
+{#if kind==='pneumatic'}
+  <p>Use separate lowercase TV and movie categories. Full TV seasons and removal are unsupported.</p>
+{:else if kind==='torrentblackhole'||kind==='usenetblackhole'}
+  <p>Use separate lowercase categories. Configure the downloader to put files in a subfolder named after the handoff filename without its extension. Files must remain unchanged for 30 seconds.</p>
+{:else if kind==='vuze'}
+  <p>Vuze uses directory ownership only. Choose separate category subfolders or non-overlapping absolute directories for TV and movies.</p>
+{:else if kind==='usenetdownloadstation'}
+  <p>Choose distinct lowercase subfolders for TV and movies. Use letters, digits, dots, underscores and hyphens. Download Station creates a folder for each NZB under the default destination.</p>
+{:else if kind==='nzbvortex'}
+  <p>Use distinct NZBVortex groups for TV and movies. The usual group names are TV Shows and Movies.</p>
+{:else if kind==='qbittorrent'}
+  <p>Use distinct categories. No TV, movie or imported category can be a subfolder of another. First requires queueing. Sending series tags and using inactive seeding time are TV-only. Inactive timing requires Web API 2.9.2 or later.</p>
+{:else if kind==='transmission'}
+  <p>Transmission 2.40 or later uses separate category folders or non-overlapping absolute paths. An imported category requires category placement and Transmission 4.0 or later. It changes the label, not the folder.</p>
+{:else if kind==='sabnzbd'||kind==='nzbget'}
+  <p>Create distinct TV and movie categories in {kind==='sabnzbd'?'SABnzbd with job folders enabled and sorting disabled':'NZBGet 12 or later'}. By default the client fetches an NZB by URL. Enable file upload to have hrrdarr fetch and send the NZB instead.</p>
+{:else}
+  <p>Use separate TV and movie {kind==='flood'?'tags':'labels'} with lowercase letters, digits, dots, underscores or hyphens.</p>
+  {#if kind==='deluge'}
+    <p>Deluge creates missing labels on the first grab. Use absolute, non-overlapping paths on the client. Deluge moves files to the completed directory when the download finishes, before import. A seed ratio of 150% means 1.5. Leave it blank for the client default.</p>
+  {:else if kind==='rtorrent'}
+    <p>rTorrent stores labels in d.custom1. Use absolute Unix directories with only letters, digits, slashes, dots, underscores or hyphens. First sets high priority. Add paused loads the torrent stopped.</p>
+  {:else if kind==='utorrent'}
+    <p>Use the classic Web UI. The completed directory checks where uTorrent has already placed the files. It requires an imported label and does not move files.</p>
+  {:else if kind==='flood'}
+    <p>Flood adds the imported tag alongside the download tag. It cannot move new torrents to the front of the queue.</p>
+  {:else if kind==='downloadstation'}
+    <p>Download Station requires task API v2. Add paused pauses the task after creation. Queue placement and imported labels are unavailable.</p>
+  {:else if kind==='aria2'}
+    <p>Aria2 requires version 1.34 or later with BitTorrent support. Queue order applies to waiting tasks. Imported labels are unavailable.</p>
+  {:else if kind==='rqbit'}
+    <p>RQBit 8 or later is required.</p>
+  {/if}
+{/if}
+{#if controlled}
+  {#if labelClient||kind==='qbittorrent'||kind==='transmission'}
+    <p>Set an imported {kind==='flood'?'tag':labelClient?'label':'category'} to update the client automatically after a successful import. Leave it blank for no update.</p>
+  {/if}
+  <p>Activity shows pause and resume for verified jobs when their state allows it. Removal requires a confirmed import or failure. hrrdarr never deletes downloads automatically.
+    {#if kind==='aria2'||kind==='downloadstation'||kind==='rtorrent'}
+      Removal keeps the files. Deleting files through this client is unsupported.
+    {:else if kind==='nzbget'}
+      Completed history can be removed while keeping files. Failed history cannot be removed safely in keep-files mode.
+    {:else if kind==='sabnzbd'}
+      Removing completed history keeps files. Deletion for failed jobs affects incomplete data only.
+    {:else}
+      Removing a job keeps files unless you explicitly confirm deletion.
+    {/if}
+  </p>
+{/if}
+
+<style>
+  p{margin:0;font-size:.9rem;max-width:75ch}
+</style>

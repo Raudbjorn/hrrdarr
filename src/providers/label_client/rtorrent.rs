@@ -6,9 +6,10 @@ use super::{
     Wire, WireInfo, valid_hash,
 };
 use crate::providers::{
-    Credentials,
+    Credentials, TorrentLabelScope,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{AddSource, Control, QbitError},
+    scopes::{valid_remote_directory, valid_torrent_label},
 };
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ const VISIBLE_ATTEMPTS: u32 = 15;
 const VISIBLE_INTERVAL: Duration = Duration::from_millis(200);
 const PRIORITY_NORMAL: i64 = 2;
 const PRIORITY_HIGH: i64 = 3;
-const LIST_FIELDS: [&str; 15] = [
+const LIST_FIELDS: [&str; 16] = [
     "d.hash=",
     "d.name=",
     "d.custom1=",
@@ -36,7 +37,17 @@ const LIST_FIELDS: [&str; 15] = [
     "d.down.rate=",
     "d.up.rate=",
     "d.ratio=",
+    "d.timestamp.finished=",
 ];
+
+/// The XML-RPC load arguments after the source are rTorrent commands, not path literals.
+/// XML escaping alone does not keep separators or substitutions out of that grammar.
+pub(crate) fn valid_directory(value: &str) -> bool {
+    valid_remote_directory(value)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+}
 
 enum Arg {
     Str(String),
@@ -53,7 +64,6 @@ enum Xv {
     Int(i64),
     Str(String),
     Arr(Vec<Xv>),
-    Other,
 }
 impl Xv {
     fn int(&self) -> Option<i64> {
@@ -117,32 +127,52 @@ fn element_children<'a, 'i>(
 ) -> impl Iterator<Item = roxmltree::Node<'a, 'i>> {
     node.children().filter(roxmltree::Node::is_element)
 }
+fn only_element<'a, 'i>(node: roxmltree::Node<'a, 'i>) -> Result<roxmltree::Node<'a, 'i>> {
+    let mut elements = node.children().filter(|child| {
+        child.is_element() || (child.is_text() && !child.text().unwrap_or("").trim().is_empty())
+    });
+    match (elements.next(), elements.next()) {
+        (Some(child), None) if child.is_element() => Ok(child),
+        _ => Err(QbitError::InvalidResponse),
+    }
+}
+/// A label or hash must never be truncated to the first text node of a mixed value.
+fn scalar<'a>(node: roxmltree::Node<'a, '_>) -> Result<&'a str> {
+    let mut children = node.children();
+    match (children.next(), children.next()) {
+        (None, None) => Ok(""),
+        (Some(text), None) if text.is_text() => text.text().ok_or(QbitError::InvalidResponse),
+        _ => Err(QbitError::InvalidResponse),
+    }
+}
 fn parse_value(node: roxmltree::Node, depth: usize) -> Result<Xv> {
-    if depth > MAX_XML_DEPTH {
+    if depth > MAX_XML_DEPTH || !node.has_tag_name("value") {
         return Err(QbitError::InvalidResponse);
     }
-    let Some(inner) = element_children(node).next() else {
-        // A bare value is a string.
-        return Ok(Xv::Str(node.text().unwrap_or("").to_owned()));
-    };
-    let text = inner.text().unwrap_or("").trim();
+    if element_children(node).next().is_none() {
+        return Ok(Xv::Str(scalar(node)?.to_owned()));
+    }
+    let inner = only_element(node)?;
     Ok(match inner.tag_name().name() {
-        "i4" | "i8" | "int" | "boolean" => {
-            Xv::Int(text.parse().map_err(|_| QbitError::InvalidResponse)?)
-        }
-        "string" => Xv::Str(inner.text().unwrap_or("").to_owned()),
+        "i4" | "i8" | "int" | "boolean" => Xv::Int(
+            scalar(inner)?
+                .trim()
+                .parse()
+                .map_err(|_| QbitError::InvalidResponse)?,
+        ),
+        "string" => Xv::Str(scalar(inner)?.to_owned()),
         "array" => {
-            let data = element_children(inner)
-                .find(|n| n.tag_name().name() == "data")
-                .ok_or(QbitError::InvalidResponse)?;
+            let data = only_element(inner)?;
+            if !data.has_tag_name("data") {
+                return Err(QbitError::InvalidResponse);
+            }
             Xv::Arr(
                 element_children(data)
-                    .filter(|n| n.tag_name().name() == "value")
                     .map(|n| parse_value(n, depth + 1))
                     .collect::<Result<_>>()?,
             )
         }
-        _ => Xv::Other,
+        _ => return Err(QbitError::InvalidResponse),
     })
 }
 /// Parses a `methodResponse`; a `fault` is a rejection whose text is never reflected.
@@ -162,17 +192,15 @@ fn parse_response(body: &[u8]) -> Result<Xv> {
     if root.tag_name().name() != "methodResponse" {
         return Err(QbitError::InvalidResponse);
     }
-    let first = element_children(root)
-        .next()
-        .ok_or(QbitError::InvalidResponse)?;
+    let first = only_element(root)?;
     match first.tag_name().name() {
         "fault" => Err(QbitError::Rejected),
         "params" => {
-            let value = element_children(first)
-                .find(|n| n.tag_name().name() == "param")
-                .and_then(|p| element_children(p).find(|n| n.tag_name().name() == "value"))
-                .ok_or(QbitError::InvalidResponse)?;
-            parse_value(value, 0)
+            let param = only_element(first)?;
+            if !param.has_tag_name("param") {
+                return Err(QbitError::InvalidResponse);
+            }
+            parse_value(only_element(param)?, 0)
         }
         _ => Err(QbitError::InvalidResponse),
     }
@@ -275,11 +303,12 @@ impl<'o, 'a> RtorrentWire<'o, 'a> {
         if rows.len() > MAX_LISTED_TORRENTS {
             return Err(HttpError::ResponseTooLarge.into());
         }
-        rows.iter().map(torrent).collect()
+        let now = chrono::Utc::now().timestamp();
+        rows.iter().map(|row| torrent(row, now)).collect()
     }
 }
 
-fn torrent(row: &Xv) -> Result<RawTorrent> {
+fn torrent(row: &Xv, now: i64) -> Result<RawTorrent> {
     let cells = row.arr().ok_or(QbitError::InvalidResponse)?;
     if cells.len() != LIST_FIELDS.len() {
         return Err(QbitError::InvalidResponse);
@@ -298,31 +327,43 @@ fn torrent(row: &Xv) -> Result<RawTorrent> {
     }
     let name = text(1, 1024)?;
     let directory = text(3, 4096)?;
-    let _ = int(4)?;
-    let size = int(5)?.max(0) as u64;
-    let complete = int(9)? != 0;
-    let downloaded = if complete {
-        size
-    } else {
-        (int(6)?.max(0) as u64).min(size)
+    let flag = |i| match int(i)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(QbitError::InvalidResponse),
     };
+    let _ = flag(4)?;
+    let size = u64::try_from(int(5)?).map_err(|_| QbitError::InvalidResponse)?;
+    let complete = flag(9)?;
+    let done = u64::try_from(int(6)?).map_err(|_| QbitError::InvalidResponse)?;
+    let downloaded = if complete { size } else { done.min(size) };
     let message = text(11, 4096)?;
     // f.path is relative to d.directory, whose final component may differ from d.name.
     let save_path = directory;
     let state = if int(10)? != 0 {
         RawState::Checking
-    } else if size == 0 {
-        RawState::Metadata
     } else if !message.is_empty() && !message.starts_with("Tracker:") {
         RawState::Error
-    } else if int(7)? == 0 {
+    } else if !complete && size > 0 && downloaded == size {
+        RawState::Checking
+    } else if !flag(7)? {
+        // A stopped magnet legitimately has no metadata until the operator starts it.
         RawState::Paused
+    } else if size == 0 {
+        RawState::Metadata
     } else if complete {
         RawState::Seeding
-    } else if int(8)? != 0 {
+    } else if flag(8)? {
         RawState::Downloading
     } else {
         RawState::Queued
+    };
+    // rTorrent exposes the finish timestamp, not an active-seeding stopwatch.
+    let finished = int(15)?;
+    let seeding_seconds = if complete && finished > 0 {
+        u64::try_from(now - finished).ok()
+    } else {
+        None
     };
     Ok(RawTorrent {
         hash,
@@ -337,11 +378,14 @@ fn torrent(row: &Xv) -> Result<RawTorrent> {
         eta_seconds: None,
         // rTorrent reports the ratio in thousandths.
         ratio: int(14)?.max(0) as f64 / 1000.0,
-        seeding_seconds: None,
+        seeding_seconds,
     })
 }
 
 impl Wire for RtorrentWire<'_, '_> {
+    fn nested_directory(&self) -> bool {
+        true
+    }
     fn redact(&self, mut value: String) -> String {
         for secret in &self.secrets {
             value = value.replace(secret.as_str(), "[redacted]");
@@ -379,7 +423,12 @@ impl Wire for RtorrentWire<'_, '_> {
         self.all().await
     }
     async fn get(&mut self, hash: &str) -> Result<Option<RawTorrent>> {
-        Ok(self.all().await?.into_iter().find(|t| t.hash == hash))
+        let mut matches = self.all().await?.into_iter().filter(|t| t.hash == hash);
+        let found = matches.next();
+        if matches.next().is_some() {
+            return Err(QbitError::InvalidResponse);
+        }
+        Ok(found)
     }
     async fn files(&mut self, hash: &str) -> Result<Vec<RawFile>> {
         let upper = hash.to_ascii_uppercase();
@@ -429,10 +478,12 @@ impl Wire for RtorrentWire<'_, '_> {
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
         // The label is a command run by rTorrent at load time (before start), so the torrent
         // never exists unlabelled. Labels are restricted to a command-safe alphabet.
-        if request.label.is_empty()
-            || !request.label.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-            })
+        if !valid_torrent_label(request.label)
+            || request
+                .scope
+                .directory
+                .as_deref()
+                .is_some_and(|dir| !valid_directory(dir))
         {
             return Err(QbitError::InvalidRequest);
         }
@@ -457,10 +508,15 @@ impl Wire for RtorrentWire<'_, '_> {
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         };
         args.push(Arg::Str(format!("d.custom1.set={}", request.label)));
+        if let Some(dir) = &request.scope.directory {
+            args.push(Arg::Str(format!("d.directory.set={dir}")));
+        }
         if request.first {
             args.push(Arg::Str(format!("d.priority.set={PRIORITY_HIGH}")));
         }
-        self.call(method, &args).await?;
+        if self.call(method, &args).await?.int() != Some(0) {
+            return Err(QbitError::MutationUnknown);
+        }
         for _ in 0..VISIBLE_ATTEMPTS {
             if self.get(request.hash).await?.is_some() {
                 return Ok(AddReply::Added);
@@ -470,22 +526,25 @@ impl Wire for RtorrentWire<'_, '_> {
         // Not listed yet: the engine's verification decides (and reconciliation follows).
         Ok(AddReply::Added)
     }
-    async fn adopt(&mut self, hash: &str, label: &str, first: bool) -> Result<()> {
-        let upper = hash.to_ascii_uppercase();
-        self.call("d.custom1.set", &[Arg::Str(upper.clone()), Arg::s(label)])
-            .await?;
-        if first {
-            self.call(
-                "d.priority.set",
-                &[Arg::Str(upper), Arg::Int(PRIORITY_HIGH)],
+    async fn mark_imported(&mut self, hash: &str, scope: &TorrentLabelScope) -> Result<()> {
+        let label = scope
+            .imported_category
+            .as_deref()
+            .ok_or(QbitError::UnsupportedFeature)?;
+        let value = self
+            .call(
+                "d.custom1.set",
+                &[Arg::Str(hash.to_ascii_uppercase()), Arg::s(label)],
             )
             .await?;
+        if value.text() != Some(label) {
+            return Err(QbitError::MutationUnknown);
         }
         Ok(())
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
         let upper = Arg::Str(hash.to_ascii_uppercase());
-        match action {
+        let result = match action {
             Control::Pause => self.call("d.stop", &[upper]).await,
             Control::Resume => self.call("d.start", &[upper]).await,
             // rTorrent cannot delete data through XML-RPC; erase only forgets the torrent.
@@ -507,7 +566,12 @@ impl Wire for RtorrentWire<'_, '_> {
                 .await
             }
             _ => return Err(QbitError::UnsupportedFeature),
+        }?;
+        match (action, result.int()) {
+            (_, Some(0))
+            | (Control::Priority { first: true }, Some(PRIORITY_HIGH))
+            | (Control::Priority { first: false }, Some(PRIORITY_NORMAL)) => Ok(()),
+            _ => Err(QbitError::MutationUnknown),
         }
-        .map(|_| ())
     }
 }

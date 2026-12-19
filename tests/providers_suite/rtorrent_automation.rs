@@ -88,11 +88,13 @@ fn tv_torrent() -> (Vec<u8>, String) {
 #[derive(Default)]
 struct Remote {
     origin: Mutex<String>,
-    /// Local directories the `/remote` rTorrent root maps to, per domain.
+    /// Local directories the two rTorrent roots map to, per domain.
     local_roots: Mutex<Vec<(String, PathBuf)>>,
     torrents: Mutex<Vec<Item>>,
     /// (method, args) of every load call.
     adds: Mutex<Vec<(String, Vec<Arg>)>>,
+    label_writes: Mutex<Vec<(String, String)>>,
+    erases: Mutex<Vec<String>>,
     lose_add_response: AtomicBool,
     password: Mutex<String>,
 }
@@ -194,7 +196,8 @@ fn field(t: &Item, name: &str) -> V {
         "d.message=" => V::S(String::new()),
         "d.down.rate=" => V::I(1024),
         "d.up.rate=" => V::I(0),
-        "d.ratio=" => V::I(0),
+        "d.ratio=" => V::I(1300),
+        "d.timestamp.finished=" => V::I(if t.complete == 1 { 1_700_000_000 } else { 0 }),
         other => panic!("unknown field {other}"),
     }
 }
@@ -223,6 +226,34 @@ fn rtorrent(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
                     .map(|t| V::A(args[2..].iter().map(|a| field(t, a.s())).collect()))
                     .collect(),
             ))
+        }
+        "d.custom1.set" => {
+            let mut torrents = s.torrents.lock().unwrap();
+            let Some(t) = torrents
+                .iter_mut()
+                .find(|t| t.hash.eq_ignore_ascii_case(args[0].s()))
+            else {
+                return fault();
+            };
+            t.custom1 = args[1].s().into();
+            s.label_writes
+                .lock()
+                .unwrap()
+                .push((args[0].s().into(), t.custom1.clone()));
+            xml(V::S(t.custom1.clone()))
+        }
+        "d.erase" => {
+            assert_eq!(args.len(), 1);
+            s.erases.lock().unwrap().push(args[0].s().into());
+            let mut torrents = s.torrents.lock().unwrap();
+            let Some(i) = torrents
+                .iter()
+                .position(|t| t.hash.eq_ignore_ascii_case(args[0].s()))
+            else {
+                return fault();
+            };
+            torrents.remove(i);
+            xml(V::I(0))
         }
         "d.name" | "d.is_multi_file" => {
             let torrents = s.torrents.lock().unwrap();
@@ -289,6 +320,11 @@ fn rtorrent(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
                 .find_map(|a| a.s().strip_prefix("d.custom1.set="))
                 .expect("the label is set at load time");
             assert_eq!(label, if tv { "tv-hrrdarr" } else { "movies-hrrdarr" });
+            let directory = args[2..]
+                .iter()
+                .find_map(|a| a.s().strip_prefix("d.directory.set="))
+                .expect("the directory must be set while loading");
+            assert_eq!(directory, if tv { "/remote/tv" } else { "/remote/movies" });
             // The client "downloads" beneath its download directory, which the remote path
             // mapping for that domain exposes locally. The TV torrent is multi-file (a folder).
             let name = title(tv);
@@ -313,9 +349,9 @@ fn rtorrent(s: &Remote, headers: &HeaderMap, body: &[u8]) -> Response {
                 name: name.into(),
                 custom1: label.into(),
                 directory: if tv {
-                    format!("/remote/{name}")
+                    format!("{directory}/{name}")
                 } else {
-                    "/remote".into()
+                    directory.into()
                 },
                 multi: tv,
                 state: 1,
@@ -430,8 +466,10 @@ struct App {
 }
 fn rtorrent_settings(origin: &str) -> Value {
     json!({"implementation":"rtorrent","endpoint":format!("{origin}/RPC2"),
-        "tv":{"category":"tv-hrrdarr","recent_priority":"first","older_priority":"last"},
-        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"first"}})
+        "tv":{"category":"tv-hrrdarr","recent_priority":"first","older_priority":"last",
+            "directory":"/remote/tv","imported_category":"tv-done"},
+        "movies":{"category":"movies-hrrdarr","recent_priority":"last","older_priority":"first",
+            "directory":"/remote/movies","imported_category":"movies-done"}})
 }
 async fn app(label: &str) -> App {
     let scratch = Scratch(
@@ -526,7 +564,7 @@ async fn app(label: &str) -> App {
             &base,
             "POST",
             &format!("/api/v1/{media}/remote-path-mappings"),
-            json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source}),
+            json!({"host":"127.0.0.1","remote_path":format!("/remote/{media}"),"local_path":source}),
         )
         .await;
         assert_eq!(code, 201, "{v}");
@@ -560,25 +598,26 @@ async fn enqueue(base: &str, target: Value) -> (u16, Value) {
     )
     .await
 }
-async fn wait_command(base: &str, id: &Value, status: &str) -> Value {
+async fn wait_command(base: &str, path: &str, id: &Value) {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let (code, v) = request(
                 base,
                 "GET",
-                &format!("/api/v1/rss/commands/{}", id.as_str().unwrap()),
+                &format!("{path}/{}", id.as_str().unwrap()),
                 Value::Null,
             )
             .await;
             assert_eq!(code, 200, "{v}");
-            if v["status"] == status {
-                return v;
+            if v["status"] == "succeeded" {
+                return;
             }
+            assert_ne!(v["status"], "failed", "{v}");
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
     .await
-    .expect("rss command deadline")
+    .expect("command deadline")
 }
 async fn count(db: &Database, sql: &str) -> i64 {
     let c = db.connect().await.unwrap();
@@ -598,7 +637,7 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
     let app = app("flow").await;
     let base = &app.base.clone();
     let id = app.rtorrent["id"].as_str().unwrap().to_owned();
-    // The saved Test logs in, checks the version and the Label plugin for both domains.
+    // The saved Test checks the version and can list both domains without a mutation.
     let (code, tested) = request(
         base,
         "POST",
@@ -640,7 +679,7 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
             .await
             .unwrap();
     for command in &pending {
-        wait_command(base, &command["id"], "succeeded").await;
+        wait_command(base, "/api/v1/rss/commands", &command["id"]).await;
     }
     tokio::time::timeout(Duration::from_secs(90), async {
         loop {
@@ -658,6 +697,13 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
     })
     .await
     .expect("scheduled rTorrent observation must hand both completed torrents to import");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while count(&app.db, "SELECT count(*) FROM client_controls c JOIN rss_candidates r ON r.id=c.candidate_id WHERE c.action='mark_imported' AND c.status='confirmed' AND r.status='observed'").await != 2 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("each observed receipt must confirm its own imported label");
 
     let adds = app.state.adds.lock().unwrap().clone();
     assert_eq!(adds.len(), 2, "one add per domain");
@@ -691,9 +737,20 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
     // Queue projection per domain shows only its own torrent, completed, by info hash.
     let tv_hash = tv_torrent().1;
     for (media, hash, category) in [
-        ("tv", tv_hash.as_str(), "tv-hrrdarr"),
-        ("movies", MOVIE_HASH, "movies-hrrdarr"),
+        ("tv", tv_hash.as_str(), "tv-done"),
+        ("movies", MOVIE_HASH, "movies-done"),
     ] {
+        // Fetch a post-control snapshot; the pre-import one may still be cached.
+        let (code, command) = request(
+            base,
+            "POST",
+            "/api/v1/commands",
+            json!({"name":"refresh_downloads","target":{"provider_id":id,"media_type":media},
+                "provider_revision":app.rtorrent["revision"],"priority":"high"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{command}");
+        wait_command(base, "/api/v1/commands", &command["id"]).await;
         let (code, page) = request(
             base,
             "GET",
@@ -705,6 +762,14 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{page}");
         let download = &items[0]["download"];
+        assert_eq!(download["ratio"], 1.3);
+        assert!(download["seeding_seconds"].as_u64().is_some_and(|s| s > 0));
+        assert!(items[0]["receipt_id"].is_string());
+        assert_eq!(
+            items[0]["last_control"],
+            json!({"action":"mark_imported","status":"confirmed"})
+        );
+        assert_eq!(items[0]["client_actions"], json!(["remove_keep"]));
         assert_eq!(
             (
                 download["hash"].as_str(),
@@ -720,7 +785,33 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
             if media == "tv" { "episode" } else { "movie" },
             "{page}"
         );
+        let receipt = items[0]["receipt_id"].as_str().unwrap();
+        let path = format!("/api/v1/queue/{receipt}/control");
+        let mut input = json!({"target":{"provider_id":id,"media_type":media},
+            "provider_revision":app.rtorrent["revision"],"command_id":page["command_id"],"action":"remove_delete"});
+        // Erase cannot honour delete-files, so the API must reject before making any call.
+        assert_eq!(request(base, "POST", &path, input.clone()).await.0, 409);
+        input["action"] = json!("remove_keep");
+        let accepted = request(base, "POST", &path, input.clone()).await;
+        assert_eq!(
+            accepted,
+            (200, json!({"action":"remove_keep","status":"pending"}))
+        );
+        assert_eq!(request(base, "POST", &path, input).await.0, 409);
     }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while count(
+            &app.db,
+            "SELECT count(*) FROM client_controls WHERE automatic=0 AND status='confirmed'",
+        )
+        .await
+            != 2
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("both keep-files removals confirmed");
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
@@ -747,7 +838,7 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
     for media in ["tv", "movies"] {
         let (code, v) = enqueue(base, target(&app.indexer, &app.rtorrent, media)).await;
         assert_eq!(code, 202, "{v}");
-        wait_command(base, &v["id"], "succeeded").await;
+        wait_command(base, "/api/v1/rss/commands", &v["id"]).await;
     }
     runtime.shutdown().await;
     assert_eq!(
@@ -755,6 +846,27 @@ async fn torznab_to_rtorrent_grab_refresh_and_import_for_both_domains() {
         2,
         "repeated RSS must not resubmit downloads"
     );
+    let mut writes = app.state.label_writes.lock().unwrap().clone();
+    writes.sort();
+    let mut expected = [
+        (tv_hash.to_ascii_uppercase(), "tv-done".to_owned()),
+        (MOVIE_HASH.to_owned(), "movies-done".to_owned()),
+    ];
+    expected.sort();
+    assert_eq!(writes, expected, "no repeated relabel after restart");
+    let mut erases = app.state.erases.lock().unwrap().clone();
+    erases.sort();
+    let mut expected = [tv_hash.to_ascii_uppercase(), MOVIE_HASH.to_owned()];
+    expected.sort();
+    assert_eq!(erases, expected, "one erase per confirmed receipt");
+    for (media, root) in app.state.local_roots.lock().unwrap().iter() {
+        let tv = media == "tv";
+        let name = title(tv);
+        let file = format!("{name}.mkv");
+        let dir = if tv { root.join(name) } else { root.clone() };
+        assert!(dir.join(&file).is_file());
+        assert!(app.roots[usize::from(!tv)].join(&file).is_file());
+    }
     assert_eq!(
         count(&app.db, "SELECT count(*) FROM import_history").await,
         2
@@ -772,7 +884,21 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    // Reconciliation runs after the bounded uncertainty delay, never immediately.
+    // Restart between the lost load response and the first reconciliation.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while count(&app.db, "SELECT count(*) FROM rss_candidates WHERE status='reconciling' AND private_payload IS NULL").await != 1 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("missing durable uncertain receipt");
+    runtime.shutdown().await;
+    assert_eq!(app.state.adds.lock().unwrap().len(), 1);
+    app.state.lose_add_response.store(false, Ordering::SeqCst);
+    let runtime =
+        commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
+            .await
+            .unwrap();
     let receipt = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let (code, v) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
@@ -799,10 +925,14 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
     assert_eq!(receipt["error_code"], "presence_unconfirmed");
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
-    app.state.lose_add_response.store(false, Ordering::SeqCst);
+    assert!(app.state.label_writes.lock().unwrap().is_empty());
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        0
+    );
     let (code, again) = enqueue(base, target(&app.indexer, &app.rtorrent, "movies")).await;
     assert_eq!(code, 202, "{again}");
-    wait_command(base, &again["id"], "succeeded").await;
+    wait_command(base, "/api/v1/rss/commands", &again["id"]).await;
     assert_eq!(
         app.state.adds.lock().unwrap().len(),
         1,
@@ -836,6 +966,19 @@ async fn provider_api_validates_and_tests_rtorrent_configuration() {
     ] {
         let (code, v) = create(labels(tv, movies), login.clone()).await;
         assert_eq!(code, 400, "{tv}/{movies}: {v}");
+    }
+    for (key, value) in [
+        ("imported_category", json!("movies-hrrdarr")),
+        ("imported_category", json!("movies-done")),
+        ("directory", json!("/remote/movies/unsafe")),
+        ("directory", json!("/remote/tv;d.stop=")),
+        ("completed_directory", json!("/other")),
+        ("seed_ratio_percent", json!(125)),
+    ] {
+        let mut config = rtorrent_settings(&origin);
+        config["tv"][key] = value;
+        let (code, v) = create(config, login.clone()).await;
+        assert_eq!(code, 400, "{key}: {v}");
     }
     // rTorrent is reached through a web server: HTTP basic credentials only, never an API key.
     let (code, v) = create(
@@ -879,7 +1022,7 @@ async fn provider_api_validates_and_tests_rtorrent_configuration() {
         .await
     };
     let (code, wrong) = create(
-        rtorrent_settings(&origin),
+        labels("second-tv", "second-movies"),
         json!({"kind":"username_password","username":USER,"password":"not-the-password"}),
     )
     .await;
@@ -976,7 +1119,7 @@ async fn stored_cross_protocol_binding_is_rejected_at_dispatch_without_submissio
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
             .await
             .unwrap();
-    wait_command(base, &command["id"], "succeeded").await;
+    wait_command(base, "/api/v1/rss/commands", &command["id"]).await;
     tokio::time::timeout(Duration::from_secs(30), async {
         while app.state.adds.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(40)).await;

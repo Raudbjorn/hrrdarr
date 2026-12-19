@@ -206,6 +206,7 @@ pub fn render() -> String {
         crate::commands::RefreshSchedule,
         crate::commands::QueueQuery,
         crate::commands::QueueSnapshot,
+        crate::commands::client_control::ClientControlInput,
         crate::remote_paths::MappingInput,
         crate::remote_paths::MappingUpdate,
         crate::remote_paths::MappingRevision,
