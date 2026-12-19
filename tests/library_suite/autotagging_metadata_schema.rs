@@ -334,6 +334,7 @@ async fn upgrade_witness(
         'rss_comparison_facts_update','rss_hash_retained','rss_candidate_local_storage_retry',
         'rss_candidate_selection_admit','rss_candidate_selection_transition',
         'rss_selected_episode_insert','rss_selected_episode_delete',
+        'rss_episode_insert','search_candidate_episode','rss_identity_closed',
         'import_journal_path_unresolved','download_processing_path_unresolved') ORDER BY type,name")).await?;
     // 0101 widens only the movie profile language bound. Keep all other policy SQL exact.
     for object in result
@@ -601,6 +602,38 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         upgrade_witness(&c, &predecessor_names).await?,
         upgrade_before
     );
+    // 0141 replaces single-episode admission with pack membership, and 0148
+    // extends client identity. Check their exact replacements separately.
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM sqlite_schema WHERE name='search_candidate_episode'"
+        )
+        .await?,
+        0
+    );
+    for (trigger, migration) in [
+        (
+            "rss_episode_insert",
+            include_str!("../../migrations/0141_pack_membership.sql"),
+        ),
+        (
+            "rss_identity_closed",
+            include_str!("../../migrations/0148_client_identity_facts.sql"),
+        ),
+    ] {
+        let sql: String = c
+            .query(
+                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?",
+                [trigger],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or("missing replacement trigger")?
+            .get(0)?;
+        assert!(migration.contains(&format!("{sql};")), "{trigger}");
+    }
     // 0055 only appends unknown runtime / pending exact-replay activation defaults.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM series WHERE runtime IS NOT NULL").await?,

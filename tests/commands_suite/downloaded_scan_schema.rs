@@ -15,7 +15,7 @@ const ADMISSION: [&str; 9] = [
     "health_admit",
 ];
 const CAPACITY: &str = "+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))>=1024";
-// Reasoning: reopening applies every later migration; 0060 appends exactly the recycle bin cleanup term after 0054's scan term.
+// Reopening adds recycle cleanup and rename admission to the shared scan capacity.
 const LATEST_CAPACITY: &str = "+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024";
 struct Scratch(PathBuf);
 impl Scratch {
@@ -61,7 +61,19 @@ async fn schema(c: &Connection) -> Result<Vec<String>, Error> {
 async fn predecessor(source: &Connection, path: &Path) -> Result<libsql::Database, Error> {
     let db = libsql::Builder::new_local(path).build().await?;
     let c = db.connect()?;
-    c.execute_batch("PRAGMA foreign_keys=OFF; CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,checksum TEXT NOT NULL,sql TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);").await?;
+    // Preserve the runner's exact ledger DDL for bytewise schema comparisons.
+    let history: String = source
+        .query(
+            "SELECT sql FROM sqlite_schema WHERE name='schema_migrations'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or("missing migration ledger")?
+        .get(0)?;
+    c.execute("PRAGMA foreign_keys=OFF", ()).await?;
+    c.execute(&history, ()).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -108,13 +120,11 @@ async fn witness_queries(c: &Connection) -> Result<Vec<String>, Error> {
         let filter = if name == "schema_migrations" {
             " WHERE version<=53"
         } else if name == "health_checks" {
-            // Reasoning: 0060 registers recycle_bin identities after this predecessor; preserved rows stay exact.
-            // Reasoning: 0080 registers root_folder, collection_root_folder and mount_read_only after this predecessor; they are excluded like other later registrations.
-            " WHERE check_key NOT IN ('recycle_bin','root_folder','collection_root_folder','mount_read_only')"
+            include_str!("../support/health_checks_53.sql")
         } else {
             ""
         };
-        out.push(format!("SELECT {} FROM {quoted}{filter}", names.join(",")));
+        out.push(format!("SELECT {} FROM {quoted} {filter}", names.join(",")));
     }
     Ok(out)
 }
@@ -295,112 +305,23 @@ async fn schema54_actual53_upgrade_backup_reopen_and_exact_admission_sql() -> Re
         .to_path_buf();
     let after = db.connect().await?;
     assert_eq!(witness(&after, &queries).await?, data);
-    // 0055/56 append columns to these two predecessor tables only. Their exact old DDL was
-    // checked above; every other preserved guard/index still compares byte-for-byte.
-    for (name, expected) in admission
-        .into_iter()
-        .map(|(name, sql)| (name, sql.replace(CAPACITY, LATEST_CAPACITY)))
-        .chain(
-            unchanged
-                .into_iter()
-                .filter(|(name, _)| !matches!(name.as_str(), "series" | "snapshot_imports")),
-        )
-    {
-        // Reasoning: 0059 rebuilds the provider tables and their shape/options/test-owner
-        // guards (covered by db::download_client_registry_tests); skip only those objects.
-        if matches!(
-            name.as_str(),
-            "providers"
-                | "provider_scopes"
-                | "cdh_scope_authority"
-                | "provider_client_options_insert"
-                | "provider_client_options_update"
-                | "provider_scope_options_insert"
-                | "provider_scope_options_update"
-                | "provider_test_insert_owner"
-                | "provider_test_update_owner"
-                // Reasoning: 0065 appends collection policy columns to movie_collections; its rows
-                // and predecessor columns are covered by tests/autotagging_metadata_schema.rs.
-                | "movie_collections"
-                // Reasoning: 0077 appends provenance; collection_schema preserves prior membership and FKs.
-                | "movie_collection_members"
-        ) {
-            continue;
-        }
-        let actual: String = after
-            .query("SELECT sql FROM sqlite_schema WHERE name=?", [name.clone()])
+    // The exact 0053 -> 0054 delta is checked above. Later migrations replace
+    // guards and columns, so compare the entire upgrade with a fresh database.
+    assert_eq!(schema(&after).await?, schema(&c).await?);
+    for name in ADMISSION {
+        let sql: String = after
+            .query("SELECT sql FROM sqlite_schema WHERE name=?", [name])
             .await?
             .next()
             .await?
-            .ok_or("missing preserved object")?
+            .ok_or("missing admission trigger")?
             .get(0)?;
-        // 0101 moves original_language to the end and widens both movie language bounds.
-        // Require the exact new column definition and compare the remaining DDL byte for byte.
-        let expected = match name.as_str() {
-            "movie_metadata" => {
-                let prior = ", original_language INTEGER CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 57))";
-                assert!(expected.contains(prior));
-                let ddl = expected.replacen(prior, "", 1);
-                format!(
-                    "{}, original_language INTEGER\n CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 58)))",
-                    ddl.strip_suffix(')').unwrap()
-                )
-            }
-            "quality_profile_policies" => expected.replace(
-                "language_id BETWEEN -2 AND 57",
-                "language_id BETWEEN -2 AND 58",
-            ),
-            _ => expected,
-        };
-        // 0099 changes only slot and ciphertext accounting. Restore just those expressions
-        // for this comparison so origin, identity and transfer guards must still match.
-        let actual = actual
-            .replace("NEW.status='pending' AND (SELECT count(*) FROM rss_dispatch_slots)>=1024", "(SELECT count(*) FROM rss_candidates)>=1024")
-            .replace("NEW.private_payload IS NOT NULL AND (SELECT count(*) FROM search_offer_slots)>=1024", "(SELECT count(*) FROM search_results)>=1024");
-        let actual = match name.as_str() {
-            "rss_candidate_admit" => actual.replace("(SELECT bytes FROM release_payload_usage)", "(SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)+(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)"),
-            "search_results_admit" => actual.replace("(SELECT bytes FROM release_payload_usage)", "(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)+(SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)"),
-            _ => actual,
-        };
-        // Reasoning: 0058 otherwise changes only the client predicate, now resolved through the
-        // provider_implementations registry (protocol-matched for RSS/search); map it back.
-        // Reasoning: 0090 widens only these indexer lists; preserve the remaining admission SQL exactly.
-        let actual = actual
-            .replace(
-                "p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
-                "p.implementation IN ('torznab','newznab','torrentrss')",
-            )
-            .replace(
-                "p.implementation IN ('torznab','newznab','nyaa','fanzub','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
-                "p.implementation IN ('torznab','newznab')",
-            )
-            // Reasoning: 0090 also admits all nine trackers to indexer backoff, excluding torrentrss.
-            .replace(
-                "p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
-                "p.implementation IN ('torznab','newznab')",
-            );
-        let actual = actual
-            .replace(
-                "p.implementation IN (SELECT c.implementation FROM provider_implementations c JOIN provider_implementations i ON i.protocol=c.protocol JOIN providers x ON x.implementation=i.implementation WHERE c.kind='download_client' AND x.id=NEW.indexer_id)",
-                "p.implementation='qbittorrent'",
-            )
-            .replace(
-                " IN (SELECT implementation FROM provider_implementations WHERE kind='download_client')",
-                "='qbittorrent'",
-            )
-            // Reasoning: 0079 appends only these nullable columns; preserve predecessor DDL exactly.
-            .replace(", native_last_search_at INTEGER CHECK(native_last_search_at IS NULL OR (typeof(native_last_search_at)='integer' AND native_last_search_at BETWEEN 0 AND 9007199254740991))", "")
-            .replace(", dispatch_completed_at INTEGER CHECK(dispatch_completed_at IS NULL OR (typeof(dispatch_completed_at)='integer' AND dispatch_completed_at BETWEEN 0 AND 9007199254740991))", "")
-            // Reasoning: 0068 admits the generic torrent RSS feed as an indexer in the RSS/search
-            // admission guards (tests/torrent_rss.rs covers the admission itself); that widened
-            // indexer predicate is the only other allocated change, so map it back to compare the rest.
-            .replace(
-                "p.implementation IN ('torznab','newznab','torrentrss')",
-                "p.implementation IN ('torznab','newznab')",
-            );
-        assert_eq!(
-            actual, expected,
-            "SQL changed outside allocated predicate: {name}"
+        // Check the full committed trigger as well as its scan capacity predicate.
+        assert_eq!(sql.matches(LATEST_CAPACITY).count(), 1, "{name}");
+        assert!(
+            include_str!("../../docs/architecture/schema.snapshot.sql")
+                .contains(&format!("\n{sql};\n")),
+            "unexpected admission SQL for {name}"
         );
     }
     assert_eq!(
@@ -419,11 +340,13 @@ async fn schema54_actual53_upgrade_backup_reopen_and_exact_admission_sql() -> Re
     assert_eq!(
         scalar(
             &after,
-            // Reasoning: 0080 registers root_folder, collection_root_folder and mount_read_only after this predecessor; they are excluded like other later registrations.
-            "SELECT count(*) FROM health_checks WHERE check_key NOT IN ('recycle_bin','root_folder','collection_root_folder','mount_read_only')"
+            concat!(
+                "SELECT count(*) FROM health_checks ",
+                include_str!("../support/health_checks_53.sql")
+            )
         )
         .await?,
-        22, // Reasoning: 0060 adds recycle_bin identities; 0054's scan itself adds none.
+        22, // All 11 schema 53 health checks survive in both domains.
         "scan reuses the existing scoped Health identities"
     );
     assert!(
