@@ -69,9 +69,37 @@ class ReportTests(unittest.TestCase):
             for key, entry in evidence[domain].items():
                 for number in entry["ledger_lines"]:
                     self.assertTrue(lines[number - 1].startswith(f"| {key} |"))
-        self.assertEqual(evidence["TV"]["fnd.001"]["cited_tests"][check], "ok")
+        # Preserve the whole citation so equal filenames from different trees stay distinct.
+        citation = "tests/import_api.rs::initial_import_http_both_domains_modes_and_preservation"
+        self.assertEqual(evidence["TV"]["fnd.001"]["cited_tests"][citation], "ok")
         self.assertNotIn("fnd.001", evidence["Movie"])
         self.assertIn("unmatched", evidence["TV"]["fnd.002"]["cited_tests"].values())
+
+    def test_unit_and_bare_citations_remain_visible_even_without_a_unique_result(
+        self,
+    ) -> None:
+        ledger = (
+            "## December domain crosswalks\n"
+            "| job.008 | Refresh | TV | S | 2 | Partial | `src/db/mod.rs::history` | "
+            "`worker.rs::shared`, `worker.rs::missing`, `src/db/legacy.rs::absent` |\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "rust.log"
+            log.write_text(
+                "test db::tests::history ... ok\n"
+                "test first::worker::tests::shared ... ok\n"
+                "test second::worker::shared ... FAILED\n"
+            )
+            checks = runner.native_evidence(ledger, log)["TV"]["job.008"]["cited_tests"]
+        self.assertEqual(
+            checks,
+            {
+                "src/db/mod.rs::history": "ok",
+                "worker.rs::shared": "ambiguous",
+                "worker.rs::missing": "unmatched",
+                "src/db/legacy.rs::absent": "unmatched",
+            },
+        )
 
     def test_missing_ignored_and_failed_scenario_checks_are_distinct(self) -> None:
         self.assertEqual(set(runner.SCENARIOS), {f"scn.{n:03}" for n in range(1, 9)})

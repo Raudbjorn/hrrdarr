@@ -303,7 +303,7 @@ def native_register(ledger: str) -> dict[str, dict[str, str]]:
 
 
 def native_evidence(ledger: str, log: Path) -> dict:
-    """Link each assessment to its source and named integration checks, never infer coverage."""
+    """Link each assessment to its source and named Rust checks, never infer coverage."""
     observed = {}
     with log.open(encoding="utf8", errors="replace") as source:
         for line in source:
@@ -315,9 +315,33 @@ def native_evidence(ledger: str, log: Path) -> dict:
     for domain, key, _, sources in native_rows(ledger):
         checks = {}
         for row in sources.values():
-            for module, test in re.findall(r"`tests/(?:\w+/)*(\w+)\.rs::(\w+)`", row):
-                name = f"{module}::{test}"
-                checks[name] = observed.get(name, "unmatched")
+            for citation in re.findall(r"`([\w./-]+\.rs::[\w:]+)`", row):
+                path, test = citation.split(".rs::", 1)
+                if path.startswith("tests/"):
+                    names = [f"{Path(path).name}::{test}"]
+                else:
+                    module = (
+                        path.removeprefix("src/")
+                        .removesuffix("/mod")
+                        .replace("/", "::")
+                    )
+                    names = [f"{module}::{test}", f"{module}::tests::{test}"]
+                    if "/" not in path:
+                        # A bare filename may occur in several modules.
+                        suffixes = tuple(f"::{name}" for name in names)
+                        names = [
+                            name
+                            for name in observed
+                            if name in names or name.endswith(suffixes)
+                        ]
+                matches = [observed[name] for name in names if name in observed]
+                checks[citation] = (
+                    "ambiguous"
+                    if len(matches) > 1
+                    else matches[0]
+                    if matches
+                    else "unmatched"
+                )
         evidence[domain][key] = {"ledger_lines": list(sources), "cited_tests": checks}
     return evidence
 

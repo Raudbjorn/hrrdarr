@@ -26,7 +26,7 @@ Inspect `report.json` and the per-command logs together. The runner separates Ru
 
 ### Inspecting the evidence
 
-The report includes SHA-256 digests for the binaries, frontend assets, SQL files and archived ledger. Read `native_evidence` alongside the copy of `parity-ledger.md` in the report directory. Each domain and ID links to its December row and, for shared checks, its historical reference. The runner looks up explicit integration test citations by module and function. `unmatched` means that exact name did not appear, and `ambiguous` means it appeared more than once. Empty mappings require manual review of the referenced evidence. A shared test name alone cannot establish either domain’s behavior.
+The report includes SHA-256 digests for the binaries, frontend assets, SQL files and archived ledger. Read `native_evidence` alongside the copy of `parity-ledger.md` in the report directory. Each domain and ID links to its December row and, for shared checks, its historical reference. The runner preserves each explicit `file.rs::function` citation, including source paths and bare filenames, and looks for a unique Rust test result by module and function. `unmatched` means that exact name did not appear, and `ambiguous` means it appeared more than once. Empty mappings require manual review of the referenced evidence. A shared test name alone cannot establish either domain’s behavior.
 
 `steps.rust.scenarios` lists selected Rust assertions by scenario. Read them together with the browser logs and `steps.session.clients` and `steps.release-session.clients`. The full suite leaves the opt-in casefold checks ignored. To run them separately on an eligible Linux host, use the same checkout and toolchain.
 
