@@ -1431,8 +1431,8 @@ async fn folder_rename_recovery_rechecks_declarations_before_committing() -> R {
 // Reasoning: the unit tests above simulate alias lookups on a case-sensitive filesystem. These
 // tests run the real command, journal and recovery paths on a directory that really folds case.
 // They are `#[ignore]`d because they need a disposable case-insensitive directory; run them with
-//   tests/support/with-casefold-dir.sh cargo test --locked --test rename_commands \
-//       real_casefold -- --ignored --test-threads=1 --nocapture
+//   tests/support/with-casefold-dir.sh cargo test --locked --test commands_suite \
+//       rename_commands::real_casefold -- --ignored --test-threads=1 --nocapture
 // Without `HRRDARR_CASEFOLD_DIR` (or when the capability probe fails) they FAIL with an
 // "UNSUPPORTED" message; they never pass by silently falling back to a case-sensitive directory.
 const CASEFOLD_ENV: &str = "HRRDARR_CASEFOLD_DIR";
@@ -1494,7 +1494,7 @@ impl Fold {
         let base = std::env::var_os(CASEFOLD_ENV).map(PathBuf::from).unwrap_or_else(|| {
             panic!(
                 "UNSUPPORTED: {CASEFOLD_ENV} is not set. Provision a disposable case-insensitive directory, e.g. \
-                 tests/support/with-casefold-dir.sh cargo test --locked --test rename_commands real_casefold -- --ignored"
+                 tests/support/with-casefold-dir.sh cargo test --locked --test commands_suite rename_commands::real_casefold -- --ignored"
             )
         });
         let root = base.join(format!("run-{}", uuid::Uuid::new_v4()));

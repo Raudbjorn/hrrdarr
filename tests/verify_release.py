@@ -75,6 +75,9 @@ SCENARIOS = {
         "system::library::published_files_are_hidden_until_native_import_recovery_commits",
     ],
     "scn.006": [
+        "import_lists_api::cleanup::cleanup_requires_operator_and_two_complete_domain_unions",
+        "import_lists_api::cleanup::cleanup_movie_retirement_keeps_local_media_and_catalog",
+        "import_lists_api::cleanup::v3_log_only_reports_complete_absence_without_authorizing_cleanup",
         "library_api::movie_discovery_scopes_snapshots_and_commits_only_current_batches",
         "collection_adoption::transactional_adoption_defaults_intent_and_fenced_refresh",
         "import_lists_api::custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitoring",
