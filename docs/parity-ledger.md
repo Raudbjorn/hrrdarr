@@ -620,27 +620,27 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | per.006 | Structural JSON predicates | 0 | Partial | Partial | `tests/schema_migrations.rs` | [#107][i107] |
 | sys.001 | Host and identity settings | 1 | Partial | Partial | `config/host`, `auth/status`, `auth/basic`, `auth/oidc`, `auth/oidc/callback` | [#123][i123] |
 | sys.002 | Installed UI and API on one origin | 5 | Partial | Partial | `src/main.rs::with_web_ui` · [installed journeys](library-ui.md#installed-loopback-journeys) | [#109][i109] |
-| scn.001 | Fresh install, upgrade and both snapshot orders | 0–1 | Partial | Partial | `migrations`, converted move identities and disabled scene schedules in `src/db/convert_tests.rs::full_history_converts_populated_state_without_touching_the_source` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
-| scn.002 | Numbering, remakes, availability and user search | 3 | Partial | Partial | `{domain}/parse`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
-| scn.003 | RSS, search, decisions and failure replacement | 3 | Partial | Partial | `rss/commands`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
-| scn.004 | Shared client with concurrent TV and movie jobs | 2, 4 | Partial | Partial | `download-processing` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
-| scn.005 | Transfers, sidecars, deletion and upgrade interruption | 4 | Partial | Partial | `imports`, `rename/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
-| scn.006 | Lists, collections, defaults, exclusions and cleanup | 5 | Partial | Partial | `importlist`, `movies/collections` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
-| scn.007 | Calendar, Wanted, bulk actions and live Activity | 5 | Partial | Partial | `{domain}/calendar`, `queue` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
-| scn.008 | Restore, credentials, logging and system settings | 5 | Partial | Partial | `system/restore`, `filesystem` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.001 | Fresh install, upgrade and both snapshot orders | 0–1 | Verified | Verified | `migrations`, converted move identities and disabled scene schedules in `src/db/convert_tests.rs::full_history_converts_populated_state_without_touching_the_source` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.002 | Numbering, remakes, availability and user search | 3 | Verified | Verified | `{domain}/parse`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.003 | RSS, search, decisions and failure replacement | 3 | Verified | Verified | `rss/commands`, `search/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.004 | Shared client with concurrent TV and movie jobs | 2, 4 | Verified | Verified | `download-processing` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.005 | Transfers, sidecars, deletion and upgrade interruption | 4 | Verified | Verified | `imports`, `rename/commands` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.006 | Lists, collections, defaults, exclusions and cleanup | 5 | Verified | Verified | `importlist`, `movies/collections` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.007 | Calendar, Wanted, bulk actions and live Activity | 5 | Verified | Verified | `{domain}/calendar`, `queue` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
+| scn.008 | Restore, credentials, logging and system settings | 5 | Verified | Verified | `system/restore`, `filesystem` | [#139][i139] · [matrix](release-verification.md#scenario-matrix) |
 
 ### Installed release evidence
 
 The [release matrix](release-verification.md#scenario-matrix) maps `scn.001` through `scn.008` to application and native checks for [#139][i139]. The [runner](../tests/verify_release.py) archives a single revision, keeps both native assessments and their evidence, and reports the observed results separately. An absent, ignored or failing required test fails the run.
 
-On 2026-12-19 the debug installation at [358c5c8](https://github.com/Raudbjorn/hrrdarr/commit/358c5c8991d8dc4fe6039f2297dc6217344f0fbd) served the production frontend and both client prefixes from the same process. The [session](../frontend/tests/installed-session-browser.mjs) exercised administrator setup, persistent preferences, restart, backup facades, recovery and key revocation. [Keyboard navigation](../frontend/tests/installed-navigation-browser.mjs) passed at 1280 and 390 pixels and 200% native zoom.
+On 2026-12-19 the debug and release installations at [12f4b5f](https://github.com/Raudbjorn/hrrdarr/commit/12f4b5fbaf8b1670b1249cf4bb1fa229b5ff037a) each served the production frontend and both client prefixes from the same process. The [session](../frontend/tests/installed-session-browser.mjs) exercised administrator setup, persistent preferences, restart, backup facades, recovery and key revocation. [Keyboard navigation](../frontend/tests/installed-navigation-browser.mjs) passed at 1280 and 390 pixels and 200% native zoom.
 
 | Application | V3 method bindings | Sibling key denied | Selected authorized reads | Base API and ping | Calendar feed, own / sibling |
 | --- | --- | --- | --- | --- | --- |
 | Sonarr | 226/226 | 226 | 29 | 200 / 401 for each | 200 / 401 |
 | Radarr | 228/228 | 228 | 29 | 200 / 401 for each | 200 / 401 |
 
-The [client fixture](../frontend/tests/installed-clients.mjs) checks the advertised templates and HTTP allowed methods. The [inventory tests](../tests/v3_contract/main.rs) compare the manifest to the two pinned operation sets. Both checks leave field, validation, mutation and provider semantics to their separate contract rows. All eight scenarios remain Partial pending release evidence.
+The [client fixture](../frontend/tests/installed-clients.mjs) checks the advertised templates and HTTP allowed methods. The [inventory tests](../tests/v3_contract/main.rs) compare the manifest to the two pinned operation sets. Both checks leave field, validation, mutation and provider semantics to their separate contract rows. The [integrated run](release-verification.md#integrated-run) passed all 68 required Rust cases and all browser journeys in the matrix. Verified applies to these controlled scenarios. The [native reconciliation](release-verification.md#native-reconciliation) preserves separate gaps, including blocked rows.
 
 ## December client contract crosswalk
 
