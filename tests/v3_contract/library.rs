@@ -371,6 +371,42 @@ async fn check(tv: bool) -> Result<(), Error> {
     )
     .await;
     assert_eq!(response(&client, &one, 200).await["releaseGroup"], "Bulk");
+    // Field-shape validation: languages must be null or an array of {id},
+    // quality needs a quality id, and edition is a movie-only field.
+    write(
+        client.put(&editor),
+        json!({(ids):[3],"languages":"english"}),
+        400,
+    )
+    .await;
+    write(
+        client.put(&editor),
+        json!({(ids):[3],"languages":[{"name":"English"}]}),
+        400,
+    )
+    .await;
+    write(
+        client.put(&editor),
+        json!({(ids):[3],"quality":{"revision":null}}),
+        400,
+    )
+    .await;
+    if tv {
+        write(
+            client.put(&editor),
+            json!({(ids):[3],"edition":"Special"}),
+            400,
+        )
+        .await;
+    } else {
+        write(
+            client.put(&editor),
+            json!({(ids):[3],"edition":"Special"}),
+            200,
+        )
+        .await;
+        assert_eq!(response(&client, &one, 200).await["edition"], "Special");
+    }
     for route in [
         files,
         &format!("{resource}?mediaType=movies"),
