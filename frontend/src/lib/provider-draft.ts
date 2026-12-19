@@ -20,19 +20,19 @@ export type IndexerImplementation='torznab'|'newznab'|'torrentrss'|TrackerImplem
 // Credential shape per tracker: nothing, a write-only feed bundle (cookie and query parameters), one API key,
 // or an account pair (user name plus passkey / API key).
 export type TrackerCredentialKind='none'|'feed'|'api_key'|'account';
-export type TrackerInfo={label:string;tv:boolean;movies:boolean;searchable:boolean;categorised:boolean;numericParameterNames?:boolean;credential:TrackerCredentialKind;secretLabels:[string,string];hint:string;note:string};
-export const FEED_INFO:TrackerInfo={label:'Torrent RSS',tv:true,movies:true,searchable:false,categorised:false,credential:'feed',secretLabels:['',''],hint:'https://indexer.example/feed',note:'RSS only. Put private query parameters and cookies in Credentials, not in the feed URL.'};
+export type TrackerInfo={label:string;tv:boolean;movies:boolean;searchable:boolean;filters?:'anime'|'filelist'|'hdbits'|'feed';numericParameterNames?:boolean;optionalUsername?:boolean;credential:TrackerCredentialKind;secretLabels:[string,string];hint:string;note:string};
+export const FEED_INFO:TrackerInfo={label:'Torrent RSS',tv:true,movies:true,searchable:false,filters:'feed',credential:'feed',secretLabels:['',''],hint:'https://indexer.example/feed',note:'RSS only. Put private query parameters and cookies in Credentials, not in the feed URL.'};
 // Mirrors the server's TrackerKind table; the server stays authoritative and rejects any mismatch.
 export const TRACKERS:Record<TrackerImplementation,TrackerInfo>={
- nyaa:{label:'Nyaa',tv:true,movies:true,searchable:true,categorised:false,credential:'feed',secretLabels:['',''],hint:'https://nyaa.si/',note:'RSS feed and text search. Optional feed parameters (for example c=1_2, f=0) override the defaults c=1_0 and f=1.'},
- fanzub:{label:'Fanzub (Usenet)',tv:true,movies:false,searchable:true,categorised:false,credential:'feed',secretLabels:['',''],hint:'https://fanzub.com/rss',note:'Anime NZB feed and text search; pairs only with SABnzbd or NZBGet. TV only.'},
- iptorrents:{label:'IPTorrents',tv:true,movies:true,searchable:false,categorised:false,numericParameterNames:true,credential:'feed',secretLabels:['',''],hint:'https://iptorrents.com/t.rss',note:'RSS only. Put the account id (u), passkey (tp) and category numbers from your generated feed URL into the write-only feed parameters, one name=value per line (a bare category number is name=).'},
- torrentleech:{label:'Torrentleech',tv:true,movies:false,searchable:false,categorised:false,credential:'api_key',secretLabels:['RSS key',''],hint:'https://rss.torrentleech.org',note:'RSS only. The RSS key is appended to the address as a path segment. TV only.'},
- broadcasthenet:{label:'BroadcastheNet',tv:true,movies:false,searchable:true,categorised:false,credential:'api_key',secretLabels:['API key',''],hint:'https://api.broadcasthe.net/',note:'JSON-RPC API with TVDB/TVRage/name search. TV only.'},
- filelist:{label:'FileList',tv:true,movies:true,searchable:true,categorised:true,credential:'account',secretLabels:['Username','Passkey'],hint:'https://filelist.io/api.php',note:'JSON API with IMDb or name search. Categories are FileList category ids.'},
- hdbits:{label:'HDBits',tv:true,movies:true,searchable:true,categorised:true,credential:'account',secretLabels:['Username','Passkey'],hint:'https://hdbits.org/api/torrents',note:'JSON API with IMDb, TVDB or text search. Categories are HDBits category ids (1 movie, 2 TV).'},
- passthepopcorn:{label:'PassThePopcorn',tv:false,movies:true,searchable:true,categorised:false,credential:'account',secretLabels:['API user','API key'],hint:'https://passthepopcorn.me/torrents.php',note:'JSON API with IMDb or title search. Movies only.'},
- torrentpotato:{label:'TorrentPotato',tv:false,movies:true,searchable:true,categorised:false,credential:'account',secretLabels:['User','Passkey'],hint:'https://tracker.example/potato',note:'TorrentPotato JSON API. Movies only.'},
+ nyaa:{label:'Nyaa',tv:true,movies:true,searchable:true,filters:'anime',credential:'feed',secretLabels:['',''],hint:'https://nyaa.si/',note:'RSS feed and text search. Optional feed parameters (for example c=1_2, f=0) override the defaults c=1_0 and f=1.'},
+ fanzub:{label:'Fanzub (Usenet)',tv:true,movies:false,searchable:true,filters:'anime',credential:'feed',secretLabels:['',''],hint:'https://fanzub.com/rss',note:'Anime NZB feed and text search. TV only. Requires a Usenet download client.'},
+ iptorrents:{label:'IPTorrents',tv:true,movies:true,searchable:false,numericParameterNames:true,credential:'feed',secretLabels:['',''],hint:'https://iptorrents.com/t.rss',note:'RSS only. Put the account id (u), passkey (tp) and category numbers from your generated feed URL into the write-only feed parameters, one name=value per line (a bare category number is name=).'},
+ torrentleech:{label:'Torrentleech',tv:true,movies:false,searchable:false,credential:'api_key',secretLabels:['RSS key',''],hint:'https://rss.torrentleech.org',note:'RSS only. The RSS key is appended to the address as a path segment. TV only.'},
+ broadcasthenet:{label:'BroadcastheNet',tv:true,movies:false,searchable:true,credential:'api_key',secretLabels:['API key',''],hint:'https://api.broadcasthe.net/',note:'JSON-RPC API with TVDB/TVRage/name search. TV only.'},
+ filelist:{label:'FileList',tv:true,movies:true,searchable:true,filters:'filelist',credential:'account',secretLabels:['Username','Passkey'],hint:'https://filelist.io/api.php',note:'JSON API with IMDb or name search. Categories are FileList category ids.'},
+ hdbits:{label:'HDBits',tv:true,movies:true,searchable:true,filters:'hdbits',credential:'account',secretLabels:['Username','Passkey'],hint:'https://hdbits.org/api/torrents',note:'JSON API with IMDb, TVDB or text search. HDBits category IDs include 1 for movies, 2 for TV and 3 for documentaries.'},
+ passthepopcorn:{label:'PassThePopcorn',tv:false,movies:true,searchable:true,credential:'account',secretLabels:['API user','API key'],hint:'https://passthepopcorn.me/torrents.php',note:'JSON API with IMDb or title search. Movies only.'},
+ torrentpotato:{label:'TorrentPotato',tv:false,movies:true,searchable:true,credential:'account',optionalUsername:true,secretLabels:['User (optional)','Passkey'],hint:'https://tracker.example/potato',note:'TorrentPotato JSON API. Movies only.'},
 };
 export const isTrackerImplementation=(implementation:ProviderImplementation):implementation is TrackerImplementation=>Object.hasOwn(TRACKERS,implementation);
 export const isIndexerImplementation=(implementation:ProviderImplementation):implementation is IndexerImplementation=>implementation==='torznab'||implementation==='newznab'||implementation==='torrentrss'||isTrackerImplementation(implementation);
@@ -57,8 +57,14 @@ export function eligibleInteractiveIndexer(provider:Provider,domain:MediaDomain)
   return provider.enabled&&isIndexer(provider)&&scope!==null&&scope.enable_interactive_search!==false;
 }
 export function indexerOptions(scope:TvIndexerScope|MovieIndexerScope|null|undefined) {
-  return {enable_rss:scope?.enable_rss??true,enable_automatic_search:scope?.enable_automatic_search??true,enable_interactive_search:scope?.enable_interactive_search??true,download_client_id:scope?.download_client_id??null};
+  return {enable_rss:scope?.enable_rss??true,enable_automatic_search:scope?.enable_automatic_search??true,enable_interactive_search:scope?.enable_interactive_search??true,download_client_id:scope?.download_client_id??null,
+    ...(scope?.minimum_seeders==null?{}:{minimum_seeders:scope.minimum_seeders})};
 }
+// Only current movie flags are selectable. The file editor also recognizes retired AHD flags.
+export const MOVIE_FLAGS = [
+  [1,'Freeleech'],[2,'Halfleech'],[4,'Double upload'],[8,'PTP Golden'],[16,'PTP Approved'],
+  [32,'Internal'],[128,'Scene'],[256,'75% download counted'],[512,'25% download counted'],[2048,'Nuked']
+] as const;
 // When an indexer (or its implementation) is given, the client must also speak its protocol.
 export function eligibleDownloadClient(provider:Provider|null,domain:MediaDomain,indexer?:Provider|ProviderImplementation|null):provider is Provider {
   if(!provider || !provider.enabled || !isDownloadClient(provider) || provider.settings[domain]===null)return false;
@@ -89,7 +95,10 @@ export function scopeSummary(provider:Provider,domain:MediaDomain):string {
   if('category' in scope)parts.push(`Category: ${scope.category}`);
   if('placement' in scope)parts.push(scope.placement.strategy==='category'?`Category: ${scope.placement.category}`:`Directory: ${scope.placement.directory}`);
   if('categories' in scope&&scope.categories?.length)parts.push(`Categories: ${scope.categories.join(', ')}`);
-  if('anime_categories' in scope&&scope.anime_categories.length)parts.push(`Anime: ${scope.anime_categories.join(', ')}`);
+  if('anime_categories' in scope&&scope.anime_categories?.length)parts.push(`Anime: ${scope.anime_categories.join(', ')}`);
+  if('anime_standard_format_search' in scope&&scope.anime_standard_format_search)parts.push('Anime by season and episode');
+  if('allow_zero_size' in scope&&scope.allow_zero_size)parts.push('Zero size allowed');
+  if('required_flags' in scope&&scope.required_flags?.length)parts.push(`Requires any of: ${scope.required_flags.map(id=>MOVIE_FLAGS.find(([value])=>value===id)?.[1]??id).join(', ')}`);
   if('minimum_seeders' in scope&&scope.minimum_seeders!=null)parts.push(`Minimum seeders: ${scope.minimum_seeders}`);
   if(policy)parts.push(policy.download_client_id?`Bound client: ${policy.download_client_id}`:`Default ${protocolOf(provider.settings.implementation)} client`);
   return parts.join(' · ');
@@ -169,28 +178,56 @@ export function transmissionPlacementConflict(tv:TorrentPlacement,movies:Torrent
 }
 
 // ---- Tracker editor drafts -------------------------------------------------------------------------
-export type TrackerDraft={rss:boolean;automatic:boolean;interactive:boolean;minimum:string;categories:string};
-export function trackerDraft(scope:TrackerScope|null|undefined,info:TrackerInfo,defaults?:TrackerScope):TrackerDraft{
+export type TrackerDraft={
+  rss:boolean;automatic:boolean;interactive:boolean;minimum:string;categories:string;
+  animeCategories:string;standardAnime:boolean;codecs:number[];mediums:number[];allowZeroSize:boolean;
+};
+export function trackerDraft(scope:(TrackerScope & FeedScope)|null|undefined,info:TrackerInfo,defaults?:TrackerScope & FeedScope):TrackerDraft{
   const base=scope??defaults;
-  return {rss:base?.enable_rss??true,automatic:info.searchable&&(base?.enable_automatic_search??true),interactive:info.searchable&&(base?.enable_interactive_search??true),minimum:base?.minimum_seeders==null?'':String(base.minimum_seeders),categories:(base?.categories??[]).join(', ')};
+  return {
+    rss:base?.enable_rss??true,automatic:info.searchable&&(base?.enable_automatic_search??true),interactive:info.searchable&&(base?.enable_interactive_search??true),
+    minimum:base?.minimum_seeders==null?'':String(base.minimum_seeders),categories:base?.categories?.join(', ')??'',
+    animeCategories:base?.anime_categories?.join(', ')??'',standardAnime:base?.anime_standard_format_search??false,
+    codecs:base?.codecs??[],mediums:base?.mediums??[],
+    // Before the switch existed, saved feeds accepted releases without a size.
+    allowZeroSize:base?.allow_zero_size??!!scope,
+  };
 }
-// The feed endpoint rejects even false search flags or an empty category array.
-export function feedScope(draft:TrackerDraft):{scope:FeedScope}|{problem:string}{
+function rssPolicy(draft:TrackerDraft){
   const minimum=draft.minimum.trim();
   if(minimum&&(!/^\d{1,7}$/.test(minimum)||Number(minimum)>1_000_000))return {problem:'Minimum seeders is a whole number from 0 to 1,000,000.'};
   return {scope:{enable_rss:draft.rss,minimum_seeders:minimum?Number(minimum):null}};
 }
-export function trackerScope(draft:TrackerDraft,info:TrackerInfo):{scope:TrackerScope}|{problem:string}{
-  const feed=feedScope(draft);
-  if('problem' in feed)return feed;
-  let categories:number[]=[];
-  if(draft.categories.trim()){
-    if(!info.categorised)return {problem:`${info.label} has no category ids.`};
-    const parts=draft.categories.split(',').map(part=>part.trim());
-    categories=parts.map(Number);
-    if(parts.length>64||parts.some(part=>!/^[1-9]\d{0,6}$/.test(part)||Number(part)>1_000_000)||new Set(categories).size!==categories.length)return {problem:'Categories are distinct whole numbers from 1 to 1,000,000, separated by commas.'};
+// The feed endpoint rejects even false search flags or an empty category array.
+export function feedScope(draft:TrackerDraft):{scope:FeedScope}|{problem:string}{
+  const policy=rssPolicy(draft);
+  if(policy.problem)return {problem:policy.problem};
+  return {scope:{...policy.scope,allow_zero_size:draft.allowZeroSize}};
+}
+function trackerCategories(text:string){
+  if(!text.trim())return [];
+  const parts=text.split(',').map(part=>part.trim());
+  const ids=parts.map(Number);
+  return parts.length>64||parts.some(part=>!/^[1-9]\d{0,6}$/.test(part)||Number(part)>1_000_000)||new Set(ids).size!==ids.length?null:ids;
+}
+export function trackerScope(draft:TrackerDraft,info:TrackerInfo,domain:MediaDomain):{scope:TrackerScope}|{problem:string}{
+  const policy=rssPolicy(draft);
+  if(policy.problem)return {problem:policy.problem};
+  const categories=trackerCategories(draft.categories);
+  if(!categories)return {problem:'Use up to 64 distinct category IDs from 1 to 1,000,000, separated by commas.'};
+  if(categories.length&&info.filters!=='filelist'&&info.filters!=='hdbits')return {problem:`${info.label} has no category ids.`};
+  const scope:TrackerScope={...policy.scope,enable_automatic_search:info.searchable&&draft.automatic,enable_interactive_search:info.searchable&&draft.interactive,categories};
+  if(info.filters==='hdbits'){
+    if(draft.codecs.length)scope.codecs=draft.codecs;
+    if(draft.mediums.length)scope.mediums=draft.mediums;
   }
-  return {scope:{...feed.scope,enable_automatic_search:info.searchable&&draft.automatic,enable_interactive_search:info.searchable&&draft.interactive,categories}};
+  if(domain==='tv'&&info.filters==='filelist'){
+    const anime=trackerCategories(draft.animeCategories);
+    if(!anime)return {problem:'Use up to 64 distinct anime category IDs from 1 to 1,000,000, separated by commas.'};
+    if(anime.length)scope.anime_categories=anime;
+  }
+  if(domain==='tv'&&info.filters==='anime'&&draft.standardAnime)scope.anime_standard_format_search=true;
+  return {scope};
 }
 /** `name=value` per line; IPTorrents also accepts bare numeric category flags such as `48`. */
 export function parseParameters(text:string,allowNumericNames=false):IndexerParameter[]|null{
@@ -212,7 +249,12 @@ export function trackerCredentials(info:TrackerInfo,secrets:TrackerSecrets,enabl
   switch(info.credential){
     case 'none':return {credentials:null};
     case 'api_key':return secrets.apiKey.trim()?{credentials:{kind:'api_key',api_key:secrets.apiKey.trim()}}:{problem:`${info.secretLabels[0]} is required.`};
-    case 'account':return secrets.username.trim()&&secrets.password.trim()?{credentials:{kind:'username_password',username:secrets.username.trim(),password:secrets.password.trim()}}:{problem:`${info.secretLabels[0]} and ${info.secretLabels[1]} are required.`};
+    case 'account':{
+      const username=secrets.username.trim(),password=secrets.password.trim();
+      if(!username&&!info.optionalUsername)return {problem:`${info.secretLabels[0]} is required.`};
+      if(!password)return {problem:`${info.secretLabels[1]} is required.`};
+      return {credentials:{kind:'username_password',username,password}};
+    }
     case 'feed':{
       const tv=enabled.tv?parseParameters(secrets.tvParameters,info.numericParameterNames):[];
       const movies=enabled.movies?parseParameters(secrets.movieParameters,info.numericParameterNames):[];

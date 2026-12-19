@@ -13,8 +13,9 @@
 - A scope's presence is the domain opt-in (feeds have no capability list). At least one of `tv`/`movies` is required. Each scope has `enable_rss` (default true) and `minimum_seeders` (nullable, 0 to 1,000,000).
 - **Search flags**: there are none. `enable_automatic_search`, `enable_interactive_search`, `download_client_id` and categories are *rejected* as unknown fields on input (`deny_unknown_fields`), stored as 0/NULL, and enforced by storage triggers. Consequently automatic/interactive search eligibility is always false for a feed (`indexer_operation_enabled`), `/search` with a `tv`/`movie` request answers 409 `provider_unavailable` without any network call, and the health `indexer_search` check treats a feed-only library as having no search (honest by construction).
 - **Credentials** (`kind: "feed"`, write-only, sealed with the existing AES-GCM envelope, bound to provider id and implementation): `cookie` (visible ASCII only, at most 4096 bytes, sent as a `Cookie` header) and per-domain `tv_parameters`/`movie_parameters` (up to 16 name/value pairs appended to the endpoint query, e.g. a passkey). Reserved Torznab names are allowed because a feed has no Torznab vocabulary. `api_key`, `username_password` and `indexer` credential kinds never validate for a feed; `feed` never validates for another implementation. Secrets are redacted from release titles, never echoed by any response, never stored in plaintext, and never put in error text.
-- **Known limitation, cookie scope**: the cookie and private parameters authenticate the *feed fetch* only. The `.torrent` bytes of an enclosure/link release are downloaded later by the download client's transport (`qbittorrent::prepare`), which sends no indexer cookie. Trackers whose download links work with a passkey in the link (the common case) are unaffected; trackers that additionally require the session cookie on the download will sync but fail at grab. Forwarding an indexer secret into another provider's transport needs its own design and is not part of this slice. Magnet-bearing items never need the download.
+- **Download authentication**: for an HTTP(S) torrent enclosure authenticated by the feed, hrrdarr checks the captured indexer revision and origin, retrieves the file without following redirects, then passes metainfo bytes to the client. It never sends a feed cookie to a download client or to a different origin. Magnets need no file request.
 - **Minimum seeders**: items reporting fewer seeders are skipped; items reporting none are kept (an unknown value is not evidence of too few). Skipped items are counted in the test result as `below_minimum_seeders`.
+- **Allow zero size**: new UI drafts default to off. If any usable release still has an unknown or zero size after parsing, the scope fails rather than accepting an unmeasurable feed. Select this only for feeds that legitimately omit sizes. Earlier configurations and native requests that omit `allow_zero_size` retain the old permissive behavior. Movie scopes also support `required_flags` (any selected flag).
 - **Download-client binding**: not supported. RSS commands and schedules already pair an indexer with an explicit client, so a stored preference adds nothing yet; the 0049 `download_client_id` CHECK (native indexers only) is left unchanged and the importer maps no binding.
 
 ## Parsing and failure policy
@@ -37,7 +38,7 @@ Per item: `title` (required, at most 2048 bytes), a locator (torrent-typed `encl
 
 ## Migration 0068
 
-`0068_torrent_rss_indexer.sql` is the only new migration for this feature (authored upstream as `0050_torrent_rss_indexer.sql` before the download-client registry; it is the last migration here). The registry (0059) turned implementation membership into data and shape/option rules into triggers, so the migration is additive: one `provider_implementations` row (`torrentrss`, `indexer`, `torrent`), the nullable `provider_scopes.minimum_seeders` column (feed scopes only, 0..1000000), and replacement scope shape/options/client-options triggers plus the RSS admission and schedule triggers. `providers` and `provider_scopes` are never rebuilt (a rebuild under `foreign_keys=ON` would cascade-delete dependent rows), and no `writable_schema` edit is needed. `search_commands_admit` and `indexer_status` stay native-indexer only. A feed has no durable indexer backoff; it keeps the transport's in-memory rate-limit cool-down.
+`0068_torrent_rss_indexer.sql` introduced feed settings; 0144 adds scoped release filters. The registry (0059) turned implementation membership into data and shape/option rules into triggers, so the migration is additive: one `provider_implementations` row (`torrentrss`, `indexer`, `torrent`), the nullable `provider_scopes.minimum_seeders` column (feed scopes only, 0..1000000), and replacement scope shape/options/client-options triggers plus the RSS admission and schedule triggers. `providers` and `provider_scopes` are never rebuilt (a rebuild under `foreign_keys=ON` would cascade-delete dependent rows), and no `writable_schema` edit is needed. `search_commands_admit` and `indexer_status` stay native-indexer only. A feed has no durable indexer backoff; it keeps the transport's in-memory rate-limit cool-down.
 
 ## Per-site decisions for implementation enumerations
 
@@ -62,9 +63,9 @@ Per item: `title` (required, at most 2048 bytes), a locator (torrent-typed `encl
 | `src/health_detectors.rs` binding detector catalogue | Extended (feeds never carry a binding) |
 | `src/release_profiles.rs`, `src/snapshots/release_profiles.rs` indexer references | Extended: a profile may scope to a feed |
 | Download-client command guards (`commands/mod.rs`, `processing.rs`, `worker.rs`) | Left: qBittorrent only |
-| Snapshot importer (`src/snapshots/providers.rs`) | Left: Sonarr/Radarr `TorrentRss` rows are reported as unsupported (the source feed URL usually embeds a passkey in its query, so mapping would have to split secrets into sealed credentials) |
+| Snapshot importer (`src/snapshots/providers.rs`) | Recognized RSS endpoints keep query parameters and cookies sealed; unsupported paths or bindings stay archived without creating a provider. |
 | Category discovery (`categories.rs`) | Left: feeds have no capabilities document |
-| Frontend `ProviderPanel.svelte` | Lists, shows, tests and deletes feeds; creation/editing are intentionally not offered so a save cannot rewrite scopes or sealed credentials |
+| Frontend `ProviderPanel.svelte` | Create, edit, test, enable and delete. Edits retain masked credentials unless explicitly changed. |
 
 ## Shared XML hardening change
 
@@ -72,4 +73,4 @@ While adding a nesting test the existing shared XML helper was found to be expos
 
 ## Not covered
 
-Live trackers and real-world feed variety, cookie/session renewal, Atom feeds, relative-date feeds, binding a feed to a download client, a UI create/edit flow, and remote Turso are not covered.
+Live trackers and real-world feed variety, cookie/session renewal, Atom feeds, relative-date feeds, binding a feed to a download client, and remote Turso are not covered.

@@ -907,6 +907,31 @@ CREATE TABLE import_policies (
  locally_edited INTEGER NOT NULL DEFAULT 0
   CHECK(typeof(locally_edited)='integer' AND locally_edited IN (0,1))
 );
+CREATE TABLE indexer_options (
+    media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
+    minimum_age_minutes INTEGER NOT NULL DEFAULT 0 CHECK(minimum_age_minutes BETWEEN 0 AND 2147483647),
+    retention_days INTEGER NOT NULL DEFAULT 0 CHECK(retention_days BETWEEN 0 AND 2147483647),
+    maximum_size_mib INTEGER NOT NULL DEFAULT 0 CHECK(maximum_size_mib BETWEEN 0 AND 2147483647),
+    prefer_indexer_flags INTEGER NOT NULL DEFAULT 0 CHECK(prefer_indexer_flags IN (0,1)),
+    allow_hardcoded_subs INTEGER NOT NULL DEFAULT 0 CHECK(allow_hardcoded_subs IN (0,1)),
+    whitelisted_hardcoded_subs TEXT NOT NULL DEFAULT '' CHECK(length(CAST(whitelisted_hardcoded_subs AS BLOB))<=1024),
+    CHECK(media_type='movies' OR (prefer_indexer_flags=0 AND allow_hardcoded_subs=0 AND whitelisted_hardcoded_subs=''))
+) STRICT;
+CREATE TABLE indexer_release_options (
+    provider_id TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    implementation TEXT NOT NULL CHECK (implementation IN ('torznab','torrentrss','nyaa','fanzub','iptorrents','filelist','hdbits','passthepopcorn','torrentpotato')),
+    minimum_seeders INTEGER CHECK (minimum_seeders IS NULL OR (implementation='torznab' AND typeof(minimum_seeders)='integer' AND minimum_seeders BETWEEN 0 AND 1000000)),
+    required_flags TEXT NOT NULL DEFAULT '[]' CHECK (length(required_flags)<=128 AND json_valid(required_flags) AND json_type(required_flags)='array' AND json_array_length(required_flags)<=10 AND (media_type='movies' OR json_array_length(required_flags)=0)),
+    allow_zero_size INTEGER CHECK (allow_zero_size IS NULL OR (implementation='torrentrss' AND allow_zero_size IN (0,1))),
+    anime_categories TEXT NOT NULL DEFAULT '[]' CHECK (length(anime_categories)<=1024 AND json_valid(anime_categories) AND json_type(anime_categories)='array' AND json_array_length(anime_categories)<=64 AND ((implementation='filelist' AND media_type='tv') OR json_array_length(anime_categories)=0)),
+    anime_standard_format_search INTEGER NOT NULL DEFAULT 0 CHECK (anime_standard_format_search=0 OR (anime_standard_format_search=1 AND media_type='tv' AND implementation IN ('nyaa','fanzub'))),
+    codecs TEXT NOT NULL DEFAULT '[]' CHECK (length(codecs)<=64 AND json_valid(codecs) AND json_type(codecs)='array' AND json_array_length(codecs)<=5 AND (implementation='hdbits' OR json_array_length(codecs)=0)),
+    mediums TEXT NOT NULL DEFAULT '[]' CHECK (length(mediums)<=64 AND json_valid(mediums) AND json_type(mediums)='array' AND json_array_length(mediums)<=5 AND (implementation='hdbits' OR json_array_length(mediums)=0)),
+    PRIMARY KEY(provider_id,media_type),
+    FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
+);
 CREATE TABLE indexer_status (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -2023,7 +2048,9 @@ CREATE TABLE series (
  (typeof(original_country)='text' AND length(CAST(original_country AS BLOB))=3 AND instr(original_country,char(0))=0 AND original_country NOT GLOB '*[^A-Z]*')), status TEXT CHECK(status IS NULL OR status IN ('deleted','continuing','ended','upcoming')), genres_json TEXT CHECK(genres_json IS NULL OR
  (typeof(genres_json)='text' AND length(CAST(genres_json AS BLOB))<=65536 AND CASE WHEN json_valid(genres_json) THEN json_type(genres_json)='array' AND json_array_length(genres_json)<=128 ELSE 0 END)), runtime INTEGER
  CHECK(runtime IS NULL OR (typeof(runtime)='integer' AND runtime BETWEEN 0 AND 2147483647)), original_language INTEGER
- CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 53)));
+ CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 53)), imdb_id TEXT CHECK (imdb_id IS NULL OR (
+    length(imdb_id) BETWEEN 9 AND 12 AND substr(imdb_id,1,2)='tt'
+    AND substr(imdb_id,3) NOT GLOB '*[^0-9]*' AND substr(imdb_id,3) GLOB '*[1-9]*')));
 CREATE TABLE series_tags (
  series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
@@ -3120,6 +3147,11 @@ WHEN OLD.phase IN ('staged','published','committed','complete') AND (
  OR json_extract(NEW.stage_json,'$.file.dev','$.file.ino','$.file.size','$.file.mtime','$.file.mtime_ns','$.file.ctime','$.file.ctime_ns','$.sha256')
  IS NOT json_extract(OLD.stage_json,'$.file.dev','$.file.ino','$.file.size','$.file.mtime','$.file.mtime_ns','$.file.ctime','$.file.ctime_ns','$.sha256'))
 BEGIN SELECT RAISE(ABORT,'validated stage identity is immutable'); END;
+CREATE TRIGGER indexer_release_options_immutable BEFORE UPDATE ON indexer_release_options
+BEGIN SELECT RAISE(ABORT,'replace indexer options with their scope'); END;
+CREATE TRIGGER indexer_release_options_owner BEFORE INSERT ON indexer_release_options
+WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND implementation=NEW.implementation)
+BEGIN SELECT RAISE(ABORT,'indexer options require a matching scope'); END;
 CREATE TRIGGER indexer_status_configuration_reset AFTER UPDATE OF revision ON providers
 WHEN NEW.revision IS NOT OLD.revision
 BEGIN DELETE FROM indexer_status WHERE provider_id=NEW.id; END;
@@ -4332,7 +4364,11 @@ CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.attempts!=OLD.attempts+CASE WHEN NEW.status='reconciling' AND OLD.status IN ('submitting','reconciling') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid reconciliation attempt counter') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.decision_reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') THEN RAISE(ABORT,'invalid decision reason') END;
  SELECT CASE WHEN NEW.status='prepared' AND ((NEW.media_type='tv' AND NOT EXISTS(SELECT 1 FROM rss_candidate_episodes WHERE candidate_id=NEW.id)) OR (NEW.media_type='movies' AND EXISTS(SELECT 1 FROM rss_candidate_episodes WHERE candidate_id=NEW.id))) THEN RAISE(ABORT,'unsupported dispatch target membership') END;
- SELECT CASE WHEN NEW.status='prepared' AND NEW.search_result_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id JOIN rss_candidate_episodes e ON e.candidate_id=NEW.id AND e.episode_id=c.requested_episode_id WHERE o.id=NEW.search_result_id) THEN RAISE(ABORT,'episode differs from requested search target') END;
+ SELECT CASE WHEN NEW.status='prepared' AND NEW.media_type='tv' AND NEW.search_result_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id JOIN rss_candidate_episodes e ON e.candidate_id=NEW.id AND e.episode_id=c.requested_episode_id WHERE o.id=NEW.search_result_id) THEN RAISE(ABORT,'episode differs from requested search target') END;
+ SELECT CASE WHEN NEW.status='prepared' AND NEW.media_type='movies' AND NEW.search_result_id IS NOT NULL AND NOT EXISTS(
+     SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id
+     WHERE o.id=NEW.search_result_id AND c.media_type='movies' AND c.requested_movie_id=NEW.movie_id
+ ) THEN RAISE(ABORT,'movie differs from requested search target') END;
  SELECT CASE WHEN NEW.status='prepared' AND (json_extract(NEW.submission_identity_json,'$.version') IS NOT 1 OR json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT CASE WHEN NEW.media_type='tv' THEN 'episode' ELSE 'movie' END OR (CASE WHEN NEW.media_type='tv' THEN NOT EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.id AND e.episode_id=json_extract(NEW.submission_identity_json,'$.target.id')) ELSE json_extract(NEW.submission_identity_json,'$.target.id') IS NOT NEW.movie_id END) OR json_type(NEW.submission_identity_json,'$.hashes') IS NOT 'array' OR json_array_length(NEW.submission_identity_json,'$.hashes') NOT BETWEEN 1 AND 2 OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') WHERE type!='text' OR length(value) NOT IN (40,64) OR value GLOB '*[^0-9a-f]*') OR (SELECT count(DISTINCT value) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')) THEN RAISE(ABORT,'invalid submission identity') END;
  SELECT CASE WHEN NEW.status='submitting' AND EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') j WHERE NOT EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.client_id=NEW.client_id AND h.hash=j.value AND h.candidate_id=NEW.id)) THEN RAISE(ABORT,'dispatch requires complete hash ownership') END;
 END;

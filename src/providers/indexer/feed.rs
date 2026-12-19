@@ -10,6 +10,8 @@
 //! - The feed is invalid (`InvalidResponse`) when it is not well-formed XML, carries a DTD or
 //!   entity declaration, is larger than the transport/XML caps, is not `rss`/`channel`, has more
 //!   than [`FEED_MAX_ITEMS`] items, or when it has items but *none* of them is valid.
+//! - A generic scope with `allow_zero_size` off also rejects a document containing any valid
+//!   item without a positive content size, before filtering or paging.
 //! - Otherwise a malformed item is dropped on its own and reported as an item warning; the valid
 //!   items are still returned. Duplicate `guid`s keep the first item and warn for the rest.
 use super::{
@@ -547,7 +549,25 @@ pub(super) async fn fetch(
         ));
     }
     let body = String::from_utf8(response.body).map_err(|_| IndexerError::InvalidResponse)?;
-    let mut feed = super::cooldown(operation, parse_feed(&body, &base, domain))?;
+    let mut feed = if scope.allow_zero_size {
+        super::cooldown(operation, parse_feed(&body, &base, domain))?
+    } else {
+        // Validate the document before any seeder filtering or local pagination. A tracker
+        // may report the content size in the description instead of the enclosure length.
+        let options = FeedOptions {
+            description_size: true,
+            default_category: None,
+        };
+        let feed = super::cooldown(operation, parse_feed_with(&body, &base, domain, options))?;
+        if feed
+            .items
+            .iter()
+            .any(|item| item.metadata.size_bytes.is_none())
+        {
+            return Err(IndexerError::InvalidResponse);
+        }
+        feed
+    };
     let before = feed.items.len();
     if let Some(minimum) = scope.minimum_seeders.filter(|n| *n > 0) {
         feed.items

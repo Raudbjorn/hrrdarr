@@ -25,6 +25,7 @@ const MAX_OPERATIONS: usize = 8;
 const MAX_LANES: usize = 256;
 const LANE_IDLE: Duration = Duration::from_secs(60);
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(100);
+const PTP_REQUEST_INTERVAL: Duration = Duration::from_secs(4);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_RESERVE: Duration = Duration::from_secs(5);
@@ -94,8 +95,16 @@ pub struct HttpClient {
     gate: Arc<Semaphore>,
     lanes: Mutex<HashMap<Uuid, Arc<Lane>>>,
 }
+struct RevisionGuard<'a> {
+    db: &'a crate::db::Database,
+    provider: &'a super::Provider,
+    indexer: Option<(Uuid, i64)>,
+}
+
 pub struct HttpOperation<'a> {
     client: &'a HttpClient,
+    issued: Option<&'a AtomicBool>,
+    revision_guard: Option<RevisionGuard<'a>>,
     lane: Arc<Lane>,
     _global: OwnedSemaphorePermit,
     _provider: OwnedSemaphorePermit,
@@ -197,6 +206,8 @@ impl HttpClient {
         }
         Ok(HttpOperation {
             client: self,
+            issued: None,
+            revision_guard: None,
             lane,
             _global: global,
             _provider: provider,
@@ -204,7 +215,27 @@ impl HttpClient {
         })
     }
 }
-impl HttpOperation<'_> {
+impl<'a> HttpOperation<'a> {
+    /// No local validation, unsupported operation or cancelled pacing wait counts as a send.
+    pub(super) fn observe_dispatch(&mut self, issued: &'a AtomicBool) {
+        self.issued = Some(issued);
+    }
+
+    // Login, paging and pacing can all outlive an edit. Recheck immediately
+    // before each send, without holding a transaction across the network.
+    pub(super) fn guard_revision(
+        &mut self,
+        db: &'a crate::db::Database,
+        provider: &'a super::Provider,
+        indexer: Option<(Uuid, i64)>,
+    ) {
+        self.revision_guard = Some(RevisionGuard {
+            db,
+            provider,
+            indexer,
+        });
+    }
+
     pub fn deadline(&self) -> Instant {
         self.deadline
     }
@@ -248,8 +279,38 @@ impl HttpOperation<'_> {
         headers: &[(String, String)],
         body: HttpRequestBody,
     ) -> Result<HttpResponse, HttpError> {
-        self.request_inner(endpoint, query, headers, body, None, MIN_REQUEST_INTERVAL)
-            .await
+        self.request_inner(
+            endpoint,
+            Some(query),
+            headers,
+            body,
+            None,
+            MIN_REQUEST_INTERVAL,
+        )
+        .await
+    }
+
+    /// A previously resolved private download/feed URL. Do not decode, reorder or
+    /// re-encode its query: signatures and bare semicolon selectors depend on it.
+    pub(super) async fn get_locator(
+        &self,
+        url: &url::Url,
+        headers: &[(String, String)],
+    ) -> Result<Vec<u8>, HttpError> {
+        let response = self
+            .request_inner(
+                url.as_str(),
+                None,
+                headers,
+                HttpRequestBody::Empty,
+                None,
+                MIN_REQUEST_INTERVAL,
+            )
+            .await?;
+        if !(200..300).contains(&response.status) {
+            return Err(HttpError::Transport);
+        }
+        Ok(response.body)
     }
 
     /// qBittorrent distinguishes initial probe 401 from 403 before authentication.
@@ -264,7 +325,7 @@ impl HttpOperation<'_> {
     ) -> Result<HttpResponse, HttpError> {
         self.request_inner(
             endpoint,
-            query,
+            Some(query),
             headers,
             body,
             Some(certificate_trust_failure),
@@ -273,17 +334,19 @@ impl HttpOperation<'_> {
         .await
     }
 
-    pub(super) async fn paced_json(
+    pub(super) async fn paced_request(
         &self,
         endpoint: &str,
-        body: Vec<u8>,
+        query: &[(String, String)],
+        headers: &[(String, String)],
+        body: HttpRequestBody,
         interval: Duration,
     ) -> Result<HttpResponse, HttpError> {
         self.request_inner(
             endpoint,
-            &[],
-            &[],
-            HttpRequestBody::Json(body),
+            Some(query),
+            headers,
+            body,
             None,
             interval.max(MIN_REQUEST_INTERVAL),
         )
@@ -293,7 +356,7 @@ impl HttpOperation<'_> {
     async fn request_inner(
         &self,
         endpoint: &str,
-        query: &[(String, String)],
+        query: Option<&[(String, String)]>,
         headers: &[(String, String)],
         body: HttpRequestBody,
         certificate_trust_failure: Option<&AtomicBool>,
@@ -310,14 +373,19 @@ impl HttpOperation<'_> {
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
-            || url.query().is_some()
             || url.fragment().is_some()
-            || query.len() > 64
         {
             return Err(HttpError::InvalidRequest);
         }
-        url.query_pairs_mut()
-            .extend_pairs(query.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        if let Some(query) = query {
+            if url.query().is_some() || query.len() > 64 {
+                return Err(HttpError::InvalidRequest);
+            }
+            if !query.is_empty() {
+                url.query_pairs_mut()
+                    .extend_pairs(query.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            }
+        }
         if url.as_str().len() > 16384 {
             return Err(HttpError::InvalidRequest);
         }
@@ -360,6 +428,12 @@ impl HttpOperation<'_> {
             value.set_sensitive(true);
             header_map.insert(name, value);
         }
+        // PTP's ApiUser/ApiKey applies to both listings and authenticated torrent downloads.
+        let interval = if header_map.contains_key("apiuser") && header_map.contains_key("apikey") {
+            interval.max(PTP_REQUEST_INTERVAL)
+        } else {
+            interval
+        };
         let length_limit = if matches!(
             body,
             HttpRequestBody::Json(_)
@@ -483,19 +557,31 @@ impl HttpOperation<'_> {
         }
         let mut dispatched = false;
         let work = async {
-            let start = {
-                let mut state = self
-                    .lane
-                    .state
-                    .lock()
-                    .map_err(|_| HttpError::LocalUnavailable { timeout: false })?;
-                let start = state.next.max(Instant::now());
-                state.next = start + interval;
-                state.used = Instant::now();
-                start
-            };
-            tokio::time::sleep_until(start).await;
+            // The lane is exclusive to this operation. Reserve from actual send
+            // time so a delayed validation cannot shorten the next interval.
+            let unavailable = HttpError::LocalUnavailable { timeout: false };
+            loop {
+                let next = self.lane.state.lock().map_err(|_| unavailable)?.next;
+                if next > Instant::now() {
+                    tokio::time::sleep_until(next).await;
+                }
+                if let Some(guard) = &self.revision_guard {
+                    super::check_dispatch_revision(guard.db, guard.provider, guard.indexer)
+                        .await
+                        .map_err(|_| unavailable)?;
+                }
+                let mut state = self.lane.state.lock().map_err(|_| unavailable)?;
+                let now = Instant::now();
+                if state.next <= now {
+                    state.next = now + interval;
+                    state.used = now;
+                    break;
+                }
+            }
             dispatched = true;
+            if let Some(issued) = self.issued {
+                issued.store(true, Ordering::SeqCst);
+            }
             let mut response = self.client.client.execute(request).await.map_err(|error| {
                 if let Some(evidence) = certificate_trust_failure {
                     evidence.store(is_certificate_trust_failure(&error), Ordering::Relaxed);
@@ -864,6 +950,44 @@ mod tests {
         let _ = server.await;
     }
     #[tokio::test]
+    async fn private_locators_preserve_signed_queries_without_relaxing_endpoint_validation() {
+        let app = Router::new().route(
+            "/file",
+            get(|uri: axum::http::Uri| async move { uri.query().unwrap_or_default().to_owned() }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpClient::new().unwrap();
+        let operation = client.operation(Uuid::new_v4()).unwrap();
+        let query = "signed=A%2fb%3D;48;download&bare&other=1+2";
+        let url = url::Url::parse(&format!("http://{host}/file?{query}")).unwrap();
+        assert_eq!(
+            operation.get_locator(&url, &[]).await.unwrap(),
+            query.as_bytes()
+        );
+        assert_eq!(
+            operation.get(url.as_str(), &[]).await.unwrap_err(),
+            HttpError::InvalidRequest
+        );
+        for invalid in [
+            format!("http://user:pass@{host}/file"),
+            format!("http://{host}/file#fragment"),
+            format!("ftp://{host}/file"),
+            format!("http://{host}/file?{}", "x".repeat(16384)),
+        ] {
+            assert_eq!(
+                operation
+                    .get_locator(&url::Url::parse(&invalid).unwrap(), &[])
+                    .await
+                    .unwrap_err(),
+                HttpError::InvalidRequest
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn bounds_cooldowns_and_cancelled_leases_preserve_transport_safety() {
         let app = Router::new()
             .route("/ok", get(|| async { "okay" }))
@@ -1047,7 +1171,14 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let client = HttpClient::new().unwrap();
+        let issued = AtomicBool::new(false);
         let mut operation = client.operation(Uuid::new_v4()).unwrap();
+        operation.observe_dispatch(&issued);
+        assert!(matches!(
+            operation.get("invalid", &[]).await,
+            Err(HttpError::InvalidRequest)
+        ));
+        assert!(!issued.load(Ordering::SeqCst));
         operation.deadline = Instant::now() + STATUS_RESERVE + Duration::from_millis(40);
         operation.lane.state.lock().unwrap().next = Instant::now() + Duration::from_secs(1);
         assert_eq!(
@@ -1059,8 +1190,10 @@ mod tests {
             0,
             "local pacing never dispatched"
         );
+        assert!(!issued.load(Ordering::SeqCst));
         drop(operation);
         let mut operation = client.operation(Uuid::new_v4()).unwrap();
+        operation.observe_dispatch(&issued);
         operation.deadline = Instant::now() + STATUS_RESERVE + Duration::from_secs(1);
         {
             let request = operation.get(&url, &[]);
@@ -1069,6 +1202,7 @@ mod tests {
                 outcome = &mut request => panic!("request ended before handler-entry evidence: {outcome:?}"),
                 started = tokio::time::timeout(Duration::from_secs(5), reached.notified()) => started.unwrap(),
             }
+            assert!(issued.load(Ordering::SeqCst));
             assert_eq!(request.await.unwrap_err(), HttpError::Timeout);
         }
         assert_eq!(
@@ -1084,6 +1218,7 @@ mod tests {
             HttpError::LocalUnavailable { timeout: true }
         );
         assert_eq!(entered.load(Ordering::SeqCst), 1);
+        assert!(issued.load(Ordering::SeqCst), "dispatch evidence is sticky");
         task.abort();
         let _ = task.await;
     }

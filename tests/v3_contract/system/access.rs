@@ -411,6 +411,33 @@ async fn rss_schedules(
     // The first edit affects only this application's active feed. Disabling it cannot grant reactivation.
     let url = format!("{api}/config/indexer/1");
     let other = format!("{peer}/config/indexer/1");
+    let mut filter = json!({"minimumAge":20,"maximumSize":6000,"retention":720});
+    if !tv {
+        filter["allowHardcodedSubs"] = json!(true);
+        filter["whitelistedHardcodedSubs"] = json!("KORSUB");
+        filter["preferIndexerFlags"] = json!(true);
+    }
+    let reply = client
+        .put(&url)
+        .header("content-type", "application/json")
+        .body(filter.to_string())
+        .send()
+        .await?;
+    assert_eq!(reply.status(), 200);
+    let saved = response(client, &url, 200).await;
+    for (key, value) in filter.as_object().unwrap() {
+        assert_eq!(&saved[key], value);
+    }
+    assert_eq!(saved["rssSyncInterval"], if tv { 5 } else { 10 });
+    assert_eq!(response(client, &other, 200).await["retention"], 0);
+    let invalid = client
+        .put(&url)
+        .header("content-type", "application/json")
+        .body(json!({"minimumAge":-1,"rssSyncInterval":0}).to_string())
+        .send()
+        .await?;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(response(client, &url, 200).await, saved);
     for (minutes, status, expected) in [(15, 200, 15), (0, 200, 0), (15, 409, 0)] {
         let reply = client
             .put(&url)

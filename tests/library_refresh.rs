@@ -58,7 +58,7 @@ fn series() -> SeriesDetails {
         tvdb_id: 101,
         title: "New TV".into(),
         year: None,
-        imdb_id: None,
+        imdb_id: Some("tt1234567".into()),
         seasons: vec![0, 1, 2],
         episodes: vec![
             episode(501, 1, 1, "Updated"),
@@ -136,6 +136,14 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
     assert_ne!(tv.target, film.target);
     assert_eq!(apply(&c, &tv, Details::Series(series())).await?, 9);
     assert_eq!(apply(&c, &tv, Details::Series(series())).await?, 0);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM series WHERE id=1 AND imdb_id='tt1234567'"
+        )
+        .await,
+        1
+    );
     assert_eq!(
         scalar(
             &c,

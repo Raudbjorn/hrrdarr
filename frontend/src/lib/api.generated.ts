@@ -393,7 +393,7 @@ export type FailureRecoveryInput = { receipt: MarkFailedInput, action: FailureRe
 
 export type FeedDomainTest = { media_type: MediaDomain, parsed: number, rejected: number, below_minimum_seeders: number, };
 
-export type FeedScope = { enable_rss?: boolean, minimum_seeders?: number | null, };
+export type FeedScope = { enable_rss?: boolean, minimum_seeders?: number | null, allow_zero_size?: boolean, required_flags?: Array<number>, };
 
 export type FeedTest = { domains: Array<FeedDomainTest>, };
 
@@ -717,6 +717,8 @@ export type IndexerItemWarning = { index: number, code: IndexerItemWarningCode, 
 
 export type IndexerItemWarningCode = "invalid_item";
 
+export type IndexerOptions = { revision: number, minimum_age_minutes: number, retention_days: number, maximum_size_mib: number, prefer_indexer_flags: boolean, allow_hardcoded_subs: boolean, whitelisted_hardcoded_subs: string, };
+
 export type IndexerPage = { warnings: Array<IndexerItemWarning>, query_index: number, query_count: number, next_query: IndexerContinuation | null, media_type: MediaDomain, items: Array<ReleaseMetadata>, offset: number, limit: number, total: number | null, next_offset: number | null, };
 
 export type IndexerParameter = { name: string, value: string, };
@@ -926,7 +928,7 @@ export type MovieDetails = { certification: string | null, studio: string | null
 
 export type MovieFileResource = { movie_id: number, edition: string | null, original_file_path: string | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: null, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
 
-export type MovieIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, remove_year?: boolean, };
+export type MovieIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, remove_year?: boolean, minimum_seeders?: number | null, required_flags?: Array<number>, };
 
 export type MovieLookupAdd = { tmdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, monitor?: CollectionMonitoring, collection_expected_revision?: number | null, };
 
@@ -1467,7 +1469,7 @@ export type TorrentPlacement = { "strategy": "category", category: string, } | {
 
 export type TorrentQueuePriority = "last" | "first";
 
-export type TrackerScope = { enable_rss?: boolean, enable_automatic_search?: boolean | null, enable_interactive_search?: boolean | null, minimum_seeders?: number | null, categories?: Array<number>, };
+export type TrackerScope = { enable_rss?: boolean, enable_automatic_search?: boolean | null, enable_interactive_search?: boolean | null, minimum_seeders?: number | null, categories?: Array<number>, anime_categories?: Array<number>, codecs?: Array<number>, mediums?: Array<number>, required_flags?: Array<number>, anime_standard_format_search?: boolean, };
 
 export type TransmissionScope = { placement: TorrentPlacement, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 
@@ -1479,7 +1481,7 @@ export type TvCalendarEntry = { event_id: string, target: MediaTarget, series_id
 
 export type TvFileResource = { series_id: number, season_number: number | null, release_type: number | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: null, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
 
-export type TvIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, anime_categories: Array<number>, anime_standard_format_search?: boolean, };
+export type TvIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, anime_categories: Array<number>, anime_standard_format_search?: boolean, minimum_seeders?: number | null, };
 
 export type TvMetadataLanguage = { code: string, name: string, };
 

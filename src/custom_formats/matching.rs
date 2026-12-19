@@ -564,6 +564,11 @@ pub(crate) fn release(
     if !values.is_empty() {
         e.languages = Some(values);
     }
+    e.indexer_flags = Some(release_flags(release, tv));
+    e
+}
+
+pub(crate) fn release_flags(release: &crate::providers::indexer::Release, tv: bool) -> i64 {
     let f = &release.facts;
     let mut flags = 0i64;
     if let Some(t) = &f.torrent {
@@ -592,6 +597,17 @@ pub(crate) fn release(
         if t.internal == Some(true) {
             flags |= if tv { 8 } else { 32 }
         }
+        if !tv {
+            for (name, bit) in [("goldenpopcorn", 8), ("checked", 16)] {
+                if release
+                    .attributes
+                    .get(name)
+                    .is_some_and(|values| matches!(values.as_slice(), [v] if v == "1"))
+                {
+                    flags |= bit;
+                }
+            }
+        }
     }
     if f.scene == Some(true) {
         flags |= if tv { 16 } else { 128 }
@@ -602,8 +618,7 @@ pub(crate) fn release(
     if tv && f.has_subtitles == Some(true) {
         flags |= 256
     }
-    e.indexer_flags = Some(flags);
-    e
+    flags
 }
 fn parsed_facts(
     title: &str,

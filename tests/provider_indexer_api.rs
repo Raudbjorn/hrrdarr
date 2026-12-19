@@ -342,6 +342,7 @@ async fn indexer_api_transport_status_staleness_and_redaction() -> Result<(), Er
     assert_eq!(error["error"]["code"], "redirect_rejected");
     assert!(!error.to_string().contains(SECRET));
     assert_eq!(upstream.queries.lock().unwrap().len(), before + 1);
+    let before_stale = upstream.queries.lock().unwrap().len();
     upstream.mode.store(3, Ordering::SeqCst);
     let route = format!("{path}/test");
     let in_flight = tokio::spawn(async move { request(address, "POST", &route, "").await });
@@ -360,6 +361,9 @@ async fn indexer_api_transport_status_staleness_and_redaction() -> Result<(), Er
     upstream.release.notify_one();
     let (status, error) = in_flight.await.unwrap();
     assert_eq!(status, 409, "{error}");
+    // Changing the saved revision during CAPS must prevent the old authenticated
+    // RSS request, not merely discard its result once it has already been sent.
+    assert_eq!(upstream.queries.lock().unwrap().len(), before_stale + 1);
     let (_, read) = request(address, "GET", &path, "").await;
     assert_eq!(read["revision"], 2);
     assert_eq!(read["test_status"], "never_tested");
@@ -389,6 +393,117 @@ async fn indexer_api_transport_status_staleness_and_redaction() -> Result<(), Er
     let _ = server.await;
     upstream_task.abort();
     let _ = upstream_task.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn global_indexer_options_are_revision_checked_and_domain_scoped() -> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("global.db")).await?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = providers::router(db, None);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tv = "/api/v1/tv/config/indexer";
+    let movies = "/api/v1/movies/config/indexer";
+    let (_, original) = request(address, "GET", tv, "").await;
+    let mut draft = original.clone();
+    draft["minimum_age_minutes"] = json!(17);
+    draft["retention_days"] = json!(20);
+    draft["maximum_size_mib"] = json!(4096);
+    draft["prefer_indexer_flags"] = json!(true);
+    draft["whitelisted_hardcoded_subs"] = json!("KORSUB");
+    let body = draft.to_string();
+    assert_eq!(request(address, "PUT", tv, &body).await.0, 400);
+    let (code, saved) = request(address, "PUT", movies, &body).await;
+    assert_eq!(code, 200, "{saved}");
+    draft["revision"] = json!(original["revision"].as_i64().unwrap() + 1);
+    assert_eq!(saved, draft);
+    assert_eq!(request(address, "PUT", movies, &body).await.0, 409);
+    assert_eq!(request(address, "GET", movies, "").await.1, saved);
+    assert_eq!(request(address, "GET", tv, "").await.1, original);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn indexer_filters_roundtrip_only_on_their_supported_scopes() -> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("options.db")).await?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = providers::router(db.clone(), None);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let path = "/api/v1/providers";
+    for (kind, tv, movies) in [
+        (
+            "hdbits",
+            json!({"codecs":[5,1],"mediums":[3,6]}),
+            json!({"codecs":[2],"required_flags":[32,1]}),
+        ),
+        (
+            "filelist",
+            json!({"anime_categories":[24,25]}),
+            json!({"required_flags":[1]}),
+        ),
+        (
+            "nyaa",
+            json!({"anime_standard_format_search":true}),
+            json!({"required_flags":[2]}),
+        ),
+        (
+            "torznab",
+            json!({"categories":[5030],"anime_categories":[],"minimum_seeders":3}),
+            json!({"categories":[2000],"required_flags":[1,128],"minimum_seeders":9}),
+        ),
+        (
+            "torrentrss",
+            json!({"allow_zero_size":false}),
+            json!({"allow_zero_size":true,"required_flags":[1]}),
+        ),
+    ] {
+        let create = json!({"name":kind,"enabled":false,"priority":1,
+            "settings":{"implementation":kind,"endpoint":"https://fixture.invalid/","tv":tv,"movies":movies}});
+        let (status, created) = request(address, "POST", path, &create.to_string()).await;
+        assert_eq!(status, 201, "{kind} {created}");
+        let resource = format!("{path}/{}", created["id"].as_str().unwrap());
+        let (_, saved) = request(address, "GET", &resource, "").await;
+        for domain in ["tv", "movies"] {
+            for (field, value) in create["settings"][domain].as_object().unwrap() {
+                assert_eq!(
+                    &saved["settings"][domain][field], value,
+                    "{kind} {domain} {field}"
+                );
+            }
+        }
+        for (domain, field, value) in [
+            ("movies", "required_flags", json!([3])),
+            ("movies", "required_flags", json!([1, 1])),
+            ("tv", "required_flags", json!([1])),
+            ("movies", "mediums", json!([2])),
+            ("movies", "codecs", json!([6])),
+            ("movies", "anime_standard_format_search", json!(true)),
+            ("tv", "minimum_seeders", json!(1000001)),
+        ] {
+            let mut edit = editable(&saved);
+            edit["settings"][domain][field] = value;
+            assert_eq!(
+                request(address, "PUT", &resource, &edit.to_string())
+                    .await
+                    .0,
+                400,
+                "{kind} {domain} {field}"
+            );
+        }
+        // A replacement must drop old policy along with the old scope, not inherit it.
+        let mut edit = editable(&saved);
+        edit["settings"]["movies"] = Value::Null;
+        let (status, updated) = request(address, "PUT", &resource, &edit.to_string()).await;
+        assert_eq!(status, 200, "{updated}");
+        assert!(updated["settings"]["movies"].is_null());
+        assert_eq!(updated["settings"]["tv"], saved["settings"]["tv"]);
+    }
+    server.abort();
     Ok(())
 }
 

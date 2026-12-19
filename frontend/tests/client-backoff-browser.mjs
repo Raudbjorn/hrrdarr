@@ -43,6 +43,9 @@ try{
  await schedules(provider,false);
  for(const domain of ['tv','movies']){const c=await api('post','/api/v1/commands',{name:'refresh_downloads',target:{provider_id:provider.id,media_type:domain},provider_revision:provider.revision,priority:'normal'},202);assert.equal((await finished(c.id)).status,'succeeded');}
  const baseline={tv:await queue(provider.id,'tv'),movies:await queue(provider.id,'movies')};
+ // The initial provider edit and refreshes queue real health probes on the same
+ // transport lane. Settle them before switching the remote into failure mode.
+ await until(()=>get('/api/v1/health'),h=>!h.active_command&&h.summary.current===h.summary.total,'Initial client probes did not settle');
  await page.goto(origin);await mode(4);await testSaved(provider,false);
  const state=()=>get(`/api/fixture/client-backoff/${provider.id}`);
  const first=await state();assert.equal(first.length,2);assert.ok(first.every(s=>s.escalation_level===1&&s.disabled_until===null));

@@ -1665,6 +1665,33 @@ async fn process_candidate(
                 .unwrap_or_else(|| p.title.clone()),
         },
     };
+    // Pushed releases share RSS decision policy, but their URLs are caller-controlled.
+    // A deleted RSS command can also leave command_id NULL, so check the durable receipt.
+    let owner = if matches!(
+        &source,
+        crate::providers::download::ReleaseSource::Torrent {
+            source: qbittorrent::AddSource::Url(_),
+            ..
+        }
+    ) && (p.command_id.is_some()
+        || matches!(p.origin, super::search::CandidateOrigin::Search { .. })
+        || c.query(
+            "SELECT 1 FROM release_push_receipts WHERE candidate_id=?",
+            [p.id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .is_none())
+    {
+        Some(crate::providers::download::LocatorOwner {
+            id: p.source.indexer_id,
+            revision: p.source.indexer_revision,
+            operation: p.origin.operation(),
+        })
+    } else {
+        None
+    };
     // Clients configured with distinct recent/older priorities need the target's recency.
     let recent = recent_target(&c, &media_target).await?;
     let (client_id, client_revision) = p.source.resolved()?;
@@ -1674,6 +1701,7 @@ async fn process_candidate(
             client_revision,
             media_target,
             source,
+            owner,
             recent,
         )
         .await
@@ -1778,7 +1806,12 @@ async fn process_candidate(
     // Only a classified response proving no add dispatch permits a new client attempt.
     p = candidate(&c, p.id).await?.public;
     match client
-        .submit_download(&client_id.to_string(), client_revision, prepared)
+        .submit_download(
+            &client_id.to_string(),
+            client_revision,
+            (p.source.indexer_id, p.source.indexer_revision),
+            prepared,
+        )
         .await
     {
         Ok(qbittorrent::AddOutcome::Observed { hash }) => {

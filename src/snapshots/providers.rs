@@ -3,9 +3,10 @@ use super::*;
 use crate::{
     library::Change,
     providers::{
-        Credentials, DownloadContentLayout, DownloadInitialState, DownloadScope, ImportOutcome,
-        ImportSource, IndexerParameter, MovieIndexerScope, ProviderInput, ProviderSettings,
-        TvIndexerScope, UsenetPriority, UsenetScope,
+        Credentials, DownloadContentLayout, DownloadInitialState, DownloadScope, FeedScope,
+        ImportOutcome, ImportSource, IndexerParameter, MovieIndexerScope, ProviderInput,
+        ProviderSettings, TrackerKind, TrackerScope, TvIndexerScope, UsenetPriority, UsenetScope,
+        administration::MAX_SCOPE_TAGS,
     },
 };
 use serde_json::{Map, Value as Json};
@@ -15,6 +16,7 @@ pub(super) struct ProviderRecord {
     id: i64,
     input: ProviderInput,
     download_client_source_id: Option<i64>,
+    tags: Vec<i64>,
 }
 const INVALID: ImportError = ImportError("invalid source provider settings");
 fn string<'a>(settings: &'a Map<String, Json>, key: &str) -> Result<Option<&'a str>> {
@@ -95,6 +97,9 @@ fn endpoint(base: &str, path: &str) -> Result<String> {
 // form_urlencoded is deliberately forgiving; reject malformed bytes before using it.
 fn validate_encoding(raw: &str) -> Result<()> {
     let bytes = raw.as_bytes();
+    if !bytes.contains(&b'%') {
+        return Ok(());
+    }
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -116,20 +121,411 @@ fn validate_encoding(raw: &str) -> Result<()> {
     std::str::from_utf8(&decoded).map_err(|_| INVALID)?;
     Ok(())
 }
-fn client_tags(row: &Record) -> Result<Vec<i64>> {
+fn parameters(raw: &str, iptorrents: bool) -> Result<Vec<IndexerParameter>> {
+    if raw.len() > 8192 {
+        return Err(INVALID);
+    }
+    validate_encoding(raw)?;
+    // Split before decoding: an escaped semicolon in an IPTorrents passkey is data.
+    Ok(raw
+        .split(|c| iptorrents && c == ';')
+        .flat_map(|segment| url::form_urlencoded::parse(segment.as_bytes()))
+        .map(|(name, value)| IndexerParameter {
+            name: name.into_owned(),
+            value: value.into_owned(),
+        })
+        .collect())
+}
+
+fn additional_parameters(settings: &Map<String, Json>) -> Result<Vec<IndexerParameter>> {
+    let raw = string(settings, "additionalParameters")?.unwrap_or("");
+    if !raw.is_empty() && !raw.starts_with('&') {
+        return Err(INVALID);
+    }
+    parameters(raw, false)
+}
+
+fn scoped_parameters(
+    tv: bool,
+    parameters: Vec<IndexerParameter>,
+) -> (Vec<IndexerParameter>, Vec<IndexerParameter>) {
+    if tv {
+        (parameters, Vec::new())
+    } else {
+        (Vec::new(), parameters)
+    }
+}
+
+fn feed_access(
+    tv: bool,
+    parameters: Vec<IndexerParameter>,
+    cookie: Option<String>,
+) -> Option<Credentials> {
+    if parameters.is_empty() && cookie.is_none() {
+        return None;
+    }
+    let (tv_parameters, movie_parameters) = scoped_parameters(tv, parameters);
+    Some(Credentials::Feed {
+        cookie,
+        tv_parameters,
+        movie_parameters,
+    })
+}
+
+fn tracker_kind(implementation: &str) -> Option<TrackerKind> {
+    Some(match implementation {
+        "Nyaa" => TrackerKind::Nyaa,
+        "Fanzub" => TrackerKind::Fanzub,
+        "IPTorrents" => TrackerKind::Iptorrents,
+        "Torrentleech" => TrackerKind::Torrentleech,
+        "BroadcastheNet" => TrackerKind::Broadcasthenet,
+        "FileList" => TrackerKind::Filelist,
+        "HDBits" => TrackerKind::Hdbits,
+        "PassThePopcorn" => TrackerKind::Passthepopcorn,
+        "TorrentPotato" => TrackerKind::Torrentpotato,
+        _ => return None,
+    })
+}
+
+// Only malformed data fails the import. A well-formed but unrepresentable source
+// stays archived instead of becoming a different (e.g. unauthenticated) provider.
+fn indexer(
+    implementation: &str,
+    tracker: Option<TrackerKind>,
+    settings: &Map<String, Json>,
+    tv: bool,
+    [
+        enable_rss,
+        enable_automatic_search,
+        enable_interactive_search,
+    ]: [bool; 3],
+    used: &mut Vec<&'static str>,
+) -> Result<Option<(ProviderSettings, Option<Credentials>)>> {
+    use TrackerKind::*;
+    used.push("baseUrl");
+    let base = match string(settings, "baseUrl")? {
+        Some(base) => base,
+        None if settings.contains_key("baseUrl") => return Err(INVALID),
+        None => match tracker {
+            Some(Broadcasthenet) => "https://api.broadcasthe.net/",
+            Some(Fanzub) => "http://fanzub.com/rss/",
+            Some(Filelist) => "https://filelist.io",
+            Some(Hdbits) => "https://hdbits.org",
+            Some(Torrentleech) => "http://rss.torrentleech.org",
+            Some(Passthepopcorn) => "https://passthepopcorn.me",
+            Some(Torrentpotato) => "http://127.0.0.1",
+            _ => return Err(INVALID),
+        },
+    };
+    if base.trim() != base || base.contains('\\') || base.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    let url = url::Url::parse(base).map_err(|_| INVALID)?;
+    let feed = implementation == "TorrentRssIndexer";
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || (url.query().is_some() && !feed && tracker != Some(Iptorrents))
+    {
+        return Ok(None);
+    }
+    // The native endpoint is public. Arbitrary RSS path components can be account
+    // keys, and unlike the query have no private representation in a feed scope.
+    let (base, query) = if feed || matches!(tracker, Some(Iptorrents | Torrentleech)) {
+        if !matches!(
+            url.path().trim_end_matches('/'),
+            "" | "/feed"
+                | "/rss"
+                | "/t.rss"
+                | "/rss.php"
+                | "/feed.php"
+                | "/feed.xml"
+                | "/rss.xml"
+                | "/index.php"
+                | "/api/rss"
+                | "/api/feed"
+        ) {
+            return Ok(None);
+        }
+        let query = url.query().unwrap_or("");
+        if feed && query.split('&').any(|p| !p.is_empty() && !p.contains('=')) {
+            return Ok(None);
+        }
+        if !feed && query.contains(';') && !query.split(';').any(|p| p == "download") {
+            return Ok(None);
+        }
+        let public = &url[..url::Position::AfterPath];
+        let public = if tracker == Some(Torrentleech) {
+            public.trim_end_matches('/')
+        } else {
+            public
+        };
+        (public, query)
+    } else {
+        (base, "")
+    };
+    let torrent = !matches!(implementation, "Newznab" | "Fanzub");
+    let minimum_seeders = if torrent {
+        used.push("minimumSeeders");
+        Some(u32::try_from(number(settings, "minimumSeeders", 1)?).map_err(|_| INVALID)?)
+    } else {
+        None
+    };
+    let required_flags = if torrent && !tv {
+        used.push("requiredFlags");
+        let flags = categories(settings, "requiredFlags", false)?;
+        if !crate::providers::indexer_options::valid_movie_flags(&flags) {
+            return Ok(None);
+        }
+        flags
+    } else {
+        Vec::new()
+    };
+    if feed {
+        used.extend(["cookie", "allowZeroSize"]);
+        let credentials = feed_access(
+            tv,
+            parameters(query, false)?,
+            nonempty(string(settings, "cookie")?),
+        );
+        if credentials.as_ref().is_some_and(|c| !c.valid("torrentrss")) {
+            return Ok(None);
+        }
+        let scope = FeedScope {
+            enable_rss,
+            minimum_seeders,
+            allow_zero_size: flag(settings, "allowZeroSize")?,
+            required_flags,
+        };
+        let (tv, movies) = if tv {
+            (Some(scope), None)
+        } else {
+            (None, Some(scope))
+        };
+        return Ok(Some((
+            ProviderSettings::Torrentrss {
+                endpoint: base.into(),
+                tv,
+                movies,
+            },
+            credentials,
+        )));
+    }
+
+    if let Some(kind) = tracker {
+        let mut scope = TrackerScope {
+            enable_rss,
+            enable_automatic_search: Some(enable_automatic_search),
+            enable_interactive_search: Some(enable_interactive_search),
+            minimum_seeders,
+            required_flags,
+            categories: Vec::new(),
+            anime_categories: Vec::new(),
+            anime_standard_format_search: false,
+            codecs: Vec::new(),
+            mediums: Vec::new(),
+        };
+        if tv && matches!(kind, Nyaa | Fanzub) {
+            used.push("animeStandardFormatSearch");
+            scope.anime_standard_format_search = flag(settings, "animeStandardFormatSearch")?;
+        }
+        if kind.categorised() {
+            used.push("categories");
+            scope.categories = if settings.contains_key("categories") {
+                categories(settings, "categories", true)?
+            } else {
+                match (kind, tv) {
+                    (Filelist, true) => vec![23, 21, 27],
+                    (Filelist, false) => vec![1, 4, 19, 6],
+                    (_, true) => vec![2, 3],
+                    (_, false) => vec![1],
+                }
+            };
+            if kind == Filelist && tv {
+                used.push("animeCategories");
+                scope.anime_categories = categories(settings, "animeCategories", false)?;
+            }
+            // An empty native selection means defaults, not an unrestricted source request.
+            if scope.categories.is_empty() && scope.anime_categories.is_empty() {
+                return Ok(None);
+            }
+            if kind == Hdbits {
+                used.extend(["codecs", "mediums"]);
+                scope.codecs = categories(settings, "codecs", false)?;
+                scope.mediums = categories(settings, "mediums", false)?;
+            }
+        }
+        let (location, credentials) = match kind {
+            Nyaa => {
+                used.push("additionalParameters");
+                let mut params = additional_parameters(settings)?;
+                // Explicit page=rss means the selectors are complete. An absent setting
+                // instead uses the native pinned defaults without creating a credential.
+                if settings.contains_key("additionalParameters")
+                    && (!params
+                        .iter()
+                        .any(|p| matches!(p.name.as_str(), "cats" | "c"))
+                        || !params
+                            .iter()
+                            .any(|p| matches!(p.name.as_str(), "filter" | "f")))
+                {
+                    params.insert(
+                        0,
+                        IndexerParameter {
+                            name: "page".into(),
+                            value: "rss".into(),
+                        },
+                    );
+                }
+                (endpoint(base, "/")?, feed_access(tv, params, None))
+            }
+            Fanzub => (base.into(), None),
+            Iptorrents => {
+                let Some(access) = feed_access(tv, parameters(query, true)?, None) else {
+                    return Ok(None);
+                };
+                (base.into(), Some(access))
+            }
+            Torrentleech | Broadcasthenet => {
+                used.push("apiKey");
+                let Some(api_key) = nonempty(string(settings, "apiKey")?) else {
+                    return Ok(None);
+                };
+                (base.into(), Some(Credentials::ApiKey { api_key }))
+            }
+            Filelist | Hdbits | Passthepopcorn | Torrentpotato => {
+                let (user, key, path) = match kind {
+                    Filelist => ("username", "passkey", "/api.php"),
+                    Hdbits => ("username", "apiKey", "/api/torrents"),
+                    Passthepopcorn => ("apiUser", "apiKey", "/torrents.php"),
+                    _ => ("user", "passkey", ""),
+                };
+                used.extend([user, key]);
+                let username = string(settings, user)?.unwrap_or("");
+                let Some(password) = nonempty(string(settings, key)?) else {
+                    return Ok(None);
+                };
+                if username.is_empty() && kind != Torrentpotato {
+                    return Ok(None);
+                }
+                let location = if path.is_empty() {
+                    base.into()
+                } else {
+                    endpoint(base, path)?
+                };
+                (
+                    location,
+                    Some(Credentials::UsernamePassword {
+                        username: username.into(),
+                        password,
+                    }),
+                )
+            }
+        };
+        if credentials.as_ref().is_some_and(|c| !c.valid(kind.name())) {
+            return Ok(None);
+        }
+        let (tv, movies) = if tv {
+            (Some(scope), None)
+        } else {
+            (None, Some(scope))
+        };
+        return Ok(Some((
+            ProviderSettings::from_tracker_parts(kind, location, tv, movies),
+            credentials,
+        )));
+    }
+
+    used.extend(["apiKey", "apiPath", "categories", "additionalParameters"]);
+    let path = match string(settings, "apiPath")? {
+        Some(path) => path,
+        None if settings.contains_key("apiPath") => return Err(INVALID),
+        None => "/api",
+    };
+    let endpoint = endpoint(base, path)?;
+    let cats = if settings.contains_key("categories") {
+        categories(settings, "categories", true)?
+    } else if tv {
+        vec![5030, 5040]
+    } else {
+        vec![2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060]
+    };
+    let (tv_scope, movies) = if tv {
+        used.extend(["animeCategories", "animeStandardFormatSearch"]);
+        (
+            Some(TvIndexerScope {
+                download_client_id: None,
+                enable_rss,
+                enable_automatic_search,
+                enable_interactive_search,
+                minimum_seeders,
+                categories: cats,
+                anime_categories: categories(settings, "animeCategories", false)?,
+                anime_standard_format_search: flag(settings, "animeStandardFormatSearch")?,
+            }),
+            None,
+        )
+    } else {
+        used.push("removeYear");
+        (
+            None,
+            Some(MovieIndexerScope {
+                download_client_id: None,
+                enable_rss,
+                enable_automatic_search,
+                enable_interactive_search,
+                minimum_seeders,
+                required_flags,
+                categories: cats,
+                remove_year: flag(settings, "removeYear")?,
+            }),
+        )
+    };
+    let config = if implementation == "Torznab" {
+        ProviderSettings::Torznab {
+            endpoint,
+            tv: tv_scope,
+            movies,
+        }
+    } else {
+        ProviderSettings::Newznab {
+            endpoint,
+            tv: tv_scope,
+            movies,
+        }
+    };
+    let parameters = additional_parameters(settings)?;
+    let api_key = nonempty(string(settings, "apiKey")?);
+    let credentials = if parameters.is_empty() {
+        api_key.map(|api_key| Credentials::ApiKey { api_key })
+    } else {
+        let (tv_parameters, movie_parameters) = scoped_parameters(tv, parameters);
+        Some(Credentials::Indexer {
+            api_key,
+            tv_parameters,
+            movie_parameters,
+        })
+    };
+    let kind = if torrent { "torznab" } else { "newznab" };
+    if credentials.as_ref().is_some_and(|c| !c.valid(kind)) {
+        return Ok(None);
+    }
+    Ok(Some((config, credentials)))
+}
+
+fn source_tags(row: &Record) -> Result<Vec<i64>> {
     let Some(value) = row.get("Tags") else {
         return Ok(vec![]);
     };
     let Value::Text(raw) = value else {
         return Err(INVALID);
     };
-    let ids: Vec<i64> = serde_json::from_str(raw).map_err(|_| INVALID)?;
-    crate::tags::validate(&crate::tags::Assignment {
+    let assignment = crate::tags::Assignment {
         mode: crate::tags::Mode::Replace,
-        ids: ids.clone(),
-    })
-    .map_err(|_| INVALID)?;
-    Ok(ids)
+        ids: serde_json::from_str(raw).map_err(|_| INVALID)?,
+    };
+    crate::tags::validate(&assignment).map_err(|_| INVALID)?;
+    Ok(assignment.ids)
 }
 pub(super) fn read(
     source: &Source,
@@ -159,22 +555,25 @@ pub(super) fn read(
                 return Err(ImportError("duplicate source provider identity"));
             }
             let implementation = text(row, "Implementation")?;
-            if (!tv && implementation == "TriblerDownloadClient")
-                || !matches!(
-                    (table_name, implementation),
-                    ("Indexers", "Torznab" | "Newznab")
-                        | (
-                            "DownloadClients",
-                            "QBittorrent"
-                                | "NzbVortex"
-                                | "Hadouken"
-                                | "TriblerDownloadClient"
-                                | "TorrentBlackhole"
-                                | "UsenetBlackhole"
-                                | "Pneumatic"
-                        )
-                )
-            {
+            let tracker = tracker_kind(implementation);
+            let supported = if table_name == "Indexers" {
+                matches!(implementation, "Torznab" | "Newznab" | "TorrentRssIndexer")
+                    || tracker.is_some_and(|kind| {
+                        let (series, movies) = kind.domains();
+                        if tv { series } else { movies }
+                    })
+            } else {
+                matches!(
+                    implementation,
+                    "QBittorrent"
+                        | "NzbVortex"
+                        | "Hadouken"
+                        | "TorrentBlackhole"
+                        | "UsenetBlackhole"
+                        | "Pneumatic"
+                ) || (tv && implementation == "TriblerDownloadClient")
+            };
+            if !supported {
                 unsupported.push(Unsupported {
                     table: table_name.into(),
                     rows: 1,
@@ -190,21 +589,14 @@ pub(super) fn read(
             if output.len() >= 256 {
                 return Err(ImportError("snapshot exceeds supported provider limit"));
             }
-            let contract = match implementation {
-                "Torznab" => "TorznabSettings",
-                "Newznab" => "NewznabSettings",
-                "NzbVortex" => "NzbVortexSettings",
-                "Hadouken" => "HadoukenSettings",
-                "TriblerDownloadClient" => "TriblerDownloadSettings",
-                "TorrentBlackhole" => "TorrentBlackholeSettings",
-                "UsenetBlackhole" => "UsenetBlackholeSettings",
-                "Pneumatic" => "PneumaticSettings",
-                _ => "QBittorrentSettings",
+            let contract = if implementation == "TriblerDownloadClient" {
+                "TriblerDownload"
+            } else {
+                implementation
             };
-            if row
-                .get("ConfigContract")
-                .is_some_and(|v| v != &Value::Text(contract.into()))
-            {
+            if row.get("ConfigContract").is_some_and(|v| {
+                !matches!(v, Value::Text(name) if name.strip_suffix("Settings") == Some(contract))
+            }) {
                 return Err(INVALID);
             }
             let settings: Json =
@@ -230,104 +622,50 @@ pub(super) fn read(
             } else {
                 None
             };
-            let mut used = vec!["apiKey"];
+            let mut used = Vec::new();
             let (config, credentials) = if table_name == "Indexers" {
-                let [
-                    enable_rss,
-                    enable_automatic_search,
-                    enable_interactive_search,
-                ] = operation_flags(row, unsupported)?;
-                used.extend(["baseUrl", "apiPath", "categories", "additionalParameters"]);
-                let base = string(settings, "baseUrl")?.ok_or(INVALID)?;
-                let url = endpoint(
-                    base,
-                    if settings.contains_key("apiPath") {
-                        string(settings, "apiPath")?.ok_or(INVALID)?
-                    } else {
-                        "/api"
-                    },
-                )?;
-                let cats = if settings.contains_key("categories") {
-                    categories(settings, "categories", true)?
-                } else if tv {
-                    vec![5030, 5040]
-                } else {
-                    vec![2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060]
-                };
-                let (tv_scope, movies_scope) = if tv {
-                    used.extend(["animeCategories", "animeStandardFormatSearch"]);
-                    (
-                        Some(TvIndexerScope {
-                            download_client_id: None,
-                            enable_rss,
-                            enable_automatic_search,
-                            enable_interactive_search,
-                            categories: cats,
-                            anime_categories: categories(settings, "animeCategories", false)?,
-                            anime_standard_format_search: flag(
-                                settings,
-                                "animeStandardFormatSearch",
-                            )?,
-                        }),
-                        None,
-                    )
-                } else {
-                    used.push("removeYear");
-                    (
-                        None,
-                        Some(MovieIndexerScope {
-                            download_client_id: None,
-                            enable_rss,
-                            enable_automatic_search,
-                            enable_interactive_search,
-                            categories: cats,
-                            remove_year: flag(settings, "removeYear")?,
-                        }),
-                    )
-                };
-                let config = if implementation == "Torznab" {
-                    ProviderSettings::Torznab {
-                        endpoint: url,
-                        tv: tv_scope,
-                        movies: movies_scope,
-                    }
-                } else {
-                    ProviderSettings::Newznab {
-                        endpoint: url,
-                        tv: tv_scope,
-                        movies: movies_scope,
-                    }
-                };
-                let raw = string(settings, "additionalParameters")?.unwrap_or("");
-                if raw.len() > 8192 || (!raw.is_empty() && !raw.starts_with('&')) {
-                    return Err(INVALID);
+                let mut flags = operation_flags(row, unsupported)?;
+                if download_client_source_id.is_some()
+                    && !matches!(implementation, "Torznab" | "Newznab")
+                {
+                    unsupported.push(Unsupported {
+                        table: table_name.into(),
+                        rows: 1,
+                        columns: vec![
+                            "DownloadClientId (unsupported binding; indexer not reconstructed)"
+                                .into(),
+                        ],
+                    });
+                    continue;
                 }
-                validate_encoding(raw)?;
-                let parameters: Vec<IndexerParameter> =
-                    url::form_urlencoded::parse(raw.trim_start_matches('&').as_bytes())
-                        .map(|(name, value)| IndexerParameter {
-                            name: name.into_owned(),
-                            value: value.into_owned(),
-                        })
-                        .collect();
-                let api_key = nonempty(string(settings, "apiKey")?);
-                let secret = if parameters.is_empty() {
-                    api_key.map(|api_key| Credentials::ApiKey { api_key })
-                } else {
+                if implementation == "TorrentRssIndexer"
+                    || tracker.is_some_and(|kind| !kind.searchable())
+                {
+                    for (flag, name) in flags[1..]
+                        .iter_mut()
+                        .zip(["EnableAutomaticSearch", "EnableInteractiveSearch"])
                     {
-                        let (tv_parameters, movie_parameters) = if tv {
-                            (parameters, Vec::new())
-                        } else {
-                            (Vec::new(), parameters)
-                        };
-                        Some(Credentials::Indexer {
-                            api_key,
-                            tv_parameters,
-                            movie_parameters,
-                        })
+                        if *flag {
+                            unsupported.push(Unsupported {
+                                table: table_name.into(),
+                                rows: 1,
+                                columns: vec![format!("{name} (RSS only)")],
+                            });
+                            *flag = false;
+                        }
                     }
+                }
+                let Some(configuration) =
+                    indexer(implementation, tracker, settings, tv, flags, &mut used)?
+                else {
+                    unsupported.push(Unsupported {
+                        table: table_name.into(),
+                        rows: 1,
+                        columns: vec!["Settings (unsupported indexer configuration; indexer not reconstructed)".into()],
+                    });
+                    continue;
                 };
-                (config, secret)
+                configuration
             } else if matches!(
                 implementation,
                 "TorrentBlackhole" | "UsenetBlackhole" | "Pneumatic"
@@ -380,7 +718,6 @@ pub(super) fn read(
                 used = vec![key, watch_key];
                 let scope = UsenetScope {
                     category,
-                    tags: Some(client_tags(row)?),
                     ..Default::default()
                 };
                 let (tv, movies) = (tv.then(|| scope.clone()), (!tv).then_some(scope));
@@ -423,6 +760,7 @@ pub(super) fn read(
                 };
                 (config, None)
             } else {
+                used.push("apiKey");
                 let vortex = implementation == "NzbVortex";
                 let hadouken = implementation == "Hadouken";
                 let tribler = implementation == "TriblerDownloadClient";
@@ -530,7 +868,7 @@ pub(super) fn read(
                         recent_priority: Default::default(),
                         older_priority: Default::default(),
                         add_paused: false,
-                        tags: Some(client_tags(row)?),
+                        tags: None,
                     };
                     let api_key = nonempty(string(settings, "apiKey")?).ok_or(INVALID)?;
                     (
@@ -552,7 +890,7 @@ pub(super) fn read(
                         recent_priority: Default::default(),
                         older_priority: Default::default(),
                         add_paused: false,
-                        tags: Some(client_tags(row)?),
+                        tags: None,
                     };
                     let credentials = match (
                         nonempty(string(settings, "username")?),
@@ -592,7 +930,7 @@ pub(super) fn read(
                             .to_owned(),
                         recent_priority: priority(recent)?,
                         older_priority: priority(older)?,
-                        tags: Some(client_tags(row)?),
+                        tags: None,
                     };
                     let config = ProviderSettings::NzbVortex {
                         endpoint: url,
@@ -653,7 +991,7 @@ pub(super) fn read(
                         sequential_order: flag(settings, "sequentialOrder")?,
                         first_last_first: flag(settings, "firstAndLast")?,
                         add_tags: tv && flag(settings, "addSeriesTags")?,
-                        tags: Some(client_tags(row)?),
+                        tags: None,
                     };
                     let config = ProviderSettings::Qbittorrent {
                         endpoint: url,
@@ -675,11 +1013,20 @@ pub(super) fn read(
                     (config, secret)
                 }
             };
+            let tags = source_tags(row)?;
+            if table_name == "Indexers" && tags.len() > MAX_SCOPE_TAGS {
+                unsupported.push(Unsupported {
+                    table: table_name.into(),
+                    rows: 1,
+                    columns: vec!["Tags (scope limit exceeded; indexer not reconstructed)".into()],
+                });
+                continue;
+            }
             let mut columns: Vec<String> = table
                 .columns
                 .iter()
                 .filter(|c| {
-                    !(table_name == "DownloadClients" && c.as_str() == "Tags")
+                    c.as_str() != "Tags"
                         && !(table_name == "Indexers"
                             && matches!(
                                 c.as_str(),
@@ -713,6 +1060,7 @@ pub(super) fn read(
                 table: table_name,
                 id,
                 download_client_source_id,
+                tags,
                 input: ProviderInput {
                     name: text(row, "Name")?.into(),
                     enabled: false,
@@ -736,6 +1084,29 @@ pub(super) async fn write(
 ) -> Result<()> {
     let mut changes = crate::providers::HealthConfigurationChanges::default();
     let mut reconciled_clients = std::collections::BTreeSet::new();
+    let media = if matches!(report.application, Application::Sonarr) {
+        "tv"
+    } else {
+        "movies"
+    };
+    let mut tags = BTreeMap::new();
+    if records.iter().any(|r| !r.tags.is_empty()) {
+        let mut rows = conn
+            .query(
+                "SELECT m.source_id, t.id FROM snapshot_mappings m
+             JOIN tags t ON t.id=m.destination_id AND t.media_type=?
+             WHERE m.application=? AND m.fingerprint=? AND m.destination_table='tags'",
+                params![
+                    media,
+                    report.application.name(),
+                    report.fingerprint.as_str()
+                ],
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            tags.insert(row.get::<i64>(0)?, row.get::<i64>(1)?);
+        }
+    }
     // The source iterator places indexers first; resolve client mappings before executable indexers.
     for record in records
         .iter()
@@ -744,7 +1115,7 @@ pub(super) async fn write(
     {
         let download_client_id = if let Some(source_id) = record.download_client_source_id {
             let mapped = if reconciled_clients.contains(&source_id) {
-                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND p.implementation IN ('qbittorrent','nzbvortex','hadouken','tribler','pneumatic') AND s.media_type=?", params![report.application.name(),report.fingerprint.clone(),source_id,if matches!(report.application, Application::Sonarr) { "tv" } else { "movies" }]).await?.next().await?
+                conn.query("SELECT m.provider_id FROM snapshot_provider_mappings m JOIN providers p ON p.id=m.provider_id JOIN provider_scopes s ON s.provider_id=p.id JOIN provider_implementations i ON i.implementation=p.implementation WHERE m.application=? AND m.fingerprint=? AND m.source_table='DownloadClients' AND m.source_id=? AND i.kind='download_client' AND s.media_type=?", params![report.application.name(),report.fingerprint.as_str(),source_id,media]).await?.next().await?
             } else {
                 None
             };
@@ -771,49 +1142,29 @@ pub(super) async fn write(
         } else {
             None
         };
-        let tags = match &record.input.settings {
-            ProviderSettings::Qbittorrent { tv, movies, .. } => {
-                Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
-            }
-            ProviderSettings::Hadouken { tv, movies, .. }
-            | ProviderSettings::Tribler { tv, movies, .. } => {
-                Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
-            }
-            ProviderSettings::TorrentBlackhole { tv, movies, .. }
-            | ProviderSettings::UsenetBlackhole { tv, movies, .. }
-            | ProviderSettings::Pneumatic { tv, movies, .. }
-            | ProviderSettings::NzbVortex { tv, movies, .. } => {
-                Some(&tv.as_ref().or(movies.as_ref()).ok_or(INVALID)?.tags)
-            }
-            _ => None,
-        };
-        let download_client_tags = if let Some(tags) = tags {
-            let media = if matches!(report.application, Application::Sonarr) {
-                "tv"
+        let Some(mut ids) = record
+            .tags
+            .iter()
+            .map(|id| tags.get(id).copied())
+            .collect::<Option<Vec<_>>>()
+        else {
+            let reason = if record.table == "Indexers" {
+                "Tags (unmapped; indexer not reconstructed)"
             } else {
-                "movies"
+                "Tags (unmapped; client not reconstructed)"
             };
-            let mut ids = Vec::new();
-            let source_tags = tags.as_ref().ok_or(INVALID)?;
-            for source_id in source_tags {
-                let mapped=conn.query("SELECT t.id FROM snapshot_mappings m JOIN tags t ON t.id=m.destination_id AND t.media_type=? WHERE m.application=? AND m.fingerprint=? AND m.destination_table='tags' AND m.source_id=?",params![media,report.application.name(),report.fingerprint.clone(),*source_id]).await?.next().await?;
-                if let Some(mapped) = mapped {
-                    ids.push(mapped.get::<i64>(0)?);
-                }
-            }
-            if ids.len() != source_tags.len() {
-                report.unsupported.push(Unsupported {
-                    table: "DownloadClients".into(),
-                    rows: 1,
-                    columns: vec!["Tags (unmapped; client not reconstructed)".into()],
-                });
-                continue;
-            }
-            ids.sort_unstable();
-            ids.dedup();
-            Some(ids)
+            report.unsupported.push(Unsupported {
+                table: record.table.into(),
+                rows: 1,
+                columns: vec![reason.into()],
+            });
+            continue;
+        };
+        ids.sort_unstable();
+        let (indexer_tags, download_client_tags) = if record.table == "Indexers" {
+            (ids, None)
         } else {
-            None
+            (Vec::new(), Some(ids))
         };
         let mapped=conn.query("SELECT provider_id FROM snapshot_provider_mappings WHERE application=? AND fingerprint=? AND source_table=? AND source_id=?",params![report.application.name(),report.fingerprint.clone(),record.table,record.id]).await?.next().await?.map(|r|r.get::<String>(0)).transpose()?;
         let outcome = crate::providers::import_configuration(
@@ -828,6 +1179,7 @@ pub(super) async fn write(
                 fingerprint: &report.fingerprint,
                 table: record.table,
                 id: record.id,
+                indexer_tags: &indexer_tags,
             },
             mapped.as_deref(),
         )
@@ -840,6 +1192,12 @@ pub(super) async fn write(
                 created,
             } => {
                 if created {
+                    for tag in &indexer_tags {
+                        conn.execute(
+                            "INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) VALUES(?,?,?)",
+                            params![id.as_str(), media, *tag],
+                        ).await?;
+                    }
                     report.mapped += 1
                 } else {
                     report.duplicates += 1
@@ -890,29 +1248,201 @@ mod tests {
             )]),
         }
     }
-    // Reasoning: the reference applications' TorrentRss rows keep the feed URL, which usually embeds a
-    // passkey in its query, inside source settings. Mapping would have to split secret query parameters
-    // into sealed credentials, which is not small; the row is therefore reported as unsupported, never
-    // imported and never silently dropped.
     #[test]
-    fn torrent_rss_source_rows_are_reported_unsupported_for_both_applications() {
-        for app in [Application::Sonarr, Application::Radarr] {
-            let snapshot = source(
-                "Indexers",
-                "TorrentRss",
-                r#"{"baseUrl":"https://tracker.example/rss?passkey=SOURCE_SECRET","cookie":"uid=1"}"#,
-            );
+    fn feed_queries_and_cookies_are_only_in_the_source_domains_private_bundle() {
+        for (app, domain, other) in [
+            (Application::Sonarr, "tv", "movies"),
+            (Application::Radarr, "movies", "tv"),
+        ] {
+            for (implementation, settings, path, expected_cookie, pairs) in [
+                (
+                    "TorrentRssIndexer",
+                    r#"{"baseUrl":"https://tracker.example/rss?passkey=PRIVATE%2B%26%3D&kind=two+words","cookie":"uid=7; pass=PRIVATE"}"#,
+                    "rss",
+                    Some("uid=7; pass=PRIVATE"),
+                    vec![("passkey", "PRIVATE+&="), ("kind", "two words")],
+                ),
+                (
+                    "IPTorrents",
+                    r#"{"baseUrl":"https://tracker.example/t.rss?u=17;tp=PRIVATE%3B;35;download"}"#,
+                    "t.rss",
+                    None,
+                    vec![
+                        ("u", "17"),
+                        ("tp", "PRIVATE;"),
+                        ("35", ""),
+                        ("download", ""),
+                    ],
+                ),
+            ] {
+                let snapshot = source("Indexers", implementation, settings);
+                let mut unsupported = vec![];
+                let records = read(&snapshot, app, &mut unsupported).unwrap();
+                let input = &records[0].input;
+                let public = serde_json::to_value(&input.settings).unwrap();
+                assert_eq!(
+                    public["endpoint"],
+                    format!("https://tracker.example/{path}")
+                );
+                assert!(public[other].is_null());
+                assert_eq!(public[domain]["minimum_seeders"], 1);
+                assert_eq!(public[domain]["enable_rss"], false);
+                if implementation == "TorrentRssIndexer" {
+                    assert_eq!(public[domain]["allow_zero_size"], false);
+                }
+                assert!(!public.to_string().contains("PRIVATE"));
+                assert!(
+                    !serde_json::to_string(&unsupported)
+                        .unwrap()
+                        .contains("PRIVATE")
+                );
+                let Change::Value(Credentials::Feed {
+                    cookie,
+                    tv_parameters,
+                    movie_parameters,
+                }) = &input.credentials
+                else {
+                    panic!("missing private feed access");
+                };
+                assert_eq!(cookie.as_deref(), expected_cookie);
+                let (active, inactive) = if domain == "tv" {
+                    (tv_parameters, movie_parameters)
+                } else {
+                    (movie_parameters, tv_parameters)
+                };
+                assert!(inactive.is_empty());
+                assert_eq!(
+                    active
+                        .iter()
+                        .map(|p| (p.name.as_str(), p.value.as_str()))
+                        .collect::<Vec<_>>(),
+                    pairs
+                );
+            }
+        }
+    }
+    #[test]
+    fn unrepresentable_feed_credentials_do_not_create_an_anonymous_provider() {
+        for settings in [
+            r#"{"baseUrl":"https://example.test/feed?a=PRIVATE&A=2"}"#,
+            r#"{"baseUrl":"https://example.test/feed","cookie":"PRIVATE\r\nX-Test: header"}"#,
+            r#"{"baseUrl":"https://PRIVATE@example.test/feed"}"#,
+            r#"{"baseUrl":"https://example.test/rss/PRIVATE"}"#,
+            r#"{"baseUrl":"https://example.test/feed?PRIVATE"}"#,
+            r#"{"baseUrl":"https://example.test/feed?key=PRIVATE#fragment"}"#,
+        ] {
             let mut unsupported = vec![];
-            let records = read(&snapshot, app, &mut unsupported).unwrap();
+            let snapshot = source("Indexers", "TorrentRssIndexer", settings);
+            let records = read(&snapshot, Application::Sonarr, &mut unsupported).unwrap();
             assert!(records.is_empty());
-            assert_eq!(unsupported.len(), 1);
-            assert_eq!(
-                (unsupported[0].table.as_str(), unsupported[0].rows),
-                ("Indexers", 1)
+            assert!(
+                unsupported
+                    .iter()
+                    .any(|u| u.columns.iter().any(|c| c.contains("not reconstructed")))
             );
             assert!(
-                !format!("{:?}", unsupported[0].columns).contains("SOURCE_SECRET"),
-                "reports name columns, never values"
+                !serde_json::to_string(&unsupported)
+                    .unwrap()
+                    .contains("PRIVATE")
+            );
+        }
+        let malformed = source(
+            "Indexers",
+            "TorrentRssIndexer",
+            r#"{"baseUrl":"https://example.test/feed?key=PRIVATE%FF"}"#,
+        );
+        assert!(read(&malformed, Application::Radarr, &mut vec![]).is_err());
+    }
+    #[test]
+    fn public_feeds_need_no_key_and_unrestricted_categories_are_not_replaced_by_defaults() {
+        for implementation in ["TorrentRssIndexer", "Nyaa"] {
+            let snapshot = source(
+                "Indexers",
+                implementation,
+                r#"{"baseUrl":"https://example.test/"}"#,
+            );
+            let records = read(&snapshot, Application::Sonarr, &mut vec![]).unwrap();
+            assert!(matches!(records[0].input.credentials, Change::Null));
+        }
+        let snapshot = source(
+            "Indexers",
+            "HDBits",
+            r#"{"username":"fixture","apiKey":"PRIVATE","categories":[]}"#,
+        );
+        let mut unsupported = vec![];
+        assert!(
+            read(&snapshot, Application::Radarr, &mut unsupported)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            unsupported
+                .iter()
+                .any(|u| u.columns.iter().any(|c| c.contains("not reconstructed")))
+        );
+    }
+    #[test]
+    fn nyaa_explicit_selector_omissions_do_not_restore_the_default_filter() {
+        for (raw, names) in [("", vec!["page"]), ("&cats=2_0", vec!["page", "cats"])] {
+            let snapshot = source(
+                "Indexers",
+                "Nyaa",
+                &serde_json::json!({"baseUrl":"https://nyaa.example","additionalParameters":raw})
+                    .to_string(),
+            );
+            let records = read(&snapshot, Application::Radarr, &mut vec![]).unwrap();
+            let Change::Value(Credentials::Feed {
+                movie_parameters, ..
+            }) = &records[0].input.credentials
+            else {
+                panic!("explicit Nyaa selection missing");
+            };
+            assert_eq!(movie_parameters[0].value, "rss");
+            assert_eq!(
+                movie_parameters
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>(),
+                names
+            );
+        }
+    }
+    #[test]
+    fn oversized_indexer_tag_restrictions_are_archived_whole() {
+        let mut snapshot = source(
+            "Indexers",
+            "Newznab",
+            r#"{"baseUrl":"https://example.test"}"#,
+        );
+        let row = &mut snapshot.tables.get_mut("Indexers").unwrap().rows[0];
+        row.insert(
+            "Tags".into(),
+            Value::Text(serde_json::to_string(&(1..=65).collect::<Vec<_>>()).unwrap()),
+        );
+        let mut unsupported = vec![];
+        let records = read(&snapshot, Application::Sonarr, &mut unsupported).unwrap();
+        assert!(records.is_empty());
+        assert!(
+            unsupported
+                .iter()
+                .any(|u| u.columns.iter().any(|c| c.contains("scope limit exceeded")))
+        );
+    }
+    #[test]
+    fn unsupported_movie_flags_cannot_turn_into_an_unfiltered_scope() {
+        for implementation in ["Torznab", "TorrentRssIndexer", "Nyaa"] {
+            let snapshot = source(
+                "Indexers",
+                implementation,
+                r#"{"baseUrl":"https://example.test/rss","requiredFlags":[1,64]}"#,
+            );
+            let mut unsupported = vec![];
+            let records = read(&snapshot, Application::Radarr, &mut unsupported).unwrap();
+            assert!(records.is_empty());
+            assert!(
+                unsupported
+                    .iter()
+                    .any(|u| u.columns.iter().any(|c| c.contains("not reconstructed")))
             );
         }
     }

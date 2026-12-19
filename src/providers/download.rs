@@ -8,6 +8,13 @@
 use super::{label_client, nzbget, qbittorrent, sabnzbd, transmission};
 use std::time::{Duration, Instant};
 
+/// Authority for a provider-supplied locator, never a caller-supplied release push.
+pub(crate) struct LocatorOwner {
+    pub id: uuid::Uuid,
+    pub revision: i64,
+    pub operation: super::IndexerOperation,
+}
+
 /// What the grab pipeline hands to a client. The variant must match the client's protocol; a
 /// torrent source is shared by every torrent client (qBittorrent, Transmission).
 pub(crate) enum ReleaseSource {

@@ -331,10 +331,12 @@ impl<'a> IndexerAccess<'a> {
 
     /// Tracker requests: an API key (BroadcastheNet, Torrentleech), an account pair, a cookie and
     /// feed-style parameters (numeric names allowed: IPTorrents selects categories with them).
-    pub(super) fn validate_tracker(&self) -> bool {
+    pub(super) fn validate_tracker(&self, kind: super::TrackerKind) -> bool {
         let text = |s: &str| !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control);
         self.api_key.is_none_or(text)
-            && self.username.is_none_or(text)
+            && self.username.is_none_or(|s| {
+                text(s) || (kind == super::TrackerKind::Torrentpotato && s.is_empty())
+            })
             && self.password.is_none_or(text)
             && self.cookie.is_none_or(valid_cookie)
             && valid_tracker_parameters(self.tv_parameters)
@@ -456,7 +458,7 @@ fn valid_named_parameters(
         })
 }
 impl Credentials {
-    pub(super) fn valid(&self, implementation: &str) -> bool {
+    pub(crate) fn valid(&self, implementation: &str) -> bool {
         if matches!(
             implementation,
             "torrentblackhole" | "usenetblackhole" | "pneumatic"
@@ -546,7 +548,7 @@ impl Credentials {
                         | "freebox"
                         | "hadouken"
                         | "usenetdownloadstation"
-                ) && valid(username)
+                ) && (valid(username) || (implementation == "torrentpotato" && username.is_empty()))
                     && valid(password)
             }
         }

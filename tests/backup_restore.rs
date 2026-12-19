@@ -1878,6 +1878,11 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_placement;
         let undo = match name.as_str() {
+            "indexer_release_options" => "DROP TABLE indexer_release_options; DROP TABLE indexer_options; ALTER TABLE series DROP COLUMN imdb_id;",
+            "search_handoff_domains" => {
+                let source = include_str!("../migrations/0141_pack_membership.sql");
+                &source[source.find("DROP TRIGGER rss_candidate_transition;").unwrap()..]
+            }
             "rss_claim_candidate_index" => "DROP INDEX rss_hash_claims_candidate;",
             "retired_tag_ids" => "DROP TRIGGER retire_tag_id;
                 DROP TABLE retired_tag_ids;",

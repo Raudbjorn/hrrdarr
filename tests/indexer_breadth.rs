@@ -1,8 +1,6 @@
 //! Protocol tests for the nine tracker indexers (Nyaa, Fanzub, IPTorrents, Torrentleech,
 //! BroadcastheNet, FileList, HDBits, PassThePopcorn, TorrentPotato) against one in-process fake
-//! server. The response documents follow each tracker's documented format as remembered while
-//! implementing; no real tracker was contacted, so they prove the implementation against these
-//! fixtures, not against the live services.
+//! server. Synthetic requests and responses exercise the pinned protocol contracts, not live services.
 use axum::{
     body::Bytes,
     extract::{OriginalUri, State},
@@ -68,10 +66,12 @@ const EMPTY: u8 = 7;
 const PAGED: u8 = 8;
 const BTN_WINDOWS: u8 = 9;
 const BTN_TEN_WINDOWS: u8 = 10;
+const FALLBACK: u8 = 11;
 
 #[derive(Clone, Debug)]
 struct Seen {
     path: String,
+    raw_query: String,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
     body: String,
@@ -145,7 +145,7 @@ fn rss_doc(items: &str, extra_ns: &str) -> String {
 fn nyaa_doc(base: &str, term: Option<&str>) -> String {
     let item = |title: &str, id: u32| {
         format!(
-            r#"<item><title>{title}</title><link>{base}/dl/file.torrent</link><guid isPermaLink="true">{base}/nyaa/view/{id}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 -0000</pubDate><nyaa:seeders>120</nyaa:seeders><nyaa:leechers>4</nyaa:leechers><nyaa:infoHash>{FILE_HASH}</nyaa:infoHash><nyaa:size>1.4 GiB</nyaa:size></item>"#
+            r#"<item><title><![CDATA[{title}]]></title><link>{base}/dl/file.torrent</link><guid isPermaLink="true">{base}/nyaa/view/{id}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 -0000</pubDate><nyaa:seeders>120</nyaa:seeders><nyaa:leechers>4</nyaa:leechers><nyaa:infoHash>{FILE_HASH}</nyaa:infoHash><nyaa:size>1.4 GiB</nyaa:size></item>"#
         )
     };
     let items = match term {
@@ -272,6 +272,7 @@ async fn remote(
     }
     s.seen.lock().unwrap().push(Seen {
         path: path.clone(),
+        raw_query: uri.query().unwrap_or_default().to_owned(),
         query: q.clone(),
         headers: ["cookie", "authorization", "apiuser", "apikey"]
             .iter()
@@ -317,13 +318,17 @@ async fn remote(
         _ => {}
     }
     let empty = s.mode.load(Ordering::SeqCst) == EMPTY;
+    let fallback = s.mode.load(Ordering::SeqCst) == FALLBACK;
     let base = s.endpoint.lock().unwrap().clone();
     let json_body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let term = q
         .get("q")
+        .or(q.get("term"))
         .or(q.get("query"))
+        .or(q.get("imdbid"))
         .or(q.get("search"))
         .or(q.get("searchstr"))
+        .filter(|term| !term.is_empty() && term.as_str() != "-")
         .cloned();
     let denied = |status: StatusCode| (status, "denied").into_response();
     match path.as_str() {
@@ -340,6 +345,9 @@ async fn remote(
             fanzub_doc(&base, term.as_deref()).into_response()
         }
         "/ipt/t.rss" => {
+            if uri.query().is_some_and(|v| v.ends_with(";download")) {
+                return private_feed_doc(&base, "Harbor.S01E01.1080p").into_response();
+            }
             if header("cookie").as_deref() != Some(COOKIE)
                 || q.get("u").map(String::as_str) != Some("7")
                 || q.get("tp").map(String::as_str) != Some(PASSKEY)
@@ -411,7 +419,11 @@ async fn remote(
             if header("authorization").as_deref() != Some(basic("flist", PASSKEY).as_str()) {
                 return denied(StatusCode::UNAUTHORIZED);
             }
-            if empty {
+            if empty
+                || (fallback
+                    && (q.get("type").is_some_and(|v| v == "imdb")
+                        || q.get("season").is_some_and(|v| v == "0")))
+            {
                 return axum::Json(json!([])).into_response();
             }
             let tv =
@@ -423,10 +435,12 @@ async fn remote(
             if json_body["username"] != "hdb" || json_body["passkey"] != PASSKEY {
                 return axum::Json(json!({"status":5,"message":"Invalid passkey"})).into_response();
             }
-            if empty {
+            if empty
+                || (fallback && (json_body["tvdb"].is_object() || json_body["imdb"].is_object()))
+            {
                 return axum::Json(json!({"status":0,"data":[]})).into_response();
             }
-            let tv = json_body["category"] == json!([2]);
+            let tv = json_body["category"][0] == 2;
             if s.mode.load(Ordering::SeqCst) == PAGED {
                 let template = hdbits_doc(tv, None)["data"][0].clone();
                 let rows: Vec<_> = (70..=100)
@@ -457,7 +471,7 @@ async fn remote(
             axum::Json(ptp_doc(&base, term.as_deref())).into_response()
         }
         "/potato/" => {
-            if q.get("user").map(String::as_str) != Some("potuser")
+            if !matches!(q.get("user").map(String::as_str), Some("potuser" | ""))
                 || q.get("passkey").map(String::as_str) != Some(PASSKEY)
             {
                 return axum::Json(json!({"error":"Invalid passkey"})).into_response();
@@ -700,6 +714,9 @@ fn scopes(spec: &Spec) -> (Value, Value) {
             value["enable_automatic_search"] = json!(true);
             value["enable_interactive_search"] = json!(true);
         }
+        if tv && spec.kind == "nyaa" {
+            value["anime_standard_format_search"] = json!(true);
+        }
         value
     };
     (
@@ -831,13 +848,9 @@ async fn registry_templates_and_configuration_contract() {
                     "{} {domain}",
                     spec.kind
                 );
-                assert_eq!(
-                    scope["categories"],
-                    scopes(&spec)
-                        .0
-                        .get("categories")
-                        .map_or(json!([]), |_| scope["categories"].clone())
-                );
+                let (tv, movies) = scopes(&spec);
+                let expected = if domain == "tv" { tv } else { movies };
+                assert_eq!(scope["categories"], expected["categories"]);
             }
         }
         // Stored shape: no native columns, search flags per capability, options in the side table.
@@ -1026,6 +1039,7 @@ async fn every_tracker_tests_and_searches_with_the_documented_request_shape() {
     for spec in specs() {
         let created = create(&h, &spec).await;
         let id = created["id"].as_str().unwrap().to_string();
+        let started = std::time::Instant::now();
         // --- test route -----------------------------------------------------------------
         let (code, tested) = request(
             &h.base,
@@ -1099,7 +1113,11 @@ async fn every_tracker_tests_and_searches_with_the_documented_request_shape() {
         }
         // --- tv / movie searches --------------------------------------------------------------
         let before = h.state.seen.lock().unwrap().len();
-        let tv_search = json!({"kind":"tv","title":"Harbor","tvdb_id":101,"numbering":{"kind":"episode","season":1,"episode":1},"limit":10});
+        let tv_search = if spec.kind == "fanzub" {
+            json!({"kind":"tv","title":"Harbor","numbering":{"kind":"anime","absolute_episode":1},"limit":10})
+        } else {
+            json!({"kind":"tv","title":"Harbor","tvdb_id":101,"numbering":{"kind":"episode","season":1,"episode":1},"limit":10})
+        };
         let movie_search =
             json!({"kind":"movie","title":"Harbor","year":2020,"imdb_id":"tt0123456","limit":10});
         for (domain, served, search) in [
@@ -1125,6 +1143,12 @@ async fn every_tracker_tests_and_searches_with_the_documented_request_shape() {
                 assert_eq!(code, 409, "{} {domain}: {page}", spec.kind);
             }
         }
+        // Three separate API operations use the same provider lane: two full intervals.
+        match spec.kind {
+            "passthepopcorn" => assert!(started.elapsed() >= Duration::from_secs(8)),
+            "torrentpotato" => assert!(started.elapsed() >= Duration::from_secs(4)),
+            _ => {}
+        }
         let after = h.state.seen.lock().unwrap().len();
         let expected =
             usize::from(spec.tv && spec.searchable) + usize::from(spec.movies && spec.searchable);
@@ -1142,16 +1166,17 @@ async fn every_tracker_tests_and_searches_with_the_documented_request_shape() {
     assert!(
         nyaa.iter()
             .all(|r| r.query.get("page").map(String::as_str) == Some("rss")
-                && r.query.get("f").map(String::as_str) == Some("1"))
+                && r.query.get("filter").map(String::as_str) == Some("1")
+                && r.query.get("cats").map(String::as_str) == Some("1_0"))
     );
     assert!(
         nyaa.iter()
-            .any(|r| r.query.get("q").map(String::as_str) == Some("Harbor S01E01")),
+            .any(|r| r.query.get("term").map(String::as_str) == Some("Harbor s01e01")),
         "{nyaa:?}"
     );
     assert!(
         nyaa.iter()
-            .any(|r| r.query.get("q").map(String::as_str) == Some("Harbor 2020"))
+            .any(|r| r.query.get("term").map(String::as_str) == Some("Harbor 2020"))
     );
     assert!(
         nyaa.iter().all(|r| r.headers.is_empty()),
@@ -1167,7 +1192,7 @@ async fn every_tracker_tests_and_searches_with_the_documented_request_shape() {
     assert!(
         fanzub
             .iter()
-            .any(|r| r.query.get("q").map(String::as_str) == Some("Harbor S01E01"))
+            .any(|r| r.query.get("q").map(String::as_str) == Some(r#""Harbor 01"|"Harbor - 01""#))
     );
     // IPTorrents: sealed cookie and parameters (including the numeric selector) on every request.
     let ipt = s.hits("/ipt/");
@@ -1200,11 +1225,11 @@ async fn every_tracker_tests_and_searches_with_the_documented_request_shape() {
     assert!(rpc.iter().all(|b| b["jsonrpc"] == "2.0"
         && b["method"] == "getTorrents"
         && b["params"][0] == APIKEY));
-    assert!(rpc.iter().any(|b| b["params"][1] == json!({})));
-    assert!(
-        rpc.iter()
-            .any(|b| b["params"][1] == json!({"tvdb":101,"name":"S01E01","category":"Episode"})),
-        "{rpc:?}"
+    assert_eq!(rpc[0]["params"][1], json!({"age":"<=86400"}));
+    assert_eq!(rpc[1]["params"][1], json!({"age":"<=86400"}));
+    assert_eq!(
+        rpc[2]["params"][1],
+        json!({"tvdb":101,"name":"S01%E%01%","category":"Episode"})
     );
     // FileList: HTTP basic authentication, latest vs search action, imdb / name search types.
     let fl = s.hits("/filelist/");
@@ -1268,11 +1293,363 @@ async fn every_tracker_tests_and_searches_with_the_documented_request_shape() {
             .iter()
             .all(|r| r.query["user"] == "potuser" && r.query["passkey"] == PASSKEY)
     );
+    assert_eq!(potato[0].query["search"], "-");
+    assert_eq!(potato[1].query["search"], "-");
+    assert_eq!(potato[2].query["imdbid"], "tt0123456");
+    assert!(!potato[2].query.contains_key("search"));
+}
+
+async fn search_path(h: &Harness, input: Value) -> String {
+    let (code, created) = request(&h.base, "POST", "/api/v1/providers", input).await;
+    assert_eq!(code, 201, "{created}");
+    format!(
+        "/api/v1/providers/{}/search",
+        created["id"].as_str().unwrap()
+    )
+}
+
+async fn page(h: &Harness, path: &str, search: Value) -> Value {
+    let (code, mut result) = request(&h.base, "POST", path, search).await;
+    assert_eq!(code, 200, "{result}");
+    result["page"].take()
+}
+
+#[tokio::test]
+async fn filelist_routes_categories_and_retries_empty_queries_in_order() {
+    let h = harness().await;
+    let mut input = body(&h, &specs()[5]);
+    input["settings"]["tv"]["anime_categories"] = json!([24, 15]);
+    let path = search_path(&h, input).await;
+    page(&h, &path, json!({"kind":"rss","media_type":"tv"})).await;
+    let season = json!({"kind":"tv","title":"Harbor","imdb_id":"tt0123456",
+        "aliases":["Bay"],"numbering":{"kind":"season","season":3}});
+    let hit = page(&h, &path, season.clone()).await;
     assert!(
-        potato
-            .iter()
-            .any(|r| r.query.get("search").map(String::as_str) == Some("tt0123456"))
+        hit["next_query"].is_null(),
+        "a default IMDb hit ends the search"
     );
+    h.state.mode(FALLBACK);
+    let hit = page(&h, &path, season.clone()).await;
+    assert_eq!(hit["query_index"], 1);
+    assert_eq!(hit["next_query"], json!({"query_index":2,"offset":0}));
+    let mut alias = season;
+    alias["query_index"] = json!(2);
+    assert!(page(&h, &path, alias).await["next_query"].is_null());
+    let hit = page(
+        &h,
+        &path,
+        json!({"kind":"tv","title":"Harbor","imdb_id":"tt0123456",
+        "numbering":{"kind":"anime","absolute_episode":29,"season":3,"episode":5}}),
+    )
+    .await;
+    assert_eq!(hit["query_index"], 3);
+    assert!(hit["next_query"].is_null());
+    let hits = h.state.hits("/filelist/");
+    assert_eq!(hits[0].query["category"], "21,23,27,24,15");
+    assert_eq!(hits[1].query["type"], "imdb");
+    assert_eq!(hits[1].query, hits[2].query);
+    assert_eq!(hits[3].query["type"], "name");
+    assert_eq!(hits[3].query["query"], "Harbor");
+    assert_eq!(hits[4].query["query"], "Bay");
+    assert!(hits[1..5].iter().all(|hit| {
+        hit.query["season"] == "3"
+            && !hit.query.contains_key("episode")
+            && hit.query["category"] == "21,23,27"
+    }));
+    let anime: Vec<_> = hits[5..]
+        .iter()
+        .map(|hit| {
+            assert_eq!(hit.query["category"], "24,15");
+            (
+                hit.query["type"].as_str(),
+                hit.query["season"].as_str(),
+                hit.query["episode"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        anime,
+        [
+            ("imdb", "0", "29"),
+            ("imdb", "3", "5"),
+            ("name", "0", "29"),
+            ("name", "3", "5")
+        ]
+    );
+
+    let mut regular = json!({"kind":"tv","title":"Harbor","imdb_id":"tt0123456",
+        "numbering":{"kind":"episode","season":1,"episode":4},"search_mode":"ids"});
+    let ids = page(&h, &path, regular.clone()).await;
+    assert_eq!(ids["items"], json!([]));
+    assert!(ids["next_query"].is_null());
+    h.state.mode(NORMAL);
+    regular["search_mode"] = json!("titles");
+    assert_eq!(page(&h, &path, regular.clone()).await["query_count"], 1);
+    regular["search_mode"] = json!("both");
+    assert_eq!(
+        page(&h, &path, regular).await["next_query"],
+        json!({"query_index":1,"offset":0})
+    );
+    let hits = h.state.hits("/filelist/");
+    assert_eq!(hits[9].query["type"], "imdb");
+    assert_eq!(hits[10].query["type"], "name");
+    assert_eq!(hits[11].query["type"], "imdb");
+}
+
+#[tokio::test]
+async fn hdbits_scopes_filters_and_falls_back_to_numbered_text() {
+    let h = harness().await;
+    let mut input = body(&h, &specs()[6]);
+    input["settings"]["tv"] = json!({"codecs":[1,5],"mediums":[3,6]});
+    input["settings"]["movies"] = json!({"codecs":[2],"mediums":[1,5]});
+    let path = search_path(&h, input).await;
+    h.state.mode(FALLBACK);
+    let tv = page(
+        &h,
+        &path,
+        json!({"kind":"tv","title":"Harbor","tvdb_id":101,
+        "numbering":{"kind":"episode","season":2,"episode":3}}),
+    )
+    .await;
+    assert_eq!(tv["query_index"], 1);
+    assert_eq!(tv["items"][0]["title"], "Echo.Harbor.S02E03.1080p");
+    let movie = page(
+        &h,
+        &path,
+        json!({"kind":"movie","title":"Harbor","year":2020,"imdb_id":"tt0123456"}),
+    )
+    .await;
+    assert_eq!(movie["items"][0]["title"], "Echo.Harbor.2020.1080p");
+    h.state.mode(NORMAL);
+    for numbering in [
+        json!({"kind":"daily","date":"2020-02-29"}),
+        json!({"kind":"daily_season","year":2020}),
+        json!({"kind":"anime_season","season":4}),
+    ] {
+        page(
+            &h,
+            &path,
+            json!({"kind":"tv","title":"Harbor","tvdb_id":101,"numbering":numbering}),
+        )
+        .await;
+    }
+    let bodies: Vec<Value> = h
+        .state
+        .hits("/hdbits/")
+        .iter()
+        .map(|hit| serde_json::from_str(&hit.body).unwrap())
+        .collect();
+    assert_eq!(bodies.len(), 7);
+    for (i, body) in bodies.iter().enumerate() {
+        assert_eq!(body["limit"], 100);
+        let expected = if matches!(i, 2 | 3) {
+            json!([[1], [2], [1, 5]])
+        } else {
+            json!([[2, 3], [1, 5], [3, 6]])
+        };
+        assert_eq!(
+            json!([body["category"], body["codec"], body["medium"]]),
+            expected
+        );
+    }
+    assert_eq!(bodies[0]["tvdb"], json!({"id":101,"season":2,"episode":3}));
+    assert!(bodies[1].get("tvdb").is_none());
+    assert_eq!(bodies[2]["imdb"], json!({"id":123456}));
+    assert!(bodies[3].get("imdb").is_none());
+    assert_eq!(bodies[4]["search"], "2020-02-29");
+    assert_eq!(bodies[5]["search"], "2020-");
+    assert_eq!(bodies[6]["tvdb"], json!({"id":101,"season":4}));
+}
+
+#[tokio::test]
+async fn anime_searches_use_distinct_dialects_and_season_aliases() {
+    let h = harness().await;
+    let mut nyaa = body(&h, &specs()[0]);
+    nyaa["credentials"] = json!({"kind":"feed","tv_parameters":[{"name":"cats","value":"1_2"},{"name":"filter","value":"0"}]});
+    let path = search_path(&h, nyaa).await;
+    let mut search = json!({"kind":"tv","title":"Harbor","aliases":["Bay","Harbor"],
+        "numbering":{"kind":"anime","absolute_episode":7,"season":2,"episode":3}});
+    for index in 0..6 {
+        search["query_index"] = json!(index);
+        let hit = page(&h, &path, search.clone()).await;
+        assert_eq!(hit["query_count"], 6);
+        assert_eq!(hit["next_query"].is_null(), index == 5);
+    }
+    let mut season = json!({"kind":"tv","title":"Harbor","aliases":["Bay"],
+        "numbering":{"kind":"anime_season","season":2,"season_aliases":["Bay"]}});
+    page(&h, &path, season.clone()).await;
+    season["query_index"] = json!(1);
+    page(&h, &path, season).await;
+    let hits = h.state.hits("/nyaa/");
+    let terms: Vec<_> = hits
+        .iter()
+        .map(|hit| {
+            assert_eq!(hit.query["cats"], "1_2");
+            assert_eq!(hit.query["filter"], "0");
+            assert!(!hit.query.contains_key("c") && !hit.query.contains_key("f"));
+            hit.query["term"].as_str()
+        })
+        .collect();
+    assert_eq!(
+        terms,
+        [
+            "Harbor 7",
+            "Harbor 07",
+            "Harbor s02e03",
+            "Bay 7",
+            "Bay 07",
+            "Bay s02e03",
+            "Harbor s02",
+            "Bay"
+        ]
+    );
+
+    let mut fanzub = body(&h, &specs()[1]);
+    fanzub["settings"]["tv"]["anime_standard_format_search"] = json!(true);
+    let path = search_path(&h, fanzub).await;
+    search["query_index"] = json!(0);
+    assert_eq!(page(&h, &path, search).await["query_count"], 1);
+    page(
+        &h,
+        &path,
+        json!({"kind":"tv","title":"Harbor","numbering":{"kind":"season","season":2}}),
+    )
+    .await;
+    let hits = h.state.hits("/fanzub/");
+    assert_eq!(
+        hits[0].query["q"],
+        r#""Harbor 07"|"Harbor - 07"|"Bay 07"|"Bay - 07"|"Harbor S02E03"|"Harbor - S02E03"|"Bay S02E03"|"Bay - S02E03""#
+    );
+    assert_eq!(hits[1].query["q"], r#""Harbor S02"|"Harbor - S02""#);
+}
+
+#[tokio::test]
+async fn movie_aliases_use_tracker_specific_year_and_id_parameters() {
+    let h = harness().await;
+    for index in [0, 5, 6, 7, 8] {
+        let spec = &specs()[index];
+        let mut input = body(&h, spec);
+        if spec.kind == "torrentpotato" {
+            input["credentials"]["username"] = json!("");
+        }
+        let path = search_path(&h, input).await;
+        let search = json!({"kind":"movie","title":"Harbor","aliases":["Sea & Sky + Bay"],"year":2024,"query_index":1});
+        let hit = page(&h, &path, search).await;
+        assert_eq!(hit["query_count"], 2, "{}", spec.kind);
+        assert!(hit["next_query"].is_null());
+        let hits = h.state.hits(spec.path);
+        assert_eq!(hits.len(), 1);
+        let q = &hits[0].query;
+        match spec.kind {
+            "nyaa" => {
+                assert_eq!(q["term"], "Sea & Sky + Bay 2024");
+                assert!(hits[0].raw_query.contains("Sea+%26+Sky+%2B+Bay+2024"));
+            }
+            "filelist" => {
+                assert_eq!(q["type"], "name");
+                assert_eq!(q["query"], "Sea and Sky Bay 2024");
+                assert_eq!(q["category"], "4,19");
+            }
+            "hdbits" => {
+                let body: Value = serde_json::from_str(&hits[0].body).unwrap();
+                assert_eq!(body["search"], "Sea and Sky Bay 2024");
+                assert!(body.get("imdb").is_none());
+            }
+            "passthepopcorn" => {
+                assert_eq!(q["searchstr"], "Sea and Sky Bay");
+                assert_eq!(q["year"], "2024");
+                assert_eq!(hit["limit"], 50);
+                assert!(!q.contains_key("apikey") && !q.contains_key("apiuser"));
+            }
+            "torrentpotato" => {
+                assert_eq!(q["user"], "");
+                assert_eq!(q["search"], "Sea & Sky + Bay 2024");
+                assert!(!q.contains_key("imdbid"));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn unsupported_tracker_numbering_and_invalid_cursors_never_dispatch() {
+    let h = harness().await;
+    for (index, numbering) in [
+        (0, json!({"kind":"daily","date":"2024-01-01"})),
+        (0, json!({"kind":"episode","season":2,"episode":3})),
+        (1, json!({"kind":"episode","season":2,"episode":3})),
+        (1, json!({"kind":"season","season":2})),
+        (5, json!({"kind":"special","episode_title":"Pilot"})),
+        (5, json!({"kind":"daily_season","year":2025})),
+        (5, json!({"kind":"episode","season":2,"episode":3})),
+        (6, json!({"kind":"special","episode_title":"Pilot"})),
+    ] {
+        let mut input = body(&h, &specs()[index]);
+        input["settings"]["tv"] = if index == 5 {
+            json!({"anime_categories":[24]})
+        } else {
+            json!({})
+        };
+        let path = search_path(&h, input).await;
+        let (code, error) = request(
+            &h.base,
+            "POST",
+            &path,
+            json!({"kind":"tv","title":"Harbor","numbering":numbering}),
+        )
+        .await;
+        assert_eq!(
+            (code, error["error"]["code"].as_str()),
+            (422, Some("unsupported")),
+            "{index}: {error}"
+        );
+    }
+    for index in [0, 5, 6, 7, 8] {
+        let path = search_path(&h, body(&h, &specs()[index])).await;
+        for (search, expected) in [
+            (json!({"kind":"movie","title":"Harbor"}), 422),
+            (
+                json!({"kind":"movie","title":"Harbor","year":2020,"query_index":1}),
+                400,
+            ),
+            (
+                json!({"kind":"movie","title":"Harbor","year":2020,"aliases":[""]}),
+                400,
+            ),
+        ] {
+            let (code, error) = request(&h.base, "POST", &path, search).await;
+            assert_eq!(code, expected, "{index}: {error}");
+        }
+    }
+    let path = search_path(&h, body(&h, &specs()[4])).await;
+    let (code, _) = request(
+        &h.base,
+        "POST",
+        &path,
+        json!({"kind":"rss","media_type":"tv","offset":1000}),
+    )
+    .await;
+    assert_eq!(code, 400, "BTN allows only ten remote windows");
+    assert!(h.state.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn iptorrents_direct_queries_keep_bare_selectors_and_escape_values() {
+    let h = harness().await;
+    let mut input = body(&h, &specs()[2]);
+    input["credentials"]["tv_parameters"] = json!([
+        {"name":"u","value":"19"},{"name":"tp","value":"PRIVATE_PASSKEY;#&+"},
+        {"name":"48","value":""},{"name":"download","value":""}
+    ]);
+    let path = search_path(&h, input).await;
+    let hit = page(&h, &path, json!({"kind":"rss","media_type":"tv"})).await;
+    assert_eq!(hit["items"][0]["title"], "Harbor.S01E01.1080p");
+    let hits = h.state.hits("/ipt/");
+    assert_eq!(
+        hits[0].raw_query,
+        "u=19;tp=PRIVATE_PASSKEY%3B%23%26%2B;48;download"
+    );
+    assert_eq!(hits[0].headers["cookie"], COOKIE);
 }
 
 #[tokio::test]
@@ -1360,14 +1737,7 @@ async fn failures_are_typed_secret_free_and_feed_the_durable_backoff() {
             (OVERSIZED, 502, "response_too_large"),
         ] {
             h.state.mode(mode);
-            // A failed observation opens the durable cool-down for native-style backoff; clear it so the
-            // next typed failure is actually requested.
-            h.db.connect()
-                .await
-                .unwrap()
-                .execute("DELETE FROM indexer_status", ())
-                .await
-                .unwrap();
+            // Explicit probes bypass the saved cooldown, but still record the observation.
             let (code, error) = request(&h.base, "POST", &path, Value::Null).await;
             assert_eq!(
                 (code, error["error"]["code"].as_str()),
@@ -1387,12 +1757,6 @@ async fn failures_are_typed_secret_free_and_feed_the_durable_backoff() {
         }
         // Wrong credentials: the mock answers 403 / a protocol error; both are `authentication`.
         h.state.mode(AUTH);
-        h.db.connect()
-            .await
-            .unwrap()
-            .execute("DELETE FROM indexer_status", ())
-            .await
-            .unwrap();
         let (code, error) = request(&h.base, "POST", &path, Value::Null).await;
         assert_eq!(
             (code, error["error"]["code"].as_str()),
@@ -1435,10 +1799,7 @@ async fn failures_are_typed_secret_free_and_feed_the_durable_backoff() {
             "{}: backoff admission sends nothing",
             spec.kind
         );
-        // Success clears the status once the cool-down is released.
-        conn.execute("DELETE FROM indexer_status", ())
-            .await
-            .unwrap();
+        // Only the successful probe may clear the durable failure for this revision.
         let (code, ok) = request(&h.base, "POST", &path, Value::Null).await;
         assert_eq!(code, 200, "{} {ok}", spec.kind);
         let count: i64 = conn
@@ -1458,9 +1819,6 @@ async fn failures_are_typed_secret_free_and_feed_the_durable_backoff() {
         // Rate limiting: a 429 with Retry-After is a typed failure that opens the durable cool-down
         // for at least that long; the saved-provider search is then refused without a request.
         h.state.mode(RATE_LIMITED);
-        conn.execute("DELETE FROM indexer_status", ())
-            .await
-            .unwrap();
         let (code, limited) = request(&h.base, "POST", &path, Value::Null).await;
         assert_eq!(code, 429, "{} {limited}", spec.kind);
         let remaining: i64 = conn
@@ -1903,6 +2261,12 @@ async fn public_feed_selectors_preserve_titles_and_fanzub_sends_optional_cookie(
             "Harbor.S01E01.1080p.WEB-DL",
         ),
         (
+            0,
+            json!([{"name":"page","value":"rss"}]),
+            Value::Null,
+            "Harbor.S01E01.1080p.WEB-DL",
+        ),
+        (
             1,
             json!([{"name":"max","value":"100"}]),
             json!(COOKIE),
@@ -1912,6 +2276,7 @@ async fn public_feed_selectors_preserve_titles_and_fanzub_sends_optional_cookie(
         let spec = &specs()[index];
         let mut input = body(&h, spec);
         input["credentials"] = json!({"kind":"feed","cookie":cookie,"tv_parameters":parameters});
+        let before = h.state.hits(spec.path).len();
         let (code, provider) = request(&h.base, "POST", "/api/v1/providers", input).await;
         assert_eq!(code, 201, "{provider}");
         let (code, response) = request(
@@ -1927,17 +2292,17 @@ async fn public_feed_selectors_preserve_titles_and_fanzub_sends_optional_cookie(
         assert_eq!(code, 200, "{response}");
         assert_eq!(response["page"]["items"][0]["title"], expected_title);
         let hits = h.state.hits(spec.path);
-        assert_eq!(hits.len(), 1);
-        if index == 0 {
-            assert_eq!(hits[0].query["f"], "0");
-            assert_eq!(hits[0].query["c"], "1_2");
-            assert!(!hits[0].headers.contains_key("cookie"));
+        assert_eq!(hits.len(), before + 1);
+        let hit = hits.last().unwrap();
+        if parameters[0]["name"] == "page" {
+            assert_eq!(hit.raw_query, "page=rss");
+        } else if index == 0 {
+            assert_eq!(hit.query["f"], "0");
+            assert_eq!(hit.query["c"], "1_2");
+            assert!(!hit.headers.contains_key("cookie"));
         } else {
-            assert_eq!(
-                hits[0].headers.get("cookie").map(String::as_str),
-                Some(COOKIE)
-            );
-            assert_eq!(hits[0].query["max"], "100");
+            assert_eq!(hit.headers.get("cookie").map(String::as_str), Some(COOKIE));
+            assert_eq!(hit.query["max"], "100");
         }
     }
 }
@@ -1956,7 +2321,7 @@ async fn account_tracker_search_metadata_redacts_echoed_usernames() {
                 "/api/v1/providers/{}/search",
                 provider["id"].as_str().unwrap()
             ),
-            json!({"kind":"movie","title":username,"limit":10}),
+            json!({"kind":"movie","title":username,"year":2020,"limit":10}),
         )
         .await;
         assert_eq!(code, 200, "{response}");
@@ -1970,6 +2335,46 @@ async fn account_tracker_search_metadata_redacts_echoed_usernames() {
             "unrelated quality survives: {title}"
         );
     }
+}
+
+#[tokio::test]
+async fn btn_season_cursor_resets_remote_offset_before_episode_search() {
+    let h = harness().await;
+    h.state.mode(BTN_WINDOWS);
+    let path = search_path(&h, body(&h, &specs()[4])).await;
+    let mut search = json!({
+        "kind":"tv","title":"Harbor","tvdb_id":101,"offset":100,
+        "numbering":{"kind":"anime_season","season":2}
+    });
+    let last_pack = page(&h, &path, search.clone()).await;
+    assert_eq!(last_pack["items"].as_array().unwrap().len(), 2);
+    assert_eq!(last_pack["query_count"], 2);
+    assert!(last_pack["next_offset"].is_null());
+    assert_eq!(last_pack["next_query"], json!({"query_index":1,"offset":0}));
+    search["query_index"] = last_pack["next_query"]["query_index"].clone();
+    search["offset"] = last_pack["next_query"]["offset"].clone();
+    let episodes = page(&h, &path, search).await;
+    assert_eq!(
+        episodes["next_query"],
+        json!({"query_index":1,"offset":100})
+    );
+    let calls: Vec<Value> = h
+        .state
+        .hits("/btn/")
+        .iter()
+        .map(|hit| serde_json::from_str(&hit.body).unwrap())
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0]["params"][1],
+        json!({"tvdb":101,"category":"Season","name":"Season 2%"})
+    );
+    assert_eq!(calls[0]["params"][3], 100);
+    assert_eq!(
+        calls[1]["params"][1],
+        json!({"tvdb":101,"category":"Episode","name":"S02E%"})
+    );
+    assert_eq!(calls[1]["params"][3], 0);
 }
 
 #[tokio::test]

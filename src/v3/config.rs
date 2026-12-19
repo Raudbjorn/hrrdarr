@@ -364,7 +364,19 @@ async fn settings(
                 .next()
                 .await?
                 .ok_or_else(unavailable)?;
-            let mut item = json!({"id":1});
+            let opts = crate::providers::indexer_options::read(&tx, app.domain)
+                .await
+                .map_err(|_| unavailable())?;
+            let mut item = json!({"id":1, "minimumAge":opts.minimum_age_minutes,"retention":opts.retention_days,"maximumSize":opts.maximum_size_mib});
+            if !app.is_tv() {
+                item["preferIndexerFlags"] = json!(opts.prefer_indexer_flags);
+                item["allowHardcodedSubs"] = json!(opts.allow_hardcoded_subs);
+                item["whitelistedHardcodedSubs"] = json!(opts.whitelisted_hardcoded_subs);
+                let delay = crate::delay_profiles::catalog(&tx, app.domain)
+                    .await
+                    .map_err(|_| unavailable())?;
+                item["availabilityDelay"] = json!(delay.availability_delay_days.unwrap_or(0));
+            }
             match (row.get::<Option<i64>>(0)?, row.get::<Option<i64>>(1)?) {
                 (None, None) => item["rssSyncInterval"] = json!(0),
                 (Some(min), Some(max)) if min == max && min % 60 == 0 => {

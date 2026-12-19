@@ -888,6 +888,235 @@ async fn edit(path: &Path, sql: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn indexer_snapshots_are_scoped_sealed_disabled_and_replay_safe() -> Result<(), Error> {
+    use axum::{body::Body, http::Request};
+    use serde_json::json;
+    use std::sync::Arc;
+    use tower_service::Service;
+
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"12".repeat(32)).unwrap();
+    let db = Arc::new(destination(&scratch.0.join("both.db")).await);
+    let c = db.connect().await?;
+    let mut router = hrrdarr::providers::router(db.clone(), None);
+    for (app, media, other, expected) in [
+        (Application::Sonarr, "tv", "movies", 10),
+        (Application::Radarr, "movies", "tv", 9),
+    ] {
+        let path = scratch.0.join(format!("{media}.db"));
+        fixture(&path, app, false).await;
+        let common = r#"
+            DELETE FROM DownloadClients;
+            DELETE FROM Indexers WHERE Id=3;
+            UPDATE Indexers SET Settings=json_set(Settings,'$.minimumSeeders',4) WHERE Id=1;
+            INSERT INTO Indexers VALUES
+              (3,'Feed','TorrentRssIndexer','TorrentRssIndexerSettings','{"baseUrl":"https://rss.example/feed?passkey=PRIVATE_QUERY%2B1","cookie":"uid=7; pass=PRIVATE_COOKIE","allowZeroSize":true,"minimumSeeders":0,"PRIVATE_OPTION":1}',2,1,1,0),
+              (4,'IPT','IPTorrents','IPTorrentsSettings','{"baseUrl":"https://ipt.example/t.rss?u=12;tp=PRIVATE_IPT;9;download"}',3,1,0,0),
+              (5,'Nyaa','Nyaa','NyaaSettings','{"baseUrl":"https://nyaa.example/","additionalParameters":"&cats=1_2&filter=0","minimumSeeders":7}',4,1,0,1),
+              (6,'FileList','FileList','FileListSettings','{"baseUrl":"https://list.example/","username":"PRIVATE_USER","passkey":"PRIVATE_LIST"}',5,1,1,0),
+              (7,'HDBits','HDBits','HDBitsSettings','{"baseUrl":"https://hd.example","username":"PRIVATE_USER","apiKey":"PRIVATE_HD","codecs":[1,5],"mediums":[3,6]}',6,0,0,1);
+        "#;
+        let scoped = if media == "tv" {
+            r#"
+            INSERT INTO Indexers VALUES
+              (8,'BTN','BroadcastheNet','BroadcastheNetSettings','{"baseUrl":"https://btn.example/","apiKey":"PRIVATE_BTN"}',5,1,1,1),
+              (9,'NZB','Fanzub','FanzubSettings','{"baseUrl":"https://nzb.example/rss","animeStandardFormatSearch":true}',1,1,1,1),
+              (10,'TL','Torrentleech','TorrentleechSettings','{"baseUrl":"https://tl.example","apiKey":"PRIVATE_PATH_KEY"}',1,1,0,0),
+              (90,'Wrong domain','TorrentPotato','TorrentPotatoSettings','{}',1,1,1,1);
+            UPDATE Indexers SET Settings=json_set(Settings,'$.animeCategories',json('[24]')) WHERE Id=6;
+            UPDATE Indexers SET Settings=json_set(Settings,'$.animeStandardFormatSearch',json('true')) WHERE Id=5;
+            "#
+        } else {
+            r#"
+            INSERT INTO Indexers VALUES
+              (8,'PTP','PassThePopcorn','PassThePopcornSettings','{"baseUrl":"https://ptp.example/","apiUser":"PRIVATE_API_USER","apiKey":"PRIVATE_API_KEY"}',5,1,1,1),
+              (9,'Potato','TorrentPotato','TorrentPotatoSettings','{"baseUrl":"https://potato.example/list","passkey":"PRIVATE_POTATO"}',1,1,1,1),
+              (90,'Wrong domain','Fanzub','FanzubSettings','{}',1,1,1,1);
+            UPDATE Indexers SET Settings=json_set(Settings,'$.requiredFlags',json('[2,128]')) WHERE Id<>2 AND Id<90;
+            "#
+        };
+        let restrictions = r#"
+            CREATE TABLE Tags(Id INTEGER,Label TEXT);
+            INSERT INTO Tags VALUES(7,'restricted');
+            ALTER TABLE Indexers ADD COLUMN Tags TEXT DEFAULT '[7]';
+            ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 0;
+            INSERT INTO Indexers SELECT 91,'Unbound',Implementation,ConfigContract,Settings,1,1,0,0,'[]',44 FROM Indexers WHERE Id=3;
+            INSERT INTO Indexers SELECT 92,'Missing tag',Implementation,ConfigContract,Settings,1,1,0,0,'[8]',0 FROM Indexers WHERE Id=5;
+        "#;
+        let bytes = edit(&path, &format!("{common}{scoped}{restrictions}")).await;
+        let before = scalar(&c, "SELECT count(*) FROM providers").await;
+        let preview =
+            snapshots::import_with_providers(&db, app, bytes.clone(), true, Some(&key)).await?;
+        assert!(!preview.applied && preview.conflicts == 0);
+        assert_eq!(scalar(&c, "SELECT count(*) FROM providers").await, before);
+        let report =
+            snapshots::import_with_providers(&db, app, bytes.clone(), false, Some(&key)).await?;
+        assert!(report.applied && report.conflicts == 0);
+        assert_eq!(
+            serde_json::to_value(&preview.unsupported)?,
+            serde_json::to_value(&report.unsupported)?
+        );
+        assert!(!serde_json::to_string(&report)?.contains("PRIVATE_"));
+        for reason in [
+            "Implementation",
+            "Settings (unsupported fields)",
+            "DownloadClientId (unsupported binding; indexer not reconstructed)",
+            "Tags (unmapped; indexer not reconstructed)",
+            "EnableAutomaticSearch (RSS only)",
+        ] {
+            assert!(
+                report
+                    .unsupported
+                    .iter()
+                    .any(|u| u.table == "Indexers" && u.columns.iter().any(|v| v == reason)),
+                "{media}: missing {reason}"
+            );
+        }
+        assert_eq!(
+            scalar(
+                &c,
+                &format!(
+                    "SELECT count(*) FROM provider_scope_tags p JOIN tags t ON p.tag_id=t.id AND p.media_type=t.media_type WHERE t.media_type='{media}' AND t.label='restricted'"
+                )
+            )
+            .await,
+            expected
+        );
+        let response = router
+            .call(
+                Request::get(format!("/api/v1/providers?media_type={media}")).body(Body::empty())?,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert!(!String::from_utf8_lossy(&body).contains("PRIVATE_"));
+        let page: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(page["total"], expected);
+        let rows = page["items"].as_array().unwrap();
+        for row in rows {
+            assert_eq!(row["enabled"], false);
+            assert_eq!(row["test_status"], "never_tested");
+            let settings = &row["settings"];
+            let kind = settings["implementation"].as_str().unwrap();
+            assert_eq!(row["has_credentials"], kind != "fanzub");
+            assert!(settings[other].is_null());
+            let scope = &settings[media];
+            if media == "movies" && kind != "newznab" {
+                assert_eq!(scope["required_flags"], json!([2, 128]));
+            } else {
+                assert!(scope["required_flags"].is_null());
+            }
+            if matches!(kind, "iptorrents" | "torrentleech") {
+                assert_eq!(scope["enable_automatic_search"], false);
+                assert_eq!(scope["enable_interactive_search"], false);
+            }
+        }
+        let settings = |kind: &str| {
+            &rows
+                .iter()
+                .find(|r| r["settings"]["implementation"] == kind)
+                .unwrap()["settings"]
+        };
+        assert_eq!(settings("torznab")[media]["minimum_seeders"], 4);
+        assert!(settings("newznab")[media]["minimum_seeders"].is_null());
+        assert_eq!(
+            settings("torrentrss")["endpoint"],
+            "https://rss.example/feed"
+        );
+        assert_eq!(settings("torrentrss")[media]["allow_zero_size"], true);
+        assert_eq!(settings("torrentrss")[media]["minimum_seeders"], 0);
+        assert_eq!(
+            settings("iptorrents")["endpoint"],
+            "https://ipt.example/t.rss"
+        );
+        assert_eq!(settings("nyaa")[media]["minimum_seeders"], 7);
+        assert_eq!(settings("nyaa")[media]["enable_automatic_search"], false);
+        assert_eq!(settings("nyaa")[media]["enable_interactive_search"], true);
+        assert_eq!(
+            settings("filelist")["endpoint"],
+            "https://list.example/api.php"
+        );
+        assert_eq!(
+            settings("hdbits")["endpoint"],
+            "https://hd.example/api/torrents"
+        );
+        assert_eq!(settings("hdbits")[media]["enable_rss"], false);
+        assert_eq!(settings("hdbits")[media]["codecs"], json!([1, 5]));
+        assert_eq!(settings("hdbits")[media]["mediums"], json!([3, 6]));
+        if media == "tv" {
+            for kind in ["fanzub", "nyaa", "newznab", "torznab"] {
+                assert_eq!(settings(kind)[media]["anime_standard_format_search"], true);
+            }
+            assert_eq!(
+                settings("filelist")[media]["categories"],
+                json!([23, 21, 27])
+            );
+            assert_eq!(settings("filelist")[media]["anime_categories"], json!([24]));
+            assert_eq!(settings("hdbits")[media]["categories"], json!([2, 3]));
+            assert_eq!(settings("torrentleech")["endpoint"], "https://tl.example");
+            assert_eq!(
+                settings("broadcasthenet")["endpoint"],
+                "https://btn.example/"
+            );
+        } else {
+            assert_eq!(
+                settings("filelist")[media]["categories"],
+                json!([1, 4, 19, 6])
+            );
+            assert_eq!(settings("hdbits")[media]["categories"], json!([1]));
+            assert_eq!(settings("newznab")[media]["remove_year"], true);
+            assert_eq!(
+                settings("passthepopcorn")["endpoint"],
+                "https://ptp.example/torrents.php"
+            );
+            assert_eq!(
+                settings("torrentpotato")["endpoint"],
+                "https://potato.example/list"
+            );
+        }
+        let replay =
+            snapshots::import_with_providers(&db, app, bytes.clone(), false, Some(&key)).await?;
+        assert!(replay.applied && replay.mapped == 0 && replay.conflicts == 0);
+        let changed = edit(
+            &path,
+            "UPDATE Indexers SET Settings=replace(Settings,'PRIVATE_COOKIE','PRIVATE_CHANGED') WHERE Id=3",
+        )
+        .await;
+        let conflict =
+            snapshots::import_with_providers(&db, app, changed, false, Some(&key)).await?;
+        assert!(!conflict.applied && conflict.conflicts == 1);
+        assert_eq!(conflict.provider_conflicts[0].source_id, 3);
+        assert!(!serde_json::to_string(&conflict)?.contains("PRIVATE_"));
+        // An exact replay must not reapply source tags over a local decision.
+        c.execute(
+            "DELETE FROM provider_scope_tags WHERE provider_id=?",
+            [rows.iter().find(|r| r["name"] == "Feed").unwrap()["id"]
+                .as_str()
+                .unwrap()],
+        )
+        .await?;
+        let conflict = snapshots::import_with_providers(&db, app, bytes, false, Some(&key)).await?;
+        assert!(!conflict.applied && conflict.conflicts == 1);
+        assert_eq!(conflict.provider_conflicts[0].source_id, 3);
+    }
+    assert_eq!(scalar(&c, "SELECT count(*) FROM providers").await, 19);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM provider_tests").await, 0);
+    let mut blobs = c
+        .query(
+            "SELECT credentials FROM providers WHERE implementation!='fanzub'",
+            (),
+        )
+        .await?;
+    while let Some(row) = blobs.next().await? {
+        let ciphertext = row.get::<Vec<u8>>(0)?;
+        assert!(!String::from_utf8_lossy(&ciphertext).contains("PRIVATE_"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn same_endpoint_siblings_ambiguity_enabled_matches_and_dry_runs() -> Result<(), Error> {
     let _guard = IMPORT_LOCK.lock().await;
     let scratch = Sandbox::new();
@@ -1199,8 +1428,15 @@ async fn blackhole_snapshot_preserves_exact_scoped_paths_without_activating_them
         };
         let path = scratch.0.join(format!("{kind}-{media}.db"));
         fixture(&path, app, false).await;
+        let indexer = if kind == "TorrentBlackhole" {
+            "Torznab"
+        } else {
+            "Newznab"
+        };
         let sql = format!(
-            r#"UPDATE DownloadClients SET Implementation='{kind}',ConfigContract='{kind}Settings', Settings='{{"{key_name}":"/fictional/requests/{media}","{output_key}":"/fictional/completed/{media}"}}'"#
+            r#"ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 0;
+               UPDATE Indexers SET DownloadClientId=1 WHERE Implementation='{indexer}';
+               UPDATE DownloadClients SET Implementation='{kind}',ConfigContract='{kind}Settings', Settings='{{"{key_name}":"/fictional/requests/{media}","{output_key}":"/fictional/completed/{media}"}}'"#
         );
         let source = edit(&path, &sql).await;
         let db = destination(&scratch.0.join(format!("{kind}-{media}-dest.db"))).await;
@@ -1212,6 +1448,8 @@ async fn blackhole_snapshot_preserves_exact_scoped_paths_without_activating_them
         }
         let c = db.connect().await?;
         assert_eq!(scalar(&c,&format!("SELECT count(*) FROM providers p JOIN blackhole_roots b ON b.provider_id=p.id JOIN provider_scopes s ON s.provider_id=p.id WHERE p.implementation=lower('{kind}') AND p.enabled=0 AND p.endpoint='/fictional/requests' AND b.watch_folder='/fictional/completed' AND s.category='{media}' AND s.media_type='{media}' AND p.credentials IS NULL")).await,1);
+        // An explicit preference must survive replay as a binding to the disabled client.
+        assert_eq!(scalar(&c,&format!("SELECT count(*) FROM provider_scopes s JOIN providers p ON p.id=s.download_client_id WHERE s.implementation=lower('{indexer}') AND s.media_type='{media}' AND p.implementation=lower('{kind}') AND p.enabled=0")).await,1);
     }
     Ok(())
 }

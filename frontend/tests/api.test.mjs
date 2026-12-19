@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { getUiSettings, saveUiSettings, getSceneRefresh, updateSceneRefresh, selectedSeriesSeasons, saveSelectedSeasons } from '../src/lib/api.ts';
+import { getIndexerOptions, saveIndexerOptions, getUiSettings, saveUiSettings, getSceneRefresh, updateSceneRefresh, selectedSeriesSeasons, saveSelectedSeasons } from '../src/lib/api.ts';
 import assert from 'node:assert/strict';
 import { listSearchCommands, getSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, getProcessingPolicy, saveProcessingPolicy, listDownloadProcessing, processDownloads, cancelDownloadProcessing, listQualityProfiles, getReleasePolicy, saveReleasePolicy, searchReleases, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand, loadSeries, loadEpisodes, previewImport, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, previewManualImport, getImport, executeImport, listProviders, getProviderSchema, getProvider, createProvider, updateProvider, deleteProvider, testProvider, listCommands, getCommand, createCommand, cancelCommand, deleteCommand, listRefreshSchedules, saveRefreshSchedule, deleteRefreshSchedule, getQueueSnapshot, listMetadataSchedules, cancelMetadataPass, listMetadataCommands, createMetadataCommand, getMetadataCommand, cancelMetadataCommand, deleteMetadataCommand, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from '../src/lib/api.ts';
 
@@ -219,6 +219,26 @@ test('native invalid identities fail before fetch including operation path injec
     }
   });
   assert.equal(calls, 0);
+});
+
+test('indexer options reject incomplete or wrong-scope readback and capture conflicts without replay', async () => {
+  const options = {revision:3,minimum_age_minutes:1,retention_days:4,maximum_size_mib:512,
+    prefer_indexer_flags:true,allow_hardcoded_subs:false,whitelisted_hardcoded_subs:'KORSUB'};
+  await withFetch(async()=>json(options), async()=>{
+    assert.equal((await getIndexerOptions('tv')).ok,false,'Movie options cannot be edited as TV settings');
+    assert.deepEqual(await getIndexerOptions('movies'),{ok:true,data:options});
+  });
+  await withFetch(async()=>json({revision:1}),async()=>assert.equal((await getIndexerOptions('tv')).ok,false));
+  await withFetch(async()=>json(options),async()=>assert.equal((await saveIndexerOptions('movies',options)).ok,false,'A stale response must not confirm the write'));
+  let writes=0;
+  await withFetch(async (path,init)=>{
+    assert.equal(path,'/api/v1/movies/config/indexer');assert.equal(init.method,'PUT');
+    assert.deepEqual(JSON.parse(init.body),options);writes++;
+    return json({error:{code:'provider_revision_conflict',message:'Changed elsewhere'}},409);
+  },async()=>{
+    assert.deepEqual(await saveIndexerOptions('movies',options),{ok:false,status:409,code:'provider_revision_conflict',error:'Changed elsewhere'});
+  });
+  assert.equal(writes,1);
 });
 
 test('provider wrappers preserve full scopes and credential omission, replacement and clear', async () => {

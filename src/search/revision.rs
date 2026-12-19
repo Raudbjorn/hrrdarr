@@ -390,7 +390,7 @@ pub(crate) fn preference_key(
 
 /// The native preference boundary is shared by retained search and pending RSS.
 /// Protocol preference follows quality/revision/CF; existing deterministic ties remain.
-pub(crate) type ReleasePreference = ((usize, i64, i64, i64), bool, u32, i64);
+pub(crate) type ReleasePreference = ((usize, i64, i64, i64), bool, u32, u32, i64);
 pub(crate) async fn release_preference(
     c: &libsql::Connection,
     media: crate::api::MediaDomain,
@@ -436,6 +436,19 @@ pub(crate) async fn release_preference(
     Ok((
         quality,
         super::delay::preferred(&delay, release),
+        if media == crate::api::MediaDomain::Movies
+            && release.facts.torrent.is_some()
+            && crate::providers::indexer_options::read(c, media)
+                .await
+                .map_err(|_| super::SearchError("release_storage_error"))?
+                .prefer_indexer_flags
+        {
+            let flags = crate::custom_formats::release_flags(release, false);
+            // Free, double upload, approved, golden and internal count twice; half leech once.
+            2 * (flags & (1 | 4 | 8 | 16 | 32)).count_ones() + (flags & 2).count_ones()
+        } else {
+            0
+        },
         release.metadata.seeders.unwrap_or(0),
         super::timestamp(&release.metadata.published_at).unwrap_or(0),
     ))

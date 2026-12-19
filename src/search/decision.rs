@@ -110,11 +110,11 @@ pub(crate) async fn evaluate_with_pending(
         else {
             unreachable!()
         };
-        if tvmaze_id.is_some() || tvrage_id.is_some() || tmdb_id.is_some() || imdb_id.is_some() {
+        if tvmaze_id.is_some() || tvrage_id.is_some() || tmdb_id.is_some() {
             return Ok(ReleaseDecision::reject("tv_identity_unsupported"));
         }
         let mut scanned = 0;
-        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language FROM series s LEFT JOIN library_settings l ON l.series_id=s.id ORDER BY s.id LIMIT 10001",()).await?;
+        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
         while let Some(r) = rows.next().await? {
             scanned += 1;
             if scanned > 10000 {
@@ -404,6 +404,26 @@ pub(crate) async fn evaluate_with_pending(
     }
 
     let mut evidence = crate::custom_formats::release(release, &parsed, tv);
+    crate::providers::indexer_options::read(c, media)
+        .await
+        .map_err(|_| SearchError("release_storage_error"))?
+        .apply(media, release, now, &mut result);
+    // Enforce the current movie flag selection and Torznab peer floor at
+    // every decision, including an explicit grab of a previously offered item.
+    if let Some(row) = c.query(
+        "SELECT minimum_seeders,required_flags FROM indexer_release_options WHERE provider_id=? AND media_type=?",
+        params![indexer.to_string(),domain(media)],
+    ).await?.next().await? {
+        if let Some((minimum, actual)) = row.get::<Option<i64>>(0)?.zip(release.metadata.seeders)
+            && i64::from(actual) < minimum {
+            result.deny("not_enough_seeders");
+        }
+        let required: Vec<u32> = serde_json::from_str(&row.get::<String>(1)?)
+            .map_err(|_|SearchError("invalid_indexer_flags"))?;
+        if !required.is_empty() && !required.iter().any(|&flag| evidence.indexer_flags.unwrap_or_default() & i64::from(flag) != 0) {
+            result.deny("required_indexer_flags");
+        }
+    }
     crate::custom_formats::populate_quality(c, &mut evidence, parsed.quality_name.as_deref(), tv)
         .await?;
     let quality = apply_quality(

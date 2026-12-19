@@ -554,6 +554,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "rss_claim_candidate_index",
         include_str!("../../migrations/0143_rss_claim_candidate_index.sql"),
     ),
+    (
+        "indexer_release_options",
+        include_str!("../../migrations/0144_indexer_release_options.sql"),
+    ),
+    (
+        "search_handoff_domains",
+        include_str!("../../migrations/0145_search_handoff_domains.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{
