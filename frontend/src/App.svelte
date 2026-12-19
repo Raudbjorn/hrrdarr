@@ -68,14 +68,28 @@
   } = $props();
   let colorImpairedDomains = $state(untrack(() => initialSettings.ok ? initialSettings.data.color_impaired_domains ?? [] : []));
   let preferences = $state(untrack(() => initialSettings.ok ? initialSettings.data.library : null));
-  let uiVisited = $state(false);
-  let healthVisited=$state(false),healthSettingsRequest=$state<{domain:MediaDomain;nonce:number}|null>(null),healthSettingsNonce=0,healthNavigation=$state('');
+  // Panels keep live state across nav switches (hidden, not unmounted), so each mounts lazily on
+  // first visit rather than eagerly holding scan permits or polling before the user opens it.
+  let visited = $state<Partial<Record<ViewId, boolean>>>({});
+  let healthSettingsRequest = $state<{ domain: MediaDomain; nonce: number } | null>(null);
+  let healthSettingsNonce = 0;
+  let healthNavigation = $state('');
   // A receipt's scan link opens that scan in the library view; it never starts or retries anything.
-  let scanRequest=$state<{domain:MediaDomain;id:string;nonce:number}|null>(null),scanNonce=0;
-  function openScan(scope:MediaDomain,id:string){scanOpen=true;scanRequest={domain:scope,id,nonce:++scanNonce};navigate('library');}
-  function openHealthSettings(domain:MediaDomain){healthSettingsRequest={domain,nonce:++healthSettingsNonce};healthNavigation=`Opening ${domain} completed-download settings…`;navigate('activity');}
-  let activityVisited=$state(false),providersVisited=$state(false),providerVersion=$state(0);
-  let activityWrite=$state<SettingsWriteState>('idle'),providerWrite=$state<SettingsWriteState>('idle');
+  let scanRequest = $state<{ domain: MediaDomain; id: string; nonce: number } | null>(null);
+  let scanNonce = 0;
+  function openScan(scope: MediaDomain, id: string) {
+    scanOpen = true;
+    scanRequest = { domain: scope, id, nonce: ++scanNonce };
+    navigate('library');
+  }
+  function openHealthSettings(domain: MediaDomain) {
+    healthSettingsRequest = { domain, nonce: ++healthSettingsNonce };
+    healthNavigation = `Opening ${domain} completed-download settings…`;
+    navigate('activity');
+  }
+  let providerVersion = $state(0);
+  let activityWrite = $state<SettingsWriteState>('idle');
+  let providerWrite = $state<SettingsWriteState>('idle');
   let searchTarget: MediaTarget | null = $state(null);
   let view = $state<ViewId | 'settings-index' | 'not-found'>('library'), notFoundPath = $state('');
   let route = $state<Route>({kind:'view',view:'library'});
@@ -105,14 +119,9 @@
     return domain==='movies'?'Movies':'TV series';
   });
   function showView(next: ViewId | 'settings-index' | 'not-found') {
-    if (next === 'ui') uiVisited = true; else if (next === 'providers') providersVisited = true; else if (next === 'activity') activityVisited = true;
-    else if (next === 'health') healthVisited = true; else if (next === 'tags') tagsVisited = true;
-    else if (next === 'custom-formats') customFormatsVisited = true; else if (next === 'qualities') qualitiesVisited = true;
-    else if (next === 'profiles') profilesVisited = true; else if (next === 'media-management') revisionVisited = true;
-    else if (next === 'history') historyVisited = true; else if (next === 'general') generalVisited = true;
-    else if (next === 'import-existing') importVisited = true; else if (next === 'notifications') notificationsVisited = true;
-    else if (next === 'metadata') metadataVisited = true;
-    else if (next === 'import-lists') importListsVisited = true;
+    if (next !== 'settings-index' && next !== 'not-found') {
+      visited[next] = true;
+    }
     view = next;
   }
   function scrollable(node: HTMLElement) {
@@ -188,20 +197,29 @@
   function navigate(next: ViewId | 'settings-index') {
     return transition(next==='settings-index' ? SETTINGS_INDEX_HASH : hashFor(next));
   }
-  let historyVisited=$state(false);
-  let metadataVisited=$state(false);
-  let generalVisited=$state(false), notificationsVisited=$state(false), importListsVisited=$state(false);
-  // The panel keeps a live batch running across nav switches (hidden, not unmounted), so it must
-  // not eagerly mount and hold a root-folder-scan permit before anyone visits it.
-  let importVisited = $state(false), profilesVisited = $state(false), qualitiesVisited = $state(false), customFormatsVisited = $state(false);
-  let delayVisited=$state(false), revisionVisited=$state(false), profileSection=$state<'quality'|'delay'|'release'>('quality');
-  let delayWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}),delayUsageVersion=$state({tv:0,movies:0});
-  let delayRequest=$state<{domain:MediaDomain;id?:number;nonce:number}|null>(null),delayNonce=0;
-  function openDelay(scope:MediaDomain,id?:number){if(!navigate('profiles'))return;delayVisited=true;profileSection='delay';delayRequest={domain:scope,id,nonce:++delayNonce};}
-  let releaseVisited=$state(false),releaseWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}),releaseUsageVersion=$state({tv:0,movies:0});
-  let releaseRequest=$state<{domain:MediaDomain;id?:number;nonce:number}|null>(null),releaseNonce=0;
-  function openRelease(scope:MediaDomain,id?:number){if(!navigate('profiles'))return;releaseVisited=true;profileSection='release';releaseRequest={domain:scope,id,nonce:++releaseNonce};}
-  let tagsVisited=$state(false), tagVersions=$state({tv:0,movies:0});
+  let profileTabVisited = $state({ delay: false, release: false });
+  let profileSection = $state<'quality' | 'delay' | 'release'>('quality');
+  let delayWrites = $state<Record<MediaDomain, SettingsWriteState>>({ tv: 'idle', movies: 'idle' });
+  let delayUsageVersion = $state({ tv: 0, movies: 0 });
+  let delayRequest = $state<{ domain: MediaDomain; id?: number; nonce: number } | null>(null);
+  let delayNonce = 0;
+  function openDelay(scope: MediaDomain, id?: number) {
+    if (!navigate('profiles')) return;
+    profileTabVisited.delay = true;
+    profileSection = 'delay';
+    delayRequest = { domain: scope, id, nonce: ++delayNonce };
+  }
+  let releaseWrites = $state<Record<MediaDomain, SettingsWriteState>>({ tv: 'idle', movies: 'idle' });
+  let releaseUsageVersion = $state({ tv: 0, movies: 0 });
+  let releaseRequest = $state<{ domain: MediaDomain; id?: number; nonce: number } | null>(null);
+  let releaseNonce = 0;
+  function openRelease(scope: MediaDomain, id?: number) {
+    if (!navigate('profiles')) return;
+    profileTabVisited.release = true;
+    profileSection = 'release';
+    releaseRequest = { domain: scope, id, nonce: ++releaseNonce };
+  }
+  let tagVersions = $state({ tv: 0, movies: 0 });
   let tagWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), assignmentWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
   let creationIds=$state<number[]>([]), creationReady=$state(true), creationUncertain=$state(false);
   function tagsSaved(items:LibraryItem[]) {
@@ -639,16 +657,16 @@
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
   {#if view === 'rss'}<RssPanel />{/if}
   {#if view === 'calendar'}<CalendarPanel {colorImpairedDomains} />{/if}
-  {#if uiVisited}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
+  {#if visited.ui}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
   {#if view === 'discover'}<MovieDiscovery />{/if}
   {#if view === 'metadatasource'}<TvMetadataSource />{/if}
   {#if view === 'collections'}<CollectionsPanel />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}
-  {#if providersVisited}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
-  {#if activityVisited}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state} onscan={openScan}/></div>{/if}
-  {#if healthVisited}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
+  {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state} onscan={openScan}/></div>{/if}
+  {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
   {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
     {#key view}<SystemDiagnostics {view}/>{/key}
   {/if}
@@ -656,18 +674,18 @@
   {#if view==='backup'}<BackupPanel/>{/if}
   {#if healthNavigation&&view==='activity'}<p role="status">{healthNavigation}</p>{/if}
   {#if view === 'blocklist'}<BlocklistPanel />{/if}
-  {#if customFormatsVisited}<div hidden={view !== 'custom-formats'}><CustomFormatPanel /></div>{/if}
-  {#if qualitiesVisited}<div hidden={view !== 'qualities'}><QualityDefinitionsPanel relatedWrites={profileWrites} onwritestate={(scope,state) => {qualityWrites[scope]=state;}} onchange={(scope) => {qualityCatalogVersions[scope]++;}} /></div>{/if}
-  {#if profilesVisited}<div hidden={view !== 'profiles'}><nav aria-label="Profile sections"><button aria-pressed={profileSection==='quality'} onclick={()=>profileSection='quality'}>Quality profiles</button><button aria-pressed={profileSection==='delay'} onclick={()=>{delayVisited=true;profileSection='delay';}}>Delay profiles</button><button aria-pressed={profileSection==='release'} onclick={()=>{releaseVisited=true;profileSection='release';}}>Release profiles</button></nav><div hidden={profileSection!=='quality'}><QualityProfilesPanel relatedWrites={qualityWrites} onwritestate={(scope,state) => {profileWrites[scope]=state;}} catalogVersions={qualityCatalogVersions} onchange={(scope) => {if(scope===domain) {void loadProfiles(); void load(page?.offset ?? 0);}}} /></div>{#if delayVisited}<div hidden={profileSection!=='delay'}><DelayProfilesPanel request={delayRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>delayWrites={...delayWrites,[scope]:state}} onchange={scope=>delayUsageVersion={...delayUsageVersion,[scope]:delayUsageVersion[scope]+1}} /></div>{/if}{#if releaseVisited}<div hidden={profileSection!=='release'}><ReleaseProfilesPanel request={releaseRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>releaseWrites={...releaseWrites,[scope]:state}} onchange={scope=>releaseUsageVersion={...releaseUsageVersion,[scope]:releaseUsageVersion[scope]+1}} /></div>{/if}</div>{/if}
-  {#if revisionVisited}<div hidden={view!=='media-management'}><h1>Media management</h1><RevisionPolicyPanel /><ImportPolicyPanel /><RecycleBinPanel /></div>{/if}
-  {#if historyVisited}<div hidden={view!=='history'}><HistoryPanel /></div>{/if}
-  {#if generalVisited}<div hidden={view!=='general'}><GeneralSettingsPanel showKeys={view === 'general' && !!account} /></div>{/if}
+  {#if visited['custom-formats']}<div hidden={view !== 'custom-formats'}><CustomFormatPanel /></div>{/if}
+  {#if visited.qualities}<div hidden={view !== 'qualities'}><QualityDefinitionsPanel relatedWrites={profileWrites} onwritestate={(scope,state) => {qualityWrites[scope]=state;}} onchange={(scope) => {qualityCatalogVersions[scope]++;}} /></div>{/if}
+  {#if visited.profiles}<div hidden={view !== 'profiles'}><nav aria-label="Profile sections"><button aria-pressed={profileSection==='quality'} onclick={()=>profileSection='quality'}>Quality profiles</button><button aria-pressed={profileSection==='delay'} onclick={()=>{profileTabVisited.delay=true;profileSection='delay';}}>Delay profiles</button><button aria-pressed={profileSection==='release'} onclick={()=>{profileTabVisited.release=true;profileSection='release';}}>Release profiles</button></nav><div hidden={profileSection!=='quality'}><QualityProfilesPanel relatedWrites={qualityWrites} onwritestate={(scope,state) => {profileWrites[scope]=state;}} catalogVersions={qualityCatalogVersions} onchange={(scope) => {if(scope===domain) {void loadProfiles(); void load(page?.offset ?? 0);}}} /></div>{#if profileTabVisited.delay}<div hidden={profileSection!=='delay'}><DelayProfilesPanel request={delayRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>delayWrites={...delayWrites,[scope]:state}} onchange={scope=>delayUsageVersion={...delayUsageVersion,[scope]:delayUsageVersion[scope]+1}} /></div>{/if}{#if profileTabVisited.release}<div hidden={profileSection!=='release'}><ReleaseProfilesPanel request={releaseRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>releaseWrites={...releaseWrites,[scope]:state}} onchange={scope=>releaseUsageVersion={...releaseUsageVersion,[scope]:releaseUsageVersion[scope]+1}} /></div>{/if}</div>{/if}
+  {#if visited['media-management']}<div hidden={view!=='media-management'}><h1>Media management</h1><RevisionPolicyPanel /><ImportPolicyPanel /><RecycleBinPanel /></div>{/if}
+  {#if visited.history}<div hidden={view!=='history'}><HistoryPanel /></div>{/if}
+  {#if visited.general}<div hidden={view!=='general'}><GeneralSettingsPanel showKeys={view === 'general' && !!account} /></div>{/if}
   {#if view === 'naming'}<NamingPanel />{/if}
-  {#if importVisited}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel bind:this={importPanel} initial={route.kind==='import-root' ? route : null} onroute={transition} /></div>{/if}
-  {#if importListsVisited}<div hidden={view!=='import-lists'}><h1>Import lists</h1><ImportListsPanel /></div>{/if}
-  {#if metadataVisited}<div hidden={view!=='metadata'}><MetadataConsumers /></div>{/if}
-  {#if notificationsVisited}<div hidden={view!=='notifications'}><h1>Connect</h1><NotificationsPanel {tagVersions} /></div>{/if}
-  {#if tagsVisited}<div hidden={view!=='tags'}><TagsPanel relatedWrites={tagRelatedWithProviders} usageVersions={profileUsageVersion} ondelay={openDelay} onrelease={openRelease} onwrite={(scope,state)=>tagWrites={...tagWrites,[scope]:state}} onchange={scope=>tagVersions={...tagVersions,[scope]:tagVersions[scope]+1}} onowner={(scope,id)=>transition(libraryHash(scope,id))} /></div>{/if}
+  {#if visited['import-existing']}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel bind:this={importPanel} initial={route.kind==='import-root' ? route : null} onroute={transition} /></div>{/if}
+  {#if visited['import-lists']}<div hidden={view!=='import-lists'}><h1>Import lists</h1><ImportListsPanel /></div>{/if}
+  {#if visited.metadata}<div hidden={view!=='metadata'}><MetadataConsumers /></div>{/if}
+  {#if visited.notifications}<div hidden={view!=='notifications'}><h1>Connect</h1><NotificationsPanel {tagVersions} /></div>{/if}
+  {#if visited.tags}<div hidden={view!=='tags'}><TagsPanel relatedWrites={tagRelatedWithProviders} usageVersions={profileUsageVersion} ondelay={openDelay} onrelease={openRelease} onwrite={(scope,state)=>tagWrites={...tagWrites,[scope]:state}} onchange={scope=>tagVersions={...tagVersions,[scope]:tagVersions[scope]+1}} onowner={(scope,id)=>transition(libraryHash(scope,id))} /></div>{/if}
   <div hidden={view !== 'library'}>
   {#if !adding}<h1>{title}</h1>{/if}
   {#if refreshProgress}<p role="status">{refreshProgress}</p>{/if}

@@ -82,3 +82,45 @@ impl MediaDomain {
         }
     }
 }
+
+/// Shared per-domain download-client capacity limit enforced by provider and tag operations.
+pub(crate) const MAX_DOMAIN_CLIENTS: usize = 128;
+
+/// Tri-state patch field distinguishing omitted JSON keys from explicit `null` and present values.
+#[derive(Clone, Debug, Default)]
+pub enum Change<T> {
+    #[default]
+    Missing,
+    Null,
+    Value(T),
+}
+impl<T: Serialize> Serialize for Change<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Value(v) => v.serialize(s),
+            Self::Missing | Self::Null => s.serialize_none(),
+        }
+    }
+}
+impl<T> Change<T> {
+    pub(crate) fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing)
+    }
+}
+// Patch fields distinguish omission from explicit null without exposing an untyped DTO.
+pub(crate) fn change<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Change<T>, D::Error> {
+    Ok(Option::<T>::deserialize(d)?
+        .map(Change::Value)
+        .unwrap_or(Change::Null))
+}
+
+/// Lowercase hex SHA-256 digest used for stable release and receipt keys.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect()
+}

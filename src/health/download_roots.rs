@@ -1,6 +1,6 @@
 //! Output-directory observations never authorize imports or filesystem changes.
 use crate::{
-    api::MediaDomain, db::Database, health_detectors::DetectorIssue, providers::RefreshClient,
+    api::MediaDomain, db::Database, health::detectors::DetectorIssue, providers::RefreshClient,
 };
 use libsql::TransactionBehavior;
 use std::path::Path;

@@ -473,7 +473,7 @@ pub(crate) async fn evaluate_with_pending(
     };
     // Ordinary search fingerprints include the request UUID. Compare the stable
     // GUID/locator digest to avoid resubmitting a failed release under a new UUID.
-    let digest = crate::commands::rss::digest(
+    let digest = crate::api::sha256_hex(
         release
             .guid
             .as_deref()
@@ -1280,9 +1280,9 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
     )
     .await
     .unwrap();
-    let stable = crate::commands::rss::digest(b"release-guid");
-    let namespaced = crate::commands::rss::digest(b"user_search/2f0c/The.Final.Cut.2004");
-    let other = crate::commands::rss::digest(b"other-guid");
+    let stable = crate::api::sha256_hex(b"release-guid");
+    let namespaced = crate::api::sha256_hex(b"user_search/2f0c/The.Final.Cut.2004");
+    let other = crate::api::sha256_hex(b"other-guid");
     c.execute_batch(&format!(
         "INSERT INTO rss_candidates VALUES('c',NULL,1,'movies','indexer','{namespaced}','The.Final.Cut.2004.1080p.WEB-DL');
          INSERT INTO search_release_identities VALUES('c','{stable}');

@@ -1,0 +1,1447 @@
+use axum::{
+    extract::{OriginalUri, State},
+    http::{Method, StatusCode},
+    response::{IntoResponse, Response},
+};
+use hrrdarr::{commands, db::Database, health, library, metadata::MetadataClient, providers};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
+};
+use tokio::task::JoinHandle;
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "hrrdarr-metadata-commands-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+struct Held404 {
+    started: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+struct Remote {
+    mode: AtomicU8,
+    version: AtomicU8,
+    calls: Mutex<Vec<String>>,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Semaphore,
+    held404: Mutex<Option<Held404>>,
+}
+impl Default for Remote {
+    fn default() -> Self {
+        Self {
+            mode: AtomicU8::new(0),
+            version: AtomicU8::new(0),
+            calls: Mutex::new(vec![]),
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+            held404: Mutex::new(None),
+        }
+    }
+}
+impl Remote {
+    // Each held404 owns its gate: cancellation cannot bank a release for the next request.
+    fn hold404(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (started, arrival) = tokio::sync::oneshot::channel();
+        let (release, waiting) = tokio::sync::oneshot::channel();
+        let mut slot = self.held404.lock().unwrap();
+        assert!(slot.is_none(), "previous held404 has not arrived");
+        *slot = Some(Held404 {
+            started,
+            release: waiting,
+        });
+        (arrival, release)
+    }
+}
+async fn remote(
+    State(s): State<Arc<Remote>>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
+    assert_eq!(
+        method,
+        Method::GET,
+        "refresh must only read external services"
+    );
+    s.calls.lock().unwrap().push(uri.to_string());
+    if uri.path().ends_with("webapiVersion") {
+        return "2.8.3".into_response();
+    }
+    if uri.path().ends_with("torrents/info") {
+        return axum::Json(json!([])).into_response();
+    }
+    // Health probes share the mock origin with metadata reads. An unhandled
+    // qBittorrent request must not signal the metadata arrival or block the
+    // worker before it claims the queued refresh after a database reopen.
+    if uri.path() == "/search/is" {
+        return axum::Json(json!([{"tvdbId":101,"title":"Series 0","firstAired":"2020-01-01"}]))
+            .into_response();
+    }
+    let series = matches!(uri.path(), "/shows/is/101" | "/shows/fr/101")
+        || uri.path().starts_with("/shows/en/");
+    if !series && !uri.path().starts_with("/movie/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mode = s.mode.load(Ordering::SeqCst);
+    if mode == 6 {
+        let gate = s
+            .held404
+            .lock()
+            .unwrap()
+            .take()
+            .expect("held404 request must be armed");
+        let _ = gate.started.send(());
+        let _ = gate.release.await;
+    }
+    if mode == 2 {
+        s.started.notify_one();
+        let permit = s.release.acquire().await.unwrap();
+        permit.forget();
+    }
+    if mode == 5 || mode == 6 {
+        return (StatusCode::NOT_FOUND, "PRIVATE_METADATA_ERROR").into_response();
+    }
+    if mode == 4 {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "60")],
+            "PRIVATE_METADATA_ERROR",
+        )
+            .into_response();
+    }
+    if mode == 1 {
+        return (StatusCode::SERVICE_UNAVAILABLE, "PRIVATE_METADATA_ERROR").into_response();
+    }
+    let version = s.version.load(Ordering::SeqCst);
+    let id = if mode == 3 { 999 } else { 101 };
+    if series {
+        axum::Json(json!({"tvdbId":id,"title":format!("Series {version}"),"firstAired":"2020-01-01","status":"continuing","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":format!("Episode {version}"),"airDate":"2020-01-01"}]})).into_response()
+    } else {
+        axum::Json(json!({"tmdbId":id,"title":format!("Movie {version}"),"year":2021}))
+            .into_response()
+    }
+}
+async fn serve(app: axum::Router) -> (String, JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    (
+        address,
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+    )
+}
+async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let started = std::time::Instant::now();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .request(method.parse().unwrap(), format!("{base}{path}"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "owned request failed: method={method} path={path} elapsed={:?} error={error:?}",
+                started.elapsed()
+            )
+        });
+    let code = response.status().as_u16();
+    let text = response.text().await.unwrap_or_else(|error| panic!("owned response body failed: method={method} path={path} status={code} elapsed={:?} error={error:?}", started.elapsed()));
+    assert!(!text.contains("PRIVATE_METADATA_ERROR"));
+    (
+        code,
+        if code == 204 {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or_else(|_| panic!("{code}: {text}"))
+        },
+    )
+}
+async fn stop(task: JoinHandle<()>) {
+    task.abort();
+    let _ = task.await;
+}
+async fn app(
+    db: Arc<Database>,
+    client: Arc<MetadataClient>,
+) -> (String, JoinHandle<()>, providers::RefreshClient) {
+    let (providers, refresh) = providers::router_with_refresh(db.clone(), None);
+    // Owned app reads only: path correlates sequential polls with until entry.
+    let origin = std::time::Instant::now();
+    let (base, server) = serve(
+        providers
+            .merge(commands::router(db.clone()))
+            .merge(health::router(db.clone()))
+            .merge(library::router(db.clone()))
+            .merge(hrrdarr::metadata::tv_source::router(db.clone()))
+            .merge(library::metadata_router(db, client))
+            .layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    let trace = request.method() == Method::GET
+                        && (request.uri().path().starts_with("/api/v1/metadata-refresh/commands/")
+                            || request.uri().path().starts_with("/api/v1/commands/"));
+                    let path = request.uri().path().to_owned();
+                    let arrived = std::time::Instant::now();
+                    if trace { eprintln!("event=owned_metadata_read_arrived path={path} since_start={:?}", origin.elapsed()); }
+                    let response = next.run(request).await;
+                    if trace { eprintln!("event=owned_metadata_read_completed path={path} status={} elapsed={:?} since_start={:?}", response.status(), arrived.elapsed(), origin.elapsed()); }
+                    response
+                },
+            )),
+    )
+    .await;
+    (base, server, refresh)
+}
+async fn enqueue(base: &str, target: &Value, priority: &str) -> Value {
+    let (code, value) = request(
+        base,
+        "POST",
+        "/api/v1/metadata-refresh/commands",
+        json!({"target":target,"priority":priority}),
+    )
+    .await;
+    assert_eq!(code, 202, "{value}");
+    value
+}
+async fn until(base: &str, id: &Value, status: &str) -> Value {
+    eprintln!("event=owned_metadata_wait id={id} expected={status}");
+    tokio::time::timeout(Duration::from_secs(16), async {
+        loop {
+            let (code, value) = request(
+                base,
+                "GET",
+                &format!("/api/v1/metadata-refresh/commands/{}", id.as_str().unwrap()),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(code, 200, "{value}");
+            if value["status"] == status {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("metadata command {id} did not reach {status}"))
+}
+async fn title(db: &Database, media: &str) -> String {
+    let sql = if media == "tv" {
+        "SELECT title FROM series WHERE id=1"
+    } else {
+        "SELECT title FROM movie_metadata WHERE id=1"
+    };
+    db.connect()
+        .await
+        .unwrap()
+        .query(sql, ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap()
+}
+async fn seed(base: &str, scratch: &Scratch) -> [Value; 2] {
+    let mut targets = vec![];
+    for (route, media, key) in [
+        ("tv/series", "tv", "tvdb_id"),
+        ("movies", "movies", "tmdb_id"),
+    ] {
+        let path = scratch.0.join(media);
+        std::fs::create_dir(&path).unwrap();
+        let mut body = json!({"path":path,"settings":{"monitored":false}});
+        body[key] = json!(101);
+        let (code, item) = request(base, "POST", &format!("/api/v1/{route}/lookup"), body).await;
+        assert_eq!(code, 201, "{item}");
+        // Equal library IDs intentionally exercise typed command targets rather than shared integers.
+        assert_eq!(item["id"], 1);
+        targets.push(if media == "tv" {
+            json!({"media_type":"tv","series_id":1})
+        } else {
+            json!({"media_type":"movies","movie_id":1})
+        });
+    }
+    targets.try_into().unwrap()
+}
+#[tokio::test]
+async fn metadata_commands_share_worker_preserve_targets_and_recover_atomic_updates() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("db");
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    let scope =
+        json!({"category":"tv","imported_category":null,"recent_priority":0,"older_priority":1});
+    let(code,provider)=request(&base,"POST","/api/v1/providers",json!({"name":"shared","enabled":true,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":endpoint,"tv":scope,"movies":null},"credentials":null})).await;
+    assert_eq!(code, 201, "{provider}");
+    let(code,download)=request(&base,"POST","/api/v1/commands",json!({"name":"refresh_downloads","target":{"provider_id":provider["id"],"media_type":"tv"},"provider_revision":provider["revision"],"priority":"normal"})).await;
+    assert_eq!(code, 202, "{download}");
+    for input in [
+        json!({"target":{"media_type":"tv","movie_id":1},"priority":"normal"}),
+        json!({"target":{"media_type":"movies","movie_id":0},"priority":"normal"}),
+        json!({"target":targets[0],"priority":"normal","name":"refresh_series"}),
+    ] {
+        assert_eq!(
+            request(&base, "POST", "/api/v1/metadata-refresh/commands", input)
+                .await
+                .0,
+            400
+        );
+    }
+    let tv = enqueue(&base, &targets[0], "high").await;
+    let movie = enqueue(&base, &targets[1], "normal").await;
+    assert_eq!(enqueue(&base, &targets[0], "normal").await["id"], tv["id"]);
+    assert_ne!(tv["id"], movie["id"]);
+    assert_eq!(
+        request(&base, "GET", "/api/v1/commands", Value::Null)
+            .await
+            .1["total"],
+        1,
+        "existing download history excludes metadata commands"
+    );
+    assert_eq!(
+        request(
+            &base,
+            "DELETE",
+            &format!(
+                "/api/v1/metadata-refresh/commands/{}",
+                tv["id"].as_str().unwrap()
+            ),
+            Value::Null
+        )
+        .await
+        .0,
+        409
+    );
+    for query in [
+        "media_type=movies&series_id=1",
+        "series_id=1",
+        "media_type=tv&series_id=1&movie_id=1",
+        "limit=101",
+        "offset=1025",
+    ] {
+        assert_eq!(
+            request(
+                &base,
+                "GET",
+                &format!("/api/v1/metadata-refresh/commands?{query}"),
+                Value::Null
+            )
+            .await
+            .0,
+            400
+        )
+    }
+    let filtered = request(
+        &base,
+        "GET",
+        "/api/v1/metadata-refresh/commands?media_type=tv&series_id=1",
+        Value::Null,
+    )
+    .await
+    .1;
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["items"][0]["target"], targets[0]);
+    state.version.store(1, Ordering::SeqCst);
+    state.calls.lock().unwrap().clear();
+    let runtime = commands::start_with_metadata(db.clone(), refresh.clone(), client.clone())
+        .await
+        .unwrap();
+    let done = until(&base, &tv["id"], "succeeded").await;
+    assert_eq!(done["records_updated"], 2);
+    assert_eq!(done["attempts"], 1);
+    until(&base, &movie["id"], "succeeded").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let value = request(
+                &base,
+                "GET",
+                &format!("/api/v1/commands/{}", download["id"].as_str().unwrap()),
+                Value::Null,
+            )
+            .await
+            .1;
+            if value["status"] == "succeeded" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Empty query serialization may append ?; priority concerns the requested resource.
+    assert_eq!(
+        state.calls.lock().unwrap()[0].split('?').next().unwrap(),
+        "/shows/en/101",
+        "high priority metadata precedes queued normal download work"
+    );
+    for (media, target) in [("tv", &targets[0]), ("movies", &targets[1])] {
+        assert_eq!(
+            title(&db, media).await,
+            if media == "tv" { "Series 1" } else { "Movie 1" }
+        );
+        let noop = enqueue(&base, target, "normal").await;
+        assert_eq!(
+            until(&base, &noop["id"], "succeeded").await["records_updated"],
+            0
+        );
+    }
+    // Stop between attempts so the worker cannot hit the fault twice before HTTP readback.
+    runtime.drain().await;
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh.clone(), client.clone())
+        .await
+        .unwrap();
+    // Fail settlement after writer changes: the same transaction must roll back every fact.
+    let c = db.connect().await.unwrap();
+    c.execute_batch("CREATE TRIGGER fixture_settlement_failure BEFORE UPDATE ON metadata_refresh_commands WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT,'owned fixture settlement failure'); END;").await.unwrap();
+    state.version.store(2, Ordering::SeqCst);
+    let retry = enqueue(&base, &targets[0], "normal").await;
+    // Other scheduled work can win the first claim. Stop on the injected failure.
+    tokio::time::timeout(Duration::from_secs(16), async {
+        while driver.step().await.is_ok() {}
+    })
+    .await
+    .expect("settlement fault was never reached");
+    let retrying = until(&base, &retry["id"], "retry_wait").await;
+    assert_eq!(retrying["attempts"], 1);
+    assert_eq!(retrying["error_code"], "storage_error");
+    assert_eq!(title(&db, "tv").await, "Series 1");
+    c.execute_batch("DROP TRIGGER fixture_settlement_failure")
+        .await
+        .unwrap();
+    drop(driver);
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
+        .await
+        .unwrap();
+    assert_eq!(until(&base, &retry["id"], "succeeded").await["attempts"], 2);
+    assert_eq!(title(&db, "tv").await, "Series 2");
+    runtime.shutdown().await;
+    stop(server).await;
+    drop(c);
+    drop(db);
+    // Both typed targets must survive a complete close/reopen from an actual running HTTP read.
+    for (media, target) in [("tv", &targets[0]), ("movies", &targets[1])] {
+        let db = Arc::new(Database::open_local(&path).await.unwrap());
+        let (base, server, refresh) = app(db.clone(), client.clone()).await;
+        let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
+            .await
+            .unwrap();
+        state.mode.store(2, Ordering::SeqCst);
+        state.version.store(3, Ordering::SeqCst);
+        let interrupted = enqueue(&base, target, "normal").await;
+        tokio::time::timeout(Duration::from_secs(5), state.started.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            until(&base, &interrupted["id"], "running").await["attempts"],
+            1
+        );
+        runtime.shutdown().await;
+        stop(server).await;
+        drop(db);
+        state.mode.store(0, Ordering::SeqCst);
+        let db = Arc::new(Database::open_local(&path).await.unwrap());
+        let (base, server, refresh) = app(db.clone(), client.clone()).await;
+        let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
+            .await
+            .unwrap();
+        let recovered = until(&base, &interrupted["id"], "succeeded").await;
+        assert_eq!(recovered["id"], interrupted["id"]);
+        assert_eq!(recovered["attempts"], 2);
+        assert_eq!(recovered["target"], *target);
+        assert_eq!(
+            title(&db, media).await,
+            if media == "tv" { "Series 3" } else { "Movie 3" }
+        );
+        assert_eq!(
+            db.connect()
+                .await
+                .unwrap()
+                .query(
+                    if media == "tv" {
+                        "SELECT monitored FROM series WHERE id=1"
+                    } else {
+                        "SELECT monitored FROM movies WHERE id=1"
+                    },
+                    ()
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<i64>(0)
+                .unwrap(),
+            0
+        );
+        runtime.shutdown().await;
+        stop(server).await;
+        drop(db);
+    }
+    stop(upstream).await;
+}
+#[tokio::test]
+async fn cancellation_stale_identity_and_remote_failures_never_publish_partial_metadata() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    state.version.store(1, Ordering::SeqCst);
+    for (media, target) in [("tv", &targets[0]), ("movies", &targets[1])] {
+        let original = title(&db, media).await;
+        let original_statuses = lifecycle(&db).await;
+        let generations = removed_generations(&db).await;
+        state.mode.store(2, Ordering::SeqCst);
+        let cancelled = enqueue(&base, target, "normal").await;
+        tokio::time::timeout(Duration::from_secs(5), state.started.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            request(
+                &base,
+                "POST",
+                &format!(
+                    "/api/v1/metadata-refresh/commands/{}/cancel",
+                    cancelled["id"].as_str().unwrap()
+                ),
+                Value::Null
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            request(
+                &base,
+                "DELETE",
+                &format!(
+                    "/api/v1/metadata-refresh/commands/{}",
+                    cancelled["id"].as_str().unwrap()
+                ),
+                Value::Null
+            )
+            .await
+            .0,
+            204
+        );
+        // Keep the abandoned remote handler blocked: publication must not be needed for cancellation.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(title(&db, media).await, original);
+        assert_eq!(lifecycle(&db).await, original_statuses);
+        assert_eq!(removed_generations(&db).await, generations);
+        state.mode.store(3, Ordering::SeqCst);
+        let invalid = enqueue(&base, target, "normal").await;
+        let failed = until(&base, &invalid["id"], "failed").await;
+        assert_eq!(failed["error_code"], "invalid_metadata_response");
+        assert_eq!(failed["attempts"], 1);
+        assert_eq!(title(&db, media).await, original);
+        assert_eq!(lifecycle(&db).await, original_statuses);
+        assert_eq!(removed_generations(&db).await, generations);
+        state.mode.store(1, Ordering::SeqCst);
+        let unavailable = enqueue(&base, target, "normal").await;
+        let retrying = until(&base, &unavailable["id"], "retry_wait").await;
+        assert_eq!(retrying["error_code"], "metadata_unavailable");
+        assert_eq!(title(&db, media).await, original);
+        assert_eq!(lifecycle(&db).await, original_statuses);
+        assert_eq!(removed_generations(&db).await, generations);
+        state.mode.store(0, Ordering::SeqCst);
+        assert_eq!(
+            until(&base, &unavailable["id"], "succeeded").await["attempts"],
+            2
+        );
+        // A successful refresh may restore lifecycle facts; later failures must preserve that result.
+        let refreshed_statuses = lifecycle(&db).await;
+        let refreshed_generations = removed_generations(&db).await;
+        // A captured external identity changed while HTTP was pending must never apply old facts.
+        state.mode.store(2, Ordering::SeqCst);
+        let stale = enqueue(&base, target, "normal").await;
+        tokio::time::timeout(Duration::from_secs(5), state.started.notified())
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute(
+            if media == "tv" {
+                "UPDATE series SET tvdb_id=102 WHERE id=1"
+            } else {
+                "UPDATE movie_metadata SET tmdb_id=102 WHERE id=1"
+            },
+            (),
+        )
+        .await
+        .unwrap();
+        // Release all outstanding fixture handlers, including cancelled reads, then settle stale work.
+        state.release.add_permits(4);
+        let failed = until(&base, &stale["id"], "failed").await;
+        assert_eq!(failed["error_code"], "target_changed");
+        assert_eq!(failed["attempts"], 1);
+        assert_eq!(
+            title(&db, media).await,
+            if media == "tv" { "Series 1" } else { "Movie 1" }
+        );
+        c.execute(
+            if media == "tv" {
+                "UPDATE series SET tvdb_id=101 WHERE id=1"
+            } else {
+                "UPDATE movie_metadata SET tmdb_id=101 WHERE id=1"
+            },
+            (),
+        )
+        .await
+        .unwrap();
+        state
+            .release
+            .forget_permits(state.release.available_permits());
+        state.mode.store(4, Ordering::SeqCst);
+        let limited = enqueue(&base, target, "normal").await;
+        let waiting = until(&base, &limited["id"], "retry_wait").await;
+        assert_eq!(waiting["error_code"], "metadata_rate_limited");
+        assert_eq!(lifecycle(&db).await, refreshed_statuses);
+        assert_eq!(removed_generations(&db).await, refreshed_generations);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(
+            waiting["next_attempt_at"].as_i64().unwrap() >= now + 55,
+            "remote cooldown must not be shortened to ordinary exponential retry"
+        );
+        c.execute(
+            if media == "tv" {
+                "UPDATE series SET tvdb_id=102 WHERE id=1"
+            } else {
+                "UPDATE movie_metadata SET tmdb_id=102 WHERE id=1"
+            },
+            (),
+        )
+        .await
+        .unwrap();
+        let calls = state.calls.lock().unwrap().len();
+        let failed = until(&base, &limited["id"], "failed").await;
+        assert_eq!(failed["error_code"], "target_changed");
+        assert_eq!(failed["attempts"], 1);
+        assert_eq!(
+            state.calls.lock().unwrap().len(),
+            calls,
+            "stale future retry terminalizes without network or consuming another attempt"
+        );
+    }
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
+}
+
+// Read every stored column except the two lifecycle facts this command may change.
+async fn preserved_metadata(db: &Database) -> Vec<Vec<Vec<libsql::Value>>> {
+    let c = db.connect().await.unwrap();
+    let mut snapshot = vec![];
+    for table in [
+        "series",
+        "movie_metadata",
+        "movies",
+        "seasons",
+        "episodes",
+        "episode_files",
+        "movie_files",
+        "library_settings",
+        "quality_profiles",
+        "tags",
+        "series_tags",
+        "movie_tags",
+        "movie_alternative_titles",
+    ] {
+        let mut columns = c
+            .query(&format!("PRAGMA table_info({table})"), ())
+            .await
+            .unwrap();
+        let mut names = vec![];
+        while let Some(row) = columns.next().await.unwrap() {
+            let name: String = row.get(1).unwrap();
+            if name != "status" || !matches!(table, "series" | "movie_metadata") {
+                names.push(name);
+            }
+        }
+        let mut rows = c
+            .query(
+                &format!("SELECT {} FROM {table} ORDER BY rowid", names.join(",")),
+                (),
+            )
+            .await
+            .unwrap();
+        let mut values = vec![];
+        while let Some(row) = rows.next().await.unwrap() {
+            values.push(
+                (0..row.column_count())
+                    .map(|i| row.get_value(i).unwrap())
+                    .collect(),
+            );
+        }
+        snapshot.push(values);
+    }
+    snapshot
+}
+
+async fn lifecycle(db: &Database) -> Vec<Option<String>> {
+    let mut rows = db
+        .connect()
+        .await
+        .unwrap()
+        .query("SELECT status FROM series ORDER BY id", ())
+        .await
+        .unwrap();
+    let mut values = vec![];
+    while let Some(row) = rows.next().await.unwrap() {
+        values.push(row.get(0).unwrap());
+    }
+    let mut rows = db
+        .connect()
+        .await
+        .unwrap()
+        .query("SELECT status FROM movie_metadata ORDER BY id", ())
+        .await
+        .unwrap();
+    while let Some(row) = rows.next().await.unwrap() {
+        values.push(row.get(0).unwrap());
+    }
+    values
+}
+
+#[tokio::test]
+async fn actual_404_publication_is_captured_atomic_and_preserves_library_rows() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    let c = db.connect().await.unwrap();
+    // Movie library ID collides with TV ID, but its metadata ID deliberately differs.
+    // Keep metadata 1 as a decoy: updating movie.id instead of captured metadata_id must fail.
+    c.execute_batch("UPDATE movie_metadata SET tmdb_id=103,status='announced' WHERE id=1;
+        INSERT INTO movie_metadata(id,tmdb_id,title,year,status,studio,genres_json,keywords_json,runtime) VALUES(7,101,'Movie 0',2021,'released','Keep studio','[\"Drama\"]','[\"Keep keyword\"]',99);
+        UPDATE movies SET metadata_id=7 WHERE id=1;
+        UPDATE series SET status='ended',network='Keep network',original_country='ISL',genres_json='[\"Drama\"]' WHERE id=1;
+        INSERT INTO episode_files(id,series_id,path) VALUES(7,1,'/fixture/episode.mkv');
+        UPDATE episodes SET episode_file_id=7 WHERE series_id=1;
+        INSERT INTO movie_files(id,movie_id,path) VALUES(8,1,'/fixture/movie.mkv');
+        INSERT INTO tags(id,media_type,label) VALUES(1,'tv','keep-tv'),(2,'movies','keep-movie');
+        INSERT INTO series_tags(series_id,tag_id) VALUES(1,1);
+        INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,2);").await.unwrap();
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    let original = preserved_metadata(&db).await;
+    let mut statuses = lifecycle(&db).await;
+    assert_eq!(
+        statuses,
+        vec![
+            Some("ended".into()),
+            Some("announced".into()),
+            Some("released".into())
+        ]
+    );
+    for (index, target) in targets.iter().enumerate() {
+        let generations = removed_generations(&db).await;
+        let (arrival, release) = state.hold404();
+        state.mode.store(6, Ordering::SeqCst); // actual HTTP404 held until cancellation/identity edit
+        let cancelled = enqueue(&base, target, "normal").await;
+        tokio::time::timeout(Duration::from_secs(5), arrival)
+            .await
+            .unwrap()
+            .unwrap();
+        let (code, cancellation) = request(
+            &base,
+            "POST",
+            &format!(
+                "/api/v1/metadata-refresh/commands/{}/cancel",
+                cancelled["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{cancellation}");
+        // A terminal failed command also returns200; prove cancellation won before releasing404.
+        assert_eq!(cancellation["status"], "cancelled", "{cancellation}");
+        let _ = release.send(()); // A cancelled upstream handler may already have been dropped.
+        until(&base, &cancelled["id"], "cancelled").await;
+
+        let (arrival, release) = state.hold404();
+        let stale = enqueue(&base, target, "normal").await;
+        // This request-specific arrival proves the worker left the cancelled command.
+        tokio::time::timeout(Duration::from_secs(5), arrival)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lifecycle(&db).await, statuses);
+        assert_eq!(removed_generations(&db).await, generations);
+        assert_eq!(preserved_metadata(&db).await, original);
+        let (change, restore) = if index == 0 {
+            (
+                "UPDATE series SET tvdb_id=102 WHERE id=1",
+                "UPDATE series SET tvdb_id=101 WHERE id=1",
+            )
+        } else {
+            // Same external ID but a different metadata owner must also invalidate capture.
+            c.execute_batch("INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(8,102,'Replacement'); UPDATE movie_metadata SET tmdb_id=104 WHERE id=7; UPDATE movie_metadata SET tmdb_id=101 WHERE id=8;").await.unwrap();
+            (
+                "UPDATE movies SET metadata_id=8 WHERE id=1",
+                "UPDATE movies SET metadata_id=7 WHERE id=1; DELETE FROM movie_metadata WHERE id=8; UPDATE movie_metadata SET tmdb_id=101 WHERE id=7;",
+            )
+        };
+        c.execute_batch(change).await.unwrap();
+        let changed = preserved_metadata(&db).await;
+        let changed_statuses = lifecycle(&db).await;
+        release
+            .send(())
+            .expect("stale request must remain held until identity changes");
+        assert_eq!(
+            until(&base, &stale["id"], "failed").await["error_code"],
+            "target_changed"
+        );
+        assert_eq!(lifecycle(&db).await, changed_statuses);
+        assert_eq!(preserved_metadata(&db).await, changed);
+        c.execute_batch(restore).await.unwrap();
+
+        // Each actual404 reaches settlement after the deletion write, then rolls back.
+        // Exhausting the bounded worker retries gives a stable terminal observation.
+        c.execute_batch("CREATE TRIGGER fixture_404_settlement_failure BEFORE UPDATE ON metadata_refresh_commands WHEN NEW.status='failed' AND NEW.error_code='metadata_not_found' BEGIN SELECT RAISE(ABORT,'owned fixture 404 settlement failure'); END;").await.unwrap();
+        state.mode.store(5, Ordering::SeqCst);
+        let rollback = enqueue(&base, target, "normal").await;
+        let recovered = until(&base, &rollback["id"], "failed").await;
+        assert_eq!(recovered["error_code"], "storage_error");
+        assert_eq!(recovered["attempts"], 3);
+        assert_eq!(recovered["records_updated"], 0);
+        assert_eq!(lifecycle(&db).await, statuses);
+        assert_eq!(removed_generations(&db).await, generations);
+        assert_eq!(preserved_metadata(&db).await, original);
+        c.execute_batch("DROP TRIGGER fixture_404_settlement_failure")
+            .await
+            .unwrap();
+        let missing = enqueue(&base, target, "normal").await;
+        let failed = until(&base, &missing["id"], "failed").await;
+        assert_eq!(failed["error_code"], "metadata_not_found");
+        assert_eq!(failed["attempts"], 1);
+        assert_eq!(failed["records_updated"], 0);
+        let after = removed_generations(&db).await;
+        assert_eq!(after[index], generations[index] + 1);
+        assert_eq!(after[1 - index], generations[1 - index]);
+        statuses[if index == 0 { 0 } else { 2 }] = Some("deleted".into());
+        assert_eq!(lifecycle(&db).await, statuses);
+        assert_eq!(preserved_metadata(&db).await, original);
+    }
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[tokio::test]
+async fn successful_refresh_after_actual_404_restores_both_lifecycles() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
+        .await
+        .unwrap();
+    state.mode.store(5, Ordering::SeqCst);
+    for target in &targets {
+        let command = enqueue(&base, target, "normal").await;
+        assert_eq!(
+            until(&base, &command["id"], "failed").await["error_code"],
+            "metadata_not_found"
+        );
+    }
+    assert_eq!(
+        lifecycle(&db).await,
+        vec![Some("deleted".into()), Some("deleted".into())]
+    );
+    let remote_calls = state.calls.lock().unwrap().len();
+    let mut issues = Vec::new();
+    for (media, source, compatibility) in [
+        ("tv", "TVDB", "RemovedSeriesCheck"),
+        ("movies", "TMDb", "RemovedMovieCheck"),
+    ] {
+        let snapshot = until_removed_health(&base, media, true).await;
+        let issue = snapshot["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["identity"]["check_key"] == "removed_metadata")
+            .unwrap()
+            .clone();
+        assert_eq!(issue["severity"], "error");
+        assert_eq!(issue["compatibility_type"], compatibility);
+        assert!(
+            issue["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{source} ID 101"))
+        );
+        issues.push(issue);
+    }
+    assert_eq!(state.calls.lock().unwrap().len(), remote_calls);
+    let preserved = preserved_metadata(&db).await;
+    // Reopen the real file database; startup must re-observe persisted removals.
+    runtime.shutdown().await;
+    stop(server).await;
+    drop(db);
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    for media in ["tv", "movies"] {
+        until_removed_health(&base, media, true).await;
+    }
+    assert_eq!(state.calls.lock().unwrap().len(), remote_calls);
+    state.mode.store(0, Ordering::SeqCst);
+    for target in &targets {
+        let command = enqueue(&base, target, "normal").await;
+        until(&base, &command["id"], "succeeded").await;
+    }
+    // Requires iteration72 producer mapping: TV supplied status and movie date-derived status.
+    assert_eq!(
+        lifecycle(&db).await,
+        vec![Some("continuing".into()), Some("announced".into())]
+    );
+    assert_eq!(preserved_metadata(&db).await, preserved);
+    for media in ["tv", "movies"] {
+        until_removed_health(&base, media, false).await;
+    }
+    let (code, transitions) =
+        request(&base, "GET", "/api/v1/health/transitions", Value::Null).await;
+    assert_eq!(code, 200);
+    for issue in issues {
+        let relevant: Vec<_> = transitions["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["issue"]["identity"] == issue["identity"])
+            .collect();
+        assert_eq!(relevant.len(), 2, "{transitions}");
+        assert_eq!(relevant[0]["kind"], "issue");
+        assert_eq!(relevant[1]["kind"], "restored");
+        assert_eq!(relevant[1]["issue"], issue); // Immutable original diagnostic, not restored metadata.
+    }
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
+}
+
+async fn removed_generations(db: &Database) -> Vec<i64> {
+    let c = db.connect().await.unwrap();
+    let mut rows = c.query("SELECT generation FROM health_checks WHERE check_key='removed_metadata' ORDER BY CASE scope WHEN 'tv' THEN 0 ELSE 1 END", ()).await.unwrap();
+    let mut values = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        values.push(row.get(0).unwrap());
+    }
+    assert_eq!(values.len(), 2);
+    values
+}
+
+async fn until_removed_health(base: &str, media: &str, has_issue: bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(16);
+    loop {
+        let (code, value) = request(
+            base,
+            "GET",
+            // 0129 moves removed_metadata across the first page boundary. Request an
+            // overlapping window so the check and its issue share a single snapshot.
+            &format!("/api/v1/health?scope={media}&offset=8"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{value}");
+        let check = value["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["identity"]["check_key"] == "removed_metadata")
+            .unwrap();
+        let issue = value["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["identity"]["check_key"] == "removed_metadata");
+        if check["evaluation"] == "current" && issue == has_issue {
+            assert_eq!(check["observed_generation"], check["generation"]);
+            assert_eq!(check["pending_reasons"], 0);
+            return value;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "health did not settle: {value}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn tv_language_settings_control_search_add_and_worker_refresh() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let global = "/api/v1/tv/metadata-source";
+    let series = "/api/v1/tv/metadata-source/1";
+    let (status, initial) = request(&base, "GET", global, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(initial["effective_language"], "en");
+    assert_eq!(request(&base, "GET", series, Value::Null).await.0, 404);
+    for language in ["inherit", "xx", "../fr"] {
+        assert_eq!(
+            request(
+                &base,
+                "PUT",
+                global,
+                json!({"language":language,"revision":1})
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"is","revision":1}))
+            .await
+            .0,
+        200
+    );
+    let (code, items) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/series/lookup?term=Series",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{items}");
+    assert_eq!(items[0]["external_id"], 101);
+    let targets = seed(&base, &scratch).await;
+    assert!(
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            // The shared HTTP builder can append a bare query delimiter to detail URLs.
+            .any(|path| path.strip_suffix('?').unwrap_or(path) == "/shows/is/101")
+    );
+    assert_eq!(
+        request(&base, "PUT", series, json!({"language":"fr","revision":2}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"en","revision":2}))
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"en","revision":3}))
+            .await
+            .0,
+        200
+    );
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    state.version.store(1, Ordering::SeqCst);
+    let job = enqueue(&base, &targets[0], "normal").await;
+    until(&base, &job["id"], "succeeded").await;
+    assert!(
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            // The shared HTTP builder can append a bare query delimiter to detail URLs.
+            .any(|path| path.strip_suffix('?').unwrap_or(path) == "/shows/fr/101")
+    );
+    assert_eq!(title(&db, "tv").await, "Series 1");
+    // The request already in flight will deliver French text after the override clears.
+    state.mode.store(2, Ordering::SeqCst);
+    state.version.store(2, Ordering::SeqCst);
+    let stale = enqueue(&base, &targets[0], "normal").await;
+    tokio::time::timeout(Duration::from_secs(5), state.started.notified())
+        .await
+        .unwrap();
+    let (code, updated) = request(
+        &base,
+        "PUT",
+        series,
+        json!({"language":"inherit","revision":4}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(updated["effective_language"], "en");
+    assert!(updated["override_language"].is_null());
+    state.release.add_permits(1);
+    assert_eq!(
+        until(&base, &stale["id"], "failed").await["error_code"],
+        "target_changed"
+    );
+    assert_eq!(title(&db, "tv").await, "Series 1");
+
+    // Missing localized metadata must never mark the series deleted.
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"is","revision":5}))
+            .await
+            .0,
+        200
+    );
+    let original = lifecycle(&db).await;
+    state.mode.store(5, Ordering::SeqCst);
+    let missing = enqueue(&base, &targets[0], "normal").await;
+    until(&base, &missing["id"], "retry_wait").await;
+    assert_eq!(lifecycle(&db).await, original);
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[tokio::test]
+async fn native_country_and_calendar_preferences_drive_certifications_and_survive_layout_saves() {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (source,peer)=serve(axum::Router::new().route("/movie/101", axum::routing::get(async || axum::Json(json!({
+        "title":"Beacon","tmdbId":101,"year":2021,
+        "certifications":[{"country":"US","certification":"PG"},{"country":"GB","certification":"12A"}]
+    }))))).await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{source}/"), &format!("{source}/")).unwrap(),
+    );
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let ui = "/api/v1/config/ui";
+    let detail = "/api/v1/movies/lookup/101";
+    let (_, initial) = request(&base, "GET", ui, Value::Null).await;
+    assert_eq!(initial["certification_country"], "us");
+    assert_eq!(
+        request(&base, "GET", detail, Value::Null).await.1["certification"],
+        "PG"
+    );
+    let mut next = initial.clone();
+    next["certification_country"] = json!("gb");
+    next["color_impaired_domains"] = json!(["movies"]);
+    for (field, bad) in [
+        ("certification_country", json!("zz")),
+        ("color_impaired_domains", json!(["movies", "movies"])),
+        ("color_impaired_domains", json!(["movie"])),
+    ] {
+        let mut invalid = next.clone();
+        invalid[field] = bad;
+        assert_eq!(request(&base, "PUT", ui, invalid).await.0, 400);
+    }
+    let (status, saved) = request(&base, "PUT", ui, next).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["certification_country"], "gb");
+    assert_eq!(saved["color_impaired_domains"], json!(["movies"]));
+    // Stale or layout-only writers cannot undo the separate domain settings.
+    assert_eq!(request(&base, "PUT", ui, initial).await.0, 409);
+    let legacy = json!({"revision":saved["revision"],"library":saved["library"]});
+    let (status, mut latest) = request(&base, "PUT", ui, legacy).await;
+    assert_eq!(status, 200);
+    assert_eq!(latest["certification_country"], "gb");
+    assert_eq!(latest["color_impaired_domains"], json!(["movies"]));
+    assert_eq!(request(&base, "GET", ui, Value::Null).await.1, latest);
+    assert_eq!(
+        request(&base, "GET", detail, Value::Null).await.1["certification"],
+        "12A"
+    );
+    let path = scratch.0.join("Beacon");
+    std::fs::create_dir(&path).unwrap();
+    let input = json!({"tmdb_id":101,"path":path,"settings":{"monitored":false,"minimum_availability":"released"}});
+    let (status, added) = request(&base, "POST", "/api/v1/movies/lookup", input).await;
+    assert_eq!(status, 201, "{added}");
+    latest["color_impaired_domains"] = json!(["tv"]);
+    latest["certification_country"] = json!("us");
+    let (_, changed) = request(&base, "PUT", ui, latest).await;
+    assert_eq!(changed["color_impaired_domains"], json!(["tv"]));
+    assert_eq!(
+        request(&base, "GET", detail, Value::Null).await.1["certification"],
+        "PG"
+    );
+    // Changing the preference affects future fetches, never existing catalog rows.
+    let c = db.connect().await.unwrap();
+    let stored = || async {
+        c.query(
+            "SELECT certification FROM movie_metadata WHERE tmdb_id=101",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap()
+    };
+    assert_eq!(stored().await, "12A");
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    let target = json!({"media_type":"movies","movie_id":added["id"]});
+    let job = enqueue(&base, &target, "normal").await;
+    until(&base, &job["id"], "succeeded").await;
+    assert_eq!(stored().await, "PG");
+    // The next worker pass must also use a non-default region.
+    let mut next = changed;
+    next["certification_country"] = json!("gb");
+    next["color_impaired_domains"] = json!([]);
+    let (status, reset) = request(&base, "PUT", ui, next).await;
+    assert_eq!(status, 200);
+    assert!(reset.get("color_impaired_domains").is_none());
+    let job = enqueue(&base, &target, "normal").await;
+    until(&base, &job["id"], "succeeded").await;
+    assert_eq!(stored().await, "12A");
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(peer).await;
+}
+
+// Keep a due backup or health sweep from consuming a worker turn under test.
+async fn defer_backup_and_health(db: &Database) {
+    db.connect().await.unwrap().execute_batch(
+        "UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
+         UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
+         UPDATE health_checks SET due_at=unixepoch()+86400 WHERE due_at IS NOT NULL;"
+    ).await.unwrap();
+}
+
+#[tokio::test]
+async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
+    const SCHEDULES: &str = "/api/v1/metadata-refresh/schedules";
+    async fn schedule(base: &str, media: &str) -> Value {
+        let (code, rows) = request(base, "GET", SCHEDULES, Value::Null).await;
+        assert_eq!(code, 200, "{rows}");
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        rows.iter()
+            .find(|row| row["media_type"] == media)
+            .unwrap()
+            .clone()
+    }
+    let scratch = Scratch::new();
+    let path = scratch.0.join("db");
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh, client.clone())
+        .await
+        .unwrap();
+    defer_backup_and_health(&db).await;
+    let before = schedule(&base, "tv").await;
+    let manual = enqueue(&base, &targets[0], "high").await;
+    assert_eq!(schedule(&base, "tv").await, before);
+    state.version.store(1, Ordering::SeqCst);
+    state.calls.lock().unwrap().clear();
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO series(id,title,path) VALUES(2,'Legacy','/tv/legacy');
+         UPDATE library_refresh_schedules SET next_run_at=0;",
+        )
+        .await
+        .unwrap();
+    assert!(driver.step().await.unwrap());
+    // A due pass joins the high-priority manual request without resetting it or duplicating it.
+    assert_eq!(
+        until(&base, &manual["id"], "succeeded").await["attempts"],
+        1
+    );
+    let active = schedule(&base, "movies").await;
+    assert!(active["run_id"].is_string());
+    assert!(active["next_run_at"].is_null());
+    assert_eq!(schedule(&base, "tv").await["refreshed"], 1);
+    drop(driver);
+    stop(server).await;
+    drop(db);
+
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    defer_backup_and_health(&db).await;
+    assert_eq!(schedule(&base, "movies").await, active);
+    // The next TV row has no TVDB identity. A later addition waits for the next pass.
+    let c = db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(3,303,'New','/tv/new')",
+        (),
+    )
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        driver.step().await.unwrap();
+    }
+    assert_eq!(state.calls.lock().unwrap().len(), 2);
+    assert_eq!(title(&db, "tv").await, "Series 1");
+    assert_eq!(title(&db, "movies").await, "Movie 1");
+    for (media, interval, skipped) in [("tv", 43200, 1), ("movies", 86400, 0)] {
+        let last = schedule(&base, media).await;
+        assert_eq!(last["last_result"], "succeeded", "{last}");
+        assert_eq!(last["refreshed"], 1);
+        assert_eq!(last["skipped"], skipped);
+        assert_eq!(
+            last["next_run_at"].as_i64().unwrap() - last["completed_at"].as_i64().unwrap(),
+            interval
+        );
+        let table = if media == "tv" { "series" } else { "movies" };
+        assert_eq!(
+            c.query(&format!("SELECT monitored FROM {table} WHERE id=1"), ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<i64>(0)
+                .unwrap(),
+            0
+        );
+    }
+
+    // Cancellation targets a single run, even after a lost reply and a later tick.
+    state.mode.store(1, Ordering::SeqCst);
+    for reuse in [false, true] {
+        c.execute(
+            "UPDATE library_refresh_schedules SET next_run_at=0 WHERE media_type='movies'",
+            (),
+        )
+        .await
+        .unwrap();
+        driver.step().await.unwrap();
+        let run = schedule(&base, "movies").await;
+        let id = run["run_id"].as_str().unwrap();
+        let cancel = format!("{SCHEDULES}/{id}/cancel");
+        let stale = format!("{SCHEDULES}/{}/cancel", active["run_id"].as_str().unwrap());
+        assert_eq!(request(&base, "POST", &stale, Value::Null).await.0, 404);
+        let child = c
+            .query(
+                "SELECT command_id FROM library_refresh_schedules WHERE media_type='movies'",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        if reuse {
+            assert_eq!(enqueue(&base, &targets[1], "normal").await["id"], child);
+        }
+        assert_eq!(
+            request(&base, "POST", &cancel, Value::Null).await,
+            (200, json!(id))
+        );
+        assert_eq!(schedule(&base, "movies").await["last_result"], "cancelled");
+        let detail = request(
+            &base,
+            "GET",
+            &format!("/api/v1/metadata-refresh/commands/{child}"),
+            Value::Null,
+        )
+        .await
+        .1;
+        assert_eq!(
+            detail["status"],
+            if reuse { "retry_wait" } else { "cancelled" }
+        );
+    }
+    drop(driver);
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[path = "../metadata_commands/scene.rs"]
+mod scene;

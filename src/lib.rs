@@ -56,7 +56,7 @@ pub mod revision_policy;
 pub mod release_profile_terms;
 
 pub mod health;
-pub mod health_detectors;
+pub use crate::health::detectors as health_detectors;
 
 pub mod host;
 

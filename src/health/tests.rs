@@ -1136,7 +1136,7 @@ async fn communication_aggregate_deadline_retains_completed_results_and_releases
     assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE check_key='zzz_unvisited_fixture' AND observed_generation IS NULL AND last_error='check_timeout'").await,1);
     // The deadline-dropped CDH future releases the same-provider permit.
     assert!(matches!(
-        crate::health_detectors::evaluate_communication(&db, &client, MediaDomain::Tv).await,
+        super::detectors::evaluate_communication(&db, &client, MediaDomain::Tv).await,
         Ok(None)
     ));
     server.abort();

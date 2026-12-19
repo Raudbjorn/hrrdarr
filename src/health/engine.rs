@@ -549,9 +549,7 @@ async fn evaluate(
             HealthScope::Movies => MediaDomain::Movies,
             _ => return (Err("check_failed"), None),
         };
-        return match crate::health_detectors::evaluate_communication_detailed(db, client, domain)
-            .await
-        {
+        return match super::detectors::evaluate_communication_detailed(db, client, domain).await {
             Ok(issue) => (
                 Ok(issue.map(|v| HealthIssue {
                     identity: member.identity.clone(),
@@ -606,30 +604,26 @@ async fn evaluate_check(
             indexers::evaluate_status(db, &member.identity, now().map_err(|_| "check_failed")?)
                 .await
         }
-        "indexer_download_client" => {
-            Ok(crate::health_detectors::evaluate_indexer_client(db, domain)
-                .await?
-                .map(|v| HealthIssue {
-                    identity: member.identity.clone(),
-                    severity: v.severity,
-                    reason: v.reason.into(),
-                    message: v.message,
-                    wiki_url: v.wiki_url.into(),
-                    compatibility_type: v.compatibility_type.into(),
-                }))
-        }
-        "completed_download_handling" => Ok(crate::health_detectors::evaluate_current(
-            db, client, domain,
-        )
-        .await?
-        .map(|v| HealthIssue {
-            identity: member.identity.clone(),
-            severity: HealthSeverity::Warning,
-            reason: v.reason.into(),
-            message: v.message.into(),
-            wiki_url: v.wiki_url.into(),
-            compatibility_type: v.compatibility_type.into(),
-        })),
+        "indexer_download_client" => Ok(super::detectors::evaluate_indexer_client(db, domain)
+            .await?
+            .map(|v| HealthIssue {
+                identity: member.identity.clone(),
+                severity: v.severity,
+                reason: v.reason.into(),
+                message: v.message,
+                wiki_url: v.wiki_url.into(),
+                compatibility_type: v.compatibility_type.into(),
+            })),
+        "completed_download_handling" => Ok(super::detectors::evaluate_current(db, client, domain)
+            .await?
+            .map(|v| HealthIssue {
+                identity: member.identity.clone(),
+                severity: HealthSeverity::Warning,
+                reason: v.reason.into(),
+                message: v.message.into(),
+                wiki_url: v.wiki_url.into(),
+                compatibility_type: v.compatibility_type.into(),
+            })),
         "download_client_root_folder" => {
             download_roots::evaluate(db, client, domain)
                 .await
