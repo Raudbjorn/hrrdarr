@@ -1,0 +1,213 @@
+12f4b5fbaf8b1670b1249cf4bb1fa229b5ff037a
+Selected output from each step. Hashes identify the private, unabridged files.
+report.json (original) SHA-256 877b2900ef5cba54b40c3fc6fd7d7e4b221601403ed9d56ae66be363703fd9a7
+
+[runner-tests] python3 -B -m unittest discover -s tests -p test_verify_release.py
+exit 0 in 0.11s | runner-tests.log SHA-256 0027d35b45398a7ba9c68b451bc8527aca33ffb26ebe324bb5ebae44c6342cff
+Ran 7 tests in 0.031s
+OK
+
+[dependencies] npm --prefix frontend ci
+exit 0 in 0.77s | dependencies.log SHA-256 fec28e5678fe62d4bac619e652fe43ebebdd1994e2b85e85da992283e2ca7dc9
+found 0 vulnerabilities
+
+[bundle] npm --prefix frontend run build
+exit 0 in 2.92s | bundle.log SHA-256 606b76151b359c23e200af31342eb1494c02e51da309b58f07e7aeae69bba00d
+dist/index.html                     0.39 kB │ gzip:   0.27 kB
+dist/assets/index-Bvim-zi1.css     59.88 kB │ gzip:  10.91 kB
+dist/assets/index-DqpNKrDX.js   1,068.61 kB │ gzip: 319.97 kB
+(!) Some chunks are larger than 500 kB after minification. Consider:
+✓ built in 2.37s
+
+[debug] cargo build --locked --bin hrrdarr
+exit 0 in 105.58s | debug.log SHA-256 d2b589f3d9383bf802a545920377cacfe9426038fd2d5350e1b855e493ba0718
+    Finished `dev` profile [unoptimized] target(s) in 1m 45s
+
+[session] npm --prefix frontend run browser:installed
+exit 0 in 27.5s | session.log SHA-256 9f759a5d8d4e059903efb9440eef5ec42377c4564d181adbe2602a89e6456ba5
+Both installed backup facades verified against an owned archive.
+Installed administrator setup, login, preferences, V3 application isolation, supervised restart and shutdown, offline recovery and key revocation passed.
+
+[navigation] node frontend/tests/installed-navigation-browser.mjs
+exit 0 in 9.28s | navigation.log SHA-256 51818b5f24cb14fbc769c60cef273f565180742194e080febf94c92ee396ecc6
+PASS installed keyboard navigation, mobile and native browser zoom
+
+[manual-movie] node frontend/tests/installed-automation-browser.mjs
+exit 0 in 79.48s | manual-movie.log SHA-256 5ebb2f6210bf3891d1712c4840838ac605d2978a67e37e8c3698d5acfb4b3d99
+Installed files {"domain":"tv","application":"Sonarr","imported":false,"nativeCount":0,"scopedCount":0}
+Installed files {"domain":"movies","application":"Radarr","imported":false,"nativeCount":0,"scopedCount":0}
+Installed files {"domain":"tv","application":"Sonarr","imported":true,"nativeCount":1,"scopedCount":1}
+Installed files {"domain":"movies","application":"Radarr","imported":true,"nativeCount":1,"scopedCount":1}
+PASS fresh TV and movie downloads, restart, typed history and exact file contents
+
+[manual-tv] node frontend/tests/installed-automation-browser.mjs --manual-tv
+exit 0 in 79.48s | manual-tv.log SHA-256 72df69cb65ef26cba9b178c8457a587ca4fd49f9c694bea734011fd18ad062d4
+Installed files {"domain":"tv","application":"Sonarr","imported":false,"nativeCount":0,"scopedCount":0}
+Installed files {"domain":"movies","application":"Radarr","imported":false,"nativeCount":0,"scopedCount":0}
+Installed files {"domain":"tv","application":"Sonarr","imported":true,"nativeCount":1,"scopedCount":1}
+Installed files {"domain":"movies","application":"Radarr","imported":true,"nativeCount":1,"scopedCount":1}
+PASS fresh TV and movie downloads, restart, typed history and exact file contents
+
+[format] cargo fmt --check
+exit 0 in 2.92s | format.log SHA-256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+[check] cargo check --locked --all-targets
+exit 0 in 58.9s | check.log SHA-256 1115183954bf7cb93f61b4e3c555710a20744ded5b34bee7ee8a843574b2d883
+    Finished `dev` profile [unoptimized] target(s) in 58.82s
+
+[clippy] cargo clippy --locked --all-targets -- -D clippy::correctness
+exit 0 in 44.57s | clippy.log SHA-256 31b5ccf1e6e912770bce625f6081bf25f1a6e8392297d3d36e655f49696adb26
+    Finished `dev` profile [unoptimized] target(s) in 44.46s
+
+[generated-and-svelte] npm --prefix frontend run check
+exit 0 in 6.57s | generated-and-svelte.log SHA-256 94ef3de28be802123c64c28c41b4570fd9eaff01d7f015f4e0df4706e72da5e6
+svelte-check found 0 errors and 0 warnings
+
+[frontend] npm --prefix frontend test
+exit 0 in 0.72s | frontend.log SHA-256 26cbedfa0e4aa94ee8bc8124bb5691ac4d324272513a1151af07bf646196b7ef
+ℹ tests 358
+ℹ suites 0
+ℹ pass 358
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 588.410555
+
+[smoke] npm --prefix frontend run browser:smoke
+exit 0 in 13.13s | smoke.log SHA-256 1502e9ea16e15dadae44f288e16d122040c43e9e0c17d1a737c2c6a4606fb4c8
+UX recovery browser regression passed: Connect and Import lists ambiguous-write locks and readback (#53, #72), tag/delivery read failures (#54), root creation and paging (#73, #74).
+
+[rust] cargo test --locked --no-fail-fast
+exit 0 in 5844.97s | rust.log SHA-256 4bcb929139ef6e54c373d1a46283a5ecbd502b796ce52918c81a115ba6a6d407
+test db::convert_tests::full_history_converts_populated_state_without_touching_the_source ... ok
+test db::indexer_backoff_tests::indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state ... ok
+test db::indexer_breadth_tests::early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_state_and_races ... ok
+test db::indexer_policy_tests::indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry ... ok
+test db::removed_metadata_health_tests::removed_health_real45_upgrade_backup_late_failure_reopen ... ok
+test import::tests::restart_recovers_publication_commit_and_cleanup_without_losing_sources ... ok
+test import::tests::recycle_upgrades_retire_originals_after_commit ... ok
+test import::tests::same_path_replacements_preserve_originals_and_recover ... ok
+test recycle_bin::tests::cross_device_recycle_copies_verifies_and_removes_source_after_commit ... ok
+test result: ok. 735 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1165.81s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.54s
+test blocklist_commands::domain_clear_is_explicit_durable_atomic_and_shares_existing_worker ... ok
+test commands_api::durable_refresh_preserves_domains_retries_cancellation_schedules_and_restart ... ok
+test commands_api::process_ownership_rejects_competitor_and_recovers_killed_reads_in_both_domains ... ok
+test download_processing::real_add_rss_owned_completed_downloads_import_both_domains_once ... ok
+test release_decisions::anime_scene_absolute_falls_back_to_plain_column_at_decision_time ... ok
+test release_decisions::both_domain_decisions_and_real_search_consumer ... ok
+test release_decisions::edition_phrase_in_movie_title_prefers_the_longest_matching_identity ... ok
+test release_decisions::movie_remakes_require_consistent_ids_and_years_in_both_search_contexts ... ok
+test release_decisions::selected_full_delay_uses_domain_revision_and_highest_allowed_quality ... ok
+test release_decisions::tv_numbering_corpus_keeps_scene_identity_pack_policy_and_movie_ownership_separate ... ok
+test rename_commands::case_only_rename_and_movie_files_with_folder_rename ... ok
+test rename_commands::library_moves_cross_device_copy_preserves_recovery_original ... ok
+test rename_commands::real_casefold_case_only_renames_run_forward_and_back_for_tv_and_movies ... ignored, needs a real case-insensitive directory: tests/support/with-casefold-dir.sh
+test rename_commands::real_casefold_interrupted_case_only_renames_recover_from_the_journal ... ignored, needs a real case-insensitive directory: tests/support/with-casefold-dir.sh
+test rename_commands::rename_files_moves_media_and_sidecars_commits_db_and_event_then_is_idempotent ... ok
+test rss_commands::interruptions::killed_worker_owns_preparation_and_reconciles_both_sides_of_add ... ok
+test rss_commands::rss_grabs_both_domains_and_replay_does_not_duplicate_submissions ... ok
+test search_commands::automatic_and_interactive_search_preserve_context_targets_and_replay ... ok
+test search_commands::custom_format_ranking_and_changed_offer_policy_reach_real_client_boundary ... ok
+test search_commands::pack_release_links_its_episodes_and_is_submitted_once ... ok
+test search_commands::v3_releases::release_push_replays_one_background_receipt_per_domain ... ok
+test search_commands::v3_releases::interactive_offer_and_replay_are_scoped_to_the_requested_library ... ok
+test search_commands::wrong_category_and_movie_remake_never_reach_download_client ... ok
+test upgrade_recycle::scan_upgrades_recycle_each_original_once_in_both_domains_and_expire_by_cleanup ... ok
+test result: ok. 193 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1855.87s
+test import_lists_api::cleanup::cleanup_movie_retirement_keeps_local_media_and_catalog ... ok
+test import_lists_api::cleanup::cleanup_requires_operator_and_two_complete_domain_unions ... ok
+test import_lists_api::cleanup::v3_log_only_reports_complete_absence_without_authorizing_cleanup ... ok
+test import_lists_api::custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitoring ... ok
+test import_lists_api::movie_list_applies_availability_monitoring_and_exclusions_by_domain ... ok
+test import_lists_search::list_searches_execute_for_both_domains_and_keep_background_policy_after_restart ... ok
+test result: ok. 97 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 208.48s
+test calendar_api::movie_release_types_are_separate_all_day_entries ... ok
+test calendar_api::tv_window_monitoring_specials_tags_and_invalid_dates ... ok
+test collection_adoption::transactional_adoption_defaults_intent_and_fenced_refresh ... ok
+test file_deletion::recycle_both_domains_with_colliding_ids_keeps_bytes_layout_and_history ... ok
+test library_api::movie_discovery_scopes_snapshots_and_commits_only_current_batches ... ok
+test library_api::saved_filters_are_complete_scoped_and_checked_before_pagination ... ok
+test wanted_api::missing_and_cutoff_lists_classify_both_domains_without_writes ... ok
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 267.28s
+test library_ui_fixture ... ignored, manual browser fixture; owned loopback servers, max 15 minutes
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test backup_restore::uploaded_backup_restores_into_an_isolated_binary_instance_on_restart ... ok
+test schema_migrations::each_migration_ddl_and_writes_rollback_on_failure ... ok
+test schema_migrations::fresh_relations_enforce_domain_ownership_and_catalog_membership ... ok
+test schema_migrations::prototype_upgrade_preserves_data_backups_restore_and_rerun_is_noop ... ok
+test snapshot_import::both_snapshot_adapters_reconcile_without_data_loss_or_secret_disclosure ... ok
+test snapshot_import::slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgrade ... ok
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 214.14s
+test result: ok. 60 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 209.20s
+test nzbget_automation::lost_append_response_is_reconciled_without_a_second_submission ... ok
+test nzbget_automation::nzbget_failed_par_replays_once_and_imports_distinct_alternates ... ok
+test sabnzbd_automation::failed_history_replays_once_and_only_authorized_domain_replaces ... ok
+test sabnzbd_automation::lost_addurl_response_is_reconciled_without_a_second_submission ... ok
+test result: ok. 304 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1418.49s
+test application_credentials::rotated_application_keys_remain_separate_across_restart_and_revoke ... ok
+test filesystem_api::native_lookup_classification_and_both_media_inventories_use_only_scratch_paths ... ok
+test import_api::initial_import_http_both_domains_modes_and_preservation ... ok
+test runtime_logging::runtime_provider_and_background_diagnostics_exclude_secret_values ... ok
+test system_updates::authenticated_checks_verify_both_artifacts_and_recover_without_installing ... ok
+test result: ok. 99 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 291.00s
+test activity::radarr_activity_reads ... ok
+test activity::sonarr_activity_reads ... ok
+test catalog::discovery::discovery_ids_and_cleanup_consent_survive_reopening_both_mounts ... ok
+test radarr_operation_inventory ... ok
+test sonarr_operation_inventory ... ok
+test system::backups::radarr_restore_by_form_requires_operator_and_restores_both_libraries ... ok
+test system::backups::sonarr_restore_by_id_requires_operator_and_restores_both_libraries ... ok
+test system::library::published_files_are_hidden_until_native_import_recovery_commits ... ok
+test system::parse::diagnostic_parse_preserves_media_and_rejects_ambiguous_queries ... ok
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 116.48s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[calendar-activity] node frontend/tests/run-ui-fixture.mjs scn007
+exit 0 in 43.1s | calendar-activity.log SHA-256 63e5d719e402d686588f0302a255886c79b40acb0ad8126dfd9fdc82e221312b
+[browser] locked playwright 1.66.0 (frontend lockfile) expects Chromium 160.0.8195.19; Chromium 160.0.8195.19 from the Playwright-managed install
+{"scn007_browser":"passed","zone":"Atlantic/Reykjavik","collision":{"episode":1,"movie":1}, ...
+
+[library-editor] node frontend/tests/run-ui-fixture.mjs library-editor
+exit 0 in 6.82s | library-editor.log SHA-256 08a1b98c3499bc74d986d19427be15dc065483a74d18c62a2192d8eea8701528
+[browser] locked playwright 1.66.0 (frontend lockfile) expects Chromium 160.0.8195.19; Chromium 160.0.8195.19 from the Playwright-managed install
+
+[library-filters] node frontend/tests/run-ui-fixture.mjs library-filters
+exit 0 in 4.02s | library-filters.log SHA-256 a42638d3d16ee72ac8c3205079adc1d088178635a30f2536ddf0e56a81a54858
+[browser] locked playwright 1.66.0 (frontend lockfile) expects Chromium 160.0.8195.19; Chromium 160.0.8195.19 from the Playwright-managed install
+
+[workspace-filters] node frontend/tests/run-ui-fixture.mjs workspace-filters
+exit 0 in 2.67s | workspace-filters.log SHA-256 a42638d3d16ee72ac8c3205079adc1d088178635a30f2536ddf0e56a81a54858
+[browser] locked playwright 1.66.0 (frontend lockfile) expects Chromium 160.0.8195.19; Chromium 160.0.8195.19 from the Playwright-managed install
+
+[release] cargo build --locked --release --bin hrrdarr
+exit 0 in 247.25s | release.log SHA-256 1a5d3f9982149106b2a96e1eab2d180938b558d37f03fa162fb4145cf7ae84e5
+    Finished `release` profile [optimized] target(s) in 4m 07s
+
+[release-session] npm --prefix frontend run browser:installed
+exit 0 in 23.45s | release-session.log SHA-256 9f759a5d8d4e059903efb9440eef5ec42377c4564d181adbe2602a89e6456ba5
+Both installed backup facades verified against an owned archive.
+Installed administrator setup, login, preferences, V3 application isolation, supervised restart and shutdown, offline recovery and key revocation passed.
+
+[release-navigation] node frontend/tests/installed-navigation-browser.mjs
+exit 0 in 8.08s | release-navigation.log SHA-256 51818b5f24cb14fbc769c60cef273f565180742194e080febf94c92ee396ecc6
+PASS installed keyboard navigation, mobile and native browser zoom
+
+[release-cleanup] node frontend/tests/import-list-cleanup-browser.mjs
+exit 0 in 8.22s | release-cleanup.log SHA-256 63e73b182faca3a521dac20bfc1dce9ea15b85fd4d8f3c1037b49484a322ea17
+Installed cleanup review, explicit consent, deletion veto, failed acknowledgement and disable readback passed.
+
+[release-updates] node frontend/tests/system-updates-browser.mjs
+exit 0 in 4.92s | release-updates.log SHA-256 7fdcea3dc6cc725d66ad773fbd4e2338edfb9c0551580c08fe6e1a4afba5c58e
+Installed update checks passed, one scheduled and two manual.
+
+[opt-in] tests/support/with-casefold-dir.sh <commands_suite> rename_commands::real_casefold --ignored --test-threads=1 --nocapture
+exit 0 | casefold.log SHA-256 2ef6a407d5274c2c6e1c2f2092352c76e7da900552635da0812c39ab77badbf7
+test rename_commands::real_casefold_case_only_renames_run_forward_and_back_for_tv_and_movies ... casefold evidence: device 106 inode 4; tmpfs on <mount> (rw,relatime); alias lookup resolves the same inode; enumeration keeps the original spelling; a second spelling cannot be linked
+ok
+test rename_commands::real_casefold_interrupted_case_only_renames_recover_from_the_journal ... casefold evidence: device 106 inode 12; tmpfs on <mount> (rw,relatime); alias lookup resolves the same inode; enumeration keeps the original spelling; a second spelling cannot be linked
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 193 filtered out; finished in 14.61s

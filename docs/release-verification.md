@@ -52,6 +52,8 @@ On 2026-12-19 all 24 steps passed on [`12f4b5fbaf8b1670b1249cf4bb1fa229b5ff037a`
 
 ### Integrated run
 
+The [run report](evidence/12f4b5f/report.json) retains the result of each command, both sets of client bindings, all scenario cases and the native assessments. It omits the host platform string and device numbers. Its line references point to the [ledger at the tested revision](https://github.com/Raudbjorn/hrrdarr/blob/12f4b5fbaf8b1670b1249cf4bb1fa229b5ff037a/docs/parity-ledger.md). The [command excerpts](evidence/12f4b5f/commands.txt) include Rust totals, the ignored cases, the casefold run and hashes of the private originals. The four browser fixture exits include fixture shutdown. Raw diagnostics and screenshots stay private.
+
 The run started at 15:42 UTC on x86-64 Linux 7.3.0-rc5 with glibc 2.44, Rust and Cargo 1.98.1, Python 3.14.10, Node 26.12.0, npm 12.2.0, ffprobe 9.1 and Playwright 1.66.0 with managed Chromium 160.0.8195.19. Both pinned OpenAPI files were supplied. The private evidence parent had a Cargo configuration with `[profile.dev.package.libsql-ffi]` set to `opt-level = 2`. The executable temporary directory and `/dev/shm` were distinct tmpfs mounts.
 
 ```sh
