@@ -285,8 +285,11 @@ async fn provider_reconstruction_is_opt_in_atomic_scoped_private_and_replay_safe
     fixture(&trusted_path, Application::Sonarr, false).await;
     let raw = libsql::Builder::new_local(&trusted_path).build().await?;
     let rc = raw.connect()?;
-    rc.execute_batch("DELETE FROM Indexers;UPDATE DownloadClients SET Settings='{}';")
-        .await?;
+    rc.execute_batch(
+        "DELETE FROM Indexers; UPDATE DownloadClients SET Settings='{}';
+         ALTER TABLE DownloadClients ADD COLUMN Tags TEXT;",
+    )
+    .await?;
     drop(rc);
     drop(raw);
     let trusted = destination(&s.0.join("trusted-destination.db")).await;
@@ -308,6 +311,14 @@ async fn provider_reconstruction_is_opt_in_atomic_scoped_private_and_replay_safe
         )
         .await,
         1
+    );
+    assert_eq!(
+        scalar(
+            &trusted.connect().await?,
+            "SELECT count(*) FROM download_client_tags"
+        )
+        .await,
+        0
     );
     // Late destination failure after core/provider writes rolls everything back.
     let failure = destination(&s.0.join("failure.db")).await;
@@ -943,6 +954,7 @@ async fn indexer_snapshots_are_scoped_sealed_disabled_and_replay_safe() -> Resul
             ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 0;
             INSERT INTO Indexers SELECT 91,'Unbound',Implementation,ConfigContract,Settings,1,1,0,0,'[]',44 FROM Indexers WHERE Id=3;
             INSERT INTO Indexers SELECT 92,'Missing tag',Implementation,ConfigContract,Settings,1,1,0,0,'[8]',0 FROM Indexers WHERE Id=5;
+            INSERT INTO Indexers SELECT 93,'Excess minimum',Implementation,ConfigContract,json_set(Settings,'$.minimumSeeders',1000001),1,1,0,0,NULL,0 FROM Indexers WHERE Id=3;
         "#;
         let bytes = edit(&path, &format!("{common}{scoped}{restrictions}")).await;
         let before = scalar(&c, "SELECT count(*) FROM providers").await;
@@ -963,6 +975,7 @@ async fn indexer_snapshots_are_scoped_sealed_disabled_and_replay_safe() -> Resul
             "Settings (unsupported fields)",
             "DownloadClientId (unsupported binding; indexer not reconstructed)",
             "Tags (unmapped; indexer not reconstructed)",
+            "Settings (unsupported indexer configuration; indexer not reconstructed)",
             "EnableAutomaticSearch (RSS only)",
         ] {
             assert!(
@@ -1112,6 +1125,78 @@ async fn indexer_snapshots_are_scoped_sealed_disabled_and_replay_safe() -> Resul
     while let Some(row) = blobs.next().await? {
         let ciphertext = row.get::<Vec<u8>>(0)?;
         assert!(!String::from_utf8_lossy(&ciphertext).contains("PRIVATE_"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn nullable_indexer_tags_and_tag_only_differences_do_not_require_decryption()
+-> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"12".repeat(32)).unwrap();
+    let wrong = CredentialKey::from_hex(&"34".repeat(32)).unwrap();
+    for (app, media) in [(Application::Sonarr, "tv"), (Application::Radarr, "movies")] {
+        let path = scratch.0.join(format!("{media}.db"));
+        fixture(&path, app, false).await;
+        // Migrated rows can have SQL NULL, not the JSON string "[]". Keep only
+        // one secret-bearing candidate so a different exact match cannot need the key.
+        let original = edit(
+            &path,
+            "DELETE FROM DownloadClients; DELETE FROM Indexers WHERE Id<>1;
+             CREATE TABLE Tags(Id INTEGER,Label TEXT); INSERT INTO Tags VALUES(7,'restricted');
+             ALTER TABLE Indexers ADD COLUMN Tags TEXT;",
+        )
+        .await;
+        let db = destination(&scratch.0.join(format!("{media}-dest.db"))).await;
+        let c = db.connect().await?;
+        let first =
+            snapshots::import_with_providers(&db, app, original.clone(), false, Some(&key)).await?;
+        assert!(first.applied);
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM providers WHERE implementation='torznab' AND enabled=0 AND credentials IS NOT NULL").await,
+            1
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM provider_scope_tags").await,
+            0
+        );
+        // Equal plain fields must still require the matching decryption key.
+        assert!(
+            snapshots::import_with_providers(&db, app, original.clone(), false, Some(&wrong))
+                .await
+                .is_err()
+        );
+        let tagged = edit(&path, "UPDATE Indexers SET Tags='[7]'").await;
+        let allowed = allowing_unmapped(&db, app, tagged, false, Some(&wrong)).await?;
+        assert!(allowed.applied && allowed.conflicts == 0);
+        assert_eq!(
+            serde_json::to_value(&allowed.provider_conflicts)?,
+            serde_json::json!([{"table":"Indexers","source_id":1,"reason":"differs","candidates":1,"blocking":false}])
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM provider_scope_tags").await,
+            0
+        );
+
+        c.execute(
+            "INSERT INTO provider_scope_tags(provider_id,media_type,tag_id)
+             SELECT s.provider_id,s.media_type,t.id FROM provider_scopes s
+             JOIN tags t ON t.media_type=s.media_type WHERE t.label='restricted'",
+            (),
+        )
+        .await?;
+        let replay =
+            snapshots::import_with_providers(&db, app, original, false, Some(&wrong)).await?;
+        assert!(!replay.applied && replay.conflicts == 1);
+        assert_eq!(
+            serde_json::to_value(&replay.provider_conflicts)?,
+            serde_json::json!([{"table":"Indexers","source_id":1,"reason":"mapping_changed","candidates":1,"blocking":true}])
+        );
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM provider_scope_tags").await,
+            1
+        );
     }
     Ok(())
 }

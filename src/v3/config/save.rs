@@ -313,12 +313,24 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                         .await
                         .map_err(native_error)?;
                     if days != old.availability_delay_days.unwrap_or(0) {
-                        if c.execute("UPDATE release_delay_policies SET availability_delay_days=? WHERE media_type='movies'",[days]).await? != 1 {
-                            return Err(Failure(StatusCode::CONFLICT));
-                        }
-                        crate::delay_profiles::bump(c, domain, old.revision, true, true)
+                        if old.availability_delay_days.is_none() {
+                            crate::delay_profiles::write_legacy(
+                                c,
+                                domain,
+                                &crate::search::ReleasePolicy {
+                                    torrent_delay_minutes: 0,
+                                    usenet_delay_minutes: 0,
+                                    availability_delay_days: days,
+                                },
+                            )
                             .await
                             .map_err(native_error)?;
+                        } else {
+                            c.execute("UPDATE release_delay_policies SET availability_delay_days=? WHERE media_type='movies'",[days]).await?;
+                            crate::delay_profiles::bump(c, domain, old.revision, true, true)
+                                .await
+                                .map_err(native_error)?;
+                        }
                     }
                 }
             }

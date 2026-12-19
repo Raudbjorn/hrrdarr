@@ -507,6 +507,7 @@ pub(super) async fn submit_inner(
     let file = sabnzbd::fetch_nzb(op, &prepared).await?;
     op.ensure_active()?;
     *add_started = true;
+    op.arm_add();
     let response = api
         .request(
             "nzb/add",
@@ -523,6 +524,7 @@ pub(super) async fn submit_inner(
         )
         .await
         .map_err(|_| QbitError::MutationUnknown)?;
+    op.confirming_add();
     let id = text(&response, "add_uuid", 128).map_err(|_| QbitError::MutationUnknown)?;
     let rows = api.queue().await.map_err(|_| QbitError::MutationUnknown)?;
     let owned = api

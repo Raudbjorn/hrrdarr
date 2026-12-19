@@ -350,7 +350,8 @@ pub struct TrackerScope {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub minimum_seeders: Option<u32>,
-    // Tracker-native category ids (FileList, HDBits). Empty selects the tracker default for the domain.
+    // Tracker-native categories. Defaults apply when both lists are empty;
+    // FileList TV with only anime categories explicitly omits standard episodes.
     #[serde(default)]
     #[ts(as = "Option<Vec<u32>>", optional)]
     pub categories: Vec<u32>,
@@ -2806,7 +2807,17 @@ impl RefreshClient {
             .await
             .map_err(lookup)?;
         let bytes = match operation.get_locator(&url, &headers).await {
-            Ok(bytes) => bytes,
+            Ok(bytes) => {
+                indexer_backoff::record(
+                    &context.db,
+                    &indexer,
+                    media,
+                    Some(indexer_backoff::Observation::Success),
+                )
+                .await
+                .map_err(lookup)?;
+                bytes
+            }
             Err(error) => {
                 let observation = indexer_backoff::observation(&Err::<(), _>(error.into()));
                 indexer_backoff::record(&context.db, &indexer, media, observation)
@@ -3095,6 +3106,21 @@ impl RefreshClient {
                 mapped.client_failure = attributable;
                 mapped
             });
+            if let Some(reason) = operation.refused_before_add() {
+                // A stale credential must not unlock fallback. A failed DB read
+                // instead parks the same attempt with its original identity.
+                let storage = matches!(reason, Error::Plain(_, "provider_database_error", _));
+                let mut failure = RefreshError::new(
+                    if storage {
+                        "provider_database_error"
+                    } else {
+                        "provider_changed"
+                    },
+                    storage,
+                );
+                failure.definitely_not_submitted = true;
+                return Err(failure);
+            }
             let safe = result.as_ref().is_err_and(|e| e.definitely_not_submitted);
             let preserve_phase = |mut error: AutomationError| {
                 error.definitely_not_submitted = safe;
@@ -6067,19 +6093,19 @@ pub(crate) async fn import_configuration(
     }
     let mut equal = Vec::new();
     for id in ids {
+        if !settings.is_download_client() {
+            let mut rows = conn.query("SELECT tag_id FROM provider_scope_tags WHERE provider_id=? AND media_type=? ORDER BY tag_id",params![id.as_str(),domain]).await.map_err(|_|FAILED)?;
+            let mut tags = Vec::new();
+            while let Some(row) = rows.next().await.map_err(|_| FAILED)? {
+                tags.push(row.get::<i64>(0).map_err(|_| FAILED)?);
+            }
+            if tags != source.indexer_tags {
+                continue;
+            }
+        }
         if let Some(revision) =
             import_matches(conn, key, &id, input, &settings, wanted_secret).await?
         {
-            if !settings.is_download_client() {
-                let mut rows = conn.query("SELECT tag_id FROM provider_scope_tags WHERE provider_id=? AND media_type=? ORDER BY tag_id",params![id.as_str(),domain]).await.map_err(|_|FAILED)?;
-                let mut tags = Vec::new();
-                while let Some(row) = rows.next().await.map_err(|_| FAILED)? {
-                    tags.push(row.get::<i64>(0).map_err(|_| FAILED)?);
-                }
-                if tags != source.indexer_tags {
-                    continue;
-                }
-            }
             equal.push((id, revision));
         }
     }

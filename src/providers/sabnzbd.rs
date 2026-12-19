@@ -1128,6 +1128,7 @@ async fn submit_inner(
     };
     operation.ensure_active()?;
     *add_started = true;
+    operation.arm_add();
     let response = api
         .call(
             "addurl",
@@ -1156,6 +1157,7 @@ async fn submit_inner(
         .filter(|s| !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or(QbitError::MutationUnknown)?
         .to_owned();
+    operation.confirming_add();
     // Postcondition: the returned job exists in this domain's category.
     for (mode, category_key) in [("queue", "cat"), ("history", "category")] {
         let value = api

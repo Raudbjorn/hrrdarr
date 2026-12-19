@@ -412,13 +412,12 @@ pub(crate) async fn target_request(
         }
         crate::db::MediaTarget::Movie(id) => {
             let r=c.query("SELECT d.title,d.year,d.tmdb_id,d.imdb_id,d.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
+            // A catalog may hold 64 alternatives; only optional aliases fitting
+            // the public tracker budget are candidates. Keep the primary lookup.
             let mut aliases = Vec::new();
-            let mut rows=c.query("SELECT title FROM movie_alternative_titles WHERE metadata_id=? ORDER BY title LIMIT 65",[r.get::<i64>(4)?]).await?;
+            let mut rows=c.query("SELECT title FROM movie_alternative_titles WHERE metadata_id=? AND length(CAST(title AS BLOB))<=256 AND title<>? ORDER BY title LIMIT 16",libsql::params![r.get::<i64>(4)?,r.get::<String>(0)?]).await?;
             while let Some(a) = rows.next().await? {
                 aliases.push(a.get(0)?)
-            }
-            if aliases.len() > 64 {
-                return Err(SearchError("movie_alias_limit"));
             }
             (
                 IndexerSearch::Movie {

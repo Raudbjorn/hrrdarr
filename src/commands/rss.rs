@@ -1827,6 +1827,23 @@ async fn process_candidate(
         }
         Err(error)
             if error.definitely_not_submitted
+                && matches!(p.source.selection_kind, SelectionKind::LegacyFixed)
+                && matches!(error.code, "provider_changed" | "provider_database_error") =>
+        {
+            // No retained payload exists for a legacy retry. The transition trigger
+            // releases only this receipt's claims in the same atomic statement.
+            let code = if error.code == "provider_changed" {
+                "provider_changed"
+            } else {
+                "storage_error"
+            };
+            c.execute(r#"UPDATE rss_candidates SET status='rejected',error_code=?,decision_reasons_json='["not_submitted"]',not_before=NULL,updated_at=?
+                WHERE id=? AND status='submitting' AND selection_kind='legacy_fixed' AND client_id=? AND client_revision=?"#,
+                params![code,now()?,p.id.to_string(),client_id.to_string(),client_revision]).await?;
+            Ok(())
+        }
+        Err(error)
+            if error.definitely_not_submitted
                 && error.code == "provider_database_error"
                 && !matches!(p.source.selection_kind, SelectionKind::LegacyFixed) =>
         {

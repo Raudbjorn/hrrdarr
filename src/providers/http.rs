@@ -2,7 +2,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -99,6 +99,10 @@ struct RevisionGuard<'a> {
     db: &'a crate::db::Database,
     provider: &'a super::Provider,
     indexer: Option<(Uuid, i64)>,
+    add_armed: AtomicBool,
+    add_sent: AtomicBool,
+    confirming: AtomicBool,
+    refused: OnceLock<super::Error>,
 }
 
 pub struct HttpOperation<'a> {
@@ -233,7 +237,31 @@ impl<'a> HttpOperation<'a> {
             db,
             provider,
             indexer,
+            add_armed: AtomicBool::new(false),
+            add_sent: AtomicBool::new(false),
+            confirming: AtomicBool::new(false),
+            refused: OnceLock::new(),
         });
+    }
+
+    // Login and presence probes are not an add. Only the transport can say
+    // whether a mutation made it past the last revision check.
+    pub(super) fn arm_add(&self) {
+        if let Some(g) = &self.revision_guard {
+            g.add_armed.store(true, Ordering::SeqCst);
+        }
+    }
+    pub(super) fn confirming_add(&self) {
+        if let Some(g) = &self.revision_guard {
+            g.confirming.store(true, Ordering::SeqCst);
+        }
+    }
+    pub(super) fn refused_before_add(&self) -> Option<&super::Error> {
+        let guard = self.revision_guard.as_ref()?;
+        if guard.add_sent.load(Ordering::SeqCst) {
+            return None;
+        }
+        guard.refused.get()
     }
 
     pub fn deadline(&self) -> Instant {
@@ -566,9 +594,18 @@ impl<'a> HttpOperation<'a> {
                     tokio::time::sleep_until(next).await;
                 }
                 if let Some(guard) = &self.revision_guard {
-                    super::check_dispatch_revision(guard.db, guard.provider, guard.indexer)
-                        .await
-                        .map_err(|_| unavailable)?;
+                    if guard.refused.get().is_some() {
+                        return Err(unavailable);
+                    }
+                    let indexer = guard
+                        .indexer
+                        .filter(|_| !guard.confirming.load(Ordering::SeqCst));
+                    if let Err(error) =
+                        super::check_dispatch_revision(guard.db, guard.provider, indexer).await
+                    {
+                        let _ = guard.refused.set(error);
+                        return Err(unavailable);
+                    }
                 }
                 let mut state = self.lane.state.lock().map_err(|_| unavailable)?;
                 let now = Instant::now();
@@ -579,6 +616,11 @@ impl<'a> HttpOperation<'a> {
                 }
             }
             dispatched = true;
+            if let Some(guard) = &self.revision_guard
+                && guard.add_armed.load(Ordering::SeqCst)
+            {
+                guard.add_sent.store(true, Ordering::SeqCst);
+            }
             if let Some(issued) = self.issued {
                 issued.store(true, Ordering::SeqCst);
             }

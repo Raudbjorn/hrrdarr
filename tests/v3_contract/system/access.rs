@@ -339,7 +339,7 @@ async fn access(tv: bool) -> Result<(), Error> {
         .await?
         .unwrap();
     assert_eq!(count.get::<i64>(0)?, 1);
-    rss_schedules(&connection, &client, &api, &peer, tv).await?;
+    rss_schedules(&db, &client, &api, &peer, tv).await?;
 
     let published = backup::create_backup(&db, BackupType::Manual, BackupLimits::command()).await?;
     let route = format!("{api}/system/backup");
@@ -378,12 +378,13 @@ async fn access(tv: bool) -> Result<(), Error> {
 }
 
 async fn rss_schedules(
-    c: &libsql::Connection,
+    db: &Database,
     client: &reqwest::Client,
     api: &str,
     peer: &str,
     tv: bool,
 ) -> Result<(), Error> {
+    let c = db.connect().await?;
     let indexer = uuid::Uuid::new_v4().to_string();
     c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/')",[indexer.clone()]).await?;
     for (domain, seconds) in [("tv", 300_i64), ("movies", 600_i64)] {
@@ -438,6 +439,37 @@ async fn rss_schedules(
         .await?;
     assert_eq!(invalid.status(), 400);
     assert_eq!(response(client, &url, 200).await, saved);
+    // Reject the interval after the filter update, then prove both changes rolled back.
+    let invalid = client
+        .put(&url)
+        .header("content-type", "application/json")
+        .body(json!({"minimumAge":31,"rssSyncInterval":-1}).to_string())
+        .send()
+        .await?;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(response(client, &url, 200).await, saved);
+    if !tv {
+        for days in [2, -3] {
+            let updated = client
+                .put(&url)
+                .header("content-type", "application/json")
+                .body(json!({"availabilityDelay":days}).to_string())
+                .send()
+                .await?;
+            assert_eq!(updated.status(), 200);
+            assert_eq!(response(client, &url, 200).await["availabilityDelay"], days);
+            // Use a fresh observer after the HTTP writer commits, independent of
+            // the caller's earlier diagnostic cursors and their read snapshots.
+            let observer = db.connect().await?;
+            let row=observer.query("SELECT torrent_delay_minutes,usenet_delay_minutes FROM release_delay_policies WHERE media_type='movies'",()).await?.next().await?.unwrap();
+            let expected = if days == 2 { (0, 0) } else { (12, 34) };
+            assert_eq!((row.get::<i64>(0)?, row.get::<i64>(1)?), expected);
+            if days == 2 {
+                drop(row);
+                observer.execute("UPDATE release_delay_policies SET torrent_delay_minutes=12,usenet_delay_minutes=34 WHERE media_type='movies'",()).await?;
+            }
+        }
+    }
     for (minutes, status, expected) in [(15, 200, 15), (0, 200, 0), (15, 409, 0)] {
         let reply = client
             .put(&url)

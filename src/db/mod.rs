@@ -562,6 +562,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "search_handoff_domains",
         include_str!("../../migrations/0145_search_handoff_domains.sql"),
     ),
+    (
+        "unissued_legacy_grab",
+        include_str!("../../migrations/0146_unissued_legacy_grab.sql"),
+    ),
 ];
 // Main published Wanted/health/backups before this PR's two import-list migrations.
 const MAIN_MIGRATIONS: &[Migration] = &{

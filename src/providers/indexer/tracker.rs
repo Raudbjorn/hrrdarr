@@ -392,11 +392,14 @@ fn queries(t: &Target<'_>, request: &IndexerSearch) -> Result<Queries> {
                         ),
                         _ => return Err(IndexerError::Unsupported),
                     };
+                    // Both mode keeps every lookup and numbering in one tier.
+                    // Otherwise each new numbering is an empty-result fallback.
+                    let mut tier = 0;
                     if ids && let Some(id) = imdb_id {
                         let id = imdb_text(id)?;
-                        for (tier, number) in std::iter::once(first).chain(alternate).enumerate() {
+                        for number in std::iter::once(first).chain(alternate) {
                             plan.push((
-                                tier as u8,
+                                tier,
                                 Query::Filelist(filelist_params(
                                     t,
                                     request,
@@ -404,14 +407,14 @@ fn queries(t: &Target<'_>, request: &IndexerSearch) -> Result<Queries> {
                                     Some(number),
                                 )?),
                             ));
+                            tier += fallback;
                         }
                     }
                     if text {
-                        let tier = if alternate.is_some() { 2 } else { fallback };
-                        for (index, number) in std::iter::once(first).chain(alternate).enumerate() {
+                        for number in std::iter::once(first).chain(alternate) {
                             for name in &names {
                                 plan.push((
-                                    tier + index as u8,
+                                    tier,
                                     Query::Filelist(filelist_params(
                                         t,
                                         request,
@@ -420,6 +423,7 @@ fn queries(t: &Target<'_>, request: &IndexerSearch) -> Result<Queries> {
                                     )?),
                                 ));
                             }
+                            tier += fallback;
                         }
                     }
                 }
@@ -796,6 +800,9 @@ fn fanzub_query(names: &[&str], numbering: &TvNumbering, standard: bool) -> Resu
                 append(format!("S{season:02}E{episode:02}"))?;
             }
         }
+        TvNumbering::Episode { season, episode } if standard && *season > 0 && *episode > 0 => {
+            append(format!("S{season:02}E{episode:02}"))?
+        }
         TvNumbering::Season { season } | TvNumbering::AnimeSeason { season, .. }
             if standard && *season > 0 =>
         {
@@ -1000,24 +1007,25 @@ fn nzb_item(item: Node<'_, '_>, base: &url::Url, domain: MediaDomain) -> Result<
     }
     let published =
         feed::feed_date(&element_text(item, "pubDate").ok_or(IndexerError::InvalidResponse)?)?;
+    let explicit_nzb = |mime: &str| {
+        mime.eq_ignore_ascii_case("application/x-nzb")
+            || mime.eq_ignore_ascii_case("application/nzb")
+    };
     let mut enclosures = item.children().filter(|n| {
         n.is_element()
             && n.tag_name().name() == "enclosure"
             && n.tag_name().namespace().is_none()
             && n.attribute("url").is_some_and(|u| !u.trim().is_empty())
-            && n.attribute("type").is_none_or(|mime| {
-                mime.eq_ignore_ascii_case("application/x-nzb")
-                    || mime.eq_ignore_ascii_case("application/nzb")
-                    || mime.eq_ignore_ascii_case("application/octet-stream")
-            })
     });
     let enclosure = enclosures
         .clone()
-        .find(|n| {
-            n.attribute("type")
-                .is_some_and(|t| t.eq_ignore_ascii_case("application/x-nzb"))
+        .find(|n| n.attribute("type").is_some_and(explicit_nzb))
+        .or_else(|| {
+            enclosures.find(|n| {
+                n.attribute("type")
+                    .is_none_or(|mime| mime.eq_ignore_ascii_case("application/octet-stream"))
+            })
         })
-        .or_else(|| enclosures.next())
         .ok_or(IndexerError::InvalidResponse)?;
     let url = base
         .join(enclosure.attribute("url").unwrap_or("").trim())

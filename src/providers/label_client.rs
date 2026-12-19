@@ -623,6 +623,7 @@ async fn submit_inner<W: Wire>(
     operation.ensure_active()?;
     // Once add begins, even rejection-shaped failures cannot authorize another client.
     *add_started = true;
+    operation.arm_add();
     let reply = wire
         .add(&AddRequest {
             source: &source,
@@ -655,6 +656,7 @@ async fn submit_inner<W: Wire>(
             return Err(QbitError::MutationUnknown);
         }
     };
+    operation.confirming_add();
     let after = match find(wire, configured, &hash).await {
         Ok(Some(torrent)) => torrent,
         Ok(None) => return Err(QbitError::MutationUnknown),

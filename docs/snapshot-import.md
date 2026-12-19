@@ -149,7 +149,7 @@ fields before enabling them through the native provider API. The importer never
 contacts an indexer/client, starts a session, submits a download, resumes a job or
 imports external queue/test state. Activation, seed criteria and cleanup policies remain
 archived rather than applied. Indexer operation switches and mapped tags stay domain-scoped.
-as unsupported. Unknown provider implementations remain entirely archival.
+Unknown provider implementations remain entirely archival.
 Unknown JSON property names are reported through a static settings marker rather
 than echoing potentially private names or values.
 

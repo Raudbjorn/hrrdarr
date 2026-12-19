@@ -267,7 +267,11 @@ fn indexer(
     let torrent = !matches!(implementation, "Newznab" | "Fanzub");
     let minimum_seeders = if torrent {
         used.push("minimumSeeders");
-        Some(u32::try_from(number(settings, "minimumSeeders", 1)?).map_err(|_| INVALID)?)
+        let minimum = number(settings, "minimumSeeders", 1)?;
+        if minimum > i64::from(crate::providers::MAX_MINIMUM_SEEDERS) {
+            return Ok(None);
+        }
+        Some(u32::try_from(minimum).map_err(|_| INVALID)?)
     } else {
         None
     };
@@ -362,6 +366,7 @@ fn indexer(
                 // Explicit page=rss means the selectors are complete. An absent setting
                 // instead uses the native pinned defaults without creating a credential.
                 if settings.contains_key("additionalParameters")
+                    && !params.iter().any(|p| p.name == "page" && p.value == "rss")
                     && (!params
                         .iter()
                         .any(|p| matches!(p.name.as_str(), "cats" | "c"))
@@ -514,11 +519,11 @@ fn indexer(
 }
 
 fn source_tags(row: &Record) -> Result<Vec<i64>> {
-    let Some(value) = row.get("Tags") else {
-        return Ok(vec![]);
-    };
-    let Value::Text(raw) = value else {
-        return Err(INVALID);
+    // Both applications added nullable tag columns without backfilling old providers.
+    let raw = match row.get("Tags") {
+        None | Some(Value::Null) => return Ok(vec![]),
+        Some(Value::Text(raw)) => raw,
+        _ => return Err(INVALID),
     };
     let assignment = crate::tags::Assignment {
         mode: crate::tags::Mode::Replace,
@@ -1383,7 +1388,11 @@ mod tests {
     }
     #[test]
     fn nyaa_explicit_selector_omissions_do_not_restore_the_default_filter() {
-        for (raw, names) in [("", vec!["page"]), ("&cats=2_0", vec!["page", "cats"])] {
+        for (raw, names) in [
+            ("", vec!["page"]),
+            ("&cats=2_0", vec!["page", "cats"]),
+            ("&page=rss&cats=2_0", vec!["page", "cats"]),
+        ] {
             let snapshot = source(
                 "Indexers",
                 "Nyaa",
@@ -1405,6 +1414,32 @@ mod tests {
                     .collect::<Vec<_>>(),
                 names
             );
+        }
+    }
+    #[test]
+    fn seed_thresholds_are_preserved_or_archived_without_clamping() {
+        for implementation in ["Torznab", "TorrentRssIndexer", "Nyaa"] {
+            for n in [1_000_000, 1_000_001] {
+                let snapshot = source(
+                    "Indexers",
+                    implementation,
+                    &serde_json::json!({"baseUrl":"https://example.test/rss","minimumSeeders":n})
+                        .to_string(),
+                );
+                let mut unsupported = vec![];
+                let records = read(&snapshot, Application::Sonarr, &mut unsupported).unwrap();
+                if n == 1_000_000 {
+                    let public = serde_json::to_value(&records[0].input.settings).unwrap();
+                    assert_eq!(public["tv"]["minimum_seeders"], n);
+                } else {
+                    assert!(records.is_empty());
+                    assert!(
+                        unsupported
+                            .iter()
+                            .any(|u| u.columns.iter().any(|c| c.contains("not reconstructed")))
+                    );
+                }
+            }
         }
     }
     #[test]

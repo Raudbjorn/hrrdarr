@@ -1059,6 +1059,7 @@ async fn submit_inner(
     operation.ensure_active()?;
     // Once add begins, even rejection-shaped failures cannot authorize another client.
     *add_started = true;
+    operation.arm_add();
     let (result, reply) = rpc
         .call_result("torrent-add", arguments)
         .await
@@ -1066,6 +1067,7 @@ async fn submit_inner(
             QbitError::Http(HttpError::Authentication) => error,
             _ => QbitError::MutationUnknown,
         })?;
+    operation.confirming_add();
     let (returned, duplicate) = if result == "success" {
         match (reply.get("torrent-added"), reply.get("torrent-duplicate")) {
             (Some(added), None) => (Some(added), false),

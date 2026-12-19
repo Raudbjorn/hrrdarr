@@ -337,6 +337,7 @@ pub(super) async fn submit_inner(
         );
         op.ensure_active()?;
         *add_started = true;
+        op.arm_add();
         wire.upload(
             destination,
             super::sabnzbd::nzb_filename(&prepared.job_name, &token),
@@ -344,6 +345,7 @@ pub(super) async fn submit_inner(
         )
         .await
         .map_err(|_| QbitError::MutationUnknown)?;
+        op.confirming_add();
         // DSM can acknowledge the upload before publishing the task. Retry only the listing.
         for attempt in 0..VISIBLE_ATTEMPTS {
             if attempt > 0 {

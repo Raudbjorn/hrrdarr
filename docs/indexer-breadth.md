@@ -33,12 +33,14 @@ Nine tracker-specific indexers share one registry family, one settings shape (`T
 - RSS and search commands renew the 35-second fetch deadline and 45-second worker deadline after validating an advancing BroadcastheNet window. Waiting for the next call does not renew either deadline. Each remote operation still has 30 seconds. The capture is capped at 80 seconds overall, allowing up to nine five-second gaps. Commands keep their existing limits of ten pages, 1,000 releases and 4 MiB of encoded releases. Other providers keep their original deadlines.
 - Durable back-off: saved-provider search and RSS call `indexer_backoff::admit`; a 429 `Retry-After` is stored as `disabled_until` in `indexer_status`. The explicit test probe does not honour the cool-down but records its outcome.
 - Public Nyaa selectors (`page=rss`, numeric `cats`/`c` and `filter`/`f`) and Fanzub selectors (`cat=anime`, numeric `max`) preserve release titles. Other feed parameters, cookies, API keys and passwords remain redacted.
-- Fanzub forwards its optional configured cookie on feed requests and prefers an NZB enclosure over other media. Private torrent requests retain the signed query and use only the indexer’s own credentials on its origin. A redirect or stale revision does not authorize another fetch.
+- Fanzub forwards its optional configured cookie on feed requests and prefers explicit NZB enclosures over generic files. For Torrent RSS and IPTorrents with stored feed credentials, and PassThePopcorn with account credentials, hrrdarr fetches the signed URL on the indexer’s origin, preserving its query and refusing redirects. Other torrent locators, including FileList passkey URLs, use the client transport’s server-side resolver, which rebuilds the query and does not attach these headers.
 - Releases keep the passkey-carrying download locator private; the guid is `"{kind}:{id}"`. Categories map to the 5000 (TV) or 2000 (movie) root, 5070 for anime (Nyaa, Fanzub); BroadcastheNet resolution maps to 5030/5040/5045.
 - Malformed rows are dropped and counted as item warnings; an unusable document fails typed (`invalid_response`, `authentication`, `rate_limited`, ...).
 - Test, test-draft, bulk test, administration filters, health counts, release-profile indexer references and the `ProviderPanel` all treat trackers as indexers.
 
 ## Request and result matrix
+
+Library lookups consider up to 16 ordered, distinct catalog aliases of at most 256 bytes. Commands reserve a slot for the primary title and use at most nine aliases under the ten-page capture limit. The raw interactive endpoint validates caller-supplied aliases separately and exposes continuation cursors.
 
 These are loopback fixture expectations, not instructions to use a live account. An arrow means the next request after an empty result or a returned continuation. An ID hit stops default fallback. Aliases retain the domain and category selection. A rejected request makes no tracker call if its mode, numbering or cursor is unsupported.
 
@@ -48,7 +50,7 @@ These are loopback fixture expectations, not instructions to use a live account.
 | Newznab | CAPS → TV IDs → title or anime queries. The default TV preset uses 5030/5040. | CAPS → supported movie IDs → title/alias plus year unless Remove year is selected. NZB handoff uses a Usenet client in both domains. |
 | BroadcastheNet | JSON-RPC windows 0 → 100 → … → 900, at least five seconds apart. Continue past filtered windows. RSS limits age to 24 hours. Season and anime-season cursors request the pack, then the individual episodes starting at offset zero. | Not supported. |
 | Fanzub | Anime RSS and quoted absolute queries. Enable standard format for season and S/E queries. The NZB enclosure, not the page link, reaches SABnzbd once across restart. | Not supported. |
-| FileList | RSS combines regular and anime categories. Season queries keep the season constraint. Anime tries absolute then standard coordinates, IMDb before names. | IMDb or cleaned title/year with movie categories. Romanian upload dates use the local daylight-saving boundary. |
+| FileList | RSS combines regular and anime categories. If only anime IDs are configured, RSS and search stay anime-only; leave both lists empty to use the regular defaults. Season queries keep the season constraint. Anime tries absolute then standard coordinates, IMDb before names. | IMDb or cleaned title/year with movie categories. Romanian upload dates use the local daylight-saving boundary. |
 | HDBits | POST TVDB → numbered text. Default categories 2 and 3 (TV and documentary). | POST IMDb → title/year. Default category 1. Both domains send their own codec and medium lists, up to 100 results. |
 | IPTorrents | Private RSS query, including semicolon selectors and bare download switch. No search. | Independent private RSS parameters and optional required flags. No search. Both scopes can fetch cookie-protected enclosures. |
 | Nyaa | Anime term variants include absolute and padded numbers, optional S/E and season aliases. Selectors and minimum seeders are scoped. | Title and aliases include the year; punctuation is URL encoded. Optional required flags. |
@@ -67,7 +69,7 @@ The request assertions live in `tests/indexer_protocol.rs`, `tests/indexer_bread
 
 - **No real tracker was contacted.** Every request and response format was written from memory of the public API and exercised only against in-process fake servers; field names, status codes, error bodies and date formats may differ from the live services. Treat each tracker as "protocol-tested against a fixture", not "known to work".
 - FileList timestamps are converted from Romanian local time with a hand-written EU DST rule; the repeated autumn hour is read as summer time.
-- Feed cookies do not renew themselves. Cross-origin authenticated enclosures are refused rather than forwarding account credentials.
+- Cookies are not renewed automatically. The private origin restriction described above applies to those three authenticated download paths, not every tracker link.
 - Fanzub, Nyaa, HDBits, IPTorrents, generic RSS and PassThePopcorn handoffs use owned fake clients, not live downloads.
 - Only Torznab and Newznab advertise categories via CAPS. Tracker categories are provider-specific settings. Snapshot reconstruction is opt-in and disabled on creation; [unsupported configurations remain archived](snapshot-import.md#optional-provider-reconstruction).
 - Live rate-limit behaviour, authentication renewal, Atom feeds, relative dates and remote Turso are not covered.

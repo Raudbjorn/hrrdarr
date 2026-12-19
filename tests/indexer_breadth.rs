@@ -1397,6 +1397,56 @@ async fn filelist_routes_categories_and_retries_empty_queries_in_order() {
 }
 
 #[tokio::test]
+async fn filelist_anime_only_rss_and_both_mode_keep_all_numberings_in_scope() {
+    let h = harness().await;
+    let mut input = body(&h, &specs()[5]);
+    input["settings"]["tv"] = json!({"categories":[],"anime_categories":[24]});
+    let path = search_path(&h, input).await;
+    page(&h, &path, json!({"kind":"rss","media_type":"tv"})).await;
+
+    let mut search = json!({
+        "kind":"tv","title":"Harbor","imdb_id":"tt0123456",
+        "numbering":{"kind":"anime","absolute_episode":29,"season":3,"episode":5}
+    });
+    let first = page(&h, &path, search.clone()).await;
+    assert_eq!(first["query_index"], 0);
+    assert!(!first["items"].as_array().unwrap().is_empty());
+    assert!(
+        first["next_query"].is_null(),
+        "default stops on the IMDb hit"
+    );
+
+    search["search_mode"] = json!("both");
+    for index in 0..4 {
+        let hit = page(&h, &path, search.clone()).await;
+        assert_eq!(hit["query_index"], index);
+        assert!(!hit["items"].as_array().unwrap().is_empty());
+        if index == 3 {
+            assert!(hit["next_query"].is_null());
+        } else {
+            assert_eq!(hit["next_query"], json!({"query_index":index+1,"offset":0}));
+            search["query_index"] = hit["next_query"]["query_index"].clone();
+        }
+    }
+    let hits = h.state.hits("/filelist/");
+    assert_eq!(hits.len(), 6);
+    assert_eq!(hits[0].query["action"], "latest-torrents");
+    assert!(hits.iter().all(|hit| hit.query["category"] == "24"));
+    assert_eq!(hits[1].query, hits[2].query);
+    for (hit, (kind, query, season, episode)) in hits[2..].iter().zip([
+        ("imdb", "tt0123456", "0", "29"),
+        ("imdb", "tt0123456", "3", "5"),
+        ("name", "Harbor", "0", "29"),
+        ("name", "Harbor", "3", "5"),
+    ]) {
+        assert_eq!(hit.query["type"], kind);
+        assert_eq!(hit.query["query"], query);
+        assert_eq!(hit.query["season"], season);
+        assert_eq!(hit.query["episode"], episode);
+    }
+}
+
+#[tokio::test]
 async fn hdbits_scopes_filters_and_falls_back_to_numbered_text() {
     let h = harness().await;
     let mut input = body(&h, &specs()[6]);
@@ -1515,12 +1565,19 @@ async fn anime_searches_use_distinct_dialects_and_season_aliases() {
         json!({"kind":"tv","title":"Harbor","numbering":{"kind":"season","season":2}}),
     )
     .await;
+    page(
+        &h,
+        &path,
+        json!({"kind":"tv","title":"Harbor","numbering":{"kind":"episode","season":2,"episode":3}}),
+    )
+    .await;
     let hits = h.state.hits("/fanzub/");
     assert_eq!(
         hits[0].query["q"],
         r#""Harbor 07"|"Harbor - 07"|"Bay 07"|"Bay - 07"|"Harbor S02E03"|"Harbor - S02E03"|"Bay S02E03"|"Bay - S02E03""#
     );
     assert_eq!(hits[1].query["q"], r#""Harbor S02"|"Harbor - S02""#);
+    assert_eq!(hits[2].query["q"], r#""Harbor S02E03"|"Harbor - S02E03""#);
 }
 
 #[tokio::test]

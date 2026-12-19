@@ -722,6 +722,23 @@ fn fanzub_feed_yields_usenet_releases() {
 }
 
 #[test]
+fn fanzub_prefers_explicit_nzb_types_over_generic_enclosures() {
+    let base = url::Url::parse("https://fanzub.example/rss").unwrap();
+    for mime in ["application/nzb", "application/x-nzb"] {
+        let xml = format!(
+            r#"<rss><channel><item><title>Harbor - 07</title>
+            <pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate>
+            <enclosure url="/generic" type="application/octet-stream" length="42"/>
+            <enclosure url="/episode.nzb" type="{mime}" length="1024"/>
+            </item></channel></rss>"#
+        );
+        let (items, _) = parse_nzb_feed(&xml, &base, MediaDomain::Tv).unwrap();
+        assert_eq!(items[0].download_url, "https://fanzub.example/episode.nzb");
+        assert_eq!(items[0].metadata.size_bytes, Some(1024));
+    }
+}
+
+#[test]
 fn nyaa_feed_reads_the_nyaa_namespace() {
     let base = url::Url::parse("https://nyaa.example/").unwrap();
     let xml = r#"<?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><title>Nyaa - Home - Torrent File RSS</title>
